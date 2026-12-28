@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.runtime.internal.SchedulePollerService;
 import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
+import ai.labs.eddi.integrations.watch.WatchPollSchedules;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -3476,5 +3477,65 @@ class RestScheduleStoreTest {
 
         assertThrows(ForbiddenException.class, () -> rest.fireNow("e3"));
         verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    // --- watch poll schedules: minted by the channel store only ---
+
+    @Test
+    void createSchedule_declaringAWatchPoll_isRefused() throws Exception {
+        asAdmin("root");
+        var forged = makeCronSchedule("w1");
+        forged.setName(WatchPollSchedules.scheduleName("someone-elses-watch"));
+        forged.setMetadata(WatchPollSchedules.metadata("someone-elses-watch"));
+
+        Response response = rest.createSchedule(forged);
+
+        assertEquals(400, response.getStatus());
+        verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    @Test
+    void updateSchedule_ofStoredWatchPoll_isRefused() throws Exception {
+        asAdmin("root");
+        var stored = makeCronSchedule("w2");
+        stored.setName(WatchPollSchedules.scheduleName("int-1"));
+        stored.setUserId("system:scheduler");
+        stored.setMetadata(WatchPollSchedules.metadata("int-1"));
+        when(scheduleStore.readSchedule("w2")).thenReturn(stored);
+
+        Response response = rest.updateSchedule("w2", makeCronSchedule("w2"));
+
+        assertEquals(409, response.getStatus());
+        verify(scheduleStore, never()).updateSchedule(anyString(), any());
+    }
+
+    @Test
+    void fireNow_watchPollWithoutEditOnTheIntegration_isForbidden() throws Exception {
+        asEditor("editor-1");
+        ResourceAccessGuard guard = enforcedGuard();
+        var poll = makeCronSchedule("w3");
+        poll.setMetadata(WatchPollSchedules.metadata("int-1"));
+        when(scheduleStore.readSchedule("w3")).thenReturn(poll);
+        doThrow(new ForbiddenException("no")).when(guard).requireAccess("int-1", AccessLevel.EDIT, "channel integration");
+
+        assertThrows(ForbiddenException.class, () -> rest.fireNow("w3"));
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
+    void fireNow_watchPollWithEditOnTheIntegration_reachesTheClaim() throws Exception {
+        asEditor("editor-1");
+        ResourceAccessGuard guard = enforcedGuard();
+        when(guard.hasAccess("int-1", AccessLevel.EDIT)).thenReturn(true);
+        var poll = makeCronSchedule("w4");
+        poll.setUserId("system:scheduler");
+        poll.setMetadata(WatchPollSchedules.metadata("int-1"));
+        when(scheduleStore.readSchedule("w4")).thenReturn(poll);
+        when(pollerService.claimForManualFire(poll)).thenReturn(false);
+
+        Response response = rest.fireNow("w4");
+
+        assertEquals(409, response.getStatus());
+        verify(pollerService).claimForManualFire(poll);
     }
 }

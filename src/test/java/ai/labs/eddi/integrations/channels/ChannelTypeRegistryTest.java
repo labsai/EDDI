@@ -37,10 +37,10 @@ class ChannelTypeRegistryTest {
     class Discovery {
 
         @Test
-        @DisplayName("the built-ins are slack, webhook and email, found case-insensitively")
+        @DisplayName("the built-ins are slack, webhook, email and watch, found case-insensitively")
         void builtIns() {
             var registry = ChannelTypeRegistry.builtIns();
-            assertEquals(Set.of("email", "slack", "webhook"), registry.ids());
+            assertEquals(Set.of("email", "slack", "watch", "webhook"), registry.ids());
             assertTrue(registry.find("SLACK").isPresent());
             assertTrue(registry.find("teams").isEmpty());
             assertTrue(registry.find(null).isEmpty());

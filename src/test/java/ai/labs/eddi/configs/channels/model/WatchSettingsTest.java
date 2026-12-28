@@ -1,0 +1,92 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.configs.channels.model;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.List;
+import java.util.stream.IntStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class WatchSettingsTest {
+
+    private static WatchSettings.Source source(String id, String url) {
+        return new WatchSettings.Source(id, null, url, null, null);
+    }
+
+    private static List<String> errorsFor(String url) {
+        return new WatchSettings(null, List.of(source("a", url)), null, null, null, null, null, null).validate();
+    }
+
+    @Test
+    void defaultsApply() throws Exception {
+        var settings = new ObjectMapper().readValue("""
+                {"sources":[{"id":"a","url":"https://example.org/rss"}]}
+                """, WatchSettings.class);
+
+        assertTrue(settings.validate().isEmpty());
+        assertEquals(900, settings.effectivePollSeconds());
+        assertEquals(20, settings.maxItems());
+        assertEquals(50, settings.maxItemsPerPoll());
+        assertEquals(100, settings.maxDeliveriesPerDay());
+        assertNull(settings.dailyCostBudgetUsd());
+        assertFalse(settings.deliversChanges());
+        assertFalse(settings.latestOnFirstRun());
+        assertFalse(settings.perItem());
+        assertEquals("a", settings.sources().get(0).effectiveLabel());
+    }
+
+    @Test
+    void roundTripsThroughJsonWithoutDerivedProperties() throws Exception {
+        var mapper = new ObjectMapper();
+        var settings = new WatchSettings(600, List.of(source("a", "https://example.org/rss")), null, List.of("NEW"), "LATEST",
+                new WatchSettings.DeliveryOptions("PER_ITEM", 5), new WatchSettings.Limits(10, 20, 1.5), "{event.id}");
+
+        String json = mapper.writeValueAsString(settings);
+
+        assertEquals(settings, mapper.readValue(json, WatchSettings.class));
+        assertFalse(json.contains("effective"), json);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ftp://example.org/rss", "not a url", "https://user:pw@example.org/rss",
+            "https://example.org/rss?token=abc", "https://example.org/rss?x=1&API_KEY=abc", "http://localhost/rss",
+            "http://127.0.0.1/rss", "http://10.0.0.5/rss", "http://192.168.1.1/rss", "http://169.254.169.254/latest", "http://[::1]/rss",
+            "http://[fd00::1]/rss", "https://host.internal/rss", "https://${vault:x}@example.org/"})
+    void refusesAddresses(String url) {
+        assertFalse(errorsFor(url).isEmpty(), url);
+    }
+
+    @Test
+    void acceptsAPublicAddressWithOrdinaryParameters() {
+        assertTrue(errorsFor("https://example.org/rss?section=politics").isEmpty());
+    }
+
+    @Test
+    void refusesOutOfBounds() {
+        var tooMany = IntStream.range(0, 51).mapToObj(i -> source("s" + i, "https://example.org/" + i)).toList();
+        assertFalse(new WatchSettings(null, tooMany, null, null, null, null, null, null).validate().isEmpty());
+        assertFalse(new WatchSettings(null, List.of(), null, null, null, null, null, null).validate().isEmpty());
+
+        var bad = new WatchSettings(299,
+                List.of(source("A_b", "https://example.org/x"), source("a", "https://example.org/a"), source("a", "https://example.org/b")),
+                new WatchSettings.Filter(List.of(" "), null, 0), List.of("CHANGED"), "ALL",
+                new WatchSettings.DeliveryOptions("BATCH", 51), new WatchSettings.Limits(0, 1001, -1.0), "x".repeat(4001));
+
+        String errors = String.join("\n", bad.validate());
+
+        for (String field : List.of("pollSeconds", "needs an id", "used twice", "includeAny", "maxAgeHours", "watch.events", "firstRun",
+                "delivery.mode", "delivery.maxItems", "maxItemsPerPoll", "maxDeliveriesPerDay", "dailyCostBudgetUsd", "inputTemplate")) {
+            assertTrue(errors.contains(field), field + " missing in " + errors);
+        }
+    }
+}
