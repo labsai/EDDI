@@ -1201,7 +1201,7 @@ each MIME part's and all parts' together), nesting, part and attachment limits a
 bound, a parse that fails halfway refuses the message instead of reaching the caller as an unexpected error, executables never carry content,
 archives are never expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
 transparent text, also when a style rule sets that size or colour and nothing on the element or below it sets another,
-elements scaled to nothing, a box whose `height`, `width`, `block-size` or `inline-size`, or maximum of these, is zero and that cuts off its text (any `overflow` but `visible`, or `contain` with paint containment), unless a `min-height` or `min-width` of more than 10px in `px` or another absolute unit makes room and no rule sets another one for the element (a minimum in `%`, `em`, `vw` or by the content does not count), text the colour of its background (set by inline styles, attributes or style rules; where a block that may not apply sets a colour, each colour the text
+elements scaled to nothing, a box whose `height`, `width`, `block-size` or `inline-size`, or maximum of these, is zero and that cuts off its text (any `overflow` but `visible`, `contain` with paint containment, or a `clip-path`; size containment without a height counts as zero; a table and its parts grow with their text, and only `overflow:hidden` counts for them), unless a `min-height` or `min-width` of more than 10px in `px` or another absolute unit makes room and no rule sets another one for the element (a minimum in `%`, `em`, `vw` or by the content does not count), text the colour of its background (set by inline styles, attributes or style rules; where a block that may not apply sets a colour, each colour the text
 or its background can have counts, and more than 16 of them hide the text; the colours of style rules are read in mail mode only; `lab()`, `lch()`,
 `oklab()`, `oklch()`, `hwb()`, `color()` in sRGB and Display P3, the light colours of the system such as `Canvas` and `WindowText`, `light-dark()`, and `var()` by every value the
 message gives the variable and its fallback, also inside a colour function, are worked out; any other computed colour, such as `color-mix()` or `rgb(from …)`, can be any colour, so the text is hidden.
@@ -1212,7 +1212,9 @@ off-screen positioning (an offset together with the position in the same declara
 feature such as `(max-width:600px)`, where responsive mail hides its alternate copy; a rule whose selector cannot be judged, such as `:has()`,
 or that stands in a nested rule, `@container` or `@scope`, applies to nothing, so that visible text is not lost; `display` follows the
 cascade, so a stronger rule shows an element again, also one with the `hidden` attribute, but of two rules in different cascade layers the
-hiding one counts; an animation never shows hidden text again, as many mail programs run none; over a
+hiding one counts; an animation never shows hidden text again, as many mail programs run none; limits of the size check: a flex
+pane that starts at zero and grows (`flex:1;height:0;overflow:auto`) is left out, also in an uploaded page, a logical size of zero counts for both
+sides, and `overflow-clip-margin` is not read; over a
 background picture or gradient that surely lies behind all of the text a text colour hides nothing: its size is `auto`, `cover`, 100% or more, or it repeats (an image set to `contain` has to repeat, a gradient fills the box);
 its place is a keyword, 0 or a percentage from 0 to 100 on each axis on which it does not repeat; every colour of a gradient differs from the background and the text; and
 a colour set along with an image, other than a gradient, counts, as it is what shows until the image is loaded; a background of more than 64 layers is not read, and hides the text; class names and ids are compared with regard to case, as a browser does but in quirks mode — `HiddenContentFilter` in

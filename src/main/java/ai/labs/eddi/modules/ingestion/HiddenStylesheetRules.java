@@ -493,9 +493,11 @@ final class HiddenStylesheetRules {
         // A rule can show what an inline style around it, or an attribute, hides, and
         // the
         // reverse.
-        sheet.hidesText |= !sheet.textRules.isEmpty() && (!doc.select("[hidden]").isEmpty() || doc.select("[style]").stream()
-                .flatMap(element -> HiddenContentFilter.declarations(element.attr("style")).entrySet().stream())
-                .anyMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue())));
+        sheet.hidesText |= !sheet.textRules.isEmpty() && (!doc.select("[hidden]").isEmpty() || doc.select("[style]").stream().anyMatch(element -> {
+            Map<String, String> style = HiddenContentFilter.declarations(element.attr("style"));
+            return style.entrySet().stream().anyMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue()))
+                    || HiddenContentFilter.dependsOnDisplay(element, style);
+        }));
         sheet.finish();
         return sheet;
     }

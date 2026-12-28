@@ -842,29 +842,80 @@ class HiddenContentFilterTest {
                 "height:0;contain:paint;contain:bogus,false", "height:0;contain:paint;contain:none,true", "height:0;content-visibility:auto,false",
                 "height:0;min-height:20px;overflow:auto,true", "height:20px;overflow:auto,true",
                 "text-indent:100%;white-space:nowrap;overflow:clip,false", "text-indent:100%;white-space:nowrap;contain:paint,false",
-                "text-indent:100%;white-space:nowrap;overflow:auto,true", "text-indent:100%;white-space:nowrap;overflow-y:clip,true"})
+                "text-indent:100%;white-space:nowrap;overflow:auto,false", "text-indent:100%;white-space:nowrap;overflow-y:scroll,false",
+                "height:0;contain:var(--c),false", "contain:var(--c);overflow:hidden,false", "contain:var(--c);height:20px,true",
+                "contain:strict,false", "contain:size;overflow:hidden,false", "contain:size paint,false", "contain:size;overflow:auto,false",
+                "contain:size;overflow-x:clip,true", "contain:size,true", "contain:content,true", "contain:strict;height:50px,true",
+                "contain:strict;height:5px,false", "contain:strict;height:auto,false", "contain:strict;min-height:20px,true",
+                "contain:strict;min-height:0,false", "contain:strict;min-block-size:20px,false", "contain:strict;contain:none,true",
+                "contain:strict;contain-intrinsic-size:100px 50px,true", "contain:strict;contain-intrinsic-size:auto 5em,true",
+                "contain:strict;contain-intrinsic-size:100px 0,false", "contain:strict;contain-intrinsic-size:none,false",
+                "contain:strict;contain-intrinsic-size:bogus 50px,false", "contain:strict;contain-intrinsic-height:auto 50px,true",
+                "contain:strict;contain-intrinsic-block-size:50px,true", "contain:strict;contain-intrinsic-width:50px,false",
+                "contain:strict;contain-intrinsic-size:50px;contain-intrinsic-height:0,false",
+                "contain:strict;contain-intrinsic-height:50px;contain-intrinsic-size:none,false",
+                "height:50px;contain-intrinsic-size:50px;all:unset;contain:strict,false",
+                "contain-intrinsic-size:50px;all:unset;contain:strict,false", "height:0;clip-path:inset(0),false",
+                "height:0;-webkit-clip-path:inset(0),false", "'height:0;clip-path:polygon(0 0,100% 0,100% 100%)',false",
+                "height:0;clip-path:border-box,false", "height:0;clip-path:none,true", "height:0;clip-path:unset,true",
+                "height:0;clip-path:url(#a),true", "clip-path:inset(0),true", "contain:size;clip-path:inset(0),false",
+                "text-indent:100%;white-space:nowrap;overflow-y:clip,true"})
         @DisplayName("text is hidden where a box without a size cuts it off, by whatever a browser takes for that")
         void cutOff(String css, boolean seen) {
             assertEquals(seen, mail("<div style='" + css + "'>TEXT</div><p>KEPT</p>").contains("TEXT"));
             assertEquals(seen, mail("<style>.a{" + css + "}</style><div class=a>TEXT</div><p>KEPT</p>").contains("TEXT"));
             assertEquals(seen, mail("<style>@supports (gap:1px 2px){.a{" + css + "}}</style><div class=a>TEXT</div><p>KEPT</p>").contains("TEXT"));
-            if (!css.startsWith("text-indent")) {
+            // A box as wide as its text has no width either where that does not count.
+            if (!css.startsWith("text-indent") && (!css.contains("contain:") || css.startsWith("height:0"))) {
                 assertEquals(seen, mail("<span style='float:left;" + css + "'>TEXT</span><p>KEPT</p>").contains("TEXT"));
             }
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"<span@>TEXT</span>", "<table@><tr><td>TEXT</table>", "<table><tr><td@>TEXT</table>",
-                "<style>div{display:table}</style><div@>TEXT</div>"})
-        @DisplayName("an inline element has no such size, and a table grows with its text")
+        @ValueSource(strings = {"<table@><tr><td>TEXT</table>", "<table><tr><td@>TEXT</table>", "<table><tr@><td>TEXT</table>",
+                "<style>div{display:table}</style><div@>TEXT</div>", "<style>div{display:contents}</style><div@>TEXT</div>",
+                "<style>td{display:table-cell}</style><table><tr><td@>TEXT</table>"})
+        @DisplayName("a table and its parts grow with their text")
         void growsWithItsText(String body) {
             for (String css : List.of("height:0;overflow:auto", "max-height:0;overflow:clip", "height:0;contain:paint",
-                    "height:0;overflow-block:hidden")) {
+                    "height:0;overflow-block:hidden", "height:0;clip-path:inset(0)", "contain:strict", "contain:size;overflow:auto")) {
                 assertTrue(mail("<style>.a{" + css + "}</style>" + body.replace("@", " class=a")).contains("TEXT"), css);
                 if (!body.contains("<style>")) {
                     assertTrue(mail(body.replace("@", " style='" + css + "'")).contains("TEXT"), css);
                 }
             }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<span@>TEXT</span>", "<style>span{display:block}</style><span@>TEXT</span>",
+                "<style>span{display:block!important}</style><span@>TEXT</span>", "<style>span{position:absolute}</style><span@>TEXT</span>",
+                "<style>span{float:left}</style><span@>TEXT</span>", "<style>@supports (gap:1px 2px){span{display:block}}</style><span@>TEXT</span>",
+                "<style>span{display:-webkit-box}</style><span@>TEXT</span>", "<style>span{display:inline flow-root}</style><span@>TEXT</span>",
+                "<style>span{display:block flow}</style><span@>TEXT</span>", "<style>span{display:table-caption}</style><span@>TEXT</span>",
+                "<div style='display:flex'><span@>TEXT</span></div>", "<div style='display:grid'><span@>TEXT</span></div>",
+                "<button@>TEXT</button>", "<details open><summary@>TEXT</summary></details>", "<fieldset><legend@>TEXT</legend></fieldset>",
+                "<table><caption@>TEXT</caption><tr><td>x</table>", "<style>td{display:block}</style><table><tr><td@>TEXT</table>",
+                "<style>@supports (gap:1px 2px){td{display:block}}</style><table><tr><td@>TEXT</table>",
+                "<style>td{position:absolute}</style><table><tr><td@>TEXT</table>",
+                "<style>table{display:block}</style><table@><tr><td>TEXT</table>"})
+        @DisplayName("whatever is no table can be a box without a size")
+        void canBeABox(String body) {
+            for (String css : List.of("height:0;overflow:auto", "max-height:0;overflow:clip", "height:0;contain:paint", "contain:strict",
+                    "height:0;clip-path:inset(0)")) {
+                assertFalse(mail(body.replace("@>", " style='" + css + "'>") + "<p>KEPT</p>").contains("TEXT"), css);
+                assertFalse(mail("<style>.a{" + css + "}</style>" + body.replace("@>", " class=a>") + "<p>KEPT</p>").contains("TEXT"), css);
+            }
+        }
+
+        @ParameterizedTest
+        @CsvSource({"float:left;contain:strict;height:50px,false", "position:absolute;contain:strict;height:50px,false",
+                "display:inline-block;contain:strict;height:50px,false", "float:left;contain:strict;height:50px;width:100%,true",
+                "float:left;contain:strict;height:50px;min-width:50px,true", "float:left;contain:strict;contain-intrinsic-size:90px 50px,true",
+                "float:left;contain:strict;contain-intrinsic-size:0 50px,false"})
+        @DisplayName("a box as wide as its text has no width where the text does not count")
+        void widthByContainment(String css, boolean seen) {
+            assertEquals(seen, mail("<div style='" + css + "'>TEXT</div><p>KEPT</p>").contains("TEXT"));
+            assertEquals(seen, mail("<style>.a{" + css + "}</style><div class=a>TEXT</div><p>KEPT</p>").contains("TEXT"));
         }
 
         @ParameterizedTest

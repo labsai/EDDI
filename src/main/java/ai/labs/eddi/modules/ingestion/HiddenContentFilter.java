@@ -19,6 +19,7 @@ import org.jsoup.select.NodeVisitor;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
@@ -76,10 +77,10 @@ import java.util.stream.Stream;
  * <li>element-level (the whole subtree goes): {@code display:none}, opacity
  * near 0, {@code mso-hide:all}, a zero
  * {@code height}/{@code max-height}/{@code width}/{@code max-width} with an
- * {@code overflow} that cuts the text off and no minimum above it (the
- * "preheader" trick), {@code clip} to an empty rectangle, a {@code clip-path}
- * that leaves nothing ({@code inset()} whose opposite sides meet,
- * {@code circle(0)}), {@code filter:opacity(0)},
+ * {@code overflow} or {@code contain} that cuts the text off and no minimum
+ * above it (the "preheader" trick), {@code clip} to an empty rectangle, a
+ * {@code clip-path} that leaves nothing ({@code inset()} whose opposite sides
+ * meet, {@code circle(0)}), {@code filter:opacity(0)},
  * {@code content-visibility:hidden}, a {@code scale} of zero, off-screen
  * {@code position}, {@code margin-left}, {@code margin-top} or
  * {@code text-indent} (-999px or further), a {@code translate()} up or to the
@@ -344,7 +345,13 @@ public final class HiddenContentFilter {
         if (align.equals("middle") || align.equals("center") || align.equals("right")) {
             style.putIfAbsent("text-align", align.equals("right") ? align : "center");
         }
+        boolean placed = Stream.of("display", "position").anyMatch(property -> Stream.of(property, HiddenStylesheetRules.DOUBTFUL + property)
+                .anyMatch(name -> wins(rules.get(name), property, style, important)));
         style.putIfAbsent("display", defaultDisplay(element));
+        if (placed && growsWithText(style)
+                && (isKindDoubtful(element, rules) || !GROWING_KINDS.contains(displayKind(element, rules)))) {
+            style.put("display", OTHER_DISPLAY);
+        }
         cancelledMinimums(style, important, rules).forEach(property -> style.put(property, "0"));
         return hidesElement(style) && (keyframes == null || !animationShows(style, important, keyframes));
     }
@@ -352,14 +359,18 @@ public final class HiddenContentFilter {
     /** Elements whose {@code background} attribute names an image. */
     private static final Set<String> WITH_BACKGROUND = Set.of("body", "table", "thead", "tbody", "tfoot", "tr", "td", "th");
 
+    /** Stands for a box that is neither a block, inline, nor part of a table. */
+    private static final String OTHER_DISPLAY = "table-caption";
+
     /** Elements jsoup calls blocks and browsers show inline. */
     private static final Set<String> INLINE_BLOCKS = Set.of("ins", "del", "s");
 
     /**
      * The kinds of {@code display} that {@link #hidesElement} tells apart: with a
-     * box, a table, whose box grows with its text, inline, and what is neither.
+     * box, a table and its parts, whose boxes grow with their text, inline, and
+     * what is none of these.
      */
-    static final Set<String> DISPLAY_KINDS = Set.of("block", "table", "inline", "table-cell");
+    static final Set<String> DISPLAY_KINDS = Set.of("block", "table", "inline", "table-cell", OTHER_DISPLAY);
 
     /**
      * The kind of {@code element} by its own {@code style}, what {@code rules} give
@@ -368,10 +379,10 @@ public final class HiddenContentFilter {
     static String displayKind(Element element, Map<String, Declared> rules) {
         Map<String, String> style = placement(element, rules);
         style.putIfAbsent("display", defaultDisplay(element));
-        if (hasBox(style)) {
-            return TABLES.contains(style.get("display")) ? "table" : "block";
+        if (growsWithText(style)) {
+            return TABLES.contains(style.get("display")) ? "table" : "table-cell";
         }
-        return "inline".equals(style.get("display")) ? "inline" : "table-cell";
+        return hasBox(style) ? "block" : "inline".equals(style.get("display")) ? "inline" : OTHER_DISPLAY;
     }
 
     /**
@@ -424,6 +435,25 @@ public final class HiddenContentFilter {
 
     private static final Set<String> TABLES = Set.of("table", "inline-table");
 
+    /** The parts of a table, and what has no box itself. */
+    private static final Set<String> TABLE_DISPLAYS = Set.of("table-cell", "table-row", "table-row-group", "table-header-group",
+            "table-footer-group", "table-column", "table-column-group", "contents");
+
+    private static final Set<String> GROWING_KINDS = Set.of("table", "table-cell");
+
+    /**
+     * Whether the size of an element is at least that of its text. A part of a
+     * table is a box like any other where it floats or is positioned.
+     */
+    private static boolean growsWithText(Map<String, String> style) {
+        String display = style.get("display");
+        return TABLES.contains(display) || TABLE_DISPLAYS.contains(display) && !isPositioned(style) && !floats(style);
+    }
+
+    private static boolean isPositioned(Map<String, String> style) {
+        return "absolute".equals(style.get("position")) || "fixed".equals(style.get("position"));
+    }
+
     /** The {@code display} values that give an element a box of its own. */
     private static final Set<String> BOXES = Set.of("block", "flow-root", "list-item", "flex", "grid", "table", "inline-block", "inline-flex",
             "inline-grid", "inline-table");
@@ -433,8 +463,7 @@ public final class HiddenContentFilter {
      * {@code content-visibility} need.
      */
     private static boolean hasBox(Map<String, String> style) {
-        String position = style.get("position");
-        return BOXES.contains(style.getOrDefault("display", "block")) || "absolute".equals(position) || "fixed".equals(position);
+        return BOXES.contains(style.getOrDefault("display", "block")) || isPositioned(style);
     }
 
     /**
@@ -455,6 +484,20 @@ public final class HiddenContentFilter {
             return true;
         }
         return !Collections.disjoint(style.keySet(), HIDING) && hidesBox(style);
+    }
+
+    /**
+     * Whether a part of a table with this style is hidden where a rule makes it a
+     * box.
+     */
+    static boolean dependsOnDisplay(Element element, Map<String, String> style) {
+        Map<String, String> box = new HashMap<>(style);
+        box.putIfAbsent("display", defaultDisplay(element));
+        if (!growsWithText(box) || hidesElement(box)) {
+            return false;
+        }
+        box.put("display", OTHER_DISPLAY);
+        return hidesElement(box);
     }
 
     /** Whether an animation shows an element these declarations hide, or may. */
@@ -482,17 +525,16 @@ public final class HiddenContentFilter {
         if (opacity != null && opacity <= 0.05) {
             return true;
         }
-        if (Stream.of("height", "width").anyMatch(side -> isSmall(style, side, HiddenContentFilter::isZero) && cutsOff(style, side))) {
+        if (Stream.of("height", "width").anyMatch(
+                side -> (isSmall(style, side, HiddenContentFilter::isZero) || isEmptyByContainment(style, side)) && cutsOff(style, side))) {
             return true;
         }
         if (zeroArguments(style.get("clip"), "rect") || scaledToNothing(style.get("transform")) || zeroScale(style.get("scale"))) {
             return true;
         }
-        // One that scrolls lets a reader reach the text.
-        Length indent = (overflows(style).contains("hidden") || cutsOff(style, "width") && !scrolls(style)) && hasBox(style)
-                && NO_WRAP.contains(style.getOrDefault("white-space", "normal"))
-                        ? length(style.getOrDefault("text-indent", "0"))
-                        : null;
+        Length indent = cutsOff(style, "width") && hasBox(style) && NO_WRAP.contains(style.getOrDefault("white-space", "normal"))
+                ? length(style.getOrDefault("text-indent", "0"))
+                : null;
         if (indent != null && indent.unit().equals("%") && indent.amount() >= 100) {
             // The only line starts where the box ends.
             return true;
@@ -504,8 +546,7 @@ public final class HiddenContentFilter {
                 || "hidden".equals(style.get("content-visibility")) && hasBox(style)) {
             return true;
         }
-        String position = style.get("position");
-        if ("absolute".equals(position) || "fixed".equals(position)) {
+        if (isPositioned(style)) {
             for (String side : List.of("left", "top", "right", "bottom")) {
                 Double offset = pixels(style.get(side));
                 if (offset != null && offset <= OFF_SCREEN_PX) {
@@ -532,23 +573,72 @@ public final class HiddenContentFilter {
 
     /**
      * Whether a box cuts off what runs out of its height or its width. On an
-     * element that has no such size, or that grows with its text, only
-     * {@code hidden} counts.
+     * element that grows with its text only {@code hidden} counts. An inline one
+     * counts as a box, as its parent or a style rule can make it one.
      */
     private static boolean cutsOff(Map<String, String> style, String side) {
         List<String> values = overflows(style);
         if (values.subList(0, 2).contains("hidden")) {
             return true;
         }
-        if (!hasBox(style) && !floats(style) || TABLES.contains(style.get("display"))) {
+        if (growsWithText(style)) {
             return false;
         }
         return values.contains("hidden") || scrolls(style) || "auto".equals(style.get("content-visibility"))
-                || items(style.getOrDefault("contain", "none")).stream().anyMatch(CONTAINS_PAINT::contains)
+                || isContained(style, CONTAINS_PAINT) || cutsByShape(style.get("clip-path"))
                 || "clip".equals(values.get(side.equals("width") ? 0 : 1)) || values.subList(2, 4).contains("clip");
     }
 
     private static final Set<String> CONTAINS_PAINT = Set.of("paint", "content", "strict");
+
+    private static final Set<String> CONTAINS_SIZE = Set.of("size", "strict");
+
+    /** Whether {@code contain} has one of these, or may. */
+    private static boolean isContained(Map<String, String> style, Set<String> kinds) {
+        String contain = style.getOrDefault("contain", "none");
+        return holdsVariable(contain) || items(contain).stream().anyMatch(kinds::contains);
+    }
+
+    /** A {@code url()} can name a shape that is not there, which cuts nothing. */
+    private static boolean cutsByShape(String clipPath) {
+        return clipPath != null && !clipPath.startsWith("url(") && !clipPath.equals("none") && !OVERFLOW_VISIBLE.contains(clipPath);
+    }
+
+    /**
+     * Whether the text does not count for the size of its box and nothing else
+     * makes room for it. The width is that of the parent, but for a box as wide as
+     * its text.
+     */
+    private static boolean isEmptyByContainment(Map<String, String> style, String side) {
+        if (growsWithText(style) || !isContained(style, CONTAINS_SIZE) || holdsText(style.get("min-" + side)) || hasIntrinsicSize(style, side)) {
+            return false;
+        }
+        return side.equals("height")
+                ? !holdsText(style.get(side))
+                : length(style.get(side)) == null
+                        && (isPositioned(style) || floats(style) || style.getOrDefault("display", "block").startsWith("inline-"));
+    }
+
+    private static final List<String> INTRINSIC_SIZES = List.of("contain-intrinsic-height", "contain-intrinsic-block-size",
+            "contain-intrinsic-width", "contain-intrinsic-inline-size");
+
+    /**
+     * Whether {@code contain-intrinsic-size} stands in for the size of the text.
+     */
+    private static boolean hasIntrinsicSize(Map<String, String> style, String side) {
+        int first = side.equals("height") ? 0 : 2;
+        List<String> sizes = INTRINSIC_SIZES.subList(first, first + 2).stream().map(style::get).filter(Objects::nonNull).toList();
+        if (sizes.isEmpty()) {
+            List<String> both = intrinsicSizes(style.getOrDefault("contain-intrinsic-size", "none"));
+            sizes = List.of(side.equals("height") ? both.getLast() : both.getFirst());
+        }
+        return sizes.stream().map(size -> intrinsicSizes(size).getLast()).allMatch(size -> length(size) != null && !isZero(size) && !isDot(size));
+    }
+
+    /** The sizes without the {@code auto} that may stand before each. */
+    private static List<String> intrinsicSizes(String value) {
+        return items(value.replace("auto ", ""));
+    }
 
     private static final Set<String> CONTAINMENTS = Set.of("size", "inline-size", "layout", "style", "paint");
 
@@ -2616,6 +2706,11 @@ public final class HiddenContentFilter {
                     important.add(longhand);
                 }
             }
+            if (property.equals("all")) {
+                // One that makes room is gone; one without room stays, as display:none does.
+                Stream.of("height", "width").filter(side -> isImportant || !important.contains(side))
+                        .forEach(side -> result.computeIfPresent(side, (same, size) -> isZero(size) || isDot(size) ? size : null));
+            }
             if (property.equals("overflow")) {
                 List<String> axes = valid == null ? List.of(value) : items(value);
                 for (int i = 0; i < 2; i++) {
@@ -2695,7 +2790,9 @@ public final class HiddenContentFilter {
     private static final Map<String, List<String>> LONGHANDS = Map.of("background",
             List.of("background-image", "background-clip", "background-size", "background-repeat", "background-position", "background-position-x",
                     "background-position-y"),
-            "background-position", List.of("background-position-x", "background-position-y"), "all", List.copyOf(MINIMUMS), "overflow", OVERFLOWS,
+            "background-position", List.of("background-position-x", "background-position-y"), "all",
+            Stream.of(MINIMUMS, INTRINSIC_SIZES, List.of("contain-intrinsic-size")).flatMap(Collection::stream).toList(), "overflow", OVERFLOWS,
+            "contain-intrinsic-size", INTRINSIC_SIZES,
             "animation", Stream.concat(ANIMATION_LONGHANDS.stream(), Stream.of("animation-timeline")).toList());
 
     /** The names of a size by the direction of the text, and what they can be. */
@@ -3078,6 +3175,12 @@ public final class HiddenContentFilter {
             case "overflow-x", "overflow-y", "overflow-block", "overflow-inline" ->
                 holdsVariable(value) ? null : OVERFLOW_KEYWORDS.contains(value);
             case "contain" -> validContain(value);
+            case "contain-intrinsic-size", "contain-intrinsic-height", "contain-intrinsic-block-size", "contain-intrinsic-width",
+                    "contain-intrinsic-inline-size" ->
+                intrinsicSizes(value).size() <= (property.equals("contain-intrinsic-size") ? 2 : 1)
+                        && intrinsicSizes(value).stream().allMatch(size -> size.equals("none") || !size.endsWith("%") && isSize(size))
+                                ? Boolean.TRUE
+                                : computed(value, MATH_FUNCTIONS);
             case "position" -> POSITION_KEYWORDS.contains(value);
             case "mso-hide" -> value.equals("all") || value.equals("none");
             case "clip" -> value.equals("auto") ? Boolean.TRUE : validClip(value);
