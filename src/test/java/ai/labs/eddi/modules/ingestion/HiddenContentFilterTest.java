@@ -768,7 +768,7 @@ class HiddenContentFilterTest {
                 "background:url(a.png) no-repeat #123;background-position:-20px 0", "background:url(a.png) 0 0/contain",
                 "background:#123 url(a.png) no-repeat center/contain", "background:linear-gradient(#036,#003) no-repeat center/contain",
                 "background:url(a.png) no-repeat center/contain,url(b.png) no-repeat center/cover", "background:#123;width:1px;min-width:320px",
-                "background:#123;inline-size:1px;min-width:3in", "background:#123;max-width:0;min-inline-size:200pt",
+                "background:#123;width:1px;min-width:3in", "background:#123;max-width:0;min-width:200pt",
                 "background:#123;height:1px;min-height:20px", "background:#123;max-height:1px;block-size:50px;min-height:1cm",
                 "background:#123;height:0%", "background:#123;height:1px;min-height:20px;min-height:none"})
         @DisplayName("pictures as newsletters set them show white text")
@@ -788,7 +788,12 @@ class HiddenContentFilterTest {
 
         @ParameterizedTest
         @CsvSource({"height:0;min-height:20px,true", "max-height:0;min-height:12pt,true", "width:0;min-width:320px,true",
-                "block-size:0;min-height:20px,true", "height:0;block-size:auto,true", "height:0;min-height:0;min-height:20PX,true",
+                "block-size:0;min-height:20px,false", "height:0;block-size:50px,false", "height:0;min-block-size:20px,false",
+                "height:0;min-inline-size:20px,false", "height:0;-webkit-min-logical-height:20px,false",
+                "height:0;min-height:0;min-block-size:20px,false", "height:0;min-height:20px;min-block-size:30px,true",
+                "height:0;min-height:20px;min-inline-size:0,false", "height:0;min-height:20px!important;min-block-size:0,true",
+                "height:0;min-block-size:0;min-height:20px,true", "height:0;min-block-size:0!important;min-height:20px,false",
+                "inline-size:0;min-width:20px,false", "height:0;min-height:0;min-height:20PX,true",
                 "height:0;min-height:20px;min-height:bogus,true", "width:0;min-width:100%,false", "width:0;min-width:fit-content,false",
                 "width:0;min-width:stretch,false", "height:0;min-height:5em,false", "height:0;min-height:20vh,false",
                 "height:0;min-height:calc(20px),false", "height:0;min-height:20px;min-height:initial,false",
@@ -803,6 +808,63 @@ class HiddenContentFilterTest {
             String size = sizes.replace("all:unset", "all:unset;overflow:hidden!important");
             assertEquals(seen, mail("<div style='overflow:hidden;" + size + "'>TEXT</div><p>KEPT</p>").contains("TEXT"));
             assertEquals(seen, mail("<style>.a{overflow:hidden;" + size + "}</style><div class=a>TEXT</div><p>KEPT</p>").contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<div style='writing-mode:vertical-rl;@'>TEXT</div>", "<div style='-webkit-writing-mode:vertical-rl;@'>TEXT</div>",
+                "<div style='writing-mode:sideways-rl;@'>TEXT</div>", "<div style='writing-mode:vertical-rl'><div style='@'>TEXT</div></div>",
+                "<style>.v{writing-mode:vertical-lr}</style><div class=v style='@'>TEXT</div>",
+                "<style>.v{writing-mode:vertical-lr;@}</style><div class=v>TEXT</div>"})
+        @DisplayName("a minimum or a size named by the direction of the text does not make room, as that can run down")
+        void logicalSizeInVerticalText(String body) {
+            for (String size : List.of("height:0;min-block-size:20px", "height:0;-webkit-min-logical-height:20px", "width:0;min-inline-size:20px",
+                    "height:0;min-height:20px;min-inline-size:0", "height:0;block-size:20px", "inline-size:0;min-width:20px")) {
+                assertFalse(mail(body.replace("@", size + ";overflow:hidden") + "<p>KEPT</p>").contains("TEXT"), size);
+            }
+            assertTrue(mail(body.replace("@", "height:0;min-height:20px;overflow:hidden")).contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @CsvSource({"height:0;overflow:auto,false", "height:0;overflow:scroll,false", "height:0;overflow:overlay,false",
+                "height:0;overflow:clip,false",
+                "max-height:0;overflow:AUTO,false", "width:0;overflow:auto;white-space:nowrap,false", "height:0;overflow-y:clip,false",
+                "height:0;overflow-x:auto,false", "height:0;overflow-x:clip,true", "width:0;overflow-x:clip,false", "width:0;overflow-y:clip,true",
+                "height:0;overflow:clip visible,true", "height:0;overflow:visible clip,false", "width:0;overflow:clip visible,false",
+                "height:0;overflow:hidden visible,false", "height:0;overflow:visible auto,false", "height:0;overflow-x:clip;overflow-y:auto,false",
+                "height:0;overflow-block:hidden,false", "height:0;overflow-inline:auto,false", "width:0;overflow-block:clip,false",
+                "height:0;overflow:visible,true", "height:0;overflow:initial,true", "height:0;overflow:auto;overflow:visible,true",
+                "height:0;overflow:auto;overflow:bogus,false", "height:0;overflow:auto;overflow:hidden hidden hidden,false",
+                "height:0;overflow:auto!important;overflow:visible,false", "height:0;overflow:auto!important;overflow-y:visible,false",
+                "height:0;overflow:clip;overflow-y:visible,true", "height:0;overflow-block:clip;overflow:visible,true",
+                "height:0;overflow:var(--o),false", "height:0;overflow:var(--o)!important;overflow:visible,false", "height:0;contain:paint,false",
+                "height:0;contain:content,false", "height:0;contain:strict,false", "height:0;contain:size paint,false",
+                "height:0;contain:layout,true",
+                "height:0;contain:paint;contain:bogus,false", "height:0;contain:paint;contain:none,true", "height:0;content-visibility:auto,false",
+                "height:0;min-height:20px;overflow:auto,true", "height:20px;overflow:auto,true",
+                "text-indent:100%;white-space:nowrap;overflow:clip,false", "text-indent:100%;white-space:nowrap;contain:paint,false",
+                "text-indent:100%;white-space:nowrap;overflow:auto,true", "text-indent:100%;white-space:nowrap;overflow-y:clip,true"})
+        @DisplayName("text is hidden where a box without a size cuts it off, by whatever a browser takes for that")
+        void cutOff(String css, boolean seen) {
+            assertEquals(seen, mail("<div style='" + css + "'>TEXT</div><p>KEPT</p>").contains("TEXT"));
+            assertEquals(seen, mail("<style>.a{" + css + "}</style><div class=a>TEXT</div><p>KEPT</p>").contains("TEXT"));
+            assertEquals(seen, mail("<style>@supports (gap:1px 2px){.a{" + css + "}}</style><div class=a>TEXT</div><p>KEPT</p>").contains("TEXT"));
+            if (!css.startsWith("text-indent")) {
+                assertEquals(seen, mail("<span style='float:left;" + css + "'>TEXT</span><p>KEPT</p>").contains("TEXT"));
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<span@>TEXT</span>", "<table@><tr><td>TEXT</table>", "<table><tr><td@>TEXT</table>",
+                "<style>div{display:table}</style><div@>TEXT</div>"})
+        @DisplayName("an inline element has no such size, and a table grows with its text")
+        void growsWithItsText(String body) {
+            for (String css : List.of("height:0;overflow:auto", "max-height:0;overflow:clip", "height:0;contain:paint",
+                    "height:0;overflow-block:hidden")) {
+                assertTrue(mail("<style>.a{" + css + "}</style>" + body.replace("@", " class=a")).contains("TEXT"), css);
+                if (!body.contains("<style>")) {
+                    assertTrue(mail(body.replace("@", " style='" + css + "'")).contains("TEXT"), css);
+                }
+            }
         }
 
         @ParameterizedTest
