@@ -101,6 +101,10 @@ public class RestLogAdmin implements IRestLogAdmin {
         // is checked again.
         final long tokenExpiresAt = tokenExpiry();
 
+        // This request thread writes the response head, before a log record can
+        // reach the listener below from another thread.
+        SseChannel.writeOpeningFrame(eventSink, sse);
+
         // Send initial batch from ring buffer
         List<LogEntry> initial = boundedLogStore.getEntries(agentId, conversationId, level, 50);
         for (int i = initial.size() - 1; i >= 0; i--) {

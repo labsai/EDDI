@@ -175,6 +175,9 @@ public class RestCoordinatorAdmin implements IRestCoordinatorAdmin {
 
     @Override
     public void streamEvents(SseEventSink eventSink, Sse sse) {
+        // This request thread writes the response head, before the poller can reach
+        // the sink.
+        SseChannel.writeOpeningFrame(eventSink, sse);
         sseClients.add(eventSink);
         ensurePollerStarted(sse);
 

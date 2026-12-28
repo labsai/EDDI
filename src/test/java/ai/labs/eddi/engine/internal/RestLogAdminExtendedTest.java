@@ -24,6 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
+import static org.mockito.Mockito.clearInvocations;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -70,6 +71,9 @@ class RestLogAdminExtendedTest {
             when(boundedLogStore.addListener(any())).thenReturn("listener-1");
 
             restLogAdmin.streamLogs("agent-1", "conv-1", "WARN", eventSink, sse);
+            // The opening comment, and nothing else: the tests below count from here.
+            verify(eventSink).send(any(OutboundSseEvent.class));
+            clearInvocations(eventSink);
 
             var captor = ArgumentCaptor.forClass(Consumer.class);
             verify(boundedLogStore).addListener(captor.capture());
@@ -292,7 +296,9 @@ class RestLogAdminExtendedTest {
             restLogAdmin.streamLogs(null, null, null, eventSink, sse);
 
             Thread.sleep(2500);
-            verify(eventSink, never()).send(any());
+            // Only the opening comment, written by the request itself.
+            verify(eventSink, never()).send(heartbeatEvent);
+            verify(eventSink, times(1)).send(any());
         }
     }
 
@@ -360,7 +366,9 @@ class RestLogAdminExtendedTest {
             // The first record goes out; sending it takes the clock past the token's
             // expiry.
             when(eventSink.send(any())).thenAnswer(invocation -> {
-                time.set(t0 + 61_000L);
+                if (invocation.getArgument(0) == logEvent) {
+                    time.set(t0 + 61_000L);
+                }
                 return CompletableFuture.completedFuture(null);
             });
             var admin = new RestLogAdmin(boundedLogStore, databaseLogs, instanceIdProducer, time::get);

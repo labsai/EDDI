@@ -182,12 +182,13 @@ class RestAgentEngineResumeStreamTest {
     // ── the accepted stream ──
 
     @Test
-    @DisplayName("once admitted, the keep-alive starts and nothing is written until the service reports")
+    @DisplayName("once admitted, the keep-alive starts and only the opening comment is written until the service reports")
     void keepAliveStartsAfterAcceptance() throws Exception {
         accepted(streaming(true));
 
         verify(scheduler).scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), any());
-        verify(eventSink, never()).send(any());
+        verify(sse.newEventBuilder()).comment(SseChannel.OPENING_COMMENT);
+        verify(eventSink).send(any());
     }
 
     @Test

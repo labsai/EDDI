@@ -26,6 +26,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.mockito.Mockito.clearInvocations;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -93,6 +94,11 @@ class RestAgentEngineStreamingKeepAliveTest {
         streaming.sayStreaming("conv-1", false, false, List.of(), input, eventSink, sse);
         var handler = ArgumentCaptor.forClass(IConversationService.StreamingResponseHandler.class);
         verify(conversationService).sayStreaming(eq("conv-1"), any(), any(), any(), any(), handler.capture());
+        // The accepted stream opens with one comment, whatever the keep-alive
+        // setting. The tests count what is written after it.
+        verify(eventBuilder).comment(SseChannel.OPENING_COMMENT);
+        verify(eventSink).send(event);
+        clearInvocations(eventBuilder, eventSink);
         // As ConversationService does before the turn runs.
         handler.getValue().onTurnBound(TURN);
         return handler.getValue();
