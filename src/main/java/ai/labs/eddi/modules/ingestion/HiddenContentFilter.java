@@ -1142,11 +1142,14 @@ public final class HiddenContentFilter {
             Set<Rgb> beneath, Double fontSizePx, boolean invisible, Double rootFontPx) {
 
         boolean transparent() {
-            return !shownThrough && (fill == null ? transparentText : fill.transparent());
+            return !shownThrough && (fill == null ? transparentText : fill.transparent() || transparentText && fills.contains(OWN));
         }
 
         Set<Rgb> textColours() {
-            return either(fill == null ? colours : known(fill.colour()), fills);
+            Set<Rgb> own = fill == null ? colours : known(fill.colour());
+            return fills.contains(OWN)
+                    ? either(either(own, colours), fills.stream().filter(other -> !other.equals(OWN)).collect(Collectors.toSet()))
+                    : either(own, fills);
         }
     }
 
@@ -1155,6 +1158,9 @@ public final class HiddenContentFilter {
 
     /** Any colour, or more than are told apart. */
     private static final Rgb MANY = new Rgb(-1, -1, -1);
+
+    /** Among fills: the text has the colour it is given further in. */
+    private static final Rgb OWN = new Rgb(-2, -2, -2);
 
     private static Set<Rgb> known(Rgb colour) {
         return colour == null ? Set.of() : Set.of(colour);
@@ -1367,7 +1373,7 @@ public final class HiddenContentFilter {
             for (String may : doubtful.getOrDefault("-webkit-text-fill-color", List.of())) {
                 Fill other = fill(may, inherited.fill(), mail);
                 fill = other == null ? transparentText ? new Fill(null, true) : fill : other.transparent() ? other : fill;
-                fills = either(fills, other == null ? colours : known(other.colour()));
+                fills = either(fills, known(other == null ? OWN : other.colour()));
                 if (INHERITING_COLOURS.contains(may)) {
                     fills = either(fills, inherited.fills());
                 }
@@ -1535,7 +1541,7 @@ public final class HiddenContentFilter {
         });
         String taken = HiddenStylesheetRules.DOUBTFUL + "background";
         Map<String, String> other = new HashMap<>(style);
-        if (!style.containsKey("background-color")) {
+        if (!style.containsKey("background-color") && fromRules.keySet().stream().noneMatch(property -> property.startsWith("background"))) {
             other.remove(taken, style.get("background"));
         }
         HiddenStylesheetRules.unsure(other).forEach((name, declared) -> doubtful.merge(name.substring(HiddenStylesheetRules.DOUBTFUL.length()),
@@ -2354,10 +2360,11 @@ public final class HiddenContentFilter {
             // background-color does not undo an important background. Without a colour
             // it resets the longhand as well, but to an image this filter cannot see,
             // so the colour declared before it stays as the best guess.
-            if (property.equals("background") && Boolean.TRUE.equals(valid)
+            boolean colourAlone = valid == null && validColour(value) == null;
+            if (property.equals("background") && (Boolean.TRUE.equals(valid) || colourAlone)
                     && (isImportant || !important.contains("background-color"))) {
                 result.remove("background-color");
-                if (isImportant) {
+                if (isImportant && !colourAlone) {
                     important.add("background-color");
                 }
             }

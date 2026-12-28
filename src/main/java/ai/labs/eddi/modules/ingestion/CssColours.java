@@ -167,7 +167,8 @@ final class CssColours {
             i = after;
             List<String> colours = call && !HiddenContentFilter.isColourCall(name) || !call && !isSystemColour(name)
                     ? List.of(token)
-                    : colours(token, 0);
+                    // In a gradient "none" takes the part of the colour beside it.
+                    : call && depth > 0 && token.contains("none") ? List.of(ANY) : colours(token, 0);
             if (colours.size() == 1 && !colours.contains(UNSET)) {
                 out.append(colours.getFirst());
             } else if (choice.isEmpty() && depth == 0) {
