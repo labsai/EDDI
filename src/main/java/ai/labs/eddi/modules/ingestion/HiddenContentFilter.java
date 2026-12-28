@@ -344,6 +344,7 @@ public final class HiddenContentFilter {
             style.putIfAbsent("text-align", align.equals("right") ? align : "center");
         }
         style.putIfAbsent("display", defaultDisplay(element));
+        cancelledMinimums(style, important, rules).forEach(property -> style.put(property, "0"));
         return hidesElement(style) && (keyframes == null || !animationShows(style, important, keyframes));
     }
 
@@ -1324,7 +1325,10 @@ public final class HiddenContentFilter {
             }
             Map<String, String> fromRules = winning(rules, style, important);
             Map<String, List<String>> doubtful = doubtful(rules, style, important, fromRules);
+            Set<String> cancelled = cancelledMinimums(style, important, rules);
             style.putAll(fromRules);
+            cancelled.forEach(property -> style.put(property, "0"));
+            doubtful.keySet().removeAll(MINIMUMS);
             if (mail) {
                 computed.resolve(style, doubtful);
             } else {
@@ -1713,6 +1717,9 @@ public final class HiddenContentFilter {
         if (property.equals("color") || property.equals("-webkit-text-fill-color")) {
             return isTransparent(value);
         }
+        if (MINIMUMS.contains(property)) {
+            return !holdsText(value);
+        }
         Double size = property.equals("font-size") ? fontSizePx(value, null, true, DEFAULT_FONT_PX) : null;
         return size != null && size <= 1.0;
     }
@@ -1887,21 +1894,39 @@ public final class HiddenContentFilter {
      */
     private static boolean isEitherSide(Map<String, String> style, Predicate<String> such) {
         return Stream.of("height", "width").anyMatch(side -> Stream.of(side, "max-" + side).map(style::get).anyMatch(such)
-                && !holdsText(side, style.getOrDefault("min-" + side, "auto")));
+                && !holdsText(style.get("min-" + side)));
+    }
+
+    static final Set<String> MINIMUMS = Set.of("min-height", "min-width");
+
+    /**
+     * Whether a minimum makes room for text by itself: other units depend on the
+     * parents, the font or the text.
+     */
+    static boolean holdsText(String minimum) {
+        Length length = length(minimum);
+        return length != null && ABSOLUTE_UNITS.containsKey(length.unit()) && pixels(minimum) > DOT_PX;
+    }
+
+    /** The minimums of which the rules set, or may set, one without room. */
+    private static Set<String> cancelledMinimums(Map<String, String> style, Set<String> important, Map<String, Declared> rules) {
+        return rules.isEmpty()
+                ? Set.of()
+                : MINIMUMS.stream().filter(property -> Stream.of(property, HiddenStylesheetRules.DOUBTFUL + property).map(rules::get)
+                        .filter(Objects::nonNull).flatMap(declared -> Stream.concat(Stream.of(declared), declared.others().stream()))
+                        .anyMatch(declared -> wins(declared, property, style, important) && !holdsText(declared.value())))
+                        .collect(Collectors.toSet());
     }
 
     /**
-     * Whether a minimum surely leaves room for text. A percentage of the height
-     * seldom has a height to count from, one of the width does.
+     * The minimums that make room in {@code element} where a rule sets such a one.
      */
-    private static boolean holdsText(String side, String least) {
-        Length length = length(least);
-        boolean width = side.equals("width");
-        if (length == null) {
-            return width && CONTENT_SIZES.contains(least);
-        }
-        Double pixels = length.unit().equals("%") ? Double.valueOf(width ? length.amount() : 0) : pixels(least);
-        return pixels != null && pixels > DOT_PX;
+    static Set<String> keptMinimums(Element element, Map<String, Declared> rules) {
+        Set<String> important = new HashSet<>();
+        Map<String, String> style = declarations(element.attr("style"), important);
+        Set<String> cancelled = cancelledMinimums(style, important, rules);
+        return MINIMUMS.stream().filter(property -> !style.containsKey("all") && !cancelled.contains(property) && (!style.containsKey(property)
+                || holdsText(style.get(property)) || wins(rules.get(property), property, style, important))).collect(Collectors.toSet());
     }
 
     /**
@@ -2450,7 +2475,9 @@ public final class HiddenContentFilter {
             }
             // Escapes after the split: a decoded ';' or ':' is not a separator.
             String name = normalised(unescaped(declaration.substring(0, colon), true));
-            String property = name.startsWith("-webkit-") && PREFIXED.contains(name.substring(8)) ? name.substring(8) : name;
+            String property = name.startsWith("-webkit-") && PREFIXED.contains(name.substring(8))
+                    ? name.substring(8)
+                    : LOGICAL.getOrDefault(name, name);
             // Collapsed before the length check: padding a value with whitespace or
             // comments must not get it skipped.
             String raw = normalised(unescaped(declaration.substring(colon + 1)));
@@ -2491,7 +2518,7 @@ public final class HiddenContentFilter {
             // value it cannot judge the last declaration wins, as before, which can hide
             // shown text but does not keep text a later valid declaration hides.
             boolean plain = valid != null || property.startsWith("--") || isPlainBackground(property, value);
-            if (isImportant && (plain || substituted)) {
+            if (isImportant && (plain || substituted || MINIMUMS.contains(property))) {
                 important.add(property);
             } else if (isImportant && isColourOrBackground(property)) {
                 result.put(HiddenStylesheetRules.DOUBTFUL + property, value);
@@ -2585,8 +2612,16 @@ public final class HiddenContentFilter {
     private static final Map<String, List<String>> LONGHANDS = Map.of("background",
             List.of("background-image", "background-clip", "background-size", "background-repeat", "background-position", "background-position-x",
                     "background-position-y"),
-            "background-position", List.of("background-position-x", "background-position-y"),
+            "background-position", List.of("background-position-x", "background-position-y"), "all", List.copyOf(MINIMUMS),
             "animation", Stream.concat(ANIMATION_LONGHANDS.stream(), Stream.of("animation-timeline")).toList());
+
+    /** The other names of a size, for text that runs across. */
+    private static final Map<String, String> LOGICAL = Map.ofEntries(Map.entry("block-size", "height"), Map.entry("inline-size", "width"),
+            Map.entry("min-block-size", "min-height"), Map.entry("min-inline-size", "min-width"), Map.entry("max-block-size", "max-height"),
+            Map.entry("max-inline-size", "max-width"), Map.entry("-webkit-logical-height", "height"),
+            Map.entry("-webkit-logical-width", "width"), Map.entry("-webkit-min-logical-height", "min-height"),
+            Map.entry("-webkit-min-logical-width", "min-width"), Map.entry("-webkit-max-logical-height", "max-height"),
+            Map.entry("-webkit-max-logical-width", "max-width"));
 
     /** The properties whose lengths need a unit. */
     private static final Set<String> LENGTHS = Set.of("font-size", "height", "min-height", "max-height", "width", "min-width", "max-width",
@@ -2914,7 +2949,7 @@ public final class HiddenContentFilter {
             // A negative size is one a browser drops; an indent or an offset may be.
             case "height", "max-height", "width", "max-width" -> SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, false);
             case "min-height", "min-width" ->
-                CONTENT_SIZES.contains(value) || value.equals("auto") ? Boolean.TRUE : validLength(value, false);
+                SIZE_KEYWORDS.contains(value) ? Boolean.valueOf(!value.equals("none")) : validLength(value, false);
             case "text-indent" -> validLength(value, true);
             case "margin", "inset" -> validSides(value, true);
             case "margin-inline", "margin-block", "inset-inline", "inset-block" -> items(value).size() <= 2 ? validSides(value, true) : Boolean.FALSE;
@@ -3583,7 +3618,6 @@ public final class HiddenContentFilter {
             "xxx-large", "smaller", "larger", "math");
 
     private static final Set<String> SIZE_KEYWORDS = Set.of("auto", "none", "fit-content", "min-content", "max-content", "stretch");
-    private static final Set<String> CONTENT_SIZES = Set.of("fit-content", "min-content", "max-content", "stretch");
 
     private static final Set<String> OVERFLOW_KEYWORDS = Set.of("visible", "hidden", "clip", "scroll", "auto", "overlay");
 

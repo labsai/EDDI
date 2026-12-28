@@ -81,7 +81,7 @@ final class HiddenStylesheetRules {
     /** What the rules can say about an element that they do not hide. */
     private static final Set<String> TEXT_PROPERTIES = Set.of("font-size", "color", "-webkit-text-fill-color", "background-image",
             "background-color", "background-clip", "background-size", "background-repeat", "background-position-x",
-            "background-position-y", "display", "position");
+            "background-position-y", "display", "position", "min-height", "min-width");
 
     /** Selectors of what every text of a document is in. */
     private static final Set<String> ROOTS = Set.of(":root", "html", "body", "*");
@@ -122,9 +122,10 @@ final class HiddenStylesheetRules {
      * One selector of a rule that hides, and which
      * {@linkplain HiddenContentFilter#DISPLAY_KINDS kinds} of element it hides: a
      * vertical margin, for one, does not move an inline element. {@code byDisplay}
-     * says that {@code display:none} is all that hides it.
+     * says that {@code display:none} is all that hides it, {@code minimums} are
+     * those that show it again as long as nothing else sets them.
      */
-    private record HidingRule(CssSelector selector, Set<String> displayKinds, boolean byDisplay) implements Rule {
+    private record HidingRule(CssSelector selector, Set<String> displayKinds, boolean byDisplay, Set<String> minimums) implements Rule {
     }
 
     /**
@@ -304,7 +305,16 @@ final class HiddenStylesheetRules {
             Map<String, Declared> all = textDeclarations(declarations, important);
             Map<String, Declared> text = new HashMap<>(certain ? all : hidingOnly(all));
             unsure(declarations).forEach((property, declared) -> text.merge(property, declared, (known, more) -> more.with(List.of(known))));
-            Set<String> hidden = hiddenKinds(declarations);
+            Set<String> always = hiddenKinds(declarations);
+            Set<String> hidden = always;
+            Map<String, String> without = declarations;
+            Set<String> minimums = HiddenContentFilter.MINIMUMS.stream()
+                    .filter(property -> HiddenContentFilter.holdsText(declarations.get(property))).collect(Collectors.toSet());
+            if (!minimums.isEmpty()) {
+                without = new HashMap<>(declarations);
+                without.keySet().removeAll(minimums);
+                hidden = hiddenKinds(without);
+            }
             if (!text.isEmpty()) {
                 textRules.add(new Unread(selectors, text, layer, order));
                 hidesText = hidesText || text.keySet().stream().anyMatch(property -> property.contains("color") || property.contains("background"))
@@ -313,13 +323,18 @@ final class HiddenStylesheetRules {
             if (hidden.isEmpty()) {
                 return;
             }
-            boolean byDisplay = hidesByDisplayOnly(declarations);
+            boolean byDisplay = hidesByDisplayOnly(without);
             dependsOnDisplay |= byDisplay || hidden.size() < HiddenContentFilter.DISPLAY_KINDS.size();
             for (CssSelector selector : CssSelector.readList(selectors, quirks)) {
                 if (!selector.isUsable()) {
                     continue;
                 }
-                hiding.add(new HidingRule(selector, hidden, byDisplay));
+                if (!always.isEmpty()) {
+                    hiding.add(new HidingRule(selector, always, byDisplay, Set.of()));
+                }
+                if (!always.equals(hidden)) {
+                    hiding.add(new HidingRule(selector, hidden, false, minimums));
+                }
             }
         }
 
@@ -341,15 +356,26 @@ final class HiddenStylesheetRules {
             // Read once per element, and only when a matching rule asks for it.
             String kind = null;
             Boolean displayed = null;
+            Map<String, Declared> declared = null;
+            Set<String> kept = null;
             for (List<HidingRule> rules : candidates) {
                 for (HidingRule rule : rules) {
                     matching.tick();
                     if (kind != null && !rule.displayKinds().contains(kind) || !rule.selector().matches(element, matching)) {
                         continue;
                     }
+                    boolean plain = !rule.byDisplay() && rule.minimums().isEmpty()
+                            && rule.displayKinds().containsAll(HiddenContentFilter.DISPLAY_KINDS);
+                    declared = declared == null && !plain ? cascaded(element, matching) : declared;
                     if (rule.byDisplay()) {
-                        displayed = displayed == null ? HiddenContentFilter.isDisplayed(element, cascaded(element, matching)) : displayed;
+                        displayed = displayed == null ? HiddenContentFilter.isDisplayed(element, declared) : displayed;
                         if (displayed) {
+                            continue;
+                        }
+                    }
+                    if (!rule.minimums().isEmpty()) {
+                        kept = kept == null ? HiddenContentFilter.keptMinimums(element, declared) : kept;
+                        if (kept.containsAll(rule.minimums())) {
                             continue;
                         }
                     }
@@ -357,7 +383,6 @@ final class HiddenStylesheetRules {
                         return true;
                     }
                     if (kind == null) {
-                        Map<String, Declared> declared = cascaded(element, matching);
                         if (HiddenContentFilter.isKindDoubtful(element, declared)) {
                             return true;
                         }
@@ -861,6 +886,9 @@ final class HiddenStylesheetRules {
             read.putIfAbsent("background-position-x", HiddenContentFilter.positionPart(position, 0));
             read.putIfAbsent("background-position-y", HiddenContentFilter.positionPart(position, 1));
         }
+        if (declarations.containsKey("all")) {
+            HiddenContentFilter.MINIMUMS.forEach(property -> read.putIfAbsent(property, declarations.get("all")));
+        }
         Map<String, Declared> text = new HashMap<>();
         read.forEach((property, value) -> {
             if (TEXT_PROPERTIES.contains(property)) {
@@ -916,6 +944,11 @@ final class HiddenStylesheetRules {
                     }
                 }
                 case "background-color" -> hiding.put(DOUBTFUL + property, declared.hiding(value));
+                case "min-height", "min-width" -> {
+                    if (declared.hides()) {
+                        hiding.put(DOUBTFUL + property, declared);
+                    }
+                }
                 default -> {
                     String worst = HiddenContentFilter.takesPictureAway(property, value);
                     if (worst != null) {

@@ -746,7 +746,9 @@ class HiddenContentFilterTest {
                 "background:url(a.png) repeat-x 0 0/contain", "background:#fff url(a.png) repeat-y 0 0/contain",
                 "background:url(a.png) no-repeat;background-size:contain", "background:#000;width:1px;min-width:0",
                 "background:#000;width:1px;min-width:10px", "background:#000;height:1px;min-height:100%",
-                "background:#000;width:1px;min-width:100%;height:1px", "background:#000;height:1px;min-height:20px;min-height:0"})
+                "background:#000;width:1px;min-width:100%", "background:#000;block-size:1px",
+                "background:#000;max-inline-size:1px", "background:#000;height:1px;min-height:5em",
+                "background:#000;height:1px;min-height:20px;min-height:0"})
         @DisplayName("a picture counts only when its size, repetition and place surely bring it, all of it, behind the text")
         void pictureThatDoesNotCover(String own) {
             assertFalse(mail("<div style='" + own + ";color:#fff'>TEXT</div><p>KEPT</p>").contains("TEXT"));
@@ -765,9 +767,9 @@ class HiddenContentFilterTest {
                 "background:url(a.png) no-repeat 10px 5px,url(b.png) repeat-x #123",
                 "background:url(a.png) no-repeat #123;background-position:-20px 0", "background:url(a.png) 0 0/contain",
                 "background:#123 url(a.png) no-repeat center/contain", "background:linear-gradient(#036,#003) no-repeat center/contain",
-                "background:url(a.png) no-repeat center/contain,url(b.png) no-repeat center/cover", "background:#123;width:1px;min-width:100%",
-                "background:#123;width:1px;min-width:50%", "background:#123;max-width:0;min-width:max-content",
-                "background:#123;height:1px;min-height:20px", "background:#123;max-height:1px;min-height:2em",
+                "background:url(a.png) no-repeat center/contain,url(b.png) no-repeat center/cover", "background:#123;width:1px;min-width:320px",
+                "background:#123;inline-size:1px;min-width:3in", "background:#123;max-width:0;min-inline-size:200pt",
+                "background:#123;height:1px;min-height:20px", "background:#123;max-height:1px;block-size:50px;min-height:1cm",
                 "background:#123;height:0%", "background:#123;height:1px;min-height:20px;min-height:none"})
         @DisplayName("pictures as newsletters set them show white text")
         void pictureThatCovers(String own) {
@@ -785,14 +787,56 @@ class HiddenContentFilterTest {
         }
 
         @ParameterizedTest
-        @CsvSource({"height:0;min-height:20px,true", "max-height:0;min-height:2em,true", "width:0;min-width:100%,true",
-                "max-width:0;min-width:fit-content,true", "height:0;min-height:10px,false", "height:0;min-height:0,false",
+        @CsvSource({"height:0;min-height:20px,true", "max-height:0;min-height:12pt,true", "width:0;min-width:320px,true",
+                "block-size:0;min-height:20px,true", "height:0;block-size:auto,true", "height:0;min-height:0;min-height:20PX,true",
+                "height:0;min-height:20px;min-height:bogus,true", "width:0;min-width:100%,false", "width:0;min-width:fit-content,false",
+                "width:0;min-width:stretch,false", "height:0;min-height:5em,false", "height:0;min-height:20vh,false",
+                "height:0;min-height:calc(20px),false", "height:0;min-height:20px;min-height:initial,false",
+                "height:0;min-height:0!important;min-height:20px,false", "height:0;min-height:calc(0px)!important;min-height:20px,false",
+                "height:0;min-height:20px;min-block-size:0,false", "height:0!important;min-height:20px;all:unset,false",
+                "block-size:0,false", "inline-size:0,false", "max-block-size:0,false", "max-inline-size:0,false", "height:auto;block-size:0,false",
+                "-webkit-logical-height:0,false", "block-size:0;block-size:20,false", "height:0;min-height:10px,false", "height:0;min-height:0,false",
                 "height:0;min-height:100%,false", "height:0;min-height:calc(1px),false", "height:0;min-height:-20px,false",
                 "height:0;min-width:100%,false", "height:0;width:0;min-height:20px,false", "height:0;min-height:20px;min-height:0,false"})
         @DisplayName("a box without a size shows its text where a minimum makes room for it")
-        void minimumOverNoSize(String size, boolean seen) {
+        void minimumOverNoSize(String sizes, boolean seen) {
+            String size = sizes.replace("all:unset", "all:unset;overflow:hidden!important");
             assertEquals(seen, mail("<div style='overflow:hidden;" + size + "'>TEXT</div><p>KEPT</p>").contains("TEXT"));
             assertEquals(seen, mail("<style>.a{overflow:hidden;" + size + "}</style><div class=a>TEXT</div><p>KEPT</p>").contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {".a{min-height:0!important}|false", "@supports (gap:1px 2px){.a{min-height:0!important}}|false",
+                ".a{min-height:0}|true", ".a{min-height:var(--m)!important}|false", ".a{min-block-size:0!important}|false",
+                ".a{all:unset!important}|false", ".a{min-height:30px!important}|true", ".a{min-width:0!important}|true",
+                ".b{min-height:0!important}|true", "@layer x,y;@layer x{.a{min-height:0!important}}@layer y{.a{min-height:20px!important}}|false"})
+        @DisplayName("a minimum counts only where no rule sets another for the element, or may")
+        void minimumOfAnotherRule(String css, boolean seen) {
+            String after = "TEXT</div><p>KEPT</p>";
+            assertEquals(seen, mail("<style>" + css + "</style><div class=a style='height:0;overflow:hidden;min-height:20px'>" + after)
+                    .contains("TEXT"));
+            assertEquals(seen, mail("<style>" + css + "</style><div style='background:#000'><div class=a style='height:1px;min-height:20px;"
+                    + "background:#fff;color:#000'>" + after).contains("TEXT"));
+            String rule = "<style>.a{height:0;overflow:hidden;min-height:20px}" + css;
+            assertEquals(seen && !css.equals(".a{min-height:0}"), mail(rule + "</style><div class=a>" + after).contains("TEXT"));
+            assertFalse(mail(rule + "</style><div class=a style='min-height:0!important'>" + after).contains("TEXT"));
+            assertFalse(mail(rule.replace("0;overflow:hidden", "0!important;overflow:hidden!important") + "</style><div class=a style='all:unset'>"
+                    + after).contains("TEXT"));
+            assertEquals(seen, mail(rule + "</style><div class=a style='min-height:20px'>" + after).contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<div style='width:0'><div style='width:0;overflow:hidden;min-width:100%'>TEXT</div></div>",
+                "<div style='float:left'><div style='width:0;overflow:hidden;min-width:100%'>TEXT</div></div>",
+                "<div style='display:inline-block'><div style='width:0;overflow:hidden;min-width:100%'>TEXT</div></div>",
+                "<div style='position:absolute'><div style='width:0;overflow:hidden;min-width:100%'>TEXT</div></div>",
+                "<div style='font-size:0'><div style='height:0;overflow:hidden;min-height:5em'><span style='font-size:16px'>TEXT</span></div></div>",
+                "<div style='font-size:0;height:0;overflow:hidden;min-height:5em'><span style='font-size:16px'>TEXT</span></div>",
+                "<div style='background:#000'><div style='height:1px;min-height:5em;font-size:0;background:#fff'>"
+                        + "<span style='color:#000;font-size:16px'>TEXT</span></div></div>"})
+        @DisplayName("a minimum measured on the parent, the font or the text does not make room for certain")
+        void minimumInOtherUnits(String body) {
+            assertFalse(mail(body + "<p>KEPT</p>").contains("TEXT"));
         }
 
         @Test
