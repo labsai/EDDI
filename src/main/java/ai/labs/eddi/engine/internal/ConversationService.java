@@ -1685,7 +1685,7 @@ public class ConversationService implements IConversationService, UserErasurePar
         var inFlightMemory = inFlightConversations.get(conversationId);
         if (inFlightMemory != null) {
             inFlightMemory.setCancelled(true);
-            LOGGER.infof("Signalled in-flight resume to abort — conversation %s is being ended", conversationId);
+            LOGGER.infof("Signalled in-flight resume to abort — conversation %s is being ended", sanitize(conversationId));
         } else {
             // Cluster mode: the turn may be running on the node that holds the lease.
             // Its sub-agents are not torn down there before ENDED is stored; this end's

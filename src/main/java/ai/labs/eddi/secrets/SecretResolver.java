@@ -1635,7 +1635,7 @@ public class SecretResolver {
             finishInvalidationOf(cacheKey);
             intervalsFinished(intervals);
         }
-        LOGGER.infof("Cache invalidated for: %s", cacheKey);
+        LOGGER.infof("Cache invalidated for: %s", sanitize(cacheKey));
         fireInvalidationListeners(reference);
     }
 

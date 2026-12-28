@@ -404,7 +404,7 @@ class ConversationHitlService {
         if (inFlightMemory != null) {
             inFlightMemory.setCancelled(true);
             commitSettled = ConversationService.awaitContinuationCommit(inFlightMemory);
-            LOGGER.infof("Signalled in-flight cancellation (%s) for conversation %s", mode, conversationId);
+            LOGGER.infof("Signalled in-flight cancellation (%s) for conversation %s", mode, sanitize(conversationId));
         } else if (!pausedOnly) {
             // Should the compare-and-sets below fail, the settlement this node still owes
             // records the cancel instead of reopening the pause.
