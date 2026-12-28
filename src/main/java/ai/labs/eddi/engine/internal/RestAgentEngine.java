@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.runtime.ConversationQueueRefusedException;
 import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.agents.AgentConfigurationCache;
@@ -891,7 +892,12 @@ public class RestAgentEngine implements IRestAgentEngine {
             // status/body/Retry-After mirror the mapper verbatim. Without this,
             // POST /agents/{agentId}/conversations answered a draining node with 503
             // while say()/rerun answered 500, and clients keyed on 503 never failed over.
-            LOGGER.warnf("Turn rejected for conversation %s: %s", sanitize(conversationId), e.getMessage());
+            if (e instanceof ConversationQueueRefusedException) {
+                // The coordinator logged this one at WARN already.
+                LOGGER.debugf("Turn rejected for conversation %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
+            } else {
+                LOGGER.warnf("Turn rejected for conversation %s: %s", sanitize(conversationId), e.getMessage());
+            }
             response.resume(Response.status(Response.Status.SERVICE_UNAVAILABLE)
                     .entity(Map.of("error", "capacity_exceeded",
                             "message", e.getMessage() != null ? e.getMessage() : "Service temporarily unavailable"))

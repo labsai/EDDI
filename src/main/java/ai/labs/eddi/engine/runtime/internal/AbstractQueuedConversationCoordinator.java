@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.model.DeadLetterEntry;
+import ai.labs.eddi.engine.runtime.ConversationQueueRefusedException;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.IDescribedTask;
 import ai.labs.eddi.engine.runtime.IDiscardableTask;
@@ -174,7 +175,7 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
         if (!conversationQueues.containsKey(conversationId) && conversationQueues.size() >= maxActiveConversations) {
             log.warnf("Coordinator capacity exceeded (%d active conversations). Rejecting new conversationId=%s", maxActiveConversations,
                     safeConversationId);
-            throw new RejectedExecutionException(
+            throw new ConversationQueueRefusedException(
                     "Coordinator capacity exceeded: " + maxActiveConversations + " active conversations. Try again later.");
         }
 
@@ -204,15 +205,15 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
                 // it is waiting.
                 if (maxQueuedTurnsPerConversation > 0 && queue.size() > maxQueuedTurnsPerConversation) {
                     meterRegistry.counter("eddi.turn.rejected", "reason", "conversation_queue").increment();
-                    log.debugf("Turn refused: conversationId=%s already has %d turns waiting", safeConversationId, queue.size() - 1);
-                    throw new RejectedExecutionException("Conversation " + safeConversationId + " already has " + (queue.size() - 1)
+                    log.warnf("Turn refused: conversationId=%s already has %d turns waiting", safeConversationId, queue.size() - 1);
+                    throw new ConversationQueueRefusedException("Conversation " + safeConversationId + " already has " + (queue.size() - 1)
                             + " turns waiting (eddi.conversation.max-queued-turns-per-conversation) — retry once its earlier turns are answered");
                 }
                 boolean wasEmpty = queue.isEmpty();
                 boolean enqueued = queue.offer(callable);
                 if (!enqueued) {
                     log.warnf("Failed to enqueue task for conversationId=%s", safeConversationId);
-                    throw new RejectedExecutionException("Failed to enqueue task for conversationId=" + safeConversationId);
+                    throw new ConversationQueueRefusedException("Failed to enqueue task for conversationId=" + safeConversationId);
                 }
 
                 if (wasEmpty) {

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.runtime.ConversationQueueRefusedException;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -178,13 +179,11 @@ class ConversationServiceTurnRefusalLogTest {
     }
 
     @Test
-    @DisplayName("a full turn queue is one WARN line without a stack trace")
-    void aFullQueueIsNotAnError() throws Exception {
-        var logged = logsOfARefusedSay(new RejectedExecutionException("Conversation x already has 20 turns waiting"));
+    @DisplayName("a coordinator refusal, logged where it is made, adds no line here")
+    void aCoordinatorRefusalIsNotLoggedAgain() throws Exception {
+        var logged = logsOfARefusedSay(new ConversationQueueRefusedException("Conversation x already has 20 turns waiting"));
 
-        assertEquals(1, logged.size(), logged.toString());
-        assertEquals("WARN", logged.getFirst().getLevel().getName());
-        assertNull(logged.getFirst().getThrown());
+        assertEquals(List.of(), logged);
     }
 
     @Test

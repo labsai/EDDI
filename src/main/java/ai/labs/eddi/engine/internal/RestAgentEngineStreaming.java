@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.engine.runtime.ConversationQueueRefusedException;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.AgentMismatchException;
 import ai.labs.eddi.engine.api.IConversationService.AgentNotReadyException;
@@ -841,8 +842,13 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         } else {
             return logAndBuildOpaqueErrorEvent(context, e);
         }
-        // WARN, not ERROR with stack trace: the request was rejected by design.
-        LOGGER.warnf("%s: %s", context, e.getMessage());
+        // WARN, not ERROR with stack trace: the request was rejected by design. A
+        // coordinator refusal has its WARN line from the coordinator already.
+        if (e instanceof ConversationQueueRefusedException) {
+            LOGGER.debugf("%s: %s", context, e.getMessage());
+        } else {
+            LOGGER.warnf("%s: %s", context, e.getMessage());
+        }
         return typedError(message, code);
     }
 
