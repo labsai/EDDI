@@ -79,6 +79,19 @@ class SafeHttpPageFetcherTest {
     }
 
     @Test
+    @DisplayName("exposes Retry-After and tdm-reservation, also on a 304")
+    void exposesRetryAfterAndTdmReservation() throws Exception {
+        for (int status : new int[]{429, 304}) {
+            respond(status, Map.of("Retry-After", List.of("60"), "tdm-reservation", List.of("1")), new byte[0]);
+
+            FetchedPage page = fetcher.fetch(command(1024));
+
+            assertEquals("60", page.retryAfter(), "status " + status);
+            assertEquals("1", page.tdmReservation(), "status " + status);
+        }
+    }
+
+    @Test
     @DisplayName("reads a body that fits under the cap in full")
     void readsWholeBodyUnderCap() throws Exception {
         byte[] body = "<html><body>hello</body></html>".getBytes(StandardCharsets.UTF_8);

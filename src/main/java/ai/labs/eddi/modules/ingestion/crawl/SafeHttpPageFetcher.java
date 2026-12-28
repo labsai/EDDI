@@ -91,13 +91,16 @@ public class SafeHttpPageFetcher implements PageFetcher {
         String contentType = response.firstHeader("Content-Type").orElse(null);
         String etag = response.firstHeader("ETag").orElse(null);
         String lastModified = response.firstHeader("Last-Modified").orElse(null);
+        String retryAfter = response.firstHeader("Retry-After").orElse(null);
+        String tdmReservation = response.firstHeader("tdm-reservation").orElse(null);
         String finalUrl = response.finalUri() != null ? response.finalUri().toString() : command.url();
 
         if (response.status() == 304) {
-            return new FetchedPage(304, finalUrl, contentType, null, new byte[0], etag, lastModified, false);
+            return new FetchedPage(304, finalUrl, contentType, null, new byte[0], etag, lastModified, false, retryAfter,
+                    tdmReservation);
         }
         return new FetchedPage(response.status(), finalUrl, contentType, charsetOf(contentType),
-                response.body(), etag, lastModified, response.truncated());
+                response.body(), etag, lastModified, response.truncated(), retryAfter, tdmReservation);
     }
 
     /**
