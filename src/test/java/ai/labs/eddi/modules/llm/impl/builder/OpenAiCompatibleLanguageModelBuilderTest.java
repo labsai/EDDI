@@ -307,6 +307,21 @@ class OpenAiCompatibleLanguageModelBuilderTest {
         }
 
         @Test
+        @DisplayName("a lower-case x-title in customHeaders is the only app name TrustedRouter is sent")
+        void trustedRouterHeaderOnTheRequest() {
+            Map<String, String> in = new HashMap<>(Map.of("apiKey", "k", "customHeaders", "{\"x-title\":\"Mine\"}"));
+            Map<String, String> out = merged(builderFor("trustedrouter"), in);
+            RecordingHttpClient http = new RecordingHttpClient();
+            ChatModel model = new OpenAILanguageModelBuilder().build(out, Map.of(), http);
+            assertThrows(RuntimeException.class, () -> model.chat("hi"));
+
+            List<String> titles = http.request().headers().entrySet().stream()
+                    .filter(header -> header.getKey().equalsIgnoreCase("X-Title"))
+                    .flatMap(header -> header.getValue().stream()).toList();
+            assertEquals(List.of("Mine"), titles);
+        }
+
+        @Test
         @DisplayName("TrustedRouter takes the effort as reasoning_effort and none of OpenRouter's routing fields")
         void trustedRouterBody() {
             Map<String, String> in = withKey();
