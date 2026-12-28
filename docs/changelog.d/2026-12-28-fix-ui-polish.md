@@ -10,3 +10,8 @@
   start sits under the notice instead of in an empty banner; an empty streaming
   reply no longer shows a second bubble beside the typing indicator; the demo
   intro's formula uses `$$…$$`, the only math syntax the renderer reads.
+- **Manager:** long unbroken names wrap inside agent, workflow and resource cards
+  and in detail titles; a long description no longer squeezes the agent header's
+  actions into one column; "Acknowledge everything here" and the approvals
+  refresh button stay on screen; the approvals queue is laid out as cards below
+  1280px instead of scrolling sideways to Review and Cancel.

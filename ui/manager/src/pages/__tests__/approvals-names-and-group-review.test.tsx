@@ -138,8 +138,8 @@ describe("ApprovalsPage — which agent or group is this?", () => {
     serve({ regular: [{ ...base, conversationId: "conv-1", agentId: "agent-a" }] });
     renderWithProviders(<ApprovalsPage />);
     const table = await screen.findByTestId("approval-queue-table");
-    expect(table.className).toContain("max-md:block");
-    expect(table.querySelector("thead")!.className).toContain("max-md:hidden");
+    expect(table.className).toContain("max-xl:block");
+    expect(table.querySelector("thead")!.className).toContain("max-xl:hidden");
   });
 });
 

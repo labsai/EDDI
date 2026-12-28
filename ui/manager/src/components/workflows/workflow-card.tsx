@@ -107,7 +107,7 @@ export function WorkflowCard({ workflow, onDuplicate, onDelete }: WorkflowCardPr
       <div className="mt-4 flex-1">
         <Link
           to={`/manage/workflowview/${workflow.id}`}
-          className="text-lg font-semibold text-foreground hover:text-primary transition-colors"
+          className="wrap-anywhere text-lg font-semibold text-foreground hover:text-primary transition-colors"
         >
           {workflow.name || t("packages.unnamed", "Unnamed Workflow")}
           <ExternalLink className="ms-1 inline h-3.5 w-3.5 opacity-0 group-hover:opacity-50" />

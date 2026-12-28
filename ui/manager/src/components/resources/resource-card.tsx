@@ -114,7 +114,7 @@ export function ResourceCard({
       <div className="mt-4 flex-1">
         <Link
           to={`/manage/resources/${typeSlug}/${item.id}`}
-          className="text-lg font-semibold text-foreground hover:text-primary transition-colors"
+          className="wrap-anywhere text-lg font-semibold text-foreground hover:text-primary transition-colors"
         >
           {item.name || t("resources.unnamed", "Unnamed Resource")}
           <ExternalLink className="ms-1 inline h-3.5 w-3.5 opacity-0 group-hover:opacity-50" />
