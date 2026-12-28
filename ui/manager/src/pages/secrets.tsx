@@ -632,7 +632,7 @@ export function SecretsPage() {
                       {t("secrets.allowedAgents", "Allowed Agents")}
                     </span>
                   </th>
-                  <th className="sticky end-0 bg-card px-4 py-3 text-end font-semibold text-foreground">
+                  <th className="sm:sticky sm:end-0 bg-card px-4 py-3 text-end font-semibold text-foreground">
                     {t("secrets.actions", "Actions")}
                   </th>
                 </tr>
@@ -766,7 +766,7 @@ export function SecretsPage() {
                         </div>
                       )}
                     </td>
-                    <td className="sticky end-0 bg-card px-4 py-3 text-end w-px whitespace-nowrap">
+                    <td className="sm:sticky sm:end-0 bg-card px-4 py-3 text-end w-px whitespace-nowrap">
                       <RowActions className="flex-nowrap">
                         <button
                           type="button"

@@ -15,3 +15,6 @@
   block. [`app.css`](../../ui/packages/app-kit/src/styles/app.css) now sets the
   plugin's `--tw-prose-pre-*` variables from the theme tokens; highlight.js
   colours are unchanged.
+- **`/manage/secrets` on a phone:** the sticky actions column covered the key
+  names. It is now sticky from the `sm` breakpoint only; below it the table just
+  scrolls sideways.
