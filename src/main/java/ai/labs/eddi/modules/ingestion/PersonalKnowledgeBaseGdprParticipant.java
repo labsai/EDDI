@@ -57,11 +57,12 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             + "/ragstore/rags/{id}?version=1&permanent=true with that id), which removes them and drops this item, also when they were "
             + "already deleted in the store.";
 
-    /** The user directory entry waits for every one of these removals. */
+    /** What a removal waits for that EDDI makes by itself. */
     private static final String RETRY_STEP = "the last attempt at its vector store or file store failed, or the vault could not be "
             + "asked. The removal is on record and EDDI retries it by itself; the server log says why it failed. If the store's parameters "
             + "lead to another store by now, restore them first." + RagSourceIngestionService.CHECK_ACCESS_LIST;
 
+    /** The user directory entry waits for every one of these removals. */
     private static final String THEN_REPEAT = " Once the removal is made, this item is done; then repeat the erasure to complete it.";
 
     private final IRagStore ragStore;
