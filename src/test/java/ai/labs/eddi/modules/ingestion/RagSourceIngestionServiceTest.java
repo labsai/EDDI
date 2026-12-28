@@ -3054,6 +3054,28 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a refusal now does not hide an earlier removal on record at the same store that waits for something else")
+        void earlierFailureAtTheRefusingStoreIsSaid() throws Exception {
+            var upload = uploadSource("src-files");
+            doReturn(true).when(pipeline).forgetSource(eq(KB_ID), any(), any());
+            fileStore = new FailsOnceOnDeleteVersion();
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            service.useHeartbeat(heartbeats);
+            fileStore.store(keyOf(upload), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), knowledgeBase(), List.of());
+            assertEquals("dest:default", stateStore.pendingCleanups(KB_ID).get(0).destination());
+            // Cannot be retried now, so it stays on record beside the refusal below.
+            doReturn(Optional.empty()).when(pipeline).claimForMaintenance(anyString(), any());
+            doThrow(new IngestionPipeline.ForgetRefusedException(new SecretResolver.SecretNotGrantedException("refused"), "dest:default"))
+                    .when(pipeline).forgetSource(eq(KB_ID), any(), any());
+            currentIsGone();
+
+            assertEquals(Set.of(OwedAt.ITS_STORE, OwedAt.UNKNOWN),
+                    service.removeSchedules(KB_ID, knowledgeBase(crawlSource("src-web"))));
+            assertEquals(2, stateStore.pendingCleanups(KB_ID).size());
+        }
+
+        @Test
         @DisplayName("the deletion says that it could not tell what is left when a removal fails or the records cannot be read")
         void whatCannotBeToldIsSaid() throws Exception {
             stateStore = spy(stateStore);

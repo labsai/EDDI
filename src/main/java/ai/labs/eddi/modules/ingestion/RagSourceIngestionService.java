@@ -82,8 +82,9 @@ public class RagSourceIngestionService {
      * Follows every sentence that asks to open a store secret's grant: maintenance
      * runs for no agent, so only a grant open to every agent covers it.
      */
-    public static final String NARROW_GRANT_AGAIN = " Narrow the grant again once they are removed: while it is open, every agent that "
-            + "names the secret can use it.";
+    public static final String NARROW_GRANT_AGAIN = " The global variables in the store's parameters must still lead to the store the "
+            + "vectors are in. Narrow the grant again once they are removed and nothing else waits for the same secret: while it is open, "
+            + "every agent that names the secret can use it.";
 
     /** Ceiling on how long a preview may block its caller. */
     private static final int PREVIEW_TIME_BUDGET_MINUTES = 2;
@@ -1812,24 +1813,25 @@ public class RagSourceIngestionService {
         // The knowledge base is gone: every owed cleanup is due.
         retryPendingCleanups(ragConfigId);
         Set<OwedAt> owedAt = EnumSet.noneOf(OwedAt.class);
-        Set<String> refusedAt = new HashSet<>();
+        // The records this call's refusals wrote: judged by the refusal, not again.
+        Set<String> refused = new HashSet<>();
+        String here = pinned != null ? pinned.destination() : destinationOrNull(ragConfigId, knowledgeBase);
         if (knowledgeBase != null && knowledgeBase.getSources() != null) {
             for (IngestionSource source : knowledgeBase.getSources()) {
                 deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
                 Discarded discarded = discardSourceContent(ragConfigId, knowledgeBase, source, pinned);
                 if (discarded.refusedAt() != null) {
-                    refusedAt.add(discarded.refusedAt());
+                    refused.add(pendingCleanupKey(ragConfigId, knowledgeBase, source, discarded.refusedAt()));
+                    owedAt.add(placeOf(discarded.refusedAt(), here));
                 } else if (!discarded.vectors() || !discarded.files()) {
                     owedAt.add(OwedAt.UNKNOWN);
                 }
             }
         }
-        String here = pinned != null ? pinned.destination() : destinationOrNull(ragConfigId, knowledgeBase);
-        refusedAt.forEach(destination -> owedAt.add(placeOf(destination, here)));
         try {
             // Also those of sources the knowledge base no longer lists.
             for (PendingCleanup owed : stateStore.pendingCleanups(ragConfigId)) {
-                if (!owed.isByHand() && !refusedAt.contains(owed.destination())) {
+                if (!owed.isByHand() && !refused.contains(owed.cleanupKey())) {
                     owedAt.add(waitsForGrantOnly(owed) ? placeOf(owed.destination(), here) : OwedAt.UNKNOWN);
                 }
             }
@@ -1839,6 +1841,18 @@ public class RagSourceIngestionService {
                     LogSanitizer.sanitize(ragConfigId));
         }
         return owedAt;
+    }
+
+    /**
+     * Whether a removal is on record for a knowledge base that a retry makes, so
+     * not one that waits for a permitted caller. Read from the records only:
+     * nothing is judged or opened.
+     *
+     * @throws RuntimeException
+     *             when the records cannot be read
+     */
+    public boolean owesARemoval(String ragConfigId) {
+        return stateStore.pendingCleanups(ragConfigId).stream().anyMatch(owed -> !owed.isByHand());
     }
 
     /** Where content is that a deletion or an erasure did not remove. */
