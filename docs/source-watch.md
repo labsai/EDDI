@@ -97,6 +97,24 @@ delivery; whether you may process a reserved feed is for you to decide.
 
 Turns run as the principal `watch:<integration id>` in a new conversation per delivery.
 
+## What feed text is not protected by
+
+A turn started by a watch, and the work a team does from a task a watch filed, carry **no
+origin mark**: they are treated like turns from an inbound webhook. The restrictions EDDI puts
+on turns that began with an inbound e-mail do **not** apply: such a turn can never change channel
+integrations or decide approvals, changes agent configuration only when a person approved that
+very call, and runs under the [e-mail channel](email-integration.md)'s own approval gate. Feed text
+that talks a model into a tool call is stopped only by what you configured:
+
+- give the agent a watch starts **no tools with side effects**, or require
+  [approval](hitl.md) for them;
+- for a backlog target keep `REVIEW` intake, so a person reads each item before the team does,
+  and remember that the team's members then work it with all their tools;
+- on the team that accepts a watch, keep approval gates on tools that send, write or spend.
+
+A dedicated feed origin, with the restrictions but without the e-mail approval gate, does not
+exist yet.
+
 ## Filing items in a team's backlog
 
 A target of type `BACKLOG` files **one task per item** in the workspace of a

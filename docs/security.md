@@ -639,6 +639,15 @@ Tool *arguments* are governed at the tool-execution layer, tool *results* by the
 - **Model-backed screening, and its availability trade-off.** The `classifier` type asks a safety-classifier model the agent designer configures (EDDI ships and endorses none). It reaches the model through the LLM provider client, not `OutboundHttp`: classifier endpoints are typically in-cluster, and a configured classifier `baseUrl` is the same trust class as a task's own model `baseUrl` — only configuration authors can set either. A classifier that is unreachable, times out (`timeoutMs`, default 3 s, bounded by the turn deadline) or answers something that is not a label has not checked the text, and `failMode` decides: **`closed`** (the default for `block`/`reprompt`) refuses the turn, so a classifier outage becomes an outage of every guarded agent — the safe choice where letting unscreened text through is the worse failure; **`open`** records a `warn` (reason `classifier_unavailable` / `classifier_unparseable`) and lets the text through, keeping the agent available while the screen is down. Pick per guardrail, watch `eddi.guardrail.classifier.duration{outcome}` and the `classifier_unavailable` audit reasons, and size the classifier for the input path: it runs before the main model on every turn.
 - **Limits.** Pattern guardrails catch verbatim attacks and well-formed identifiers, not paraphrase, encoding or semantics. Input guardrails screen the user's message before retrieval, so a blocked message issues no RAG query and the query is the redacted text; an `httpCallRag` template that reads `memory.current.input` directly still sees the stored, unredacted text.
 
+### Text from a watched feed
+
+A [source watch](source-watch.md#what-feed-text-is-not-protected-by) hands text written by a
+feed's publisher to an agent or, as a task, to a team. EDDI marks it as untrusted in the text
+it writes into a backlog task, but **the turns carry no origin taint**, unlike turns from an
+inbound e-mail: the same as for an inbound webhook. Keep tools with side effects away from
+the agent a watch starts, keep `REVIEW` intake for backlog targets, and keep approval gates on
+the receiving team's tools.
+
 ### Egress needs an approval the designer cannot switch off
 
 > **What is covered.** Three tool sources register a rule: an A2A peer call that sends files, adding a document to a
