@@ -18,3 +18,5 @@
 - **`/manage/secrets` on a phone:** the sticky actions column covered the key
   names. It is now sticky from the `sm` breakpoint only; below it the table just
   scrolls sideways.
+- **Rules and Output editors at 375px** clipped their controls inside the card.
+  The rows wrap, and the move/remove controls of a header wrap together.
