@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.channels;
 
 import ai.labs.eddi.integrations.channels.types.EmailChannelType;
 import ai.labs.eddi.integrations.channels.types.SlackChannelType;
+import ai.labs.eddi.integrations.channels.types.WatchChannelType;
 import ai.labs.eddi.integrations.channels.types.WebhookChannelType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -95,7 +96,8 @@ public class ChannelTypeRegistry {
      * constructed outside CDI — tests and the shorter constructors.
      */
     public static ChannelTypeRegistry builtIns() {
-        return new ChannelTypeRegistry(List.of(new SlackChannelType(), new WebhookChannelType(), new EmailChannelType()));
+        return new ChannelTypeRegistry(List.of(new SlackChannelType(), new WebhookChannelType(), new EmailChannelType(),
+                new WatchChannelType()));
     }
 
     /** The descriptor of {@code channelType} (case-insensitive), if registered. */

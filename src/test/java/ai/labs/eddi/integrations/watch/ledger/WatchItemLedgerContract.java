@@ -508,6 +508,43 @@ interface WatchItemLedgerContract {
         }
     }
 
+    @Test
+    @DisplayName("an accepted change stores hash and content and queues nothing")
+    default void acceptChangeQueuesNothing() {
+        ledger().insertIfAbsent(List.of(item("src", "base", State.BASELINE, T0), item("src", "todo", State.PENDING, T0.plusSeconds(1))));
+        Delivery delivered = claim(10, T0.plusSeconds(5));
+        ledger().complete("int-1", delivered.claimToken(), RESULT, T0.plusSeconds(6));
+        ledger().insertIfAbsent(List.of(item("src", "waiting", State.PENDING, T0.plusSeconds(2))));
+
+        for (String key : List.of("base", "todo", "waiting")) {
+            assertEquals(MarkResult.UPDATED,
+                    ledger().acceptChange("int-1", "src", key, "h1", "h2", payload("new-" + key), T0.plusSeconds(10)));
+            assertEquals("h2", row(key).contentHash());
+            assertEquals("new-" + key, row(key).payload().title());
+        }
+
+        assertEquals(State.BASELINE, row("base").state());
+        assertNull(row("base").payload().summary(), "a row that is never delivered keeps no summary");
+        assertEquals(State.DELIVERED, row("todo").state());
+        assertEquals(State.PENDING, row("waiting").state());
+        assertEquals("summary of new-waiting", row("waiting").payload().summary());
+        assertEquals(List.of("waiting"), keys(claim(10, T0.plusSeconds(11))));
+        assertEquals(MarkResult.STALE, ledger().acceptChange("int-1", "src", "base", "h1", "h3", payload("x"), T0));
+        assertEquals(MarkResult.NOT_FOUND, ledger().acceptChange("int-1", "src", "nope", "h1", "h3", payload("x"), T0));
+    }
+
+    @Test
+    @DisplayName("a change accepted while claimed does not deliver the row again")
+    default void acceptChangeWhileClaimed() {
+        pending("a");
+        Delivery delivery = claim(1, T0.plusSeconds(1));
+
+        assertEquals(MarkResult.UPDATED, ledger().acceptChange("int-1", "src", "a", "h1", "h2", payload("a2"), T0.plusSeconds(2)));
+        ledger().complete("int-1", delivery.claimToken(), RESULT, T0.plusSeconds(3));
+
+        assertEquals(State.DELIVERED, row("a").state());
+    }
+
     private static List<Delivery> race(ExecutorService pool, IWatchItemLedger[] nodes, int calls, int max) throws Exception {
         List<Callable<Optional<Delivery>>> tasks = new ArrayList<>();
         for (int i = 0; i < calls; i++) {

@@ -262,6 +262,17 @@ public interface IWatchItemLedger {
     MarkResult markChanged(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload, Instant now);
 
     /**
+     * Records new content without queueing anything, only if the stored hash is
+     * still {@code expectedHash}: for a change that must not be delivered. State,
+     * delivery and attempts stay; a {@code BASELINE} or {@code FILTERED} row keeps
+     * only what such a row may keep.
+     *
+     * @return {@code UPDATED}, {@code STALE} or {@code NOT_FOUND}
+     */
+    MarkResult acceptChange(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
+                            Instant now);
+
+    /**
      * Moves {@code lastSeenAt} of the known keys forward to {@code seenAt} (never
      * back). Use the same instant the source's {@code lastListedAt} gets, or a
      * later one.

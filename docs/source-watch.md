@@ -1,0 +1,123 @@
+# Source Watch (RSS and Atom feeds)
+
+A **watch** is a channel integration with `channelType: "watch"`. EDDI polls a list of
+RSS or Atom feeds on a schedule and, when something new appears, starts an agent turn
+or a group discussion about it.
+
+Three things to know first:
+
+- **Feeds are untrusted text.** Whoever publishes a feed, or takes it over, writes what
+  your agent reads. Titles and summaries are handed to templates as data only, but a
+  model can still be talked into things by the text it reads. Give the target agent only
+  the tools it needs, and keep approvals on tools that change something.
+- **Delivery is at least once.** After a crash an item can be delivered again, under the
+  same delivery id. Make actions that must not repeat check that id.
+- **Group costs are not counted.** `dailyCostBudgetUsd` adds up agent turns only. For a
+  group target, limit the number of deliveries instead.
+
+## A sample
+
+```json
+{
+  "name": "Newsroom wire",
+  "channelType": "watch",
+  "targets": [
+    { "name": "desk", "triggers": ["desk"], "type": "AGENT", "targetId": "<agent id>" }
+  ],
+  "defaultTargetName": "desk",
+  "watch": {
+    "sources": [
+      { "id": "council", "url": "https://council.example.org/rss", "label": "City council", "tags": ["primary"] },
+      { "id": "police", "url": "https://police.example.org/atom.xml" }
+    ],
+    "filter": { "excludeAny": ["horoscope"], "maxAgeHours": 48 },
+    "events": ["NEW"],
+    "pollSeconds": 900
+  }
+}
+```
+
+Save it with `POST /channelstore/channels`. The poll schedule is created with the
+integration, changed when `pollSeconds` changes, and removed with it. The schedule
+cannot be edited or forged through the schedule API.
+
+## Settings and defaults
+
+| Field | Default | What it does |
+|---|---|---|
+| `sources` | required, 1–50 | The feeds. `id` is lower-case letters, digits and `-`, and is how the history of a source is kept |
+| `sources[].url` | required | `http` or `https`. A URL with a user name, a password or a key in its query (`token`, `api_key`, …) is refused, as is an address in a private network |
+| `sources[].label`, `tags` | the id, none | Passed on with each item |
+| `pollSeconds` | 900 (300–86400) | How often the feeds are read |
+| `filter.includeAny` / `excludeAny` | none | Case-insensitive plain text, searched in title, summary and categories |
+| `filter.maxAgeHours` | none | Older items are ignored. An item without a date passes |
+| `events` | `["NEW"]` | Add `"CHANGED"` to also hear about items whose title or summary changed. Without it changes are noted and never delivered later |
+| `firstRun` | `"BASELINE"` | The first read only records what is there. `"LATEST"` also delivers the newest `maxItems` |
+| `delivery.mode` | `"DIGEST"` | One start per poll holding up to `maxItems` items. `"PER_ITEM"` starts one per item |
+| `delivery.maxItems` | 20 (1–50) | Items in one digest; the rest follow with the next poll |
+| `limits.maxItemsPerPoll` | 50 (1–200) | Most items delivered by one poll |
+| `limits.maxDeliveriesPerDay` | 100 (1–1000) | Starts per UTC day. Waiting items stay until the next day |
+| `limits.dailyCostBudgetUsd` | none | Stops further starts once the day's agent turns cost this much. A turn is counted when it finishes, so a budget can be exceeded by the turns already running |
+| `inputTemplate` | `event:<type>` | A template for the turn's input; the items are at `{event.data.items}`. A group without a template receives a plain list of titles and links as its question |
+
+Deployment settings:
+
+| Property | Default | |
+|---|---|---|
+| `eddi.watch.max-integrations` | 200 | Watches this deployment may hold |
+| `eddi.watch.poll.max-duration` | `PT2M` | Longest one poll reads and delivers. Sources not reached are first next time |
+| `eddi.watch.item-retention` | `P90D` | Items are forgotten this long after they were last seen. A source that only answers "not modified" keeps its items |
+| `eddi.watch.sweep-interval` | `5m` | How often missing poll schedules are restored |
+
+## What the target receives
+
+The event is in the turn's context, so an agent reads it as `{context.event...}` and the
+input template as `{event...}`:
+
+```json
+{
+  "id": "<delivery id, the same when it is delivered again>",
+  "type": "ai.labs.eddi.watch.items",
+  "source": "watch:<integration id>",
+  "data": { "items": [ {
+    "change": "NEW", "sourceId": "council", "sourceLabel": "City council", "tags": ["primary"],
+    "itemId": "…", "title": "…", "url": "…", "summary": "…", "publishedAt": "…",
+    "updatedAt": null, "categories": [], "language": "en", "tdmReservation": "UNKNOWN"
+  } ] }
+}
+```
+
+With `PER_ITEM` the type is `ai.labs.eddi.watch.item.new` or `…item.changed`. The target is
+chosen as for webhooks: a target whose `triggers` match the type (`ai.labs.eddi.watch.item.*`
+matches by prefix) receives it, otherwise the default target.
+
+A **TDM reservation** (a publisher's statement that the content is reserved from text and
+data mining) is shown with each item and in the status. It does **not** stop polling or
+delivery; whether you may process a reserved feed is for you to decide.
+
+Turns run as the principal `watch:<integration id>` in a new conversation per delivery.
+
+## Failures
+
+- A source that fails is retried with a growing pause, up to 24 hours. `Retry-After` is
+  respected. `410 Gone` stops the source until you change its URL.
+- Changing a URL starts a new baseline; nothing old is delivered.
+- If a read contains no item that was seen before, the source is marked with a
+  **possible gap**: the feed moved faster than the poll interval.
+- A target that is busy, over quota or during a cluster outage leaves items waiting and
+  counts no attempt. A target that does not exist or is not allowed fails them. Other
+  errors are retried five times.
+- More than 1000 waiting items per watch: the oldest are marked failed as
+  `backlog_overflow`.
+
+## Endpoints
+
+| Call | Access | |
+|---|---|---|
+| `POST /channelstore/watch/preview` | admin, editor | Body: a `watch` block. Reads the feeds and shows what the filter lets through. Stores and starts nothing; 10 a minute per caller |
+| `GET /channelstore/channels/{id}/watch/status` | view | Sources, errors, today's use, next poll |
+| `GET /channelstore/channels/{id}/watch/items` | view | History; `sourceId`, `state`, `limit` (≤200), `after` |
+| `POST /channelstore/channels/{id}/watch/poll` | edit | Poll now, at most once a minute |
+| `POST /channelstore/channels/{id}/watch/items/{itemKey}/redeliver?sourceId=…` | edit | Queue an item again. A filtered or baseline item has no summary any more |
+
+Metrics are listed in [metrics.md](metrics.md#source-watch-metrics).

@@ -246,6 +246,12 @@ public class PostgresWatchStateStore implements IWatchStateStore {
     }
 
     @Override
+    public void deleteSource(String integrationId, String sourceId) {
+        update("Failed to delete a watch source state", "DELETE FROM " + SOURCES + " WHERE integration_id = ? AND source_id = ?",
+                integrationId, sourceId);
+    }
+
+    @Override
     public void delete(String integrationId) {
         for (String table : new String[]{SOURCES, USAGE, NOTICES}) {
             update("Failed to delete the watch state", "DELETE FROM " + table + " WHERE integration_id = ?", integrationId);

@@ -44,6 +44,8 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.integrations.email.EmailMailboxPoller;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
+import ai.labs.eddi.integrations.watch.WatchPollSchedules;
+import ai.labs.eddi.integrations.watch.WatchPoller;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -3416,6 +3418,47 @@ class ScheduleFireExecutorTest {
         @Test
         void aRowWhoseNameDoesNotMatchItsIntegrationIsRefused() {
             var log = executor.fire(pollSchedule("email-poll:my-integration", "victim-integration"), "node-1", 1);
+
+            assertEquals(ScheduleConfiguration.FireStatus.FAILED.name(), log.status());
+            verify(poller, never()).poll(anyString());
+        }
+    }
+
+    @Nested
+    class WatchPoll {
+
+        private WatchPoller poller;
+
+        @BeforeEach
+        void wirePoller() {
+            poller = mock(WatchPoller.class);
+            setField(executor, "watchPoller", poller);
+        }
+
+        private ScheduleConfiguration pollSchedule(String name, String integrationId) {
+            var schedule = new ScheduleConfiguration();
+            schedule.setId("watch-1");
+            schedule.setName(name);
+            schedule.setTriggerType(TriggerType.HEARTBEAT);
+            schedule.setHeartbeatIntervalSeconds(900L);
+            schedule.setMetadata(WatchPollSchedules.metadata(integrationId));
+            return schedule;
+        }
+
+        @Test
+        void aSourceOutageIsRecordedButNotAFailedFire() throws Exception {
+            when(poller.poll("int-1")).thenReturn(new WatchPoller.PollReport(true, "1 source(s) polled, 1 failed"));
+
+            var log = executor.fire(pollSchedule("watch-poll:int-1", "int-1"), "node-1", 1);
+
+            assertEquals(ScheduleConfiguration.FireStatus.COMPLETED.name(), log.status());
+            assertEquals("1 source(s) polled, 1 failed", log.errorMessage());
+            verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        }
+
+        @Test
+        void aRowWhoseNameDoesNotMatchItsIntegrationIsRefused() {
+            var log = executor.fire(pollSchedule("watch-poll:my-watch", "victim-watch"), "node-1", 1);
 
             assertEquals(ScheduleConfiguration.FireStatus.FAILED.name(), log.status());
             verify(poller, never()).poll(anyString());

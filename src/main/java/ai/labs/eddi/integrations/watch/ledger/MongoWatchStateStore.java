@@ -72,6 +72,11 @@ public class MongoWatchStateStore implements IWatchStateStore {
     }
 
     @Override
+    public void deleteSource(String integrationId, String sourceId) {
+        sources.deleteOne(source(integrationId, sourceId));
+    }
+
+    @Override
     public void saveSource(SourceState state) {
         Document document = new Document("integrationId", state.integrationId()).append("sourceId", state.sourceId())
                 .append("sourceUrl", state.sourceUrl()).append("etag", state.etag()).append("lastModified", state.lastModified())

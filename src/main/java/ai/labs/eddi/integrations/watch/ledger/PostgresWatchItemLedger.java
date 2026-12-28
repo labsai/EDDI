@@ -200,6 +200,56 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
     }
 
     @Override
+    public MarkResult acceptChange(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
+                                   Instant now) {
+        String where = " WHERE integration_id = ? AND source_id = ? AND item_key = ?";
+        String key = IWatchItemLedger.itemKey(itemKey);
+        try (Connection connection = connection()) {
+            connection.setAutoCommit(false);
+            try (PreparedStatement lock = connection
+                    .prepareStatement("SELECT state, content_hash FROM " + TABLE + where + " FOR UPDATE")) {
+                lock.setString(1, integrationId);
+                lock.setString(2, sourceId);
+                lock.setString(3, key);
+                State state;
+                try (ResultSet rows = lock.executeQuery()) {
+                    if (!rows.next()) {
+                        connection.rollback();
+                        return MarkResult.NOT_FOUND;
+                    }
+                    state = State.valueOf(rows.getString(1));
+                    if (!Objects.equals(rows.getString(2), WatchText.cap(expectedHash, MAX_HASH))) {
+                        connection.rollback();
+                        return MarkResult.STALE;
+                    }
+                }
+                Payload kept = state == State.BASELINE || state == State.FILTERED ? payload.stripped() : payload;
+                String sql = "UPDATE " + TABLE + " SET content_hash = ?, " + SET_PAYLOAD + ", last_seen_at = GREATEST(last_seen_at, ?)" + where;
+                try (PreparedStatement update = connection.prepareStatement(sql)) {
+                    int i = 1;
+                    update.setString(i++, WatchText.cap(newHash, MAX_HASH));
+                    bindPayload(connection, update, i, kept);
+                    i += 7;
+                    update.setTimestamp(i++, timestamp(now));
+                    update.setString(i++, integrationId);
+                    update.setString(i++, sourceId);
+                    update.setString(i, key);
+                    update.executeUpdate();
+                }
+                connection.commit();
+                return MarkResult.UPDATED;
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to accept a watch item change", e);
+        }
+    }
+
+    @Override
     public MarkResult markChanged(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
                                   Instant now) {
         String where = " WHERE integration_id = ? AND source_id = ? AND item_key = ?";

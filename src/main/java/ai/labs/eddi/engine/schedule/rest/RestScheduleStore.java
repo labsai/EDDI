@@ -36,6 +36,7 @@ import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
+import ai.labs.eddi.integrations.watch.WatchPollSchedules;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
@@ -648,6 +649,16 @@ public class RestScheduleStore implements IRestScheduleStore {
                 }
                 resourceAccessGuard.requireAccess(integrationId, AccessLevel.EDIT, "channel integration");
             }
+            if (WatchPollSchedules.isWatchPollSchedule(schedule != null ? schedule.getMetadata() : null)) {
+                // A poll fetches the watch's sources and starts turns: the authority of
+                // editing the integration.
+                String integrationId = WatchPollSchedules.integrationId(schedule.getMetadata());
+                if (integrationId == null || integrationId.isBlank()) {
+                    return Response.status(Response.Status.BAD_REQUEST)
+                            .entity("This watch poll schedule names no integration and cannot be fired.").build();
+                }
+                resourceAccessGuard.requireAccess(integrationId, AccessLevel.EDIT, "channel integration");
+            }
             if (TeamCadenceService.isTeamCadenceSchedule(schedule != null ? schedule.getMetadata() : null)) {
                 // A cadence fire pulls the group's backlog and runs a discussion as the
                 // cadence's creator: the same authority as editing the group's cadences,
@@ -1232,6 +1243,12 @@ public class RestScheduleStore implements IRestScheduleStore {
                             + "'. Change pollSeconds on the integration instead; it re-creates this schedule when saved.")
                     .build();
         }
+        if (WatchPollSchedules.isWatchPollSchedule(md)) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity("This schedule is managed by watch channel integration '" + WatchPollSchedules.integrationId(md)
+                            + "'. Change watch.pollSeconds on the integration instead; it re-creates this schedule when saved.")
+                    .build();
+        }
         // A continuation schedule is the engine's own next turn of a conversation:
         // changing its input or timing, or clearing its marker with an empty metadata
         // object, would let an editor steer or orphan another user's job. Judged on the
@@ -1318,6 +1335,16 @@ public class RestScheduleStore implements IRestScheduleStore {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity("Schedules marked as email polls (metadata " + EmailPollSchedules.METADATA_TYPE_KEY + ") cannot be created or "
                             + "updated via this API. They are managed automatically when an email channel integration is saved.")
+                    .build();
+        }
+        if (schedule != null && WatchPollSchedules.declaresWatchPoll(schedule.getMetadata())) {
+            // A poll fire reads a watch and starts turns; a forged body naming
+            // someone's integration would do that on demand.
+            LOGGER.warnf("Refused %s of a schedule whose body declares %s — watch poll schedules are minted internally only",
+                    sanitize(operation), WatchPollSchedules.METADATA_TYPE_KEY);
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity("Schedules marked as watch polls (metadata " + WatchPollSchedules.METADATA_TYPE_KEY + ") cannot be created or "
+                            + "updated via this API. They are managed automatically when a watch channel integration is saved.")
                     .build();
         }
         if (schedule != null && RagIngestionSchedules.isIngestionSchedule(schedule.getMetadata())) {
@@ -1704,6 +1731,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         }
         if (EmailPollSchedules.isEmailPollSchedule(metadata)) {
             return EmailPollSchedules.integrationId(metadata);
+        }
+        if (WatchPollSchedules.isWatchPollSchedule(metadata)) {
+            return WatchPollSchedules.integrationId(metadata);
         }
         if (TeamCadenceService.isTeamCadenceSchedule(metadata)) {
             Object groupId = metadata.get(TeamCadenceService.METADATA_GROUP_ID_KEY);

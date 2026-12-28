@@ -130,6 +130,20 @@ interface WatchStateStoreContract {
 
     @Test
     @DisplayName("a notice is claimed once, and delete removes everything of one integration only")
+    default void deleteOneSource() {
+        store().saveSource(SourceState.initial("int-1", "a", "https://example.org/a"));
+        store().saveSource(SourceState.initial("int-1", "b", "https://example.org/b"));
+        store().saveSource(SourceState.initial("int-2", "a", "https://example.org/a"));
+
+        store().deleteSource("int-1", "a");
+        store().deleteSource("int-1", "missing");
+
+        assertTrue(store().readSource("int-1", "a").isEmpty());
+        assertTrue(store().readSource("int-1", "b").isPresent());
+        assertTrue(store().readSource("int-2", "a").isPresent());
+    }
+
+    @Test
     default void noticesAndDelete() {
         assertTrue(store().claimNotice("int-1", "2026-12-28:cap", NOW));
         assertFalse(store().claimNotice("int-1", "2026-12-28:cap", NOW));

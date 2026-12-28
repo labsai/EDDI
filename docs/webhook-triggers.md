@@ -22,6 +22,9 @@ When a helpdesk (Zendesk, Freshdesk, Front, Help Scout, ServiceNow) owns a suppo
 answers through `httpcalls` against the helpdesk API. See the
 [helpdesk recipe](email-integration.md#helpdesk-recipe-webhook--httpcalls).
 
+To poll RSS or Atom feeds instead of waiting for a system to call, use a
+[source watch](source-watch.md) (`channelType: "watch"`).
+
 ## Setup
 
 ### 1. Store a signing secret in the vault

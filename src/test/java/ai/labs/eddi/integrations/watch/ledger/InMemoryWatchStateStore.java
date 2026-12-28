@@ -94,6 +94,14 @@ public class InMemoryWatchStateStore implements IWatchStateStore {
     }
 
     @Override
+    public synchronized void deleteSource(String integrationId, String sourceId) {
+        TreeMap<String, SourceState> rows = sources.get(integrationId);
+        if (rows != null) {
+            rows.remove(sourceId);
+        }
+    }
+
+    @Override
     public synchronized void delete(String integrationId) {
         sources.remove(integrationId);
         usage.remove(integrationId);

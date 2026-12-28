@@ -1,0 +1,58 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integrations.watch;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * What the REST endpoints of the source watch answer. Titles and summaries are
+ * text written by whoever controls the feed.
+ */
+public final class WatchViews {
+
+    private WatchViews() {
+    }
+
+    /** One source as it was last polled. */
+    public record SourceStatus(String id, String label, String url, Instant lastPolledAt, Instant lastListedAt, Instant baselinedAt,
+            int failures, Instant backoffUntil, String lastError, boolean stopped, Instant possibleGapAt, String tdmReservation) {
+    }
+
+    /** What the watch used today (UTC). {@code budgetUsd} is null without one. */
+    public record Usage(LocalDate day, int deliveries, int maxDeliveries, double spentUsd, Double budgetUsd) {
+    }
+
+    public record Status(String integrationId, int pollSeconds, Instant nextPollAt, Instant lastPollAt, long pendingItems, Usage today,
+            List<SourceStatus> sources) {
+    }
+
+    /** One ledger row. */
+    public record Item(String sourceId, String itemKey, String change, String state, String title, String url, Instant publishedAt,
+            Instant firstSeenAt, Instant lastSeenAt, String deliveryId, String conversationId, String groupConversationId, int attempts,
+            Instant nextAttemptAt, String lastError) {
+    }
+
+    /** {@code nextCursor} is null on the last page. */
+    public record ItemPage(List<Item> items, String nextCursor) {
+    }
+
+    /**
+     * One entry of a previewed feed. {@code filteredBy} is {@code age},
+     * {@code include} or {@code exclude} when {@code wouldDeliver} is false.
+     */
+    public record PreviewItem(String title, String url, String summary, Instant publishedAt, List<String> categories,
+            boolean wouldDeliver, String filteredBy) {
+    }
+
+    /** {@code error} is null when the source was read. */
+    public record SourcePreview(String id, String label, String error, String tdmReservation, List<String> warnings, int totalItems,
+            List<PreviewItem> items) {
+    }
+
+    public record Preview(List<SourcePreview> sources) {
+    }
+}
