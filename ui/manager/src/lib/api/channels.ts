@@ -1,10 +1,11 @@
 import { api } from "@eddi/app-kit/lib/api-client";
 import type { AgentDescriptor } from "@eddi/app-kit/lib/api/agents";
 import { seg } from "@eddi/app-kit/lib/api/path-segment";
+import type { WatchSettings } from "@/lib/watch-channel";
 
 // ─── Types ──────────────────────────────────────────────────────
 
-export const CHANNEL_TYPES = ["slack", "webhook", "email", "teams", "discord"] as const;
+export const CHANNEL_TYPES = ["slack", "webhook", "email", "teams", "discord", "watch"] as const;
 
 /** Signature schemes of a `webhook` channel integration (backend default: eddi-v1). */
 export const WEBHOOK_SIGNATURE_SCHEMES = ["eddi-v1", "github", "generic-hmac"] as const;
@@ -96,7 +97,12 @@ export async function registerDiscordCommands(id: string, expectedVersion?: numb
   return api.post<DiscordCommandRegistration>(`/channelstore/discord/${seg(id)}/commands${query}`, {});
 }
 
-export type TargetType = "AGENT" | "GROUP";
+/**
+ * What a target starts. `AGENT` and `GROUP` have their own editors; any other
+ * value (a newer backend's) is shown as it is and saved back unchanged.
+ */
+export type KnownTargetType = "AGENT" | "GROUP";
+export type TargetType = KnownTargetType | (string & {});
 
 /**
  * Observe mode configuration — controls when a passive observer target
@@ -228,6 +234,8 @@ export interface ChannelIntegrationConfiguration {
   platformConfig: Record<string, string>;
   /** Email integrations only; absent means every default. */
   emailControl?: EmailControl | null;
+  /** `watch` integrations only: the feeds and how they are delivered. */
+  watch?: WatchSettings;
   targets: ChannelTarget[];
   defaultTargetName: string;
 }
