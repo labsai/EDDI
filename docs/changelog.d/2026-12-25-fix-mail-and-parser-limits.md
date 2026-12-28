@@ -59,7 +59,7 @@
 - **An address in quotes is the same address**: `"alice"@example.com` is stopped, allowed and counted as
   `alice@example.com`, and a stop, list entry or waiting mail stored in quotes keeps working. A stop stored
   for a spelling with an unnecessary backslash (`"a\lice"@example.com`) has to be set again; it is
-  cleared, exported and erased when the request uses that spelling, as are mail rows and email identities stored under one. An address with a plus-tag stays one of its own.
+  cleared, exported and erased when the request uses that spelling, and an export names the role and leaves out a bounced reply under any spelling, as are mail rows and email identities stored under one. An address with a plus-tag stays one of its own.
 - **The approver of a held mail sees the address first**, then whether it was authenticated, then the name the sender gave, in
   quotes and on one line.
 - **A mail is found again among copies with the same Message-ID**: first at the place it was last seen, then by size, up to 200
@@ -103,7 +103,9 @@
   declaration is important or the animation follows scrolling; a time or count only the browser can compute keeps the text. A background picture that cannot be
   seen (an empty address, a dot, one moved off the box) leaves the colour behind the text as it is.
 - **A background picture shows text only when it surely lies behind all of it**: size, repetition and place are checked on each axis, and
-  every colour of a gradient has to differ from the background and the text.
+  every colour of a gradient has to differ from the background and the text. An image set to `contain` that does not repeat
+  leaves part of the box free, so the colour behind it counts.
+- **`min-width` and `min-height` count** where a box is set to no size or a few pixels: text they make room for is kept.
 - **Colours set by style rules count in mail**, for the text and behind it: a dark text in a white card inside a dark wrapper is
   kept. Where a block that may not apply sets colours, the text is hidden when it can be close to one it may stand on.
 - **Colours in mail are worked out in more notations**: `lab()`, `lch()`, `oklab()`, `oklch()`, `hwb()`, `color()`, the colours of the

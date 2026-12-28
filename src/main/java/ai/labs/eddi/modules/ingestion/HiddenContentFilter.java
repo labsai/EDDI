@@ -76,14 +76,14 @@ import java.util.stream.Stream;
  * <li>element-level (the whole subtree goes): {@code display:none}, opacity
  * near 0, {@code mso-hide:all}, a zero
  * {@code height}/{@code max-height}/{@code width}/{@code max-width} with
- * {@code overflow:hidden} (the "preheader" trick), {@code clip} to an empty
- * rectangle, a {@code clip-path} that leaves nothing ({@code inset()} whose
- * opposite sides meet, {@code circle(0)}), {@code filter:opacity(0)},
- * {@code content-visibility:hidden}, a {@code scale} of zero, off-screen
- * {@code position}, {@code margin-left}, {@code margin-top} or
- * {@code text-indent} (-999px or further), a {@code translate()} up or to the
- * left by itself ({@value #FAR_TRANSLATION_PX}px or further: a slider moves its
- * track by some pages), the {@code hidden} attribute, hidden inputs, and
+ * {@code overflow:hidden} and no minimum above it (the "preheader" trick),
+ * {@code clip} to an empty rectangle, a {@code clip-path} that leaves nothing
+ * ({@code inset()} whose opposite sides meet, {@code circle(0)}),
+ * {@code filter:opacity(0)}, {@code content-visibility:hidden}, a {@code scale}
+ * of zero, off-screen {@code position}, {@code margin-left}, {@code margin-top}
+ * or {@code text-indent} (-999px or further), a {@code translate()} up or to
+ * the left by itself ({@value #FAR_TRANSLATION_PX}px or further: a slider moves
+ * its track by some pages), the {@code hidden} attribute, hidden inputs, and
  * elements matched by a rule that hides them in one of these ways or with
  * {@code visibility:hidden} in a {@code <style>} block outside {@code @media}
  * ({@link HiddenStylesheetRules});</li>
@@ -473,8 +473,7 @@ public final class HiddenContentFilter {
         }
         boolean overflowHidden = "hidden".equals(style.get("overflow")) || "hidden".equals(style.get("overflow-y"))
                 || "hidden".equals(style.get("overflow-x"));
-        if (overflowHidden && (isZero(style.get("max-height")) || isZero(style.get("height")) || isZero(style.get("max-width"))
-                || isZero(style.get("width")))) {
+        if (overflowHidden && isEitherSide(style, HiddenContentFilter::isZero)) {
             return true;
         }
         if (zeroArguments(style.get("clip"), "rect") || scaledToNothing(style.get("transform")) || zeroScale(style.get("scale"))) {
@@ -1791,7 +1790,7 @@ public final class HiddenContentFilter {
         return switch (property) {
             case "background-size" ->
                 layers.stream().allMatch(size -> covers(size, 0, true, false, "0") && covers(size, 1, true, false, "0"))
-                        ? null
+                        ? value.contains("contain") ? value : null
                         : layers.stream().flatMap(List::stream).map(HiddenContentFilter::pixels).anyMatch(pixels -> pixels != null && pixels < 0.5)
                                 ? "0"
                                 : "0.6px";
@@ -1878,8 +1877,31 @@ public final class HiddenContentFilter {
      * and an inline element has no such size.
      */
     private static boolean isFlat(Element element, Map<String, Declared> rules, Map<String, String> style) {
-        return Stream.of("height", "max-height", "width", "max-width").map(style::get).map(HiddenContentFilter::pixels)
-                .anyMatch(size -> size != null && size <= DOT_PX) && displayKind(element, rules).equals("block") && !element.nameIs("table");
+        return isEitherSide(style, size -> pixels(size) != null && pixels(size) <= DOT_PX) && displayKind(element, rules).equals("block")
+                && !element.nameIs("table");
+    }
+
+    /**
+     * Whether the height or the width is set to such a size, and no minimum, which
+     * wins over it, makes room for text.
+     */
+    private static boolean isEitherSide(Map<String, String> style, Predicate<String> such) {
+        return Stream.of("height", "width").anyMatch(side -> Stream.of(side, "max-" + side).map(style::get).anyMatch(such)
+                && !holdsText(side, style.getOrDefault("min-" + side, "auto")));
+    }
+
+    /**
+     * Whether a minimum surely leaves room for text. A percentage of the height
+     * seldom has a height to count from, one of the width does.
+     */
+    private static boolean holdsText(String side, String least) {
+        Length length = length(least);
+        boolean width = side.equals("width");
+        if (length == null) {
+            return width && CONTENT_SIZES.contains(least);
+        }
+        Double pixels = length.unit().equals("%") ? Double.valueOf(width ? length.amount() : 0) : pixels(least);
+        return pixels != null && pixels > DOT_PX;
     }
 
     /**
@@ -1934,7 +1956,8 @@ public final class HiddenContentFilter {
             own = "auto";
         }
         if (own.equals("cover") || own.equals("contain")) {
-            return true;
+            // An image that is contained keeps its proportions, and fills one side only.
+            return own.equals("cover") || gradient || repeats;
         }
         if (own.equals("auto")) {
             // A gradient has no proportions to keep; an image follows its other side.
@@ -2566,8 +2589,9 @@ public final class HiddenContentFilter {
             "animation", Stream.concat(ANIMATION_LONGHANDS.stream(), Stream.of("animation-timeline")).toList());
 
     /** The properties whose lengths need a unit. */
-    private static final Set<String> LENGTHS = Set.of("font-size", "height", "max-height", "width", "max-width", "text-indent", "left", "top",
-            "right", "bottom", "margin", "margin-left", "margin-top", "padding", "padding-left", "padding-top", "margin-inline",
+    private static final Set<String> LENGTHS = Set.of("font-size", "height", "min-height", "max-height", "width", "min-width", "max-width",
+            "text-indent", "left", "top", "right", "bottom", "margin", "margin-left", "margin-top", "padding", "padding-left", "padding-top",
+            "margin-inline",
             "margin-inline-start", "margin-block", "margin-block-start", "padding-inline", "padding-inline-start", "padding-block",
             "padding-block-start");
 
@@ -2889,6 +2913,8 @@ public final class HiddenContentFilter {
             case "font-size" -> FONT_SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, false);
             // A negative size is one a browser drops; an indent or an offset may be.
             case "height", "max-height", "width", "max-width" -> SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, false);
+            case "min-height", "min-width" ->
+                CONTENT_SIZES.contains(value) || value.equals("auto") ? Boolean.TRUE : validLength(value, false);
             case "text-indent" -> validLength(value, true);
             case "margin", "inset" -> validSides(value, true);
             case "margin-inline", "margin-block", "inset-inline", "inset-block" -> items(value).size() <= 2 ? validSides(value, true) : Boolean.FALSE;
@@ -3557,6 +3583,7 @@ public final class HiddenContentFilter {
             "xxx-large", "smaller", "larger", "math");
 
     private static final Set<String> SIZE_KEYWORDS = Set.of("auto", "none", "fit-content", "min-content", "max-content", "stretch");
+    private static final Set<String> CONTENT_SIZES = Set.of("fit-content", "min-content", "max-content", "stretch");
 
     private static final Set<String> OVERFLOW_KEYWORDS = Set.of("visible", "hidden", "clip", "scroll", "auto", "overlay");
 
@@ -3731,7 +3758,7 @@ public final class HiddenContentFilter {
         return normalised(text, false);
     }
 
-    private static String normalised(String text, boolean asWritten) {
+    static String normalised(String text, boolean asWritten) {
         StringBuilder out = new StringBuilder(text.length());
         boolean pendingSpace = false;
         for (int i = 0; i < text.length(); i++) {

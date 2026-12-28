@@ -318,7 +318,8 @@ final class CssColours {
                     if (values == null || with.length() > MAX_CALL_LENGTH || value.contains("none")) {
                         return null;
                     }
-                    next.add(PAUSE.matcher(HiddenContentFilter.normalised(with)).replaceAll(""));
+                    // As written: the marker SET is in capitals, all else in small letters.
+                    next.add(PAUSE.matcher(HiddenContentFilter.normalised(with, true)).replaceAll(""));
                 }
             }
             if (next.size() > MAX_POSSIBLE) {

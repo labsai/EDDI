@@ -742,7 +742,11 @@ class HiddenContentFilterTest {
                 "background:#fff;background:linear-gradient(foo,red,blue) #222",
                 "background-image:linear-gradient(red,#fff);background-image:linear-gradient(foo)",
                 "background:linear-gradient(currentcolor,currentcolor);background-clip:text",
-                "background:none 500px 0!important;background:#000"})
+                "background:none 500px 0!important;background:#000", "background:url(a.png) no-repeat center/contain",
+                "background:url(a.png) repeat-x 0 0/contain", "background:#fff url(a.png) repeat-y 0 0/contain",
+                "background:url(a.png) no-repeat;background-size:contain", "background:#000;width:1px;min-width:0",
+                "background:#000;width:1px;min-width:10px", "background:#000;height:1px;min-height:100%",
+                "background:#000;width:1px;min-width:100%;height:1px", "background:#000;height:1px;min-height:20px;min-height:0"})
         @DisplayName("a picture counts only when its size, repetition and place surely bring it, all of it, behind the text")
         void pictureThatDoesNotCover(String own) {
             assertFalse(mail("<div style='" + own + ";color:#fff'>TEXT</div><p>KEPT</p>").contains("TEXT"));
@@ -759,10 +763,36 @@ class HiddenContentFilterTest {
                 "background:#123 linear-gradient(red,blue) no-repeat;background-size:0 2px",
                 "background:#222 radial-gradient(circle at center,#333,#111)", "background:#123 url(a.png) no-repeat 10px 5px",
                 "background:url(a.png) no-repeat 10px 5px,url(b.png) repeat-x #123",
-                "background:url(a.png) no-repeat #123;background-position:-20px 0"})
+                "background:url(a.png) no-repeat #123;background-position:-20px 0", "background:url(a.png) 0 0/contain",
+                "background:#123 url(a.png) no-repeat center/contain", "background:linear-gradient(#036,#003) no-repeat center/contain",
+                "background:url(a.png) no-repeat center/contain,url(b.png) no-repeat center/cover", "background:#123;width:1px;min-width:100%",
+                "background:#123;width:1px;min-width:50%", "background:#123;max-width:0;min-width:max-content",
+                "background:#123;height:1px;min-height:20px", "background:#123;max-height:1px;min-height:2em",
+                "background:#123;height:0%", "background:#123;height:1px;min-height:20px;min-height:none"})
         @DisplayName("pictures as newsletters set them show white text")
         void pictureThatCovers(String own) {
             assertTrue(mail("<div style='" + own + ";color:#fff'>TEXT</div>").contains("TEXT"));
+        }
+
+        @Test
+        @DisplayName("a picture that a block may contain in the box, which such a block does not do to a gradient, no longer surely covers it")
+        void mayBeContained() {
+            String css = "<style>@supports (gap:bogus){.a{background-size:contain!important}}</style>";
+            String text = " class=a style='color:#fff;background:%s no-repeat'>TEXT</p><p>KEPT</p>";
+            assertTrue(mail("<p" + text.formatted("url(a.png)")).contains("TEXT"));
+            assertFalse(mail(css + "<p" + text.formatted("url(a.png)")).contains("TEXT"));
+            assertTrue(mail(css + "<p" + text.formatted("linear-gradient(#036,#003)")).contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @CsvSource({"height:0;min-height:20px,true", "max-height:0;min-height:2em,true", "width:0;min-width:100%,true",
+                "max-width:0;min-width:fit-content,true", "height:0;min-height:10px,false", "height:0;min-height:0,false",
+                "height:0;min-height:100%,false", "height:0;min-height:calc(1px),false", "height:0;min-height:-20px,false",
+                "height:0;min-width:100%,false", "height:0;width:0;min-height:20px,false", "height:0;min-height:20px;min-height:0,false"})
+        @DisplayName("a box without a size shows its text where a minimum makes room for it")
+        void minimumOverNoSize(String size, boolean seen) {
+            assertEquals(seen, mail("<div style='overflow:hidden;" + size + "'>TEXT</div><p>KEPT</p>").contains("TEXT"));
+            assertEquals(seen, mail("<style>.a{overflow:hidden;" + size + "}</style><div class=a>TEXT</div><p>KEPT</p>").contains("TEXT"));
         }
 
         @Test
@@ -879,6 +909,9 @@ class HiddenContentFilterTest {
                         + "<div class=bg>TEXT</div>",
                 "<div style='--n:15 23 42;background:rgb(var(--n));color:#fff'>TEXT</div>",
                 "<style>:root{--h:210;--s:50%}</style><p style='color:hsl(var(--h) var(--s) 20%)'>TEXT</p>",
+                "<p style='--r:10;--g:20;color:rgb(var(--r) var(--g) 30)'>TEXT</p>",
+                "<p style='--h:210;--s:50%;--l:20%;color:hsl(var(--h) var(--s) var(--l))'>TEXT</p>",
+                "<style>.a{--h:210;--s:50%;color:hsl(var(--h),var(--s),20%)}</style><p class=a>TEXT</p>",
                 "<style>:root{color-scheme:light dark}</style><meta name=color-scheme content='Light Dark'><p style='color:canvastext'>TEXT</p>"})
         @DisplayName("mail: text in a colour that is worked out is kept where it is seen")
         void computedColoursSeen(String body) {
