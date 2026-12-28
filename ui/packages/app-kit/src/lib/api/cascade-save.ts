@@ -6,12 +6,14 @@ import {
 import {
   getWorkflow,
   getWorkflowCurrentVersion,
+  repointWorkflowResource,
   updateWorkflow,
   type WorkflowConfiguration,
 } from "./workflows";
 import { getAgent, getAgentCurrentVersion, updateAgent, type Agent } from "./agents";
 import { parseVersionFromLocation, requireVersionFromLocation } from "./location-version";
 import type { ChangeInfo } from "./change-note";
+import { holdsRedactedCredential } from "../redacted-document";
 
 export interface CascadeContext {
   workflowId: string;
@@ -330,12 +332,16 @@ async function writeParents(
 
   let newWorkflowVersion: number;
   try {
-    const wfResult = await updateWorkflow(
-      context.workflowId,
-      context.workflowVersion,
-      replaceResourceUri(workflow, rt, resourceId, newResourceUri),
-      options?.change,
-    );
+    // A workflow read with a hidden credential cannot be sent back whole; the
+    // server repoints the stored document instead.
+    const wfResult = holdsRedactedCredential(workflow)
+      ? await repointWorkflowResource(context.workflowId, context.workflowVersion, newResourceUri, options?.change)
+      : await updateWorkflow(
+          context.workflowId,
+          context.workflowVersion,
+          replaceResourceUri(workflow, rt, resourceId, newResourceUri),
+          options?.change,
+        );
     newWorkflowVersion = requireVersionFromLocation(wfResult.location, "workflow");
   } catch (err) {
     if (partial.newResourceVersion === undefined) throw err;

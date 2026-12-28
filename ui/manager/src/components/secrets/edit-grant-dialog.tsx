@@ -44,6 +44,11 @@ function sameHosts(a: readonly string[], b: readonly string[]): boolean {
   return left.size === right.size && [...left].every((host) => right.has(host));
 }
 
+/** The entries of a stored host list that can be shown and saved again. */
+function readableHosts(stored: readonly string[]): string[] {
+  return stored.filter((host) => typeof host === "string");
+}
+
 /**
  * Edit which agents may use a vault secret — the `allowedAgents` grant.
  *
@@ -118,6 +123,8 @@ function GrantEditor({
    * written (the backend writes the hosts first), so the conflict message must
    * not claim that nothing was saved. */
   const [conflictHostsSaved, setConflictHostsSaved] = useState(false);
+  /* What the backend adds to that answer: the saved host list is missing from the audit ledger. */
+  const [conflictWarning, setConflictWarning] = useState<string | null>(null);
 
   /* The two halves of one decision: the wildcard, or a specific list. Kept as
    * separate state rather than as `["*"]` inside the list so that switching to
@@ -138,7 +145,7 @@ function GrantEditor({
   const [storedHosts, setStoredHosts] = useState<string[]>(() => secret.allowedHosts ?? []);
   // Old data can hold an entry that is not text (null). It is left out of what is
   // edited, so a save replaces it, and kept in what the save says it started from.
-  const [hosts, setHosts] = useState<string[]>(() => storedHosts.filter((host) => typeof host === "string"));
+  const [hosts, setHosts] = useState<string[]>(() => readableHosts(storedHosts));
   /* The hosts as they are stored now, when a save that changes them found
    * them changed since the edit started (see `handleSave`). */
   const [hostConflict, setHostConflict] = useState<string[] | null>(null);
@@ -156,6 +163,7 @@ function GrantEditor({
   const [hostProblem, setHostProblem] = useState<AllowedHostProblem | null>(null);
   const hostErrorId = useId();
   const [hostsAcknowledgedFor, setHostsAcknowledgedFor] = useState<string | null>(null);
+  const [anyHostChosen, setAnyHostChosen] = useState(false);
   /* What the operator acknowledged, not merely that they did: the impact it was
    * given for. A different answer — another agent turns up, or the check fails —
    * is a different decision and needs its own tick. */
@@ -260,13 +268,20 @@ function GrantEditor({
       storedHosts.some((host) => !draftHosts.includes(host)));
   const hostsKey = draftHosts.join(",");
   const hostsAcknowledged = hostsAcknowledgedFor === hostsKey;
+  /* Entries that cannot be read were left out. If that leaves nothing, saving
+   * would lift the restriction, which has to be chosen, not inherited. The same
+   * for a list changed outside EDDI: saving confirms an empty one. */
+  const hostsLeftOut = readableHosts(storedHosts).length < storedHosts.length;
+  const needsAnyHostChoice =
+    (hostsLeftOut || secret.grantUnverified === true) && draftHosts.length === 0;
 
   const canSave =
     !emptyList &&
     !updateMut.isPending &&
     !impactPending &&
     (!needsAcknowledgement || acknowledged) &&
-    (!hostsTightened || hostsAcknowledged);
+    (!hostsTightened || hostsAcknowledged) &&
+    (!needsAnyHostChoice || anyHostChosen);
 
   const handleSave = useCallback(async () => {
     if (emptyList) return;
@@ -326,13 +341,16 @@ function GrantEditor({
         expectedAllowedAgents: baseline,
       },
       {
-        onSuccess: () => {
-          toast.success(
-            t("secrets.grantSaved", {
-              key: secret.keyName,
-              defaultValue: `Access updated for "${secret.keyName}"`,
-            }),
-          );
+        onSuccess: (data) => {
+          const saved = t("secrets.grantSaved", {
+            key: secret.keyName,
+            defaultValue: `Access updated for "${secret.keyName}"`,
+          });
+          if (data?.warning) {
+            toast.warning(saved, { description: data.warning, duration: Infinity });
+          } else {
+            toast.success(saved);
+          }
           onClose();
         },
         onError: (err) => {
@@ -347,12 +365,13 @@ function GrantEditor({
           if (stale) {
             // The grant was not written. Show what it is now and let the
             // operator decide again from there, rather than retrying blindly.
-            // When the host list was part of the request it may already be
-            // committed (the backend writes it first); adopt it as the stored
-            // list so a retry compares against what is really there.
+            // The backend says whether the host list of the same request is
+            // committed already. If it is, adopt it as the stored list so a retry
+            // compares against what is really there; if not, the edit stays pending.
             setConflict(stale.allowedAgents);
-            setConflictHostsSaved(hostsChanged);
-            if (hostsChanged) {
+            setConflictHostsSaved(stale.hostsWritten);
+            setConflictWarning(stale.warning ?? null);
+            if (stale.hostsWritten) {
               setStoredHosts(finalHosts);
               setHosts(finalHosts);
               setPendingHost("");
@@ -370,7 +389,8 @@ function GrantEditor({
   const startFromCurrentHosts = useCallback(() => {
     if (!hostConflict) return;
     setStoredHosts(hostConflict);
-    setHosts(hostConflict);
+    setHosts(readableHosts(hostConflict));
+    setAnyHostChosen(false);
     setPendingHost("");
     setHostProblem(null);
     setHostConflict(null);
@@ -384,6 +404,7 @@ function GrantEditor({
     setAgents(grantsAllAgents(conflict) ? [] : conflict.filter((agent) => agent !== ALL_AGENTS));
     setConflict(null);
     setConflictHostsSaved(false);
+    setConflictWarning(null);
   }, [conflict]);
 
   return (
@@ -605,6 +626,30 @@ function GrantEditor({
             ? t("secrets.allowedHostsAny", "No restriction: an agent allowed to use this secret may send it to any host. Add hosts to refuse every other destination.")
             : t("secrets.allowedHostsHint", "A request, model, knowledge base or MCP/A2A server that would send this secret to any other host is refused. A host without a port matches every port.")}
         </p>
+        {(hostsLeftOut || needsAnyHostChoice) && (
+          <div className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+            {hostsLeftOut && (
+              <p data-testid="grant-hosts-left-out">
+                {t(
+                  "secrets.allowedHostsLeftOut",
+                  "Some stored destinations could not be read and were left out. Add the hosts this secret may be sent to.",
+                )}
+              </p>
+            )}
+            {needsAnyHostChoice && (
+              <label className="flex cursor-pointer items-start gap-2">
+                <input
+                  type="checkbox"
+                  checked={anyHostChosen}
+                  onChange={(e) => setAnyHostChosen(e.target.checked)}
+                  className="mt-0.5"
+                  data-testid="grant-hosts-any-chosen"
+                />
+                <span>{t("secrets.allowedHostsAnyChosen", "No restriction: this secret may be sent to any host.")}</span>
+              </label>
+            )}
+          </div>
+        )}
         {hostsTightened && (
           <div
             className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2"
@@ -750,6 +795,7 @@ function GrantEditor({
                 : "Someone changed who may use this key since you opened it, so nothing was saved. It is now granted to: {{agents}}.",
             })}
           </p>
+          {conflictWarning && <p data-testid="grant-conflict-warning">{conflictWarning}</p>}
           <Button variant="outline" size="sm" onClick={startFromCurrent} data-testid="grant-conflict-reload">
             {t("secrets.grantConflictReload", "Start again from the current grant")}
           </Button>
@@ -764,7 +810,7 @@ function GrantEditor({
         >
           <p>
             {t("secrets.grantHostsConflict", {
-              hosts: hostConflict.length ? hostConflict.join(", ") : t("secrets.grantHostsConflictAny", "any host"),
+              hosts: hostConflict.length ? hostConflict.map((host) => host ?? "?").join(", ") : t("secrets.grantHostsConflictAny", "any host"),
               defaultValue:
                 "Someone changed where this key may be sent since you opened it, so nothing was saved. It may now be sent to: {{hosts}}.",
             })}

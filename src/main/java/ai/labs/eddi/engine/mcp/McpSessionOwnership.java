@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.engine.org.OrgNeutral;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
+import com.github.benmanes.caffeine.cache.Ticker;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -54,8 +56,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * where this filter cannot see it; there the first request that uses an id
  * claims it, which is the stream's opener unless the unguessable id has leaked
  * before its first use. The claim stands once the endpoint has accepted a
- * request for that id (2xx); until then it is provisional, and it is dropped
- * when the endpoint answers the claiming request otherwise.
+ * request for that id (2xx); until then it is provisional. It is dropped when
+ * the endpoint answers the claiming request otherwise, when that request ends
+ * without an answer, and after a minute in any case, however often it is looked
+ * up and also while that request is still open: a first message
+ * ({@code initialize}) is answered at once, so what stays open longer is a
+ * stalled request, and that must not keep the session from its owner. An
+ * accepted request never takes over a record of another account.
  * <p>
  * With authorization off every caller is the same anonymous caller, so the
  * filter is not registered at all.
@@ -77,6 +84,9 @@ public class McpSessionOwnership {
 
     /** How long a record outlives the server's idle timeout. */
     private static final Duration MARGIN = Duration.ofMinutes(5);
+
+    /** How long a claim that no answer has confirmed is kept. */
+    static final Duration PROVISIONAL = Duration.ofMinutes(1);
 
     private static final long MAX_SESSIONS = 200_000;
 
@@ -111,6 +121,28 @@ public class McpSessionOwnership {
         }
     }
 
+    /**
+     * A confirmed record lives as long as it is used. An unconfirmed one has a
+     * fixed lifetime that a lookup does not extend.
+     */
+    private record Lifetime(Duration keep) implements Expiry<String, Owner> {
+
+        @Override
+        public long expireAfterCreate(String session, Owner owner, long now) {
+            return (owner.confirmed ? keep : PROVISIONAL).toNanos();
+        }
+
+        @Override
+        public long expireAfterUpdate(String session, Owner owner, long now, long currentDuration) {
+            return expireAfterCreate(session, owner, now);
+        }
+
+        @Override
+        public long expireAfterRead(String session, Owner owner, long now, long currentDuration) {
+            return owner.confirmed ? keep.toNanos() : currentDuration;
+        }
+    }
+
     @Inject
     public McpSessionOwnership(@ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authorizationEnabled,
             @ConfigProperty(name = "eddi.mcp.bind-sessions-to-caller", defaultValue = "true") boolean bindSessions,
@@ -118,6 +150,11 @@ public class McpSessionOwnership {
             @ConfigProperty(name = "quarkus.http.root-path", defaultValue = "/") String httpRootPath,
             @ConfigProperty(name = "quarkus.mcp.server.connection-idle-timeout", defaultValue = "30m") Duration idleTimeout,
             MeterRegistry meterRegistry) {
+        this(authorizationEnabled, bindSessions, rootPath, httpRootPath, idleTimeout, meterRegistry, Ticker.systemTicker());
+    }
+
+    McpSessionOwnership(boolean authorizationEnabled, boolean bindSessions, String rootPath, String httpRootPath, Duration idleTimeout,
+            MeterRegistry meterRegistry, Ticker ticker) {
         this.active = authorizationEnabled && bindSessions;
         this.rootPath = segmentPath(rootPath, "/mcp");
         // The router sees the whole path, so under quarkus.http.root-path=/eddi the
@@ -127,7 +164,7 @@ public class McpSessionOwnership {
         this.prefixedRootPath = httpRoot.isEmpty() ? this.rootPath : httpRoot + this.rootPath;
         this.messagesPrefix = this.rootPath + "/messages/";
         Duration keep = (idleTimeout == null || idleTimeout.isNegative() || idleTimeout.isZero() ? Duration.ofMinutes(30) : idleTimeout).plus(MARGIN);
-        this.owners = Caffeine.newBuilder().expireAfterAccess(keep).maximumSize(MAX_SESSIONS).build();
+        this.owners = Caffeine.newBuilder().ticker(ticker).expireAfter(new Lifetime(keep)).maximumSize(MAX_SESSIONS).build();
         this.refused = meterRegistry.counter(REFUSED_METRIC);
     }
 
@@ -260,19 +297,36 @@ public class McpSessionOwnership {
 
     /**
      * Once the endpoint has answered: a 2xx shows that the session exists and makes
-     * the caller its owner for good; anything else drops {@code claim}, if it is
-     * still the record. A record made or confirmed by another request that ran at
-     * the same time is another instance, so it stays.
+     * the caller its owner for good, unless another account's record stands by
+     * then; anything else, and an exchange that ends without an answer, drops
+     * {@code claim}, if it is still the record. A record made or confirmed by
+     * another request that ran at the same time is another instance, so it stays.
      */
     private void settleClaim(RoutingContext context, String session, Owner claim) {
         context.addHeadersEndHandler(done -> {
             int status = context.response().getStatusCode();
             if (status >= 200 && status < 300) {
-                owners.asMap().compute(session, (id, now) -> now != null && now.confirmed ? now : new Owner(claim.principal, true));
+                confirm(session, claim.principal);
             } else {
                 owners.asMap().remove(session, claim);
             }
         });
+        // Also runs when the connection is lost. An accepted claim has been replaced
+        // by its confirmed record by then, so this finds nothing to drop.
+        context.addEndHandler(done -> owners.asMap().remove(session, claim));
+    }
+
+    /**
+     * Makes {@code principal} the owner for good unless a confirmed record, or
+     * another account's, stands. That one is not written at all: a write of the
+     * same record would start its time to live again.
+     */
+    private void confirm(String session, String principal) {
+        Owner confirmed = new Owner(principal, true);
+        Owner now = owners.asMap().putIfAbsent(session, confirmed);
+        while (now != null && !now.confirmed && now.principal.equals(principal) && !owners.asMap().replace(session, now, confirmed)) {
+            now = owners.asMap().putIfAbsent(session, confirmed);
+        }
     }
 
     /**

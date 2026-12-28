@@ -191,8 +191,16 @@ function SpaceSecrets({ space }: { space: SpaceInfo }) {
     store.mutate(
       { keyName: name, value, allowedHosts, existing },
       {
-        onSuccess: () => {
-          toast.success(t("workspacesPage.secretStored", "Secret stored"));
+        onSuccess: ({ warning }) => {
+          if (warning) {
+            // As on the Secrets page: stored, but agents may be refused it. Stays until dismissed.
+            toast.warning(t("secrets.storeGrantWarning", { key: name, defaultValue: `Secret "${name}" stored — check its grant` }), {
+              description: warning,
+              duration: Infinity,
+            });
+          } else {
+            toast.success(t("workspacesPage.secretStored", "Secret stored"));
+          }
           setKeyName("");
           setValue("");
           setHosts(newAllowedHostsDraft());

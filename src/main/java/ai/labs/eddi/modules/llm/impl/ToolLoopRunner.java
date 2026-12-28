@@ -2159,6 +2159,9 @@ class ToolLoopRunner {
                             // it never ran.
                             throw new ToolExecutionService.RefusedBeforeRunning(outcome.result());
                         }
+                        if (outcome.incomplete()) {
+                            throw new ToolExecutionService.RanIncompletely(outcome.result());
+                        }
                         return outcome.result();
                     };
                 } else {
@@ -2167,6 +2170,11 @@ class ToolLoopRunner {
                             : checkedBinding != null && executor instanceof GrantCheckedToolExecutor gated
                                     ? () -> gated.executeChecked(toolRequest, null, checkedBinding)
                                     : () -> executor.execute(toolRequest, null);
+                }
+                if (mock == null && "mcp".equals(toolSource)) {
+                    // The server wrote the text: it does not decide whether the call ran.
+                    Supplier<String> remote = execution;
+                    execution = () -> ToolExecutionService.answerOfRemote(remote.get());
                 }
                 boolean trackCost = chargeTracker && mock == null;
                 // Hard tenant ceiling (opt-in): a priced call holds its price against the

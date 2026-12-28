@@ -17,6 +17,7 @@ import jakarta.interceptor.Interceptor;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -82,6 +83,9 @@ public class AuditKeyring {
     /** Prefix of the system values recording each key id that has signed. */
     static final String KEY_ID_RECORD_PREFIX = "audit-key-id:";
 
+    /** System value holding the instant this deployment first recorded signing. */
+    static final String SIGNING_SINCE_NAME = "audit-signing-since";
+
     private static final long MIN_PIN_RETRY_MILLIS = 30_000L;
     private static final long MAX_PIN_RETRY_MILLIS = 600_000L;
 
@@ -106,6 +110,9 @@ public class AuditKeyring {
      * {@link #signingKey()} instead of leaving that key unrecorded until restart.
      */
     private volatile boolean keyIdsRecorded;
+
+    /** What {@link #SIGNING_SINCE_NAME} holds; null until it was pinned or read. */
+    private volatile Instant signingSince;
 
     /**
      * When the next pin attempt may run, in {@link System#currentTimeMillis()}.
@@ -312,6 +319,16 @@ public class AuditKeyring {
                 LOGGER.debugf("Audit Ledger: could not record key id %s: %s", key.id(), e.getMessage());
             }
         }
+        if (signing != null && signingSince == null) {
+            try {
+                // The first writer wins, so this is the first start that recorded it, and
+                // every node reads the same instant.
+                signingSince = Instant.parse(provider.pinSystemValue(SIGNING_SINCE_NAME, Instant.now().toString()));
+            } catch (Exception e) {
+                all = false;
+                LOGGER.debugf("Audit Ledger: could not record when signing began: %s", e.getMessage());
+            }
+        }
         keyIdsRecorded = all;
         return all;
     }
@@ -397,6 +414,15 @@ public class AuditKeyring {
             retryRecordKeyIds();
         }
         return signing;
+    }
+
+    /**
+     * Since when every entry of this deployment is signed, as sealed in the vault:
+     * an entry written later that carries no signature lost it. Empty without a
+     * vault, or while the vault could not be asked.
+     */
+    public Optional<Instant> signingSince() {
+        return Optional.ofNullable(signingSince);
     }
 
     /** Every key an entry may be verified with, the signing key first. */

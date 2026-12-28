@@ -206,6 +206,16 @@ class ToolExecutionServiceTracingTest {
     }
 
     @Test
+    @DisplayName("a failure the tool returns marks the span as failed too, as the counter and the tool_result event do")
+    void returnedFailure() {
+        run("lookupOrder", () -> "{\"httpCode\":503,\"body\":\"later\"}", false, false, ToolExecutionService.TIMEOUT_DISABLED);
+
+        SpanData span = onlySpan();
+        assertEquals("tool_error", span.getAttributes().get(AttributeKey.stringKey("error.type")));
+        assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
+    }
+
+    @Test
     @DisplayName("a timed-out tool sets error.type=timeout and the span still ends")
     void timeout() {
         String result = run("slowTool", () -> {

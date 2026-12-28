@@ -158,18 +158,16 @@ class MongoSecretPersistenceTest {
     @Test
     @DisplayName("updateSecretIfPresent — the upsert's update, scoped to tenant and key, never inserting and never defaulting a grant")
     void updateSecretIfPresentNeverInserts() {
-        UpdateResult result = mock(UpdateResult.class);
-        when(result.getMatchedCount()).thenReturn(1L);
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenReturn(new Document());
         EncryptedSecret secret = createTestSecret();
         secret.setAllowedAgents(null);
 
-        assertTrue(persistence.updateSecretIfPresent(secret));
+        assertTrue(persistence.updateSecretIfPresent(secret).isPresent());
 
         var filter = ArgumentCaptor.forClass(Bson.class);
         var update = ArgumentCaptor.forClass(Bson.class);
-        // The two-argument overload: no UpdateOptions, so no upsert.
-        verify(secretsCollection).updateOne(filter.capture(), update.capture());
+        // The two-argument overload: no options, so no upsert, and the document before.
+        verify(secretsCollection).findOneAndUpdate(filter.capture(), update.capture());
         verify(secretsCollection, never()).updateOne(any(Bson.class), any(Bson.class), any(UpdateOptions.class));
         String filterJson = filter.getValue().toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
         assertTrue(filterJson.contains("\"tenantId\": \"" + TENANT + "\""), filterJson);
@@ -182,11 +180,9 @@ class MongoSecretPersistenceTest {
     @Test
     @DisplayName("updateSecretIfPresent — a vanished row answers false, matched count rather than modified count")
     void updateSecretIfPresentVanishedRow() {
-        UpdateResult result = mock(UpdateResult.class);
-        when(result.getMatchedCount()).thenReturn(0L);
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenReturn(null);
 
-        assertFalse(persistence.updateSecretIfPresent(createTestSecret()));
+        assertFalse(persistence.updateSecretIfPresent(createTestSecret()).isPresent());
     }
 
     @Test
@@ -194,18 +190,15 @@ class MongoSecretPersistenceTest {
     void updateSecretIfPresentMatchedButUnmodified() {
         // store() reads false as "deleted while rotating" and refuses the rotation, so
         // a modified count of zero must never be mistaken for a missing row.
-        UpdateResult result = mock(UpdateResult.class);
-        when(result.getMatchedCount()).thenReturn(1L);
-        when(result.getModifiedCount()).thenReturn(0L);
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenReturn(new Document());
 
-        assertTrue(persistence.updateSecretIfPresent(createTestSecret()));
+        assertTrue(persistence.updateSecretIfPresent(createTestSecret()).isPresent());
     }
 
     @Test
     @DisplayName("updateSecretIfPresent — throws PersistenceException on MongoException")
     void updateSecretIfPresentError() {
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("fail"));
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("fail"));
 
         assertThrows(PersistenceException.class, () -> persistence.updateSecretIfPresent(createTestSecret()));
     }
@@ -487,14 +480,12 @@ class MongoSecretPersistenceTest {
     @Test
     @DisplayName("updateSecretGrant — writes ONLY allowedAgents and description, never anything the value depends on")
     void updateSecretGrantTouchesNothingElse() {
-        UpdateResult result = mock(UpdateResult.class);
-        when(result.getMatchedCount()).thenReturn(1L);
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenReturn(new Document());
 
-        assertTrue(persistence.updateSecretGrant(TENANT, "my-key", List.of("agent-a", "agent-b"), "new description", "g1:agents-tag"));
+        assertTrue(persistence.updateSecretGrant(TENANT, "my-key", List.of("agent-a", "agent-b"), "new description", "g1:agents-tag").isPresent());
 
         var update = ArgumentCaptor.forClass(Bson.class);
-        verify(secretsCollection).updateOne(any(Bson.class), update.capture());
+        verify(secretsCollection).findOneAndUpdate(any(Bson.class), update.capture());
         BsonDocument set = update.getValue().toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry())
                 .getDocument("$set");
 
@@ -511,29 +502,25 @@ class MongoSecretPersistenceTest {
     @Test
     @DisplayName("updateSecretGrant — never upserts: a grant for a key that does not exist reports false")
     void updateSecretGrantDoesNotCreateRows() {
-        UpdateResult result = mock(UpdateResult.class);
-        when(result.getMatchedCount()).thenReturn(0L);
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenReturn(null);
 
-        assertFalse(persistence.updateSecretGrant(TENANT, "missing-key", List.of("agent-a"), null, "g1:agents-tag"));
+        assertFalse(persistence.updateSecretGrant(TENANT, "missing-key", List.of("agent-a"), null, "g1:agents-tag").isPresent());
 
-        // The two-arg updateOne, i.e. without UpdateOptions.upsert(true). A typo in a
+        // The two-arg call, i.e. without an upsert option. A typo in a
         // key name has to 404, not leave a valueless row behind.
-        verify(secretsCollection).updateOne(any(Bson.class), any(Bson.class));
+        verify(secretsCollection).findOneAndUpdate(any(Bson.class), any(Bson.class));
         verify(secretsCollection, never()).updateOne(any(Bson.class), any(Bson.class), any());
     }
 
     @Test
     @DisplayName("updateSecretGrant — filters on exactly (tenantId, keyName)")
     void updateSecretGrantFilter() {
-        UpdateResult result = mock(UpdateResult.class);
-        when(result.getMatchedCount()).thenReturn(1L);
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenReturn(new Document());
 
         persistence.updateSecretGrant(TENANT, "my-key", List.of("*"), null, "g1:agents-tag");
 
         var filter = ArgumentCaptor.forClass(Bson.class);
-        verify(secretsCollection).updateOne(filter.capture(), any(Bson.class));
+        verify(secretsCollection).findOneAndUpdate(filter.capture(), any(Bson.class));
         String rendered = filter.getValue().toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
         assertTrue(rendered.contains(TENANT), () -> "expected the tenant in the filter, got " + rendered);
         assertTrue(rendered.contains("my-key"), () -> "expected the key name in the filter, got " + rendered);
@@ -542,7 +529,7 @@ class MongoSecretPersistenceTest {
     @Test
     @DisplayName("updateSecretGrant — a Mongo failure surfaces as PersistenceException")
     void updateSecretGrantWrapsFailures() {
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("fail"));
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("fail"));
 
         assertThrows(PersistenceException.class, () -> persistence.updateSecretGrant(TENANT, "my-key", List.of("*"), null, "g1:agents-tag"));
     }
@@ -738,18 +725,17 @@ class MongoSecretPersistenceTest {
     @Test
     @DisplayName("updateSecretGrantIfUnchanged — the precondition is set equality inside the filter")
     void updateSecretGrantIfUnchangedFilter() {
-        UpdateResult result = mock(UpdateResult.class);
-        when(result.getMatchedCount()).thenReturn(1L);
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenReturn(new Document());
 
         assertTrue(
-                persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a", "agent-b"), List.of("agent-a"), null, "g1:agents-tag"));
+                persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a", "agent-b"), List.of("agent-a"), null, "g1:agents-tag")
+                        .isPresent());
 
         var filter = ArgumentCaptor.forClass(Bson.class);
-        verify(secretsCollection).updateOne(filter.capture(), any(Bson.class));
+        verify(secretsCollection).findOneAndUpdate(filter.capture(), any(Bson.class));
         String rendered = filter.getValue().toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
         // m5: set equality, which tolerates a stored duplicate; $all+$size did not.
-        assertTrue(rendered.contains("$setEquals") && rendered.contains("$ifNull"), rendered);
+        assertTrue(rendered.contains("$setEquals") && rendered.contains("$isArray"), rendered);
     }
 
     @Test
@@ -774,14 +760,12 @@ class MongoSecretPersistenceTest {
     @Test
     @DisplayName("updateSecretGrantIfUnchanged — an expected wildcard also matches an absent or empty grant")
     void updateSecretGrantIfUnchangedWildcard() {
-        UpdateResult result = mock(UpdateResult.class);
-        when(result.getMatchedCount()).thenReturn(1L);
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenReturn(new Document());
 
         persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("*"), List.of("agent-a"), null, "g1:agents-tag");
 
         var filter = ArgumentCaptor.forClass(Bson.class);
-        verify(secretsCollection).updateOne(filter.capture(), any(Bson.class));
+        verify(secretsCollection).findOneAndUpdate(filter.capture(), any(Bson.class));
         String rendered = filter.getValue().toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
         assertTrue(rendered.contains("$or") && rendered.contains("$size"), rendered);
     }
@@ -789,15 +773,13 @@ class MongoSecretPersistenceTest {
     @Test
     @DisplayName("updateSecretGrantIfUnchanged — a null description is left out of the update, a given one is written")
     void updateSecretGrantIfUnchangedLeavesNullDescriptionAlone() {
-        UpdateResult result = mock(UpdateResult.class);
-        when(result.getMatchedCount()).thenReturn(1L);
-        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+        when(secretsCollection.findOneAndUpdate(any(Bson.class), any(Bson.class))).thenReturn(new Document());
 
         persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a"), List.of("agent-b"), null, "g1:agents-tag");
         persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a"), List.of("agent-b"), "new text", "g1:agents-tag");
 
         var update = ArgumentCaptor.forClass(Bson.class);
-        verify(secretsCollection, times(2)).updateOne(any(Bson.class), update.capture());
+        verify(secretsCollection, times(2)).findOneAndUpdate(any(Bson.class), update.capture());
         String kept = update.getAllValues().get(0).toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
         String written = update.getAllValues().get(1).toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
         assertFalse(kept.contains("description"), kept);

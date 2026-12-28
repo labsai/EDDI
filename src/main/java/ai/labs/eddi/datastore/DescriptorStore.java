@@ -12,6 +12,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -288,6 +289,37 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
             primaryDescriptorStore = primary;
         }
         return primary.read(resourceId, version);
+    }
+
+    /**
+     * The ids of the descriptors of which a current or an archived version,
+     * soft-deleted ones included, holds {@code value} in {@code field}. Read from
+     * the primary.
+     */
+    public Set<String> findIdsByField(String field, String value) {
+        IResourceStorage<T> primary = resourceStorage.primaryReads();
+        Set<String> ids = new LinkedHashSet<>();
+        primary.findResourceIdsContainingAny(field, List.of(value)).forEach(id -> ids.add(id.getId()));
+        primary.findHistoryResourceIdsContainingAny(field, List.of(value)).forEach(id -> ids.add(id.getId()));
+        return ids;
+    }
+
+    /**
+     * The current version of a descriptor or, when it was soft-deleted, the version
+     * that was deleted; {@code null} when no version is left. Read from the
+     * primary.
+     */
+    public T readNewestFromPrimary(String resourceId) throws IResourceStore.ResourceStoreException {
+        Map.Entry<Integer, T> current = descriptorResourceStore.readCurrentOnPrimary(resourceId);
+        if (current != null) {
+            return current.getValue();
+        }
+        IResourceStorage.IHistoryResource<T> archived = resourceStorage.primaryReads().readHistoryLatest(resourceId);
+        try {
+            return archived == null ? null : archived.getData();
+        } catch (IOException e) {
+            throw new IResourceStore.ResourceStoreException("Unable to deserialize descriptor (id=%s)".formatted(resourceId), e);
+        }
     }
 
     @Override

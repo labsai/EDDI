@@ -26,6 +26,7 @@ import { describeSaveError } from "@/lib/save-error";
 import { showSavedNotLiveToast } from "@/lib/save-not-live-toast";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { UnsavedChangesDialog } from "@eddi/app-kit/components/ui/unsaved-changes-dialog";
+import { RedactedCredentialNotice } from "@/components/shared/redacted-credential-notice";
 import { EditableTitle } from "@/components/shared/editable-title";
 import {
   useWorkflow,
@@ -844,6 +845,8 @@ export function WorkflowDetailPage() {
           </button>
         </div>
       )}
+
+      {!readOnly && <RedactedCredentialNotice document={workflow} />}
 
       {/* The agent this page was opened from pins another version of this workflow */}
       {!readOnly && agentMismatch && pinnedVersions && (

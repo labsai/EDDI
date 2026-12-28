@@ -75,7 +75,13 @@ class ToolLoopRunnerGuardrailWiringTest {
                 .when(toolExecutionService.executeToolWrapped(any(ToolInvocation.class), anyString(), nullable(String.class), nullable(String.class),
                         any(),
                         anyBoolean(), anyBoolean(), anyBoolean(), anyInt(), anyInt()))
-                .thenAnswer(invocation -> ((Supplier<?>) invocation.getArgument(4)).get());
+                .thenAnswer(invocation -> {
+                    try {
+                        return ((Supplier<?>) invocation.getArgument(4)).get();
+                    } catch (ToolExecutionService.RanIncompletely signalled) {
+                        return signalled.getMessage(); // as the service does
+                    }
+                });
 
         var truncator = mock(ToolResponseTruncator.class);
         lenient().when(truncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any(), any()))

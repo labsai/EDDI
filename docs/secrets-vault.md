@@ -491,7 +491,7 @@ This exists because `PUT /{tenantId}/{keyName}` — the other way to write `allo
 Three properties are worth knowing:
 
 - **`allowedAgents` is required and must not be empty.** Unlike the store endpoint, an omitted list is a `400` rather than a silent default to `["*"]`, and so is `[]` — which every other layer reads as "unrestricted": on an edit, a field missing from a JSON body, or a list filtered down to nothing, must not be able to open a narrowed secret to every agent. Send `["*"]` to mean "all agents". A list that mixes the wildcard with agent IDs, such as `["*", "someAgent"]`, is stored as plain `["*"]`, because that is what it already means to the deploy-time check — so a grant never *reads* narrower than it behaves.
-- **Concurrent edits can be refused instead of lost.** Every edit replaces the whole list, so two operators editing from what they each loaded would otherwise overwrite each other without either finding out — the later write quietly reinstating an agent the earlier one removed. Send the list you loaded as `expectedAllowedAgents` and the write is applied only while the grant is still that list (compared as a set; every spelling of the wildcard is equal). Otherwise the answer is **409** with the grant as it now stands, and nothing is written. A dry run checks the precondition too. An `allowedHosts` list in the same request is written only after the precondition has held, so a stale request changes neither list; an edit landing in the moment between that check and the grant write is still refused by the grant write, after the host list. Omitting the field keeps the old unconditional behaviour.
+- **Concurrent edits can be refused instead of lost.** Every edit replaces the whole list, so two operators editing from what they each loaded would otherwise overwrite each other without either finding out — the later write quietly reinstating an agent the earlier one removed. Send the list you loaded as `expectedAllowedAgents` and the write is applied only while the grant is still that list (compared as a set; every spelling of the wildcard is equal). Otherwise the answer is **409** with the grant as it now stands, and nothing is written. A dry run checks the precondition too. An `allowedHosts` list in the same request is written only after the precondition has held, so a stale request changes neither list; an edit landing in the moment between that check and the grant write is still refused by the grant write, after the host list: that 409 has `hostsWritten: true` and says that the hosts were written and the agents and the description were not. Omitting the field keeps the old unconditional behaviour.
 - **Absent means null.** Like every EDDI response, fields whose value is null are omitted — a secret that has never been rotated has no `lastRotatedAt` in the response, rather than `"lastRotatedAt": null`.
 - **It is not a rotation.** `createdAt` and `lastRotatedAt` keep their values and the checksum is unchanged; all three are echoed back so you can see that for yourself. The `SecretResolver`'s cached grant **is** evicted — on this node at once, on the others when the cluster's secret-changed event reaches them, and on a node that misses the event when its cache TTL expires — so from then on every resolution is checked against the new grant. Only the grant is evicted: the value and the clients built from it are unchanged, so no other agent's MCP session or model is dropped. Deployments read the grant from the store, so the next deployment sees the new grant regardless. The append endpoint (`POST …/grant/agents/{agentId}`) does the same.
 - **Narrowing a grant is reported, not silently applied.** The response lists every *deployed* agent that references the secret and is no longer granted it:
@@ -596,6 +596,25 @@ leave the tags valid.
   with the account and the call) and to the audit ledger (`taskType: vault`,
   `taskId: vault.grant.confirm`): the actor, the secret, the two lists as confirmed, and
   where it came from (`grant/accept`, `accept-stored-grants` or `adopt-master-key`).
+  An edit through `PUT …/grant` is written there too (`taskId: vault.grant.update`), with
+  the actor and both lists before and after: names only, never a value. So is storing an
+  existing secret again with lists, here (`origin: rest`) or for a space
+  (`origin: space`). The lists come from the write itself: what it replaced and what it
+  stored, whoever else edits the secret at that moment. An edit of both lists is two
+  writes and leaves two entries. If a write fails and nobody can tell whether it was
+  stored, the entry says `result: "attempted, outcome unknown"` with the lists that were
+  asked for (`requestedAllowedAgents`, `requestedAllowedHosts`); compare it with the
+  secret's lists. An edit that was refused leaves no entry. Every server is told to drop its
+  cached copies before the entry is written, so a slow ledger delays no revocation.
+  The ledger is best effort here, as it is for every other administrative action: a change
+  that is stored is not undone or answered with an error because the ledger did not take
+  its entry (its queue is full, for example). The server log then has the entry as JSON in a
+  `[SECURITY]` line (each list is cut after 16384 characters, which a field `…Cut` beside it says), `eddi_vault_grant_audit_lost_total` counts it (attempts with an unknown outcome
+  included), and the answer to a stored change carries
+  a `warning` (for a space secret in the `X-Eddi-Warnings` header).
+- **Confirming needs the current key.** A server that was not restarted after the vault's
+  key was replaced (an adoption, a master key rotation) answers a confirm call with `409`
+  and asks for its restart, because the other servers would refuse what it confirms.
 - **A list with an entry that is not text** (`null` or a number, from old data or another
   tool) cannot be verified or confirmed. That secret alone is refused, also inside the
   upgrade period, and marked `grantUnverified`; the listing and every other secret are not
@@ -606,26 +625,41 @@ leave the tags valid.
   shown as `null` too but does not match it, so there send the `PUT` without
   `expectedAllowedAgents` and `expectedAllowedHosts`. An agent list that contains
   `*` means every agent whatever else it holds, and is not affected.
+- **A record with another field that is not text** (its encrypted value, initialisation
+  vector, tag, …) is refused alone as well, whatever `eddi.vault.grant-binding` says, and
+  is listed and marked like the others. There is nothing in it to confirm: store the secret
+  again with its value, description, allowed agents and allowed hosts. A MongoDB document
+  whose key name is not text is listed as `(unreadable name, _id …)` and can only be
+  removed in the database.
 - **If the tag key itself is unusable** (the vault metadata value `vault-checksum-key`
-  is stored but damaged, or does not open with the node's master key), nothing can be
+  is stored but damaged, or does not open with the node's master key; or there is none and
+  the master key check `vault-kek-check` does not open), nothing can be
   verified. Every secret is refused then, with or without a tag, in `auto` and `enforce`
-  alike. The log says so once with `[SECURITY]`, the listing still works and marks the
+  alike. A metadata entry that exists but holds no text counts as damaged, never as
+  missing. The log says so once with `[SECURITY]`, the listing still works and marks the
   secrets, and the confirm calls answer `409` with what to do:
   - a node on the wrong master key: restart it with the right one;
   - a KEK rotation that did not finish: run `rotate-kek` again with the same two keys;
   - otherwise `POST /secretstore/secrets/admin/adopt-master-key?confirm=true` replaces
     the key, tags every grant as it is stored and returns those grants for review. Then
-    restart every other server (see [Lost master key](#lost-master-key)).
-
-  Two states are not that one. While the database does not answer, a secret without a
-  tag is judged as it is on a store without metadata and a tagged one is refused with
-  "try again"; nothing has to be repaired. And a store that keeps no vault metadata at
-  all never had a key: there only a row that carries a tag is refused, or everything
-  under `enforce`.
+    restart every other server (see [Lost master key](#lost-master-key)). If the answer
+    says `grantsNeedConfirmation: true`, confirm the grants with `accept-stored-grants` as well.
+    A damaged record of the upgrade period (`vault-grant-binding`) does not stop the
+    adoption: a sound one replaces it.
+- **While the database does not answer**, no secret can be read from it, whatever its tag. The
+  check itself goes on with the tag key a server has already loaded, so the failure leaves no
+  verified grant refused or marked for review. A server that could not load the key yet refuses
+  every secret with "try again". Nothing has to be repaired: it ends by itself as soon as the
+  database answers.
+- **A store that by its type keeps no vault metadata** never has a key. MongoDB and
+  PostgreSQL both keep it, so this concerns custom stores only: a row without a tag is handed
+  out unchecked, which the log says once as a warning, and a row that carries a tag is
+  refused; under `enforce` everything is. The same warning is logged once with `off`.
 - **Upgrading.** Nothing to run. The first node that starts with this check records
   when it did, and for `eddi.vault.binding-settle-period` (24 hours by default, set it
   longer if a rolling upgrade takes longer) a list that has no valid tag yet is
-  accepted, tagged and logged — that covers every existing secret and every grant
+  accepted, tagged and logged (if the tag cannot be written just then, the secret is still
+  handed out and tagged at a later read) — that covers every existing secret and every grant
   edit a node of the previous version still makes while the cluster is mixed. Every
   start also tags what is left, so secrets nobody uses are tagged too.
   The end of the period does not refuse anything by itself. When it ends, **one last
@@ -634,7 +668,8 @@ leave the tags valid.
   the period, including secrets nobody has read since. When that pass has finished it
   records so, and from that record on a list without a valid tag is refused. A pass
   that could not finish (the database was unreachable, a list changed under it) records
-  nothing and is repeated; until it has finished, such a list keeps being accepted.
+  nothing and is repeated; until it has finished, such a list keeps being accepted, except
+  while the record of the last pass cannot be read: then it is refused until it can.
   The pass is owed for one more period at most: a deployment that reaches twice the
   period without it (it was switched off the whole time) refuses from then on, and
   the secrets concerned need confirming.
@@ -646,14 +681,21 @@ leave the tags valid.
   start, as for `eddi.vault.grant-enforcement`.
   The record of when the window opened lives in the same database as the secrets.
   Removing it while any secret carries a tag does not open a new window, with or
-  without the tag key (that is refused and logged), but somebody who can write the
-  database could remove the record *and* every tag, which looks like a deployment
-  that has not been upgraded. The record of the last pass lives there too: taking it
+  without the tag key (that is refused and logged). Neither does a record that is there
+  and cannot be read, nor one that disappears while a server that has read it is running.
+  But somebody who can write the
+  database could remove the record *and* every tag, which looks to the next server that
+  starts like a deployment that has not been upgraded. A window opened on a vault that
+  already holds secrets is therefore logged as a `[SECURITY]` warning with their number:
+  expect it once, at the first start of this version. The record of the last pass lives there too: taking it
   away, or putting an earlier copy of the vault metadata back, makes the pass look
   owed again, but only until twice the period has passed since the window opened,
   because that instant comes from the signed record and cannot be moved. `enforce`
   closes both: it never waits for a window or a pass. Set it once the upgrade has
   settled.
+  To put a database back to a copy from before the upgrade, stop every EDDI server first;
+  the next start then tags the secrets as at the first upgrade. If a server was running
+  meanwhile and refuses them, review them and confirm them with `accept-stored-grants`.
 - **What a tag does not show.** That a list is the newest one. An older list put back
   together with its own older tag still verifies.
 
@@ -1376,14 +1418,16 @@ When the previous master key is **gone for good**:
      `unresolved` with those that were not. Review the `accepted` ones: nothing could
      check those lists. If that does not reach every secret, the answer carries `grantsNeedConfirmation: true` and says so
      in `message`: confirm them with `POST /secretstore/secrets/admin/accept-stored-grants`.
-     Until then a secret it did not reach is refused when grants are enforced; in the
-     default `auto` mode the adoption opens a new acceptance window, in which the first
-     read accepts the lists as they are stored;
+     Until then a secret it did not reach is refused. The adoption opens no new acceptance
+     window and ends one that was still open: from then on a list changed outside EDDI is
+     refused, in `auto` as in `enforce`;
    - answers with `tenantsNeedingReset`, the tenants whose DEKs the key cannot open.
 3. If the answer says `checksumKeyReset: true`, **restart every other server**. A server
-   reads that key once and keeps it in memory: one that still holds the replaced key
-   refuses the secrets tagged anew, and what is stored through it is refused by the
-   others. If the listing marks a secret after the restarts, confirm it as above.
+   reads that key once and keeps it in memory. One that still holds the replaced key cannot
+   check the secrets tagged anew: it refuses them, or, if it was still inside its own upgrade
+   period, goes on accepting them until its restart. It leaves the shared record and the new
+   tags as they are, but what is stored or edited through it is refused by the others. If the
+   listing marks a secret after the restarts, confirm it as above.
 4. `POST /secretstore/secrets/{tenantId}/reset?confirm=true` for each tenant in
    `tenantsNeedingReset`, then store the secrets again.
 

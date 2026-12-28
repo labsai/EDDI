@@ -1009,7 +1009,12 @@ describe("SecretsPage — a grant changed while the editor was open", () => {
         if (!dryRun) {
           // A concurrent grant edit landed after the backend wrote the hosts.
           return HttpResponse.json(
-            { error: "The grant was changed since it was loaded", allowedAgents: ["agent5"] },
+            {
+              error: "The grant was changed since it was loaded",
+              allowedAgents: ["agent5"],
+              hostsWritten: true,
+              warning: "The audit ledger did not take its entry.",
+            },
             { status: 409 },
           );
         }
@@ -1034,5 +1039,49 @@ describe("SecretsPage — a grant changed while the editor was open", () => {
     const conflict = await screen.findByTestId("grant-conflict");
     expect(conflict).toHaveTextContent(/host list was saved, but the grant was not/);
     expect(conflict).not.toHaveTextContent(/nothing was saved/);
+    expect(screen.getByTestId("grant-conflict-warning")).toHaveTextContent("The audit ledger did not take its entry.");
+  });
+
+  it("keeps the host edit pending when the request was refused before anything was written", async () => {
+    const user = userEvent.setup();
+    const writes: Record<string, unknown>[] = [];
+    server.use(
+      http.put("*/secretstore/secrets/:tenantId/:keyName/grant", async ({ request, params }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        const dryRun = new URL(request.url).searchParams.get("dryRun") === "true";
+        if (!dryRun) writes.push(body);
+        if (!dryRun && writes.length === 1) {
+          return HttpResponse.json(
+            { error: "The grant was changed since it was loaded", allowedAgents: ["agent5"], hostsWritten: false },
+            { status: 409 },
+          );
+        }
+        return HttpResponse.json({
+          reference: "${vault:google-gemini-key}",
+          tenantId: params.tenantId,
+          keyName: params.keyName,
+          dryRun,
+          allowedAgents: body.allowedAgents,
+          previousAllowedAgents: body.allowedAgents,
+          grantsAllAgents: false,
+          agentsLosingAccess: [],
+        });
+      }),
+    );
+
+    renderSecrets();
+    await openEditor(user, "google-gemini-key");
+    await user.type(screen.getByTestId("grant-hosts-input-input"), "other.example{Enter}");
+    await user.click(screen.getByTestId("grant-save"));
+
+    const conflict = await screen.findByTestId("grant-conflict");
+    expect(conflict).toHaveTextContent(/nothing was saved/);
+
+    // The second save carries the host list: it has not been stored yet.
+    await user.click(screen.getByTestId("grant-conflict-reload"));
+    await user.click(screen.getByTestId("grant-save"));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1]!.allowedHosts).toEqual(writes[0]!.allowedHosts);
+    expect(writes[1]!.allowedHosts).toContain("other.example");
   });
 });

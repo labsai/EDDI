@@ -34,7 +34,7 @@ import { cn } from "@eddi/app-kit/lib/utils";
 import { Button } from "@eddi/ui";
 import { useSetupAgent, useCreateApiAgent } from "@eddi/app-kit/hooks/use-agent-setup";
 import { useDeployWithGrants, isGrantFailure, type DeployWithGrantsOutcome } from "@eddi/app-kit/hooks/use-deploy-with-grants";
-import { deployFailureMessage, reportDeployOutcome } from "@eddi/app-kit/lib/deploy-outcome";
+import { deployFailureMessage, reportDeployOutcome, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { type DeploymentFailure } from "@eddi/app-kit/lib/api/agents";
 import {
@@ -375,6 +375,7 @@ export function AgentWizardPage() {
       return { ...res, deployed: false, deploymentStatus: getErrorMessage(err) };
     }
     if (outcome.kind === "deployed") {
+      showDeployWarning(outcome);
       return { ...res, deployed: true, deploymentStatus: outcome.result.status };
     }
     if (outcome.kind === "cancelled") {

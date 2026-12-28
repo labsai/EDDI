@@ -116,6 +116,12 @@ final class ScrubbedSecrets {
         return jsonSerialization.serialize(merge(sourceTree, targetTree, false));
     }
 
+    /** As {@link #restore}, for one map of a workflow step; null stays null. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> restoreMap(Map<String, Object> source, Map<String, Object> target) {
+        return (Map<String, Object>) merge(source, target, false);
+    }
+
     /**
      * Walks two parsed configs in parallel and returns the source with every
      * scrubbed leaf replaced by the target's value for the same leaf.
@@ -323,7 +329,7 @@ final class ScrubbedSecrets {
      * that is, whether the target is what the source looked like before the export
      * redacted it.
      */
-    private static boolean equalApartFromPlaceholders(Object sourceNode, Object targetNode) {
+    static boolean equalApartFromPlaceholders(Object sourceNode, Object targetNode) {
         if (sourceNode instanceof String text) {
             return isTargetBound(text) || text.equals(targetNode);
         }
@@ -357,15 +363,16 @@ final class ScrubbedSecrets {
     /**
      * Whether the target's value replaces a target-bound source value. A
      * placeholder always yields: whatever the target holds is better than a marker
-     * that can never work. A vault reference yields only to a target value that is
-     * actually there — a blank one would trade a working pointer for nothing.
+     * that can never work. A vault reference yields only to a target value that can
+     * work — a blank one or a placeholder would trade a working pointer for
+     * nothing.
      */
     private static boolean keepsTarget(String sourceText, String targetText) {
-        return sourceText.contains(PLACEHOLDER) || !targetText.isBlank();
+        return sourceText.contains(PLACEHOLDER) || !targetText.isBlank() && !targetText.contains(PLACEHOLDER);
     }
 
     /** Whether anything anywhere below this parsed node is target-bound. */
-    private static boolean containsTargetBound(Object node) {
+    static boolean containsTargetBound(Object node) {
         if (node instanceof String text) {
             return isTargetBound(text);
         }

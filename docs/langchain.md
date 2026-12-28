@@ -2523,7 +2523,11 @@ cache hit, a rate-limited call, a call refused by the conversation budget or the
 call a human rejected, and a call that never ran are **never counted**. If the execution then fails, the
 reservation is **given back**: an exception, a tool-reported error, and for an HTTP tool a non-2xx
 status or a transport failure. A call that **times out** keeps its count: the abandoned worker cannot be
-stopped and may still complete the tool's side effect. The reservation is an atomic
+stopped and may still complete the tool's side effect. An **A2A** call keeps its count once its request
+was sent, and an **MCP** call once the server answered it, whatever the answer says: a failed task, an
+HTTP 500 from the peer, an MCP error result or a reply worded like a refusal does not give the slot back.
+An A2A call that sent nothing (a refused credential or target, a connection that could not be made) does.
+The reservation is an atomic
 increment-if-below-limit in the datastore (MongoDB and PostgreSQL), so with three calls left a batch of
 five parallel calls runs exactly three, from one node or from several.
 
@@ -2879,7 +2883,8 @@ answered with conversation A's files for five minutes.) **A failed call is never
 cached either** — a built-in that cannot reach its upstream reports a failure, not a
 result, so the next call runs again instead of replaying the error for the tool's
 TTL (up to an hour for the web scraper). The same holds for an HTTP call that failed or was
-answered with a status other than 2xx. **HTTP-call, MCP and
+answered with a status other than 2xx, for a `forEach` call with failed items (its `httpCode` is
+`207`), and for an A2A call that failed or whose task has no final answer yet. **HTTP-call, MCP and
 A2A tools are not cached unless the task names the tool in `toolCacheScopes`.**
 Those tools reach systems EDDI does not control and can have side effects — a POST,
 an MCP write, a request to another agent — and a cache hit does not execute the

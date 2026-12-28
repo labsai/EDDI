@@ -10,6 +10,7 @@ import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretMetadata;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,6 +22,7 @@ import javax.sql.DataSource;
 import java.sql.*;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -194,20 +196,19 @@ public class PostgresSecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretIfPresent(EncryptedSecret secret) {
+    public Optional<EncryptedSecret> updateSecretIfPresent(EncryptedSecret secret) {
         ensureSchema();
         // upsertSecret's update branch, without its insert branch.
         String sql = """
-                UPDATE secret_vault_secrets
+                UPDATE secret_vault_secrets s
                    SET encrypted_value = ?, iv = ?, dek_id = ?, checksum = ?,
-                       description = CASE WHEN ? THEN ? ELSE description END,
-                       allowed_agents = CASE WHEN ? THEN ?::jsonb ELSE allowed_agents END,
-                       allowed_hosts = CASE WHEN ? THEN ?::jsonb ELSE allowed_hosts END,
+                       description = CASE WHEN ? THEN ? ELSE s.description END,
+                       allowed_agents = CASE WHEN ? THEN ?::jsonb ELSE s.allowed_agents END,
+                       allowed_hosts = CASE WHEN ? THEN ?::jsonb ELSE s.allowed_hosts END,
                        last_accessed_at = ?, last_rotated_at = ?,
-                       allowed_agents_tag = CASE WHEN ? THEN ? ELSE allowed_agents_tag END,
-                       allowed_hosts_tag = CASE WHEN ? THEN ? ELSE allowed_hosts_tag END
-                 WHERE tenant_id = ? AND key_name = ?
-                """;
+                       allowed_agents_tag = CASE WHEN ? THEN ? ELSE s.allowed_agents_tag END,
+                       allowed_hosts_tag = CASE WHEN ? THEN ? ELSE s.allowed_hosts_tag END
+                """ + fromPrevious("");
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, secret.getEncryptedValue());
             ps.setString(2, secret.getIv());
@@ -227,9 +228,27 @@ public class PostgresSecretPersistence implements ISecretPersistence {
             ps.setString(16, secret.getAllowedHostsTag());
             ps.setString(17, secret.getTenantId());
             ps.setString(18, secret.getKeyName());
-            return ps.executeUpdate() == 1;
+            return replaced(ps);
         } catch (Exception e) {
             throw new PersistenceException("Failed to update secret " + secret.getTenantId() + "/" + secret.getKeyName(), e);
+        }
+    }
+
+    /**
+     * The end of an UPDATE of one secret ({@code secret_vault_secrets s}) that
+     * answers with the row exactly as it was before the statement. The row is
+     * locked first, so what is returned is what is replaced, also when another
+     * writer committed while this statement waited. Two parameters, tenant and key,
+     * then those of {@code condition}.
+     */
+    private static String fromPrevious(String condition) {
+        return " FROM (SELECT * FROM secret_vault_secrets WHERE tenant_id = ? AND key_name = ?" + condition + " FOR UPDATE) previous"
+                + " WHERE s.tenant_id = previous.tenant_id AND s.key_name = previous.key_name RETURNING previous.*";
+    }
+
+    private Optional<EncryptedSecret> replaced(PreparedStatement ps) throws SQLException {
+        try (ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? Optional.of(resultSetToSecret(rs)) : Optional.empty();
         }
     }
 
@@ -371,40 +390,40 @@ public class PostgresSecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
-                                     String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
+                                                       String allowedAgentsTag) {
         ensureSchema();
         // Two columns in the SET list, and no INSERT branch. encrypted_value, iv,
         // dek_id and checksum are not named here, so a grant edit cannot re-encrypt
         // or blank the secret; and a grant for a key that does not exist updates no
         // rows, which the caller turns into a 404 rather than creating an empty one.
         String sql = """
-                UPDATE secret_vault_secrets
+                UPDATE secret_vault_secrets s
                    SET allowed_agents = ?::jsonb, description = ?, allowed_agents_tag = ?
-                 WHERE tenant_id = ? AND key_name = ?
-                """;
+                """ + fromPrevious("");
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, MAPPER.writeValueAsString(allowedAgents != null ? allowedAgents : List.of("*")));
             ps.setString(2, description);
             ps.setString(3, allowedAgentsTag);
             ps.setString(4, tenantId);
             ps.setString(5, keyName);
-            return ps.executeUpdate() == 1;
+            return replaced(ps);
         } catch (Exception e) {
             throw new PersistenceException("Failed to update the grant of secret " + tenantId + "/" + keyName, e);
         }
     }
 
     @Override
-    public boolean updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents, List<String> allowedAgents,
-                                                String description, String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents,
+                                                                  List<String> allowedAgents, String description, String allowedAgentsTag) {
         ensureSchema();
-        // The precondition is in the WHERE clause, so the check and the write are one
-        // statement. Containment both ways is set equality: the order ids were typed
+        // The precondition is on the row that is locked, so the check and the write are
+        // one statement. Containment both ways is set equality: the order ids were
+        // typed
         // in is not part of what a grant means.
         boolean wildcard = SecretMetadata.grantsAllAgents(expectedAllowedAgents);
-        String sql = "UPDATE secret_vault_secrets SET allowed_agents = ?::jsonb, description = COALESCE(?, description), allowed_agents_tag = ?"
-                + " WHERE tenant_id = ? AND key_name = ? AND " + (wildcard ? AGENTS_WILDCARD_CONDITION : AGENTS_LIST_CONDITION);
+        String sql = "UPDATE secret_vault_secrets s SET allowed_agents = ?::jsonb, description = COALESCE(?, s.description), allowed_agents_tag = ?"
+                + fromPrevious(" AND " + (wildcard ? AGENTS_WILDCARD_CONDITION : AGENTS_LIST_CONDITION));
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, MAPPER.writeValueAsString(allowedAgents != null ? allowedAgents : List.of("*")));
             ps.setString(2, description);
@@ -416,30 +435,30 @@ public class PostgresSecretPersistence implements ISecretPersistence {
                 ps.setString(6, expected);
                 ps.setString(7, expected);
             }
-            return ps.executeUpdate() == 1;
+            return replaced(ps);
         } catch (Exception e) {
             throw new PersistenceException("Failed to update the grant of secret " + tenantId + "/" + keyName, e);
         }
     }
 
     @Override
-    public boolean updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
         ensureSchema();
         // The list and its tag, no INSERT branch — see updateSecretGrant for why.
-        String sql = "UPDATE secret_vault_secrets SET allowed_hosts = ?::jsonb, allowed_hosts_tag = ? WHERE tenant_id = ? AND key_name = ?";
+        String sql = "UPDATE secret_vault_secrets s SET allowed_hosts = ?::jsonb, allowed_hosts_tag = ?" + fromPrevious("");
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, MAPPER.writeValueAsString(allowedHosts == null ? List.of() : allowedHosts));
             ps.setString(2, allowedHostsTag);
             ps.setString(3, tenantId);
             ps.setString(4, keyName);
-            return ps.executeUpdate() == 1;
+            return replaced(ps);
         } catch (Exception e) {
             throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
         }
     }
 
     /** A stored grant that means "every agent": absent, empty or the wildcard. */
-    private static final String AGENTS_WILDCARD_CONDITION = "(allowed_agents IS NULL OR allowed_agents = '[]'::jsonb OR allowed_agents @> '[\"*\"]'::jsonb)";
+    private static final String AGENTS_WILDCARD_CONDITION = "(allowed_agents IS NULL OR allowed_agents = 'null'::jsonb OR allowed_agents = '[]'::jsonb OR allowed_agents @> '[\"*\"]'::jsonb)";
 
     /** Containment both ways is set equality; two parameters, the same list. */
     private static final String AGENTS_LIST_CONDITION = "(allowed_agents @> ?::jsonb AND allowed_agents <@ ?::jsonb)";
@@ -515,12 +534,12 @@ public class PostgresSecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
-                                                       List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                                         List<String> allowedHosts, String allowedHostsTag) {
         ensureSchema();
         boolean anyHost = expectedAllowedHosts == null || expectedAllowedHosts.isEmpty();
-        String sql = "UPDATE secret_vault_secrets SET allowed_hosts = ?::jsonb, allowed_hosts_tag = ? WHERE tenant_id = ? AND key_name = ? AND "
-                + (anyHost ? HOSTS_OPEN_CONDITION : HOSTS_LIST_CONDITION);
+        String sql = "UPDATE secret_vault_secrets s SET allowed_hosts = ?::jsonb, allowed_hosts_tag = ?"
+                + fromPrevious(" AND " + (anyHost ? HOSTS_OPEN_CONDITION : HOSTS_LIST_CONDITION));
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, MAPPER.writeValueAsString(allowedHosts == null ? List.of() : allowedHosts));
             ps.setString(2, allowedHostsTag);
@@ -531,7 +550,7 @@ public class PostgresSecretPersistence implements ISecretPersistence {
                 ps.setString(5, expected);
                 ps.setString(6, expected);
             }
-            return ps.executeUpdate() == 1;
+            return replaced(ps);
         } catch (Exception e) {
             throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
         }
@@ -723,6 +742,11 @@ public class PostgresSecretPersistence implements ISecretPersistence {
     // ─── Metadata ───
 
     @Override
+    public boolean keepsMetadata() {
+        return true;
+    }
+
+    @Override
     public String getMetaValue(String key) {
         ensureSchema();
         String sql = "SELECT value FROM secret_vault_meta WHERE key = ?";
@@ -730,8 +754,13 @@ public class PostgresSecretPersistence implements ISecretPersistence {
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, key);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next())
-                    return rs.getString("value");
+                if (rs.next()) {
+                    String value = rs.getString("value");
+                    if (value == null) {
+                        throw new DamagedMetadataException(key);
+                    }
+                    return value;
+                }
             }
         } catch (SQLException e) {
             throw new PersistenceException("Failed to read meta value: " + key, e);
@@ -817,7 +846,6 @@ public class PostgresSecretPersistence implements ISecretPersistence {
 
     // ─── Conversion helpers ───
 
-    @SuppressWarnings("unchecked")
     private EncryptedSecret resultSetToSecret(ResultSet rs) throws SQLException {
         var secret = new EncryptedSecret();
         secret.setId(rs.getString("id"));
@@ -829,27 +857,10 @@ public class PostgresSecretPersistence implements ISecretPersistence {
         secret.setChecksum(rs.getString("checksum"));
         secret.setDescription(rs.getString("description"));
 
-        String allowedJson = rs.getString("allowed_agents");
-        if (allowedJson != null) {
-            try {
-                secret.setAllowedAgents(StoredNames.of(MAPPER.readValue(allowedJson, Object.class)));
-            } catch (Exception e) {
-                secret.setAllowedAgents(List.of("*"));
-            }
-        } else {
-            secret.setAllowedAgents(List.of("*"));
-        }
-        String hostsJson = rs.getString("allowed_hosts");
-        if (hostsJson != null) {
-            try {
-                secret.setAllowedHosts(StoredNames.of(MAPPER.readValue(hostsJson, Object.class)));
-            } catch (Exception e) {
-                // A column this code cannot read is not "any destination": refuse to
-                // resolve the secret anywhere until an operator rewrites the list.
-                throw new PersistenceException("Secret " + secret.getTenantId() + "/" + secret.getKeyName()
-                        + " has an unreadable allowed_hosts column; rewrite it with PUT .../grant", e);
-            }
-        }
+        List<String> allowedAgents = names(rs.getString("allowed_agents"));
+        secret.setAllowedAgents(allowedAgents == null ? List.of("*") : allowedAgents);
+        // SQL NULL reads as null ("any destination").
+        secret.setAllowedHosts(names(rs.getString("allowed_hosts")));
 
         secret.setAllowedAgentsTag(rs.getString("allowed_agents_tag"));
         secret.setAllowedHostsTag(rs.getString("allowed_hosts_tag"));
@@ -861,6 +872,21 @@ public class PostgresSecretPersistence implements ISecretPersistence {
         secret.setLastAccessedAt(accessedTs != null ? accessedTs.toInstant() : null);
         secret.setLastRotatedAt(rotatedTs != null ? rotatedTs.toInstant() : null);
         return secret;
+    }
+
+    /**
+     * The names in a JSON column. One this code cannot parse reads as "not a list",
+     * which refuses that secret alone until its lists are replaced.
+     */
+    private static List<String> names(String json) {
+        if (json == null) {
+            return null;
+        }
+        try {
+            return StoredNames.of(MAPPER.readValue(json, Object.class));
+        } catch (JsonProcessingException e) {
+            return Collections.singletonList(null);
+        }
     }
 
     private static EncryptedDek resultSetToDek(ResultSet rs) throws SQLException {

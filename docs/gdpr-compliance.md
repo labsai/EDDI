@@ -551,6 +551,33 @@ each of their conversations, and every node drains its asynchronous writers — 
     name even when the erasure reports success. Erase while the user can no longer sign in, or run
     the erasure again afterwards: a
     repeat rewrites what it finds. The count is `additionalDeleted.configurationOwnership`.
+
+    **Conversation descriptors without a memory** (`strandedConversationDescriptors`) — **permanently
+    deleted**: a delete that stopped half-way in an earlier release could leave the descriptor of a
+    conversation. Current and soft-deleted descriptors are deleted when they name the erased user as
+    the user of the conversation and no memory is stored for it. While there is a memory, the
+    memory decides whose conversation it is. A conversation of somebody else that the user only
+    created or can read stays.
+
+    **Agent test runs** (`agentTestRuns`) — **pseudonymized**: a run that names the erased user as
+    the one who started or cancelled it names the keyed pseudonym instead. Its results describe the
+    agent and stay. A run of theirs that is still executing is stopped (`ABORTED`), because its node
+    would otherwise write the name back; its test conversations are still deleted, unless the run was
+    asked to keep them. A run somebody else started and the user is cancelling at
+    that moment ends normally, with the pseudonym.
+
+    **Spending-control changes** (`spendControlChanges`) — **pseudonymized**: the user as proposer or
+    decider is replaced by the pseudonym, and the reason or note they wrote is removed. A proposal of
+    theirs that nobody decided yet is withdrawn; somebody else can file it again. Somebody else's
+    proposal that only carries the user's name as the last one to save the price catalog keeps
+    waiting. An approval that is being applied at that moment records its result with the pseudonym.
+    **While servers are being upgraded**, a server of the previous version can write back a change it had
+    read before the erasure, with the name in it. Finish the upgrade on all servers, then repeat
+    every erasure made during it.
+
+    **Version 5 user data** (`legacyProperties`, MongoDB only) — **permanently deleted**: the user's
+    documents in `properties` and in its backup `properties_migrated_v6`. Documents there that name no
+    user cannot be matched to anybody; a line in `notices` says how many there are.
 20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
     the conversation id, session number, agent and version, origin, times, counts, the session's
@@ -982,7 +1009,46 @@ consequence of a deployment condition the guarantee states it relies on:
    they must complete immediately. The same applies to the spend outbox: an erasure
    coordinated by a release without it neither deletes nor exports the charges still
    queued there, so finish the rollout before erasing, and before a rollback let the
-   outbox drain.
+   outbox drain. It applies to agent test runs, spending-control changes and
+   version 5 user data, too: an erasure handled by a node of a release without their erasure leaves all three as
+   they are, and such a node can write a spending-control change it read before an erasure back with the
+   person's name. **Repeat every erasure made during the upgrade once all nodes run the new release.**
+   **Before you upgrade the first node, start no more agent test runs and wait until the running ones have ended**
+   (status `RUNNING` in the list of an agent's runs). Start new ones only when all nodes run the new release. An erasure stops a run of the person's and
+   remembers on its record that the run's test conversations still have to be deleted. When a test run
+   ends on a node of an older release, that node removes the agent's oldest run records beyond
+   `eddi.agent-tests.max-runs-per-agent` without looking at this. The test conversations of a removed record stay,
+   and a repeated erasure does not find them: they carry the user id `agent-test:<runId>:…`, not the person's.
+   They hold the messages of the test suite and the agent's answers. List them in the
+   database: MongoDB `db.conversationmemories.find({userId: /^agent-test:/}, {userId: 1})`, PostgreSQL
+   `SELECT id, data->>'userId' FROM conversation_memories WHERE data->>'userId' LIKE 'agent-test:%'`. Then, in this
+   order:
+   1. As an administrator, ask `GET /agenttests/runs/{runId}` for each run. Only `404` means that the record is gone.
+      With any other answer (`200`, `403`, `500`) do not delete the run's conversations.
+   2. **A `404` alone is not enough.** A run started with `keepConversations: true` keeps its conversations on purpose.
+      Only the run record holds that choice, and it is removed like any other when the agent has newer runs. The
+      conversation itself shows that it belongs to a test (its user id starts with `agent-test:` and the run id), of
+      which agent and from when, but not whether it was to be kept. The time does not tell, either: a run during the
+      upgrade can have kept its conversations. So ask the people who started the tests, and look at the scripts that start
+      them (`keepConversations` in the body of `POST /agenttests/runs`). **Delete only the conversations of runs for which
+      they confirm that nothing was to be kept. Leave all others where they are.**
+   3. Delete the confirmed ones with `DELETE /conversationstore/conversations/{conversationId}` first. It ends and hides the
+      conversation, but its data stays in the database until the retention period for ended conversations is over
+      (`eddi.conversations.deleteEndedConversationsOnceOlderThanDays`, 365 days unless changed, counted from the last
+      interaction). An old conversation can therefore be deleted for good by the next clean-up. No button or endpoint
+      brings a hidden conversation back.
+   4. When nobody misses them, repeat the call with `?deletePermanently=true`. This cannot be undone.
+
+   **Before a rollback, let the clean-up of closed test runs finish.** A node of a release without this clean-up
+   does not know that the conversations of a run closed by an erasure, or of a run that could not delete them itself,
+   still have to be deleted, so they would stay. Start
+   no more test runs, wait until the running ones have ended, and then until no run says
+   `"conversationCleanup": "PENDING"`. The field is in `GET /agenttests/runs/{runId}` and in the list of an agent's runs.
+   For all runs at once, count them in the database: MongoDB
+   `db.agenttestruns.countDocuments({conversationCleanup: "PENDING"})`, PostgreSQL
+   `SELECT count(*) FROM resources WHERE collection_name = 'agenttestruns' AND data->>'conversationCleanup' = 'PENDING'`.
+   If the count does not go down within an hour, the log of the nodes says for which run the delete fails and why. After a
+   rollback that did not wait, start a node of this release again: it finishes the runs whose records are still stored.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health,
 document spend and the [long-term memories a turn still owes](conversation-memory.md) so far; Agent Health's
@@ -1089,6 +1155,14 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   blocks new ratings
 - Configuration changes the user made (`configChanges`: resource, version, kind, time,
   origin, client, note and changeset, under `changes`; capped at 10,000)
+- Descriptors of the user's conversations whose memory is gone (`strandedConversationDescriptors`: id,
+  title, pin, agent name and times, under `conversations`; capped at 1,000)
+- Agent test runs the user started or cancelled (`agentTestRuns`: run, suite, agent, which of the two
+  (`you`), status and times, under `runs`; capped at 10,000; the other person is not named)
+- Spending-control changes the user proposed or decided (`spendControlChanges`: what changed, status,
+  time and their own reason or note; the other person is not named)
+- Version 5 user data (`legacyProperties`, MongoDB only: the user's values from `properties` and
+  `properties_migrated_v6`). Credentials are left out, and `withheldCredentials` names the fields
 - HITL oversight (`hitlOversight`): audit samples of the user's conversations (redacted tool arguments) and the approval-decision
   facts of their conversations and decisions (capped at 10,000 each)
 - Alerting (`alerts`): for a user who runs agents, the alert rules they created or last
@@ -1164,15 +1238,16 @@ name other people; review them before handing the bundle over.
 > - `failedConversationIds` — conversations the exporter could not load at all,
 >   listed by id, and therefore absent from `conversations`. Retry the export or
 >   fetch those ids individually.
-> - `groupConversationsTruncated`, `sharedArtifactsTruncated` and
->   `failedCategories` — the same two signals for the group sections.
+> - `groupConversationsTruncated`, `sharedArtifactsTruncated` and `auditEntriesTruncated` — a cap
+>   bit in that section. The audit section holds the newest 10,000 entries; get older ones with a
+>   supplementary extract from the audit ledger.
+> - `failedCategories` — sections a database error left empty or incomplete: `memories`,
+>   `conversations`, `managedConversations`, `auditEntries`, `groupConversations`, `sharedArtifacts`,
+>   `attachments`, `connectionGrants`. An empty section that is not named here really is empty.
+>   Exporting again often fills them.
 >
 > A bundle with `complete: false` is **not** a complete Art. 15 / Art. 20
-> response — do not file the request as fulfilled on it. (The audit-record
-> cap of 10,000 is silent: the bundle does not flag it and `complete` ignores it, so
-> a user with more audit rows than that needs a supplementary extract. A failure
-> while reading the memories, mappings, audit, attachment or grant blocks is likewise
-> only logged and does not appear in `failedCategories`.)
+> response — do not file the request as fulfilled on it.
 >
 > 207 rather than 206 Partial Content, which earlier releases sent: 206 is a range
 > status and RFC 9110 requires a `Content-Range` alongside it, which this endpoint
@@ -1345,6 +1420,24 @@ skip checkpoints and tool-journal entries entirely, and both paths used to delet
 the memory after a failed attachment or checkpoint delete, which left those copies
 with nothing pointing at them.)
 
+The descriptor is deleted before the memory. When a delete stops between the two,
+the retention sweep and a user erasure still find the conversation by its memory, and
+the user the memory names, or an administrator, can repeat the permanent delete.
+Earlier releases deleted the memory first, so a delete that stopped there left the
+descriptor, with its title and user id. An erasure of that user deletes it too
+(`additionalDeleted.strandedConversationDescriptors`), and an export carries it.
+No listing shows such a descriptor; the metric
+`eddi.conversations.listing.orphaned_descriptors` counts those a listing skipped. An
+administrator finds the ids, also of soft-deleted ones, in the database: MongoDB
+`db.descriptors.aggregate([{$match: {resource: /^eddi:\/\/ai\.labs\.conversation\//}}, {$project: {_id: 1}}, {$unionWith: {coll: "descriptors.history", pipeline: [{$match: {resource: /^eddi:\/\/ai\.labs\.conversation\//}}, {$project: {_id: "$_id._id"}}]}}, {$group: {_id: "$_id"}}, {$lookup: {from: "conversationmemories", localField: "_id", foreignField: "_id", as: "memory"}}, {$match: {memory: []}}, {$project: {_id: 1}}])`,
+PostgreSQL
+`SELECT d.id FROM (SELECT id FROM resources WHERE collection_name = 'descriptors' AND data->>'resource' LIKE 'eddi://ai.labs.conversation/%' UNION SELECT id FROM resources_history WHERE collection_name = 'descriptors' AND data->>'resource' LIKE 'eddi://ai.labs.conversation/%') d WHERE NOT EXISTS (SELECT 1 FROM conversation_memories m WHERE m.id = d.id)`.
+The queries read every conversation descriptor, so run them at a quiet time. `mongosh` shows 20
+results at a time: type `it` for more, or append `.toArray()`. Descriptors from before
+5.1.6 without a user id are found only this way, not by an erasure.
+`DELETE /conversationstore/conversations/{conversationId}?deletePermanently=true`
+removes each conversation found.
+
 **A turn still running is stopped.** A conversation that has not ended yet is
 ended through the conversation service before anything is deleted, which signals
 its running turn (on this node or on the one holding its lease) to stop before its
@@ -1440,6 +1533,8 @@ should name them and the measure that bounds each one.
 | Data | Why it is out of scope | What bounds it |
 | --- | --- | --- |
 | **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. The exception is a **personal knowledge base**, which records its owner and is erased with them (see [rag.md](rag.md)). When the vault secret of its vector store is not granted to knowledge-base work, the erasure still completes without connecting: the configuration is blanked, the removal of the vectors is put on record under a keyed token of the person, never their id, and made as soon as an administrator opens the grant. That erasure answers `207` and names the knowledge base in `outstanding`, and so does a repeated one until the vectors are gone; every erasure lists it in `reviewItems` until the removal is made. The same holds after a permanent delete whose caller may not open the store: what is left is on record until an administrator repeats that delete. Nothing in any other knowledge base is keyed by a user id, so no per-user sweep of those is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
+| **Who last saved a deployment setting** (`updatedBy` of the model price catalog, the workspace settings and the connection settings) | One name per setting, replaced by the next save. It shows which administrator is responsible for a setting in force | Save the setting again with another administrator account |
+| **Version 5 documents without a user** (`properties`, `properties_migrated_v6`) | They name nobody, so no request can be matched to them | Check them by hand and drop the collection once the upgrade is verified |
 | **Application log files** (console, files a log shipper collects) | Written as text to destinations EDDI does not control and cannot rewrite afterwards. The persisted database logs *are* pseudonymised (step 13); the console copy is not. Credential material is redacted before any record is written, and user ids appear only where the logging context carries them | Keep file and shipper retention short, and treat the collected logs as a processor's data set in your record of processing |
 | **Telemetry exports** (OpenTelemetry spans, Micrometer metrics) | Spans carry conversation and agent ids and timings, never message content or user ids; metrics are aggregates. Once exported they are the collector's data, outside EDDI's reach | Retention is set on the collector or metrics backend |
 | **Approver identity in other users' HITL tool journals** | The journal is deleted by conversation id, so an approver's `decidedBy` entry inside another user's journal survives the approver's own erasure | Treat approver ids as pseudonymous staff data and bound them with the journal's retention |

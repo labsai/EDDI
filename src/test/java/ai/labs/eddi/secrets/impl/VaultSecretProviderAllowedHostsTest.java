@@ -104,13 +104,13 @@ class VaultSecretProviderAllowedHostsTest {
     void updateAllowedHosts() throws Exception {
         provider.store(REF, "value", "d", List.of("agent-a"));
 
-        var after = provider.updateAllowedHosts(REF, List.of("api.openai.com:443"));
+        var after = provider.updateAllowedHosts(REF, List.of("api.openai.com:443")).after();
 
         assertEquals(List.of("api.openai.com:443"), after.allowedHosts());
         assertEquals(List.of("agent-a"), after.allowedAgents());
         assertEquals(List.of("api.openai.com:443"), provider.getMetadata(REF).allowedHosts());
         assertEquals("value", provider.resolve(REF));
-        assertEquals(List.of(), provider.updateAllowedHosts(REF, null).allowedHosts());
+        assertEquals(List.of(), provider.updateAllowedHosts(REF, null).after().allowedHosts());
     }
 
     @Test

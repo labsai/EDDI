@@ -40,6 +40,15 @@ public enum AuditVerificationStatus {
     UNSIGNED,
 
     /**
+     * The entry carries no HMAC although this deployment was already signing when
+     * it was written: either its timestamp is after the moment signing is recorded
+     * to have begun, or an entry earlier in the same conversation is signed. The
+     * signature was removed from the row, or the entry was written by a node that
+     * ran without the signing key. Counted with the invalid entries.
+     */
+    SIGNATURE_REMOVED,
+
+    /**
      * This deployment has no signing key, so nothing can be verified. Distinct from
      * {@link #UNSIGNED}: the entry may well be signed, we just cannot check it
      * here.

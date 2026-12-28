@@ -7,10 +7,15 @@ package ai.labs.eddi.secrets;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.secrets.ISecretProvider.GrantConflictException;
+import ai.labs.eddi.secrets.ISecretProvider.GrantWrite;
 import ai.labs.eddi.secrets.ISecretProvider.SecretNotFoundException;
 import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -62,8 +67,21 @@ public class VaultGrantService {
     /** Ledger task id of an administrator's confirmation of a stored grant. */
     public static final String CONFIRM_AUDIT_TASK_ID = "vault.grant.confirm";
 
+    /** Ledger task id of an administrator replacing a secret's lists. */
+    public static final String UPDATE_AUDIT_TASK_ID = "vault.grant.update";
+
     /** Ledger task id of removing a permanently deleted agent from a grant. */
     public static final String REVOKE_AUDIT_TASK_ID = "vault.grant.revoke-deleted-agent";
+
+    /**
+     * Entries about grants that the audit ledger did not take: of changes and
+     * confirmations that are stored, and of attempts whose outcome is unknown.
+     */
+    static final String METER_AUDIT_LOST = "eddi.vault.grant.audit.lost";
+
+    /** For the answer to a change that is stored and missing from the ledger. */
+    public static final String AUDIT_LOST_WARNING = "The change is stored, but the audit ledger did not take its entry. "
+            + "The server log holds it, marked [SECURITY].";
 
     /**
      * Compare-and-set attempts before giving up. Each conflict means another writer
@@ -73,6 +91,11 @@ public class VaultGrantService {
 
     /** Same cap the replacing endpoint enforces. */
     public static final int MAX_ALLOWED_AGENTS = 500;
+
+    /** Characters of one list in the log: room for the agents at the cap above. */
+    static final int MAX_LOGGED_LIST = 16_384;
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final ISecretProvider secretProvider;
     private final AuditLedgerService auditLedgerService;
@@ -84,11 +107,15 @@ public class VaultGrantService {
      */
     private final SecretResolver secretResolver;
 
+    private final Counter auditLost;
+
     @Inject
-    public VaultGrantService(ISecretProvider secretProvider, AuditLedgerService auditLedgerService, SecretResolver secretResolver) {
+    public VaultGrantService(ISecretProvider secretProvider, AuditLedgerService auditLedgerService, SecretResolver secretResolver,
+            MeterRegistry meterRegistry) {
         this.secretProvider = secretProvider;
         this.auditLedgerService = auditLedgerService;
         this.secretResolver = secretResolver;
+        this.auditLost = meterRegistry.counter(METER_AUDIT_LOST);
     }
 
     /**
@@ -101,8 +128,14 @@ public class VaultGrantService {
      * @param changed
      *            false when the agent was already granted, or the secret is open to
      *            every agent
+     * @param recorded
+     *            false when the grant was changed and the audit ledger did not take
+     *            its entry
      */
-    public record AppendResult(SecretMetadata before, SecretMetadata after, boolean changed) {
+    public record AppendResult(SecretMetadata before, SecretMetadata after, boolean changed, boolean recorded) {
+        public AppendResult(SecretMetadata before, SecretMetadata after, boolean changed) {
+            this(before, after, changed, true);
+        }
     }
 
     /**
@@ -141,12 +174,12 @@ public class VaultGrantService {
                 return new AppendResult(before, withGrant(before, next), true);
             }
             try {
-                SecretMetadata after = secretProvider.updateGrant(secret, next, null, current);
+                GrantWrite write = secretProvider.updateGrant(secret, next, null, current);
                 // Every node, not only this one: the event reaches the cluster. The
                 // grant only: the value and its clients are unchanged.
                 secretResolver.invalidateGrant(secret);
-                audit(AUDIT_TASK_ID, secret, agentId, actor, origin, current, after.allowedAgents());
-                return new AppendResult(before, after, true);
+                boolean recorded = audit(AUDIT_TASK_ID, secret, agentId, actor, origin, write);
+                return new AppendResult(write.before(), write.after(), true, recorded);
             } catch (GrantConflictException e) {
                 // Somebody else changed the grant between the read and the guarded write.
                 // Re-read and try again: their change is kept, ours is added to it.
@@ -254,11 +287,11 @@ public class VaultGrantService {
                 return false;
             }
             try {
-                SecretMetadata after = secretProvider.updateGrant(secret, next, null, current);
+                GrantWrite write = secretProvider.updateGrant(secret, next, null, current);
                 // As for an append: every node drops the cached grant, so the agent
                 // just removed is refused at its next resolution.
                 secretResolver.invalidateGrant(secret);
-                audit(REVOKE_AUDIT_TASK_ID, secret, agentId, actor, "agent-delete", current, after.allowedAgents());
+                audit(REVOKE_AUDIT_TASK_ID, secret, agentId, actor, "agent-delete", write);
                 return true;
             } catch (GrantConflictException e) {
                 lastConflict = e;
@@ -278,15 +311,67 @@ public class VaultGrantService {
      * @param origin
      *            which call it was ({@code grant/accept},
      *            {@code accept-stored-grants}, {@code adopt-master-key})
+     * @return false when the ledger did not take the entry
      */
-    public void recordConfirmation(SecretMetadata confirmed, String actor, String origin) {
+    public boolean recordConfirmation(SecretMetadata confirmed, String actor, String origin) {
         SecretReference secret = new SecretReference(confirmed.tenantId(), confirmed.keyName());
         LOGGER.warnf("[SECURITY] The stored grant of %s was confirmed by '%s' (%s).", sanitize(secret.toReferenceString()),
                 sanitize(actor != null ? actor : "unknown"), origin);
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("allowedAgents", SecretMetadata.canonicalGrant(confirmed.allowedAgents()));
         output.put("allowedHosts", confirmed.allowedHosts() == null ? List.of() : List.copyOf(confirmed.allowedHosts()));
-        submit(CONFIRM_AUDIT_TASK_ID, secret, null, actor, origin, output);
+        return submit(CONFIRM_AUDIT_TASK_ID, secret, null, actor, origin, output);
+    }
+
+    /**
+     * Records one committed write of a secret's lists, in the log and in the audit
+     * ledger: both lists as that write replaced them and as it stored them. Never
+     * throws: the edit is written already.
+     *
+     * @return false when the ledger did not take the entry
+     */
+    public boolean recordGrantEdit(GrantWrite write, String actor, String origin) {
+        SecretMetadata before = write.before();
+        SecretMetadata after = write.after();
+        SecretReference secret = new SecretReference(after.tenantId(), after.keyName());
+        LOGGER.infof("The grant of %s was edited by '%s' (%s).", sanitize(secret.toReferenceString()),
+                sanitize(actor != null ? actor : "unknown"), origin);
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("previousAllowedAgents", recorded(SecretMetadata.canonicalGrant(before.allowedAgents())));
+        output.put("allowedAgents", recorded(SecretMetadata.canonicalGrant(after.allowedAgents())));
+        output.put("previousAllowedHosts", recorded(before.allowedHosts()));
+        output.put("allowedHosts", recorded(after.allowedHosts()));
+        return submit(UPDATE_AUDIT_TASK_ID, secret, null, actor, origin, output);
+    }
+
+    /**
+     * Records a write of a secret's lists that failed on the way, so that nobody
+     * knows whether it is stored. Only what was asked for is recorded: a list read
+     * afterwards may be another editor's. Never throws.
+     *
+     * @param allowedAgents
+     *            the agent list the write carried; null when it carried none
+     * @param allowedHosts
+     *            the host list the write carried; null when it carried none
+     */
+    public void recordAttemptedGrantEdit(SecretReference secret, List<String> allowedAgents, List<String> allowedHosts, String actor,
+                                         String origin) {
+        LOGGER.warnf("An edit of the grant of %s by '%s' (%s) failed while it was written; whether it is stored is not known.",
+                sanitize(secret.toReferenceString()), sanitize(actor != null ? actor : "unknown"), origin);
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("result", "attempted, outcome unknown");
+        if (allowedAgents != null) {
+            output.put("requestedAllowedAgents", recorded(SecretMetadata.canonicalGrant(allowedAgents)));
+        }
+        if (allowedHosts != null) {
+            output.put("requestedAllowedHosts", recorded(allowedHosts));
+        }
+        submit(UPDATE_AUDIT_TASK_ID, secret, null, actor, origin, output);
+    }
+
+    /** A list for the ledger; an entry that is not text is said in words. */
+    private static List<String> recorded(List<String> list) {
+        return list == null ? List.of() : list.stream().map(entry -> entry == null ? "(not text)" : entry).toList();
     }
 
     private static SecretMetadata withGrant(SecretMetadata metadata, List<String> grant) {
@@ -294,30 +379,83 @@ public class VaultGrantService {
                 metadata.lastRotatedAt(), metadata.checksum(), metadata.description(), List.copyOf(grant), metadata.allowedHosts());
     }
 
-    private void audit(String taskId, SecretReference secret, String agentId, String actor, String origin, List<String> previous,
-                       List<String> now) {
+    private boolean audit(String taskId, SecretReference secret, String agentId, String actor, String origin, GrantWrite write) {
         Map<String, Object> output = new LinkedHashMap<>();
         output.put(AUDIT_TASK_ID.equals(taskId) ? "grantedAgentId" : "revokedAgentId", agentId);
-        output.put("previousAllowedAgents", List.copyOf(previous));
-        output.put("allowedAgents", List.copyOf(now));
-        submit(taskId, secret, agentId, actor, origin, output);
+        output.put("previousAllowedAgents", recorded(write.before().allowedAgents()));
+        output.put("allowedAgents", recorded(write.after().allowedAgents()));
+        return submit(taskId, secret, agentId, actor, origin, output);
     }
 
-    private void submit(String taskId, SecretReference secret, String agentId, String actor, String origin, Map<String, Object> output) {
+    /**
+     * Hands an entry to the ledger. The change it records is stored already, so a
+     * ledger that does not take it (its queue is full) changes no outcome: the
+     * entry goes to the log instead and is counted.
+     *
+     * @return false when the ledger did not take it; true also when there is no
+     *         ledger to take it
+     */
+    private boolean submit(String taskId, SecretReference secret, String agentId, String actor, String origin, Map<String, Object> output) {
         if (auditLedgerService == null || !auditLedgerService.isEnabled()) {
-            return;
+            return true;
         }
+        String reason = "the ledger refused it";
+        output.put("actor", actor != null ? actor : "unknown");
         try {
             Map<String, Object> input = new LinkedHashMap<>();
             input.put("secret", secret.toReferenceString());
             input.put("origin", origin);
-            output.put("actor", actor != null ? actor : "unknown");
-            auditLedgerService.submit(new AuditEntry(UUID.randomUUID().toString(), null, agentId, null, actor, null, 0, taskId,
-                    AUDIT_TASK_TYPE, 0, 0L, input, output, null, null, List.of(taskId), 0.0, Instant.now(), null, null));
+            if (auditLedgerService.submit(new AuditEntry(UUID.randomUUID().toString(), null, agentId, null, actor, null, 0, taskId,
+                    AUDIT_TASK_TYPE, 0, 0L, input, output, null, null, List.of(taskId), 0.0, Instant.now(), null, null))) {
+                return true;
+            }
         } catch (Exception e) {
-            // The grant is written; a failed audit write must not report it as failed.
-            LOGGER.warnf("Failed to write the %s audit entry of %s for agent '%s': %s", taskId, sanitize(secret.toReferenceString()),
-                    sanitize(agentId), sanitize(e.getMessage()));
+            reason = e.toString();
         }
+        auditLost.increment();
+        LOGGER.warnf("[SECURITY] The audit ledger holds no %s entry for %s by '%s' (%s): %s. The entry: %s", taskId,
+                sanitize(secret.toReferenceString()), sanitize(actor != null ? actor : "unknown"), origin, sanitize(reason),
+                sanitize(asJson(output)));
+        return false;
+    }
+
+    /**
+     * The entry for the log, as JSON, so that no text in a list can look like
+     * another field. Each list is cut by itself, so a long one hides no other; the
+     * field {@code <list>Cut} then says so.
+     */
+    private static String asJson(Map<String, Object> output) {
+        Map<String, Object> shown = new LinkedHashMap<>();
+        output.forEach((field, value) -> {
+            if (value instanceof List<?> list) {
+                List<String> kept = withinLimit(list);
+                shown.put(field, kept);
+                if (!kept.equals(list)) {
+                    shown.put(field + "Cut", "cut after " + MAX_LOGGED_LIST + " characters, " + list.size() + " entries in all");
+                }
+            } else {
+                shown.put(field, value);
+            }
+        });
+        try {
+            return MAPPER.writeValueAsString(shown);
+        } catch (JsonProcessingException e) {
+            return "(cannot be written: " + e.getMessage() + ")"; // Strings and lists of strings: does not happen.
+        }
+    }
+
+    private static List<String> withinLimit(List<?> list) {
+        List<String> kept = new ArrayList<>();
+        int room = MAX_LOGGED_LIST;
+        for (Object entry : list) {
+            String text = String.valueOf(entry);
+            if (text.length() > room) {
+                kept.add(text.substring(0, room));
+                break;
+            }
+            kept.add(text);
+            room -= text.length();
+        }
+        return kept;
     }
 }

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import java.util.Map;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
@@ -49,6 +50,14 @@ public interface ITenantQuotaStore {
      * mongodb, so the documented behaviour did not apply to the default deployment.
      */
     String ACCOUNTING_UNAVAILABLE = "Quota accounting unavailable — denying request for safety";
+
+    /** For an administrator whose read of quota data failed. */
+    String NOT_READ = "The quota data could not be read, because the database did not answer. Check the connection to the database, then try "
+            + "again.";
+
+    /** For an administrator whose change of quota data was not confirmed. */
+    String NOT_CHANGED = "The database did not confirm the change of the quota data. Check the connection to the database, read the data again, "
+            + "and repeat the change if it was not made.";
 
     /**
      * Refuse the request, flagged as an accounting outage rather than a limit
@@ -121,6 +130,8 @@ public interface ITenantQuotaStore {
      * List all configured tenant quotas.
      *
      * @return list of all quotas
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
      */
     List<TenantQuota> listQuotas();
 
@@ -137,6 +148,8 @@ public interface ITenantQuotaStore {
      *
      * @param tenantId
      *            tenant identifier
+     * @throws QuotaAccountingUnavailableException
+     *             if the store did not confirm the deletion
      */
     void deleteQuota(String tenantId);
 
@@ -265,6 +278,68 @@ public interface ITenantQuotaStore {
         // nothing held by a store without reservation support
     }
 
+    // ─── Agent slots ───
+
+    /**
+     * Announces that {@code agentId} is about to be deployed, and answers which
+     * agents were announced before it. Both are one indivisible step, on every
+     * node: of two concurrent callers, the later one always sees the earlier one.
+     * That order is what makes the agent limit exact — a caller that then counts
+     * the deployed agents counts every earlier deployment either as deployed or as
+     * reserved.
+     * <p>
+     * Checks no limit itself. Expired reservations are dropped.
+     *
+     * @param token
+     *            unique to this reservation; {@link #releaseAgentSlot} takes it
+     * @param ttl
+     *            how long the reservation counts when it is never released (the
+     *            node died)
+     * @return the unexpired reservations made earlier, token to agent id; may name
+     *         {@code agentId} itself
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached, or does not support it (fail
+     *             closed)
+     */
+    default Map<String, String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+        throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
+    }
+
+    /**
+     * Extends the reservation made with {@code token} to {@code ttl} from now, but
+     * only while it still counts. One that has expired is never brought back: other
+     * deployments may have been admitted without it.
+     *
+     * @return whether the reservation still counts
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
+     */
+    default boolean renewAgentSlot(String tenantId, String token, Duration ttl) {
+        throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
+    }
+
+    /**
+     * The unexpired reservations of a tenant, token to agent id, as every node sees
+     * them at this moment.
+     *
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
+     */
+    default Map<String, String> agentSlots(String tenantId) {
+        throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
+    }
+
+    /**
+     * Gives back the reservation made with {@code token}. Repeating it does
+     * nothing.
+     *
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached; the TTL then frees the slot
+     */
+    default void releaseAgentSlot(String tenantId, String token) {
+        // nothing reserved by a store without support
+    }
+
     // ─── Usage Reporting ───
 
     /**
@@ -279,6 +354,8 @@ public interface ITenantQuotaStore {
      *            tenant identifier
      * @return current usage snapshot (never null — returns zeros for unknown
      *         tenants)
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
      */
     UsageSnapshot getUsage(String tenantId);
 
@@ -312,6 +389,8 @@ public interface ITenantQuotaStore {
      *
      * @param tenantId
      *            tenant identifier
+     * @throws QuotaAccountingUnavailableException
+     *             if the store did not confirm the reset
      */
     void resetUsage(String tenantId);
 }

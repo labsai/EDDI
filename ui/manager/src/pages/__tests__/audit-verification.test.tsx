@@ -130,6 +130,33 @@ describe("audit integrity banner", () => {
     expect(within(entry).queryByTestId("entry-verify-unproven")).not.toBeInTheDocument();
   });
 
+  it("explains an entry whose signature is missing although signing was on", async () => {
+    serveVerification(
+      report({
+        valid: 3,
+        invalid: 1,
+        problems: [
+          {
+            entryId: "audit-2",
+            conversationId: "conv1",
+            sequence: 1,
+            timestamp: "2026-09-26T10:00:00Z",
+            status: "SIGNATURE_REMOVED",
+            hmacVersion: null,
+          },
+        ],
+      }),
+    );
+    await searchConversation();
+    const banner = await verdictShown();
+    expect(banner.dataset.verdict).toBe("tampered");
+    expect(within(banner).getByTestId("tampered-signature-removed")).toBeInTheDocument();
+    expect(within(banner).queryByTestId("tampered-content")).not.toBeInTheDocument();
+    const entry = screen.getByTestId("audit-entry-audit-2");
+    expect(within(entry).getByTestId("entry-verify-invalid").dataset.problem).toBe("SIGNATURE_REMOVED");
+    expect(within(entry).queryByTestId("entry-verify-unproven")).not.toBeInTheDocument();
+  });
+
   it("names both causes when content and an agent signature fail", async () => {
     const problem = (entryId: string, status: "INVALID" | "AGENT_SIGNATURE_INVALID") => ({
       entryId,

@@ -62,7 +62,7 @@ for anything this page does not cover.
 | `GET /conversationstore/conversations` | List conversations (paged, filterable) | `200` list |
 | `GET /conversationstore/conversations/search?q=` | Search **my** conversations by title (paged; see [Searching my conversations](#searching-my-conversations)) | `200` list |
 | `GET /conversationstore/conversations/simple/{conversationId}` | Read a conversation (same shape as `GET /agents/{id}`) | `200` |
-| `GET /conversationstore/conversations/{conversationId}` | Read the raw stored conversation memory. The `audit:*` step data (the compiled system prompt above all; `audit:token_usage` stays) is withheld unless the caller has `VIEW` on the agent — the same rule `approval-status?detail=full` and MCP `read_audit_trail` apply | `200` |
+| `GET /conversationstore/conversations/{conversationId}` | Read the raw stored conversation memory. The `audit:*` step data (the compiled system prompt above all; `audit:token_usage` stays) is withheld unless the caller is an administrator, or an editor with `VIEW` on the agent — also with workspaces off. `approval-status?detail=full` and MCP `get_approval_status` apply the same rule | `200` |
 | `DELETE /conversationstore/conversations/{conversationId}` | Delete a conversation | `204` |
 | `GET /conversationstore/conversations/active/{agentId}` | Open conversations of an agent (admin, editor; optional `agentVersion`) | `200` list |
 | `POST /conversationstore/conversations/end` | End a list of conversations (admin, editor) | `200` |

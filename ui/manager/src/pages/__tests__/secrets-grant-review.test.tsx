@@ -5,7 +5,7 @@ import { SecretsPage } from "@/pages/secrets";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { http, HttpResponse } from "msw";
 
-const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
+const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast: toastMock }));
 
 function secret(keyName: string, extra: Record<string, unknown> = {}) {
@@ -88,8 +88,10 @@ describe("SecretsPage — a secret whose access needs review", () => {
     await userEvent.click(await screen.findByTestId("edit-grant-old-key"));
     // Leaving a stored host out counts as narrowing the list and needs its tick.
     const dialog = await screen.findByRole("dialog");
-    await userEvent.click(await within(dialog).findByRole("checkbox"));
-    await userEvent.click(within(dialog).getByRole("button", { name: /save/i }));
+    expect(within(dialog).getByTestId("grant-hosts-left-out")).toBeInTheDocument();
+    expect(within(dialog).queryByTestId("grant-hosts-any-chosen")).not.toBeInTheDocument();
+    await userEvent.click(await within(dialog).findByTestId("grant-hosts-acknowledge"));
+    await userEvent.click(within(dialog).getByTestId("grant-save"));
 
     await waitFor(() =>
       expect(saved).toMatchObject({
@@ -99,6 +101,75 @@ describe("SecretsPage — a secret whose access needs review", () => {
         expectedAllowedHosts: ["api.example.com", null],
       }),
     );
+  });
+
+  it("does not lift the destination restriction when no stored host could be read, unless that is chosen", async () => {
+    let saved: unknown = null;
+    server.use(
+      http.get("*/secretstore/secrets/default", () =>
+        HttpResponse.json([secret("old-key", { grantUnverified: true, allowedAgents: ["agent-a"], allowedHosts: [null] })]),
+      ),
+      http.put("*/secretstore/secrets/default/old-key/grant", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("dryRun") === "true") {
+          return HttpResponse.json({ agentsLosingAccess: [], complete: true });
+        }
+        saved = await request.json();
+        return HttpResponse.json(secret("old-key"));
+      }),
+    );
+
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("edit-grant-old-key"));
+    const dialog = await screen.findByRole("dialog");
+    const save = within(dialog).getByTestId("grant-save");
+    const choice = within(dialog).getByTestId("grant-hosts-any-chosen");
+    expect(choice).not.toBeChecked();
+    expect(save).toBeDisabled();
+
+    await userEvent.click(choice);
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+
+    await waitFor(() => expect(saved).toMatchObject({ allowedHosts: [], expectedAllowedHosts: [null] }));
+  });
+
+  it("asks for the choice too when a secret awaiting review has no destinations", async () => {
+    let saved: unknown = null;
+    server.use(
+      http.get("*/secretstore/secrets/default", () =>
+        HttpResponse.json([secret("open-key", { grantUnverified: true, allowedAgents: ["agent-a"], allowedHosts: [] })]),
+      ),
+      http.put("*/secretstore/secrets/default/open-key/grant", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("dryRun") === "true") {
+          return HttpResponse.json({ agentsLosingAccess: [], complete: true });
+        }
+        saved = await request.json();
+        return HttpResponse.json(secret("open-key"));
+      }),
+    );
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("edit-grant-open-key"));
+    const dialog = await screen.findByRole("dialog");
+    const save = within(dialog).getByTestId("grant-save");
+    const choice = within(dialog).getByTestId("grant-hosts-any-chosen");
+    expect(within(dialog).queryByTestId("grant-hosts-left-out")).not.toBeInTheDocument();
+    expect(save).toBeDisabled();
+
+    await userEvent.click(choice);
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    await waitFor(() => expect(saved).toMatchObject({ allowedHosts: [] }));
+  });
+
+  it("asks for no choice when the stored destinations are readable", async () => {
+    server.use(
+      http.get("*/secretstore/secrets/default", () => HttpResponse.json([secret("open-key", { allowedHosts: [] })])),
+    );
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("edit-grant-open-key"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByTestId("grant-hosts-left-out")).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId("grant-hosts-any-chosen")).not.toBeInTheDocument();
   });
 
   it("does not confirm when the access changed since the row was loaded, and shows the new state", async () => {
@@ -124,6 +195,28 @@ describe("SecretsPage — a secret whose access needs review", () => {
     expect(screen.getByTestId("grant-unverified-changed-key")).toBeInTheDocument();
     // And the administrator is told that nothing was confirmed.
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining("was not confirmed")));
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
+
+  it("passes on the warning that comes with a saved access change", async () => {
+    server.use(
+      http.get("*/secretstore/secrets/default", () => HttpResponse.json([secret("some-key")])),
+      http.put("*/secretstore/secrets/:tenantId/:keyName/grant", () =>
+        HttpResponse.json({ allowedAgents: ["*"], agentsLosingAccess: [], warning: "The audit ledger did not take its entry." }),
+      ),
+    );
+
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("edit-grant-action-some-key"));
+    await userEvent.type(await screen.findByTestId("grant-description-input"), "x");
+    await userEvent.click(screen.getByTestId("grant-save"));
+
+    await waitFor(() =>
+      expect(toastMock.warning).toHaveBeenCalledWith(
+        expect.stringContaining("some-key"),
+        expect.objectContaining({ description: "The audit ledger did not take its entry." }),
+      ),
+    );
     expect(toastMock.success).not.toHaveBeenCalled();
   });
 

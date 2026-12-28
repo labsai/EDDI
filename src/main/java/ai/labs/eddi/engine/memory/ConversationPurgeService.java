@@ -218,7 +218,7 @@ public class ConversationPurgeService {
             return; // the store answers null for a conversation that does not exist
         }
         String userId = snapshot.getUserId();
-        String expectedPrefix = AgentTestConversations.USER_ID_PREFIX + runId + ":";
+        String expectedPrefix = AgentTestConversations.userIdPrefixOf(runId);
         if (userId == null || !userId.startsWith(expectedPrefix)) {
             throw new PurgeRefusedException("Conversation " + sanitize(conversationId) + " is not a conversation of agent test run "
                     + sanitize(runId) + "; refusing to delete it.");
@@ -345,8 +345,11 @@ public class ConversationPurgeService {
         if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
             standaloneDynamicAgents.get().cleanup(conversationId);
         }
-        conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
+        // The snapshot goes last: the retention sweep, a user erasure and the clean-up
+        // of an agent test run find the conversation by it, and so does the check of an
+        // owner who repeats the delete.
         conversationDescriptorStore.deleteAllDescriptor(conversationId);
+        conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
         // Once more, after the snapshot: a write that had started before the seal above
         // was waited for, but the conversation's turn may be running on another node,
         // where only its cancel signal stops it. Best effort — nothing is left to retry

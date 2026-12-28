@@ -769,13 +769,6 @@ public class ApiCallExecutor implements IApiCallExecutor {
     private static final int MAX_ITEM_ERROR_BODY_CHARS = 2_000;
 
     /**
-     * The step code postResponse runs with when at least one item failed — HTTP's
-     * own "Multi-Status". Instructions gated on the default codes (200, 201) do not
-     * run on a partial result unless the author adds it.
-     */
-    static final int FOR_EACH_PARTIAL_HTTP_CODE = 207;
-
-    /**
      * One request per element of {@code forEach.pathToTargetArray}, collected into
      * one array.
      * <p>

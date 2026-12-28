@@ -21,6 +21,16 @@ export interface SpaceSecret {
   createdAt?: string | null;
 }
 
+/** A stored secret, with what the backend had to say about it. */
+export interface SpaceSecretStored extends SpaceSecret {
+  /**
+   * Set when the secret was stored and something about it needs a look, such as
+   * deployed agents its grant leaves out. One text from the `X-Eddi-Warnings`
+   * header, with commas of its own.
+   */
+  warning?: string;
+}
+
 /**
  * The body of `PUT /spacestore/secrets/{keyName}`. Under
  * `eddi.vault.grant-enforcement=enforce` (the default) a create must carry both
@@ -59,18 +69,19 @@ export function listSpaceSecrets(space: string): Promise<SpaceSecret[]> {
  * caller's: hosts, or `["*"]` — or `undefined` on a rotation, which keeps the
  * stored list.
  */
-export function storeSpaceSecret(
+export async function storeSpaceSecret(
   space: string,
   keyName: string,
   value: string,
   allowedHosts: string[] | undefined,
   description?: string,
   existing = false
-): Promise<SpaceSecret> {
+): Promise<SpaceSecretStored> {
   const body: SpaceSecretWrite = { value, description };
   if (allowedHosts) body.allowedHosts = allowedHosts;
   if (!existing) body.allowedAgents = [ALL_AGENTS];
-  return api.put<SpaceSecret>(`/spacestore/secrets/${nameSeg(keyName)}?${q(space)}`, body);
+  const { data, headers } = await api.putWithResponse<SpaceSecret>(`/spacestore/secrets/${nameSeg(keyName)}?${q(space)}`, body);
+  return { ...data, warning: headers.get("X-Eddi-Warnings") || undefined };
 }
 
 export function deleteSpaceSecret(space: string, keyName: string): Promise<void> {

@@ -219,7 +219,7 @@ eddi_conversation_redo_duration_seconds     # Redo latency (timer)
 
 ```text
 eddi_tool_execution_success_total           # Successful executions
-eddi_tool_execution_failure_total           # Failed executions
+eddi_tool_execution_failure_total           # Failed executions, also those the tool reports in its result (see below)
 eddi_tool_execution_cached_total            # Cache-served executions
 eddi_tool_execution_ratelimited_total       # Rate-limited executions
 eddi_tool_execution_timeout_total           # Executions abandoned at their per-tool timeout
@@ -239,12 +239,20 @@ All execution metrics support a `tool` label for per-tool breakdown (except `edd
 rate(eddi_tool_execution_success_total{tool="weather"}[5m])
 ```
 
+A call counts as failed when it threw, timed out or was rate limited, and also when
+its result says so: a text starting with `Error:`, an HTTP call's `{"error": …}` or a
+status other than 2xx. That is the reading the `tool_result` event, the trace and the
+repeat guard use. A result that says the call did not run
+(`{"status":"NOT_EXECUTED"}`) is in neither counter. An HTTP tool that often answers
+404 therefore has a high failure rate, also in the `EddiToolFailureRatio` alert.
+
 **Which call was slow — tracing.** The duration timer says a tool is slow on
 average; a trace says which call, in which turn, and where the time went. With
 tracing on (`QUARKUS_OTEL_SDK_DISABLED=false` plus an OTLP endpoint) every tool
 call is an `execute_tool <tool>` span with `gen_ai.tool.name`,
 `gen_ai.tool.call.id`, `eddi.tool.source` and, when it never reached the tool,
-`eddi.tool.cache_hit=true` or `error.type=rate_limited`/`timeout`. While it runs,
+`eddi.tool.cache_hit=true` or `error.type=rate_limited`/`timeout`; a failure the tool
+returned in its result is `error.type=tool_error`. While it runs,
 EDDI sends that span's W3C `traceparent` to the httpcall, MCP (header and
 `params._meta`), A2A or built-in-tool endpoint it calls, so a traced downstream
 service shows up as its child. Switch the propagation off with
@@ -1405,6 +1413,7 @@ eddi_vault_reseal_failures_total            # Sealed rows a DEK rotation could n
 eddi_vault_legacy_unbound_opened_count_total # Reads and DEK rotations that needed the no-AAD legacy fallback (refused ones included). The pass at each start re-seals such values without counting here
 eddi_vault_grant_binding_tagged_count_total # Secrets whose grant lists were tagged after the fact: existing rows during the upgrade window, or an administrator's confirmation
 eddi_vault_grant_binding_refused_count_total # Reads refused because allowedAgents or allowedHosts has no valid tag (changed outside EDDI). Refused attempts over time, not the current state: see grantUnverified in the secret listing for what needs review now
+eddi_vault_grant_audit_lost_total           # Entries the audit ledger did not take: grant edits and confirmations that are in effect, and attempted edits whose outcome is unknown; the entry is in the log as a [SECURITY] line
 eddi_vault_grant_refusals_total             # Resolutions refused under enforce because the secret's agent grant leaves out the asker or cannot be read; a missing secret is not counted
 eddi_vault_cache_hits_total                 # Resolved-secret cache hits
 eddi_vault_cache_misses_total               # Resolved-secret cache misses
