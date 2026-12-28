@@ -2568,8 +2568,9 @@ first, and it is marked gone after that.
   the list does not name; they stay until the document is embedded again under a list that no longer
   counts, or until the source is purged and its next complete runs have swept them. Such a node also
   starts a source that replaced a removed one without waiting for the removal, which can then take what
-  that run wrote; purge the source's state and run it to get it back. Upgrade every node before removing
-  sources or changing their type. A node of an earlier release also still gives up on a queued deletion
+  that run wrote; purge the source's state and run it to get it back. It can also drop the record of what
+  a run left whose source got another scope meanwhile. Upgrade every node before removing
+  sources or changing their type or scope. A node of an earlier release also still gives up on a queued deletion
   after `eddi.rag.ingestion.work.max-attempts` attempts. The source's next run on an upgraded node takes
   such a deletion up again by itself; a source that has no `cron` and nothing waking it needs **Run now**.
 - **A source removed and replaced while its run was still ending.** What that run left is recorded for

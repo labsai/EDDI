@@ -435,7 +435,7 @@ public class RagSourceIngestionService {
         }
         // Same type, same place: the scope is what can still have changed.
         if (!now.sameScopeAs(source) && runStore.written()) {
-            withdrawWhatTheRunWrote(ragConfigId, current, source, runId, runStore.destination());
+            withdrawWhatTheRunWrote(ragConfigId, ranWith, current, source, runId, runStore.destination());
         }
     }
 
@@ -479,8 +479,8 @@ public class RagSourceIngestionService {
      * reconciled like any other file that stopped being listed. The cost is one
      * re-embedding of the source, in a race that needs a scope change during a run.
      */
-    private void withdrawWhatTheRunWrote(String ragConfigId, RagConfiguration current, IngestionSource source,
-                                         String runId, IngestionPipeline.PinnedDestination wroteTo) {
+    private void withdrawWhatTheRunWrote(String ragConfigId, RagConfiguration ranWith, RagConfiguration current,
+                                         IngestionSource source, String runId, IngestionPipeline.PinnedDestination wroteTo) {
         LOGGER.warnf("The scope of source '%s' of knowledge base %s changed while run %s was in flight; removing "
                 + "what that run wrote, and its documents will be embedded again", LogSanitizer.sanitize(source.getName()),
                 LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(runId));
@@ -496,7 +496,8 @@ public class RagSourceIngestionService {
             if (leadsTo(ragConfigId, current, wroteTo)) {
                 oweRunRemoval(ragConfigId, source, runId);
             } else {
-                recordRunCleanup(ragConfigId, current, source, WITHDRAWN + runId, wroteTo.destination());
+                // With the parameters that lead there: the update may have changed those too.
+                recordRunCleanup(ragConfigId, ranWith, source, WITHDRAWN + runId, wroteTo.destination());
             }
         }
     }
