@@ -69,6 +69,7 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 
 /**
@@ -2239,9 +2240,32 @@ class GdprComplianceServiceTest {
             GdprDeletionResult result = service.deleteUserData("alice");
 
             assertFalse(result.complete());
-            assertEquals(List.of("personalKnowledgeBases: vectors of knowledge base kb-1"), result.outstanding());
+            assertEquals("personalKnowledgeBases: vectors of knowledge base kb-1", result.outstanding().getFirst());
             assertTrue(result.failedSteps().isEmpty(), result.failedSteps().toString());
+        }
+
+        @Test
+        @DisplayName("the directory entry stays while a removal is outstanding, the answer says so, and the repeated erasure removes it")
+        void directoryEntryStaysWhileSomethingIsOutstanding() throws Exception {
+            var knowledgeBases = participant("personalKnowledgeBases", 1, null);
+            doReturn(new IGdprParticipant.Erased(1, List.of("vectors of knowledge base kb-1")))
+                    .doReturn(new IGdprParticipant.Erased(0, List.of())).when(knowledgeBases).eraseReporting("alice");
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(knowledgeBases, directory);
+
+            GdprDeletionResult first = service.deleteUserData("alice");
+
+            verify(directory, never()).erase(anyString());
+            assertFalse(first.additionalDeleted().containsKey("userDirectory"));
+            assertEquals(2, first.outstanding().size(), first.outstanding().toString());
+            assertTrue(first.outstanding().get(1).startsWith("userDirectory: kept") && first.outstanding().get(1).contains("Repeat the erasure"),
+                    first.outstanding().toString());
+
+            GdprDeletionResult repeated = service.deleteUserData("alice");
+
             verify(directory).erase("alice");
+            assertTrue(repeated.complete(), repeated.outstanding().toString());
         }
 
         @Test

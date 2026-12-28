@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
@@ -280,11 +281,11 @@ class CallerTokenChainPolicyTest {
             workflowStore.read(WORKFLOW_ID, 2).setSavedBy("alice");
             var policy = policy(true);
 
-            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice"));
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice", Set.of()));
             assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
-                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", "bob"));
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", "bob", Set.of()));
             assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
-                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", null));
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", null, Set.of()));
             assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
                     () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
         }
@@ -297,15 +298,15 @@ class CallerTokenChainPolicyTest {
             workflowStore.read(WORKFLOW_ID, 2).setSavedBy("alice");
             sibling(agent, false, PLAIN_CALL);
             assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
-                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice"));
+                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice", Set.of()));
 
             workflowStore.read(OTHER_WORKFLOW, 1).setSavedBy("mallory");
             assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
-                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice"));
+                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice", Set.of()));
 
             // An author's part needs no writer: it is vouched for already.
             workflowStore.read(OTHER_WORKFLOW, 1).setCallerTokenAuthor(true);
-            assertDoesNotThrow(() -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice"));
+            assertDoesNotThrow(() -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice", Set.of()));
         }
 
         @Test
@@ -560,6 +561,22 @@ class CallerTokenChainPolicyTest {
             var approved = policy(true);
             approved.globalVariables = () -> variables;
             assertDoesNotThrow(() -> approved.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+        }
+
+        @Test
+        @DisplayName("a credential that came from a variable of a workflow no author saved is refused, also when that variable holds something else by now")
+        void aCredentialKeepsItsVariables() throws Exception {
+            configs.put(PLAIN_CALL, Map.of("url", "${vars:base}", "headers", Map.of("Authorization", "${vars:mail}")));
+            var policy = policy(true);
+            // Neither names a connection any more.
+            policy.globalVariables = () -> mock(GlobalVariableResolver.class);
+            sibling(stored(true, true), false, PLAIN_CALL);
+
+            var refused = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", null, Set.of("${vars:mail}")));
+            assertTrue(refused.detail().contains(OTHER_WORKFLOW) && refused.detail().contains("${vars:mail}"), refused.detail());
+            // One that came from the approved workflow's own variable is not.
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", null, Set.of("${vars:own}")));
         }
 
         @Test

@@ -38,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.time.Instant;
 import java.util.function.Consumer;
 
@@ -287,7 +288,7 @@ class ConnectionResolverTest {
             callerSupplies(Map.of("acme", "key-id:secret"));
             var refusing = mock(CallerTokenChainPolicy.class);
             doThrow(new CallerTokenChainPolicy.PersonalAccountRefusedException("Connection 'acme' was not used: not approved", "agent a v1"))
-                    .when(refusing).requireAuthorAssembledForConnection(any(), any(), any());
+                    .when(refusing).requireAuthorAssembledForConnection(any(), any(), any(), any());
             var resolver = resolver(true);
             resolver.personalAccountPolicy = refusing;
 
@@ -812,7 +813,7 @@ class ConnectionResolverTest {
         private CallerTokenChainPolicy refusing() {
             var policy = mock(CallerTokenChainPolicy.class);
             doThrow(new CallerTokenChainPolicy.PersonalAccountRefusedException("Connection 'drive' was not used: not approved", "agent a v1"))
-                    .when(policy).requireAuthorAssembledForConnection(any(), any(), any());
+                    .when(policy).requireAuthorAssembledForConnection(any(), any(), any(), any());
             return policy;
         }
 
@@ -841,13 +842,14 @@ class ConnectionResolverTest {
             var previous = CallerIdentityContext.bindExecutingChain(chain);
             try {
                 assertEquals("Bearer ya29.token", judged(policy)
-                        .resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+                        .resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.agent("agent-a").configuredAs("${vars:mail}"))
+                        .headerValue());
             } finally {
                 CallerIdentityContext.bindExecutingChain(previous);
             }
             // The verified user of the turn is passed along: their own account in what they
-            // wrote.
-            verify(policy).requireAuthorAssembledForConnection(chain, "drive", "alice");
+            // wrote. And the variables the credential was configured with.
+            verify(policy).requireAuthorAssembledForConnection(chain, "drive", "alice", Set.of("${vars:mail}"));
         }
 
         @Test
@@ -865,7 +867,7 @@ class ConnectionResolverTest {
             } catch (ConnectionException expected) {
                 assertEquals(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, expected.getReason());
             }
-            verify(policy).requireAuthorAssembledForConnection(any(), eq("drive"), isNull());
+            verify(policy).requireAuthorAssembledForConnection(any(), eq("drive"), isNull(), eq(Set.of()));
         }
 
         @Test
@@ -913,7 +915,7 @@ class ConnectionResolverTest {
             when(accessTokenSupplier.accessToken(any(), any())).thenReturn("ya29.token");
             assertEquals("Bearer ya29.token",
                     off.resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
-            verify(policy, never()).requireAuthorAssembledForConnection(any(), any(), any());
+            verify(policy, never()).requireAuthorAssembledForConnection(any(), any(), any(), any());
         }
 
         @Test

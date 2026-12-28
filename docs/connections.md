@@ -854,9 +854,9 @@ mark on each stored version. Among the agent's other workflows, one that no
 author saved counts as soon as a configuration it runs names any connection,
 because a language-model step finds its tools across all of the agent's
 workflows. A `${vars:…}` reference that stands for a connection counts too, also
-through another variable. The variable is read at each call: a change applies at
-once, except that one which stood for a connection still counts for up to an hour
-after its last use. Other variables, such as a base URL or a model name, are no
+through another variable. The variable is read at each call, so a change applies at
+once. A variable the call's own credential came from counts for that call whatever
+it holds by then. Other variables, such as a base URL or a model name, are no
 reason to refuse; the server log names the workflow and the variable that is.
 The credential of an MCP server or an A2A peer is bound when the turn starts, so
 a changed variable reaches it with the next turn, not in a later call of the same

@@ -148,74 +148,18 @@ class GlobalVariableResolverTest {
         }
 
         @Test
-        @DisplayName("a changed variable counts with its new value at once, and with the one it was expanded to before")
+        @DisplayName("a changed variable counts with its new value at once")
         void followsTheVariable() {
             when(store.getAll(DEFAULT)).thenReturn(Map.of("inner", "x", "outer", "${vars:inner}"));
             assertFalse(resolver.namesConnection("${vars:outer}"));
 
             when(store.getAll(DEFAULT)).thenReturn(Map.of("inner", "${connection:personal-mail}", "outer", "${vars:inner}"));
             resolver.invalidateLocal();
-            assertEquals("${connection:personal-mail}", GlobalVariableResolver.expandFully(resolver, "${vars:outer}"));
+            assertTrue(resolver.namesConnection("${vars:outer}"));
 
-            // What was bound a moment ago may still be used by the running turn.
             when(store.getAll(DEFAULT)).thenReturn(Map.of("inner", "x", "outer", "y"));
             resolver.invalidateLocal();
-            assertTrue(resolver.namesConnection("${vars:outer}"));
-            assertTrue(resolver.namesConnection("${vars:inner}"));
-        }
-
-        @Test
-        @DisplayName("only the variables that supplied the connection are remembered, not the ones written beside them")
-        void neighboursAreNotRemembered() {
-            when(store.getAll(DEFAULT)).thenReturn(Map.of("prefix", "", "inner", "${connection:mail}", "auth", "${vars:inner}"));
-            assertEquals("${connection:mail}", GlobalVariableResolver.expandFully(resolver, "${vars:prefix}${vars:auth}"));
-
-            when(store.getAll(DEFAULT)).thenReturn(Map.of("prefix", "", "inner", "x", "auth", "x"));
-            resolver.invalidateLocal();
-            assertTrue(resolver.namesConnection("${vars:auth}"));
-            assertTrue(resolver.namesConnection("${vars:inner}"));
-            assertFalse(resolver.namesConnection("${vars:prefix}"));
-        }
-
-        @Test
-        @DisplayName("up to 50 variables of a value are told apart; above that all of them are remembered")
-        void manyVariables() {
-            for (int count : new int[]{GlobalVariableResolver.MAX_ATTRIBUTED, GlobalVariableResolver.MAX_ATTRIBUTED + 1}) {
-                Map<String, String> variables = new HashMap<>();
-                StringBuilder value = new StringBuilder();
-                for (int i = 0; i < count; i++) {
-                    variables.put("v" + count + "-" + i, i == 0 ? "${connection:mail}" : "x");
-                    // Named twice, counted once.
-                    value.append("${vars:v").append(count).append('-').append(i).append("}${vars:default/v").append(count).append('-')
-                            .append(i).append('}');
-                }
-                when(store.getAll(DEFAULT)).thenReturn(variables);
-                resolver.invalidateLocal();
-                GlobalVariableResolver.expandFully(resolver, value.toString());
-
-                variables.replaceAll((key, held) -> "x");
-                resolver.invalidateLocal();
-                assertTrue(resolver.namesConnection("${vars:v" + count + "-0}"));
-                assertEquals(count > GlobalVariableResolver.MAX_ATTRIBUTED, resolver.namesConnection("${vars:v" + count + "-1}"));
-            }
-        }
-
-        @Test
-        @DisplayName("a connection no variable supplies on its own marks every variable that took part")
-        void suppliedTogether() {
-            // Joining these is refused; should such a value come about all the same, for
-            // one because a variable changed meanwhile, none of them is left out.
-            when(store.getAll(DEFAULT)).thenReturn(Map.of("a", "${connection:", "b", "mail}", "c", "${connection:other}"));
-
-            resolver.rememberConnectionVariables("${vars:a}${vars:b}", "${connection:mail}");
-            assertTrue(resolver.namesConnection("${vars:a}"));
-            assertTrue(resolver.namesConnection("${vars:b}"));
-
-            // Nor when one of two connections is accounted for.
-            when(store.getAll(DEFAULT)).thenReturn(Map.of("c", "${connection:other}", "d", "x"));
-            resolver.invalidateLocal();
-            resolver.rememberConnectionVariables("${vars:c}${vars:d}", "${connection:other}${connection:mail}");
-            assertTrue(resolver.namesConnection("${vars:d}"));
+            assertFalse(resolver.namesConnection("${vars:outer}"));
         }
     }
 

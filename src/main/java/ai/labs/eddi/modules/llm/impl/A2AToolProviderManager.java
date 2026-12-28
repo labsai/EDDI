@@ -474,7 +474,8 @@ public class A2AToolProviderManager {
                 Set<String> resolversBefore = new HashSet<>(requestResolvers.keySet());
                 Set<String> peersBefore = new HashSet<>(peers.keySet());
                 try {
-                    FetchedCard fetched = discoverAgentTools(config, checked, toolSpecs, executors, requestResolvers, peers, access);
+                    FetchedCard fetched = discoverAgentTools(config, checked, toolSpecs, executors, requestResolvers, peers,
+                            access == null ? null : access.configuredAs(configured.getApiKey()));
                     if (fetched != null && (!fetched.fromCache() || generation < 0 || cardGeneration() != generation
                             || !Objects.equals(checked.binding(), fetched.binding())
                             || (governed && !Objects.equals(checked.revisions(), fetched.revisions())))) {

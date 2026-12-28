@@ -1781,9 +1781,9 @@ public class RagSourceIngestionService {
      * everything its sources put into it — called once the knowledge base itself
      * has no readable version left.
      *
-     * @return whether a source's content is still there because the vault grant
-     *         refused its removal; the removal is then on record and made once the
-     *         grant allows it
+     * @return whether content is still there because the vault grant refused its
+     *         removal, now or for a source removed earlier; the removal is then on
+     *         record and made once the grant allows it
      */
     public boolean removeSchedules(String ragConfigId, RagConfiguration knowledgeBase) {
         return removeSchedules(ragConfigId, knowledgeBase, null);
@@ -1803,17 +1803,30 @@ public class RagSourceIngestionService {
      * parameters when they are needed.
      */
     public boolean removeSchedules(String ragConfigId, RagConfiguration knowledgeBase, IngestionPipeline.PinnedDestination pinned) {
-        if (knowledgeBase == null || knowledgeBase.getSources() == null) {
-            return false;
-        }
         // The knowledge base is gone: every owed cleanup is due.
         retryPendingCleanups(ragConfigId);
         boolean owedForGrant = false;
-        for (IngestionSource source : knowledgeBase.getSources()) {
-            deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
-            owedForGrant |= discardSourceContent(ragConfigId, knowledgeBase, source, pinned).owedForGrant();
+        if (knowledgeBase != null && knowledgeBase.getSources() != null) {
+            for (IngestionSource source : knowledgeBase.getSources()) {
+                deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
+                owedForGrant |= discardSourceContent(ragConfigId, knowledgeBase, source, pinned).owedForGrant();
+            }
         }
-        return owedForGrant;
+        return owedForGrant || owesRemovalUntilGranted(ragConfigId);
+    }
+
+    /**
+     * Whether a removal on record waits for the vault grant, also one of a source
+     * the knowledge base no longer lists.
+     */
+    private boolean owesRemovalUntilGranted(String ragConfigId) {
+        try {
+            return stateStore.pendingCleanups(ragConfigId).stream().anyMatch(owed -> !owed.isByHand() && waitsForGrantOnly(owed));
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the cleanups knowledge base %s is owed, so its deletion cannot say what is left",
+                    LogSanitizer.sanitize(ragConfigId));
+            return false;
+        }
     }
 
     /** How an erasure of a knowledge base's content ended. */

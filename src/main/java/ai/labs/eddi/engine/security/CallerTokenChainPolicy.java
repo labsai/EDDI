@@ -842,7 +842,7 @@ public class CallerTokenChainPolicy {
             // Both rules: the inner turn may use the caller's token and the person's
             // linked accounts, so the calling chain has to be one that may use either.
             return !(outer.isComplete() && verdicts.get(outer, this::decide).allowed()
-                    && connectionVerdict(outer).allowed());
+                    && connectionVerdict(outer, Set.of()).allowed());
         } catch (RuntimeException e) {
             return true;
         }
@@ -1033,7 +1033,7 @@ public class CallerTokenChainPolicy {
      *             checked
      */
     public void requireAuthorAssembledForConnection(ExecutingChain chain, String connectionName) {
-        requireAuthorAssembledForConnection(chain, connectionName, null);
+        requireAuthorAssembledForConnection(chain, connectionName, null, Set.of());
     }
 
     /**
@@ -1048,8 +1048,13 @@ public class CallerTokenChainPolicy {
      * @param accountOwner
      *            the verified user id whose account would be used, or {@code null}
      *            when it is not verified or not one person's
+     * @param configuredVariables
+     *            the {@code ${vars:…}} references the call's credential was
+     *            configured with. One of them in a workflow no author saved counts
+     *            as naming the connection, also when it holds something else by now
      */
-    public void requireAuthorAssembledForConnection(ExecutingChain chain, String connectionName, String accountOwner) {
+    public void requireAuthorAssembledForConnection(ExecutingChain chain, String connectionName, String accountOwner,
+                                                    Set<String> configuredVariables) {
         if (!authorPolicy.isActive()) {
             return;
         }
@@ -1058,7 +1063,7 @@ public class CallerTokenChainPolicy {
         }
         Verdict verdict;
         try {
-            verdict = connectionVerdict(chain);
+            verdict = connectionVerdict(chain, configuredVariables);
         } catch (CallerIdentityResolver.CallerIdentityException e) {
             // Nothing says an approval is missing, so none is asked for.
             throw new PersonalAccountRefusedException("Connection '" + connectionName + "' was not used: it could not be checked just now "
@@ -1232,12 +1237,13 @@ public class CallerTokenChainPolicy {
     /**
      * The verdict for a personal account in {@code chain}: the cached one, and for
      * a chain it allows, whether a workflow no author saved names a connection
-     * through a global variable, by the variables' values now.
+     * through a global variable: by the variables' values now, or because the
+     * credential in use came from one of them.
      *
      * @throws CallerIdentityResolver.CallerIdentityException
      *             when the chain or a variable could not be read
      */
-    private Verdict connectionVerdict(ExecutingChain chain) {
+    private Verdict connectionVerdict(ExecutingChain chain, Set<String> configuredVariables) {
         Verdict verdict = connectionVerdicts.get(chain, this::decideForConnection);
         if (!verdict.allowed() || globalVariables == null) {
             return verdict;
@@ -1245,7 +1251,8 @@ public class CallerTokenChainPolicy {
         for (Map.Entry<String, String> variable : verdict.variables().entrySet()) {
             boolean namesConnection;
             try {
-                namesConnection = globalVariables.get().namesConnection(variable.getKey());
+                namesConnection = configuredVariables.contains(variable.getKey())
+                        || globalVariables.get().namesConnection(variable.getKey());
             } catch (RuntimeException e) {
                 LOGGER.warnf("Could not expand %s to decide whether a per-user account may be used: %s", sanitize(variable.getKey()),
                         sanitize(e.getMessage()));

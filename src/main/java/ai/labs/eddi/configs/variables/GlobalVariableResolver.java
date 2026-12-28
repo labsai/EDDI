@@ -137,14 +137,6 @@ public class GlobalVariableResolver {
      * result may still contain a reference; such a caller refuses it.
      */
     public static String expandFully(GlobalVariableResolver resolver, String value) {
-        String expanded = expand(resolver, value);
-        if (ConnectionReference.contains(expanded)) {
-            resolver.rememberConnectionVariables(value, expanded);
-        }
-        return expanded;
-    }
-
-    private static String expand(GlobalVariableResolver resolver, String value) {
         String current = value;
         for (int pass = 0; pass < MAX_NESTING && containsReference(current); pass++) {
             String next = resolver.resolveValueWithin(current, MAX_EXPANDED_LENGTH);
@@ -157,83 +149,15 @@ public class GlobalVariableResolver {
     }
 
     /**
-     * The variables ({@code tenantId/key}) this node lately expanded to a
-     * {@code ${connection:…}} reference. An MCP or A2A credential is expanded when
-     * a turn starts and used later in it, so a check made at the call must also
-     * count what the variable held then, not only what it holds now.
-     */
-    private final Cache<String, Boolean> connectionVariables = Caffeine.newBuilder().maximumSize(10_000)
-            .expireAfterWrite(Duration.ofHours(1)).build();
-
-    /** Up to this many variables of one value are looked at one by one. */
-    static final int MAX_ATTRIBUTED = 50;
-
-    /**
-     * Remembers the variables of {@code value} that supplied a connection reference
-     * of {@code expanded}: those that expand to one on their own, or all of them
-     * when that does not account for every reference — several supplied one
-     * together, or a variable was changed meanwhile. More than
-     * {@link #MAX_ATTRIBUTED} are all remembered, without expanding each.
-     */
-    // Not private: expandFully is handed the CDI proxy.
-    void rememberConnectionVariables(String value, String expanded) {
-        Map<String, String> all = new HashMap<>();
-        Matcher matcher = VARS_PATTERN.matcher(value);
-        while (matcher.find()) {
-            all.putIfAbsent(variableId(matcher, GlobalVariable.DEFAULT_TENANT), matcher.group());
-        }
-        if (all.size() > MAX_ATTRIBUTED) {
-            all.keySet().forEach(id -> connectionVariables.put(id, Boolean.TRUE));
-            return;
-        }
-        Set<ConnectionReference> unaccounted = connectionsIn(expanded);
-        unaccounted.removeAll(connectionsIn(value));
-        Set<String> suppliers = new HashSet<>();
-        for (Map.Entry<String, String> variable : all.entrySet()) {
-            Set<ConnectionReference> own;
-            try {
-                own = connectionsIn(expand(this, variable.getValue()));
-            } catch (AssembledReferenceException e) {
-                own = Set.of(); // changed since: then a reference stays unaccounted for
-            }
-            if (!own.isEmpty()) {
-                suppliers.add(variable.getKey());
-                unaccounted.removeAll(own);
-            }
-        }
-        for (String id : unaccounted.isEmpty() ? suppliers : all.keySet()) {
-            connectionVariables.put(id, Boolean.TRUE);
-        }
-    }
-
-    private static Set<ConnectionReference> connectionsIn(String value) {
-        Set<ConnectionReference> found = new HashSet<>();
-        ConnectionReference.findAll(value).forEach(match -> found.add(ConnectionReference.of(match)));
-        return found;
-    }
-
-    private static String variableId(Matcher reference, String tenantId) {
-        return (reference.group(1) != null ? reference.group(1) : tenantId) + "/" + reference.group(2);
-    }
-
-    /**
      * Whether one of the {@code ${vars:…}} references in {@code value} stands for a
-     * {@code ${connection:…}} reference, directly or through other variables: now,
-     * or when this node expanded it within the last hour. Read on every call, so a
-     * variable that is changed counts with its new value at once.
+     * {@code ${connection:…}} reference now, directly or through other variables.
+     * Read on every call, so a variable that is changed counts with its new value
+     * at once. A credential expanded earlier in the turn carries the variables it
+     * came from itself ({@code SecretAccess#configuredAs}).
      */
     public boolean namesConnection(String value) {
         // One pass without the length budget first, as an API call header is expanded.
-        if (ConnectionReference.contains(resolveValue(value)) || ConnectionReference.contains(expandFully(this, value))) {
-            return true;
-        }
-        Matcher matcher = VARS_PATTERN.matcher(value);
-        while (matcher.find()) {
-            if (connectionVariables.getIfPresent(variableId(matcher, GlobalVariable.DEFAULT_TENANT)) != null) {
-                return true;
-            }
-        }
-        return false;
+        return ConnectionReference.contains(resolveValue(value)) || ConnectionReference.contains(expandFully(this, value));
     }
 
     /** Every {@code ${vars:…}} reference in {@code value}, in order. */
@@ -348,9 +272,6 @@ public class GlobalVariableResolver {
             copied = matcher.end();
             if (resolved != null) {
                 substituted.add(resolved);
-                if (ConnectionReference.contains(resolved)) {
-                    connectionVariables.put(effectiveTenant + "/" + key, Boolean.TRUE);
-                }
             } else {
                 LOGGER.debugf("Global variable not found: %s/%s — passing through unchanged",
                         effectiveTenant, key);

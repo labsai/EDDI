@@ -589,7 +589,8 @@ administrator never is. What is compared is the `teamId` you declare with the
 workspace the other integration serves: its own `teamId`, else the workspace of
 its bot token. If the other integration's token cannot be read from the vault at the
 moment, or Slack cannot be asked about it, the save answers 503 and nothing is
-stored; retry. If it stays that way, an administrator checks that integration's bot
+stored; retry. An edit that leaves `teamId`, `botToken` and `signingSecret` as they
+are asks for no other integration's token. If it stays that way, an administrator checks that integration's bot
 token. A token whose secret does not exist, or may not be sent to Slack
 (`allowedHosts`), has no workspace and stops nobody's save.
 

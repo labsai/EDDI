@@ -85,8 +85,10 @@ import java.util.Map;
  *            its removal is on record and is made later without repeating the
  *            erasure (vectors in a store whose secret's grant refuses the
  *            removal for now, say). One sentence per item, prefixed with the
- *            participant's name, with where it is and what it waits for. Not
- *            empty means the erasure is not {@link #complete()}
+ *            participant's name, with where it is and what it waits for. While
+ *            there is any, the user directory entry is kept and is an item of
+ *            its own: only repeating the erasure removes that one. Not empty
+ *            means the erasure is not {@link #complete()}
  *
  * @author ginccc
  * @since 6.0.0

@@ -1175,7 +1175,9 @@ public class GdprComplianceService {
         // between the run and its retry: with the account gone, the retry would read
         // the id as an address the operator named and reach that address's email
         // ledger, suppression entries and email identities, which the first run kept
-        // because an account had that id.
+        // because an account had that id. The same holds while a removal is still
+        // outstanding: the erasure is repeated to see whether anything is left, so
+        // they are kept then too, and named in `outstanding` rather than as failed.
         // 8a. Record the erasure again, now, before the participants pseudonymise the
         // stored rows: a decision made while the cascade ran is covered by this time,
         // and a projection that inserts such a row either re-checks after this write
@@ -1202,6 +1204,10 @@ public class GdprComplianceService {
             if (participant.order() >= IGdprParticipant.LAST && !failedSteps.isEmpty()) {
                 recordFailure(failedSteps, participant.name(),
                         new IllegalStateException("kept until " + List.copyOf(failedSteps) + " succeed; retry the erasure"), pseudonym);
+                continue;
+            }
+            if (participant.order() >= IGdprParticipant.LAST && !outstanding.isEmpty()) {
+                outstanding.add(participant.name() + KEPT_WHILE_OUTSTANDING);
                 continue;
             }
             // Read before the erase: the basis may come from a record the erase removes.
@@ -1314,6 +1320,13 @@ public class GdprComplianceService {
 
         return result;
     }
+
+    /**
+     * Follows the name of a participant kept because removals are still
+     * outstanding.
+     */
+    static final String KEPT_WHILE_OUTSTANDING = ": kept on purpose until the removals listed here are made, because a repeated "
+            + "erasure decides by it which mail data belongs to this account. Repeat the erasure once they are made; that removes it.";
 
     /** Appended to a participant's name when its review items cannot be read. */
     static final String REVIEW_ITEMS_STEP = "ReviewItems";

@@ -155,8 +155,12 @@ public class ConnectionResolver {
      * with authorization disabled. Ingestion for a personal knowledge base reads
      * its owner's account through {@link #resolveForIngestion}, which is no agent's
      * call and does not come through here.
+     *
+     * @param access
+     *            also says which {@code ${vars:…}} the call's credential was
+     *            configured with ({@link SecretAccess#configuredAs})
      */
-    private void requireMaySpendPersonalAccount(ConnectionConfiguration connection) {
+    private void requireMaySpendPersonalAccount(ConnectionConfiguration connection, SecretAccess access) {
         Binding binding = connection.getBinding();
         if (binding != Binding.PER_USER && binding != Binding.CALLER_SUPPLIED) {
             return;
@@ -179,7 +183,7 @@ public class ConnectionResolver {
         }
         try {
             personalAccountPolicy.requireAuthorAssembledForConnection(CallerIdentityContext.currentExecutingChain(), connection.getName(),
-                    ownAccountOf(binding));
+                    ownAccountOf(binding), access == null ? Set.of() : access.configuredVariables());
         } catch (CallerTokenChainPolicy.PersonalAccountRefusedException e) {
             // Every refusal, not only the first of a cached verdict: the person is told
             // one plain sentence, and this line is where an operator finds the reason.
@@ -424,7 +428,7 @@ public class ConnectionResolver {
         try {
             refuseMailbox(connection, "an HTTP header (httpcalls, MCP, A2A, ingestion)");
             requireTargetAllowed(connection, targetUrl);
-            requireMaySpendPersonalAccount(connection);
+            requireMaySpendPersonalAccount(connection, access);
             requireCredentialsGranted(connection, expansion, access);
             ConnectionConfiguration minting = pinned ? pinClientCredential(connection, expansion) : connection;
             // An OAuth token is checked against the grant once more as it is acquired,
@@ -489,7 +493,7 @@ public class ConnectionResolver {
             refuseMailbox(connection, "a bare access token outside the email channel (for example the system mailer)");
             requireBareTokenAvailable(connection);
             requireTargetAllowed(connection, targetUrl);
-            requireMaySpendPersonalAccount(connection);
+            requireMaySpendPersonalAccount(connection, access);
             requireCredentialsGranted(connection, access);
             String accessToken = acquireToken(connection, resolvePrincipal(connection, principalOverride), access);
             if (accessToken == null || accessToken.isBlank()) {

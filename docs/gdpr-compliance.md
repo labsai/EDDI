@@ -58,17 +58,20 @@ the cascade actually finished:
 > `outstanding` names data of this person that is still stored although no step
 > failed, one sentence per item: content of their personal knowledge base whose
 > removal is on record and not made yet. The answer is **207** with
-> `complete: false` then too, and the rest of the cascade has run. Each item says
-> what it waits for:
+> `complete: false` then too, and the rest of the cascade has run, except that the
+> person's user directory entry is kept (last row). Each item says what it waits
+> for:
 >
 > | The item says | What to do |
 > | --- | --- |
 > | The store secret's vault grant does not allow the removal | Open the grant (`allowedAgents ["*"]`); EDDI then removes the vectors by itself, provided the store's parameters still lead to the store the removal was recorded for. If they were changed, restore them |
 > | Whoever deleted the knowledge base is no member of the space whose secret its store uses | An administrator repeats the permanent delete: `DELETE /ragstore/rags/{id}?version=1&permanent=true`. It removes the vectors and drops the record, also when somebody already deleted the entries in the store. Nothing retries this by itself |
 > | The last attempt at the vector store or file store failed | Nothing when the store is only temporarily unreachable: EDDI retries. The server log says why it failed; when it says that the store parameters resolve to another destination, restore them, and the next retry finishes |
+> | `userDirectory: kept on purpose …` | Repeat the erasure once the other items are done. The entry says which mail address the account was verified for; without it, a repeated erasure would take a user id that looks like an address for that address, and erase mail data nobody verified as this person's |
 >
-> The erasure need not be repeated for the removal to happen; repeat it to see
-> whether anything is left. Report it as fulfilled only when all of this holds:
+> The other removals happen without repeating the erasure. **Repeat it once they
+> are made: only that removes the directory entry and completes the erasure.** Until
+> then a repeated erasure names what is left. Report it as fulfilled only when all of this holds:
 >
 > - `complete` is `true` (then `outstanding` is empty too);
 > - somebody has gone through `reviewItems`, retained team documents included, and
@@ -149,8 +152,9 @@ the cascade actually finished:
 > caveat:** this erasure deletes the account's directory entry, so a second erasure
 > under the same id finds no account and *does* reach the address — run one only
 > once the address is confirmed as the data subject's. A retry of an *incomplete*
-> erasure is not such a second erasure: while any other step failed, the directory
-> entry is kept (and `userDirectory` is listed in `failedSteps`), so the retry still
+> erasure is not such a second erasure: while any other step failed or anything is
+> still `outstanding`, the directory entry is kept (and `userDirectory` is listed in
+> `failedSteps` or in `outstanding`), so the retry still
 > finds the account and keeps the address out as the first run did. Neither notice repeats the
 > address. **A notice can be missing.** The notices, the compliance basis and the
 > erasure itself each read the user directory separately, so if the identity provider
