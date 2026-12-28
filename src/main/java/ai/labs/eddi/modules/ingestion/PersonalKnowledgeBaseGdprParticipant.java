@@ -54,7 +54,7 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
     private static final String RAG_DESCRIPTOR_TYPE = "ai.labs.rag";
     private static final int PAGE_SIZE = 500;
     /** One click each: nobody reaches it. */
-    private static final int MAX_EXPORTED_APPROVALS = 100_000;
+    static final int MAX_EXPORTED_APPROVALS = 100_000;
 
     /** What clears a removal that waits for somebody who may open the store. */
     private static final String BY_HAND_STEP = "Nothing retries this: an administrator repeats the permanent delete (DELETE "
@@ -134,6 +134,8 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         }
         if (approvals != null) {
             // Again: until its knowledge base was held, the person could still approve.
+            // One stored after this is removed by the approving request itself, which
+            // reads the knowledge base once more and finds it held or gone.
             approvals.deleteByOwner(userId);
         }
         // Read from the records, so this erasure's debts, those of an earlier one and
@@ -231,7 +233,10 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
     @Override
     public Object export(String userId) throws Exception {
         List<Map<String, Object>> held = new ArrayList<>();
-        Map<String, List<Map<String, Object>>> approved = approvedBy(userId);
+        // One more than is listed, to tell whether there are more.
+        List<KnowledgeBaseApproval> given = approvals == null ? List.of() : approvals.findByOwner(userId, MAX_EXPORTED_APPROVALS + 1);
+        boolean more = given.size() > MAX_EXPORTED_APPROVALS;
+        Map<String, List<Map<String, Object>>> approved = perKnowledgeBase(more ? given.subList(0, MAX_EXPORTED_APPROVALS) : given);
         for (Map.Entry<String, RagConfiguration> owned : ownedBy(userId).entrySet()) {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("knowledgeBaseId", owned.getKey());
@@ -244,16 +249,17 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             held.add(entry);
         }
         approved.forEach((id, agents) -> held.add(new LinkedHashMap<>(Map.of("knowledgeBaseId", id, "approvedAgents", agents))));
+        if (more) {
+            held.add(Map.of("moreApprovedAgents", "Only the newest " + MAX_EXPORTED_APPROVALS + " approvals of agents are listed here; there are "
+                    + "more."));
+        }
         return held.isEmpty() ? null : held;
     }
 
     /** The agent versions the person approved, per knowledge base. */
-    private Map<String, List<Map<String, Object>>> approvedBy(String userId) {
+    private static Map<String, List<Map<String, Object>>> perKnowledgeBase(List<KnowledgeBaseApproval> given) {
         Map<String, List<Map<String, Object>>> approved = new LinkedHashMap<>();
-        if (approvals == null) {
-            return approved;
-        }
-        for (KnowledgeBaseApproval approval : approvals.findByOwner(userId, MAX_EXPORTED_APPROVALS)) {
+        for (KnowledgeBaseApproval approval : given) {
             Map<String, Object> agent = new LinkedHashMap<>();
             agent.put("agentId", approval.agentId());
             agent.put("agentVersion", approval.agentVersion());
