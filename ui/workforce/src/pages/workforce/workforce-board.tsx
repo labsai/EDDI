@@ -1004,8 +1004,9 @@ function WorkforceBoard() {
   return (
     <div className="flex flex-1 min-h-0 flex-col relative">
       {/* Action bar */}
-      <div className="flex items-center justify-between ps-4 pe-4 py-2 border-b border-border">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center justify-between ps-4 pe-4 max-sm:ps-2 max-sm:pe-2 py-2 border-b border-border">
+        {/* Shrinks (the name truncates) so the buttons stay on a phone's screen. */}
+        <div className="flex min-w-0 items-center gap-2">
           <AppLink
             to="/workforce"
             className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
@@ -1083,7 +1084,7 @@ function WorkforceBoard() {
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1 max-sm:gap-0">
           {canStopView && (
             <Button
               variant="ghost"

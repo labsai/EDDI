@@ -7431,6 +7431,7 @@
     "noRulesDescription": "Uma regra observa avaliações ou turnos com falha e avisa você onde quiser.",
     "onComment": "Qualquer avaliação com comentário",
     "openConversation": "Abrir conversa",
+    "openWatch": "Abrir monitoramento de fontes",
     "pickAgentDescription": "Você vê e escreve os alertas dos agentes que pode editar, um agente por vez.",
     "pickAgentTitle": "Escolha um agente para ver seus alertas",
     "removeTarget": "Remover destino",

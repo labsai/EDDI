@@ -7431,6 +7431,7 @@
     "noRulesDescription": "Una regla vigila valoraciones o turnos fallidos y te avisa donde quieras.",
     "onComment": "Cualquier valoración con comentario",
     "openConversation": "Abrir conversación",
+    "openWatch": "Abrir la vigilancia de fuentes",
     "pickAgentDescription": "Ves y escribes las alertas de los agentes que puedes editar, un agente a la vez.",
     "pickAgentTitle": "Elige un agente para ver sus alertas",
     "removeTarget": "Quitar destino",

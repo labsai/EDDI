@@ -7375,6 +7375,7 @@
     "noRulesDescription": "规则会监控评分或失败的轮次，并在你希望的地方通知你。",
     "onComment": "任何带评论的评分",
     "openConversation": "打开对话",
+    "openWatch": "打开来源监控",
     "pickAgentDescription": "你可以查看和编写你有编辑权限的代理的告警，每次一个代理。",
     "pickAgentTitle": "选择一个代理以查看其告警",
     "removeTarget": "移除目标",

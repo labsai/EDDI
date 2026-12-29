@@ -7375,6 +7375,7 @@
     "noRulesDescription": "A rule watches ratings or failed turns and tells you where you want to hear about them.",
     "onComment": "Any rating with a comment",
     "openConversation": "Open conversation",
+    "openWatch": "Open source watch",
     "pickAgentDescription": "You see and write the alerts of the agents you can edit, one agent at a time.",
     "pickAgentTitle": "Pick an agent to see its alerts",
     "removeTarget": "Remove target",

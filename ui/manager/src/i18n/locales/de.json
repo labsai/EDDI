@@ -7375,6 +7375,7 @@
     "noRulesDescription": "Eine Regel beobachtet Bewertungen oder fehlgeschlagene Turns und meldet sie dort, wo du davon erfahren willst.",
     "onComment": "Jede Bewertung mit Kommentar",
     "openConversation": "Unterhaltung öffnen",
+    "openWatch": "Quellenüberwachung öffnen",
     "pickAgentDescription": "Du siehst und schreibst die Alarme der Agents, die du bearbeiten darfst, jeweils für einen Agent.",
     "pickAgentTitle": "Wähle einen Agent, um seine Alarme zu sehen",
     "removeTarget": "Ziel entfernen",

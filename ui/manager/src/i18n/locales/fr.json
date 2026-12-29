@@ -7431,6 +7431,7 @@
     "noRulesDescription": "Une règle surveille les notes ou les tours en échec et vous prévient là où vous le souhaitez.",
     "onComment": "Toute note avec un commentaire",
     "openConversation": "Ouvrir la conversation",
+    "openWatch": "Ouvrir la surveillance de sources",
     "pickAgentDescription": "Vous voyez et rédigez les alertes des agents que vous pouvez modifier, un agent à la fois.",
     "pickAgentTitle": "Choisissez un agent pour voir ses alertes",
     "removeTarget": "Retirer la cible",

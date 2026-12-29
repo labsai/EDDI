@@ -7375,6 +7375,7 @@
     "noRulesDescription": "규칙은 평가나 실패한 턴을 감시하고 원하는 곳으로 알려 줍니다.",
     "onComment": "댓글이 있는 모든 평가",
     "openConversation": "대화 열기",
+    "openWatch": "소스 감시 열기",
     "pickAgentDescription": "편집할 수 있는 에이전트의 알림을 한 번에 한 에이전트씩 보고 작성합니다.",
     "pickAgentTitle": "알림을 볼 에이전트를 선택하세요",
     "removeTarget": "대상 제거",

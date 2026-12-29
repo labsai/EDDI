@@ -44,6 +44,22 @@ describe("WATCH alert rules", () => {
     });
   });
 
+  it("links an alert in the inbox to its watch", async () => {
+    server.use(
+      http.get("*/alerts/events", () =>
+        HttpResponse.json({
+          total: 1, index: 0, limit: 20,
+          events: [{
+            id: "e1", ruleId: "r1", ruleName: "Feeds", source: "WATCH", kind: "ALERT", firedAt: "2026-12-29T14:42:43Z", summary: "Feeds: limit reached",
+            match: { matched: ["limit"], watchId: "ch-watch", watchEvent: "DAILY_DELIVERY_LIMIT", count: 1 }, deliveries: [], state: "INBOX_ONLY", duplicates: 0,
+          }],
+        }),
+      ),
+    );
+    renderPage("/manage/alerts?source=WATCH", <AlertsPage />, "/manage/alerts");
+    expect(await screen.findByRole("link", { name: "Open source watch" })).toHaveAttribute("href", "/manage/channels/ch-watch");
+  });
+
   it("opens a new rule for the watch named in the link", async () => {
     renderPage("/manage/alerts?tab=rules&newWatch=gone-watch", <AlertsPage />, "/manage/alerts");
     expect(await screen.findByTestId("alert-rule-watch-id-gone-watch")).toBeChecked();
