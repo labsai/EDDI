@@ -874,3 +874,85 @@ carry `conversationControls`, and the widget follows `conversationControls.rawHt
 before. If an agent's replies are meant to contain HTML, set `"conversationControls": { "rawHtml": true }` on
 it and deploy the new version. See
 [Chat UI embedding](chat-ui-embedding.md#upgrading-html-in-replies-is-off-by-default).
+
+### Vault grant lists are tagged
+
+*Affects every deployment with a secrets vault.* Each secret's `allowedAgents` and `allowedHosts` now carry a keyed
+tag. A normal upgrade needs nothing: the first 6.8 start opens a window in which untagged lists are tagged.
+
+- If a rolling upgrade can take longer than 24 hours, set `eddi.vault.binding-settle-period` higher before it starts.
+- After restoring secrets from another copy, or rolling back to 6.7 and editing grants there, the changed secrets are
+  marked "Access needs review" and are not handed out. Confirm each on the Secrets page, or all at once with
+  `POST /secretstore/secrets/admin/accept-stored-grants`.
+- To restore a database copy from before the upgrade, stop every EDDI server first.
+
+See [Grant lists are tagged](secrets-vault.md#grant-lists-are-tagged).
+
+### Agents that use people's own accounts need approval
+
+*Affects deployments with authorization on and a `PER_USER` or `CALLER_SUPPLIED` connection.* Such a connection now
+resolves only for agent and workflow versions saved by an author role (`eddi.caller-identity.author-roles`, default
+`eddi-admin`). Versions saved by others, or before the upgrade, are refused; a `[PERSONAL-ACCOUNT]` warning at
+startup lists the agents.
+
+Approve each one (`POST /agentstore/agents/{id}/personal-accounts/approval?version=N`, or the dialog in the Manager)
+and deploy the approved version. `eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts all versions
+saved before the upgrade instead, without anyone having checked them. See
+[Per-user accounts](connections.md#per-user-accounts).
+
+### An open email mailbox has a daily turn limit
+
+*Affects `email` integrations in conversation mode with an empty `senderAllowlist`.* `maxTurnsPerDay` now defaults
+to 1000 turns for all senders together; further mail waits for the next UTC day. Set `maxTurnsPerDay` if you expect
+more (`0` means no limit). See [Email integration](email-integration.md#every-key).
+
+### Slack integrations without `teamId`
+
+*Affects Slack integrations and legacy `channels` connectors that declare no `teamId`.* Users are now named
+`slack:<team_id>:<user_id>`, so the bot token must be valid: while Slack does not confirm its workspace, events are
+answered with `403`. New conversations do not read memories stored under `slack:<user_id>`; an administrator can
+copy them. A `[SLACK]` warning at startup lists the integrations. See
+[Slack user identity](slack-integration.md#slack-user-identity).
+
+### A weak `/v1` API key stops a production start
+
+*Affects deployments with authorization on that use `/v1` with `eddi.openai-compat.api-key`.* An example key (such
+as `sk-eddi-demo`), a key under 16 characters or one with too few different characters is refused. Set a new key
+(`openssl rand -hex 32`) and give it to the client. `eddi.openai-compat.allow-weak-api-key=true` lets EDDI start on the
+old key while it is set. See [Open WebUI integration](open-webui-integration.md).
+
+### Some LLM providers can only be set up by an administrator
+
+*Affects deployments with authorization on that use `bedrock`, `gemini-vertex`, `oracle-genai` or `jlama`, or
+`bedrock` or `vertex` embeddings.* Editors can no longer add or re-point these. A configuration that names such a
+`type` only through `${vars:…}` now fails when the model is built: write the type literally. See
+[Security](security.md#llm-provider-settings-only-an-administrator-may-author).
+
+### Values a model puts into an HTTP call body are escaped
+
+*Affects `httpcalls` that agents use as tools with a JSON, form or XML body.* Templates that encode these values by
+hand now encode them twice: remove the hand encoding, or set `"escapeToolArguments": false` on the call and keep
+it. See [Arguments the model supplies](httpcalls.md#exception-arguments-the-model-supplies-as-an-llm-tool).
+
+### Client context has size limits
+
+*Affects API clients that send large `context` objects.* By default a turn takes 100 entries, 200,000 characters per
+value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.client-context.max-entries`,
+`max-entry-chars` or `max-total-chars` if you need it. See
+[Size limits](passing-context-information.md#size-limits).
+
+### Saving the model price catalog needs every field
+
+*Affects scripts that call `PUT /administration/model-prices`.* A request with a field missing is refused with `400`.
+Read the catalog with `GET`, change it and send all of it back.
+
+### Deployment files, installer and Helm chart
+
+| If you run | Do this |
+|---|---|
+| An install made by `install.ps1` or `install.sh` | Run the current installer once with `-RepairPermissions -EddiDir <folder>` (PowerShell) or `--repair-permissions` (bash); `eddi update` does not do it. See [Security](security.md) |
+| The Keycloak overlay | Back up the Keycloak volume, then update: Keycloak moves from 26.8.2 to 26.8.4 |
+| Helm with `keycloak.enabled` and your own `keycloak.image` | Update `tag` and `digest` together; the digest wins |
+| Helm with `eddi.datastore.externalJdbcUsername` or `externalJdbcPassword` | Write the plain value. One pre-escaped for the old file (a doubled backslash, or two dollar signs before a brace) is escaped again and the login fails |
+| The monitoring overlay | Grafana moves from 11 to 13.4.1. Back up its volume first if you keep your own dashboards |
+| The Open WebUI demo | Open WebUI moves from 0.6.5 to 0.14.3. Back up its volume first if you want to go back |
