@@ -41,7 +41,8 @@ export function TeamBudgetCard({ groupId }: { groupId: string }) {
   if (isError) {
     return null;
   }
-  if (!budget || budget.capUsd === null) {
+  // The backend omits null fields, so a team without a budget has no capUsd at all.
+  if (typeof budget?.capUsd !== "number") {
     return null;
   }
 
