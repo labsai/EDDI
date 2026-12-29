@@ -73,7 +73,7 @@ describe("sidebar entries with tabs", () => {
     expect(tabs()).not.toBeInTheDocument();
   });
 
-  it("offers Updates to a viewer but not to an approver, who cannot read the update check", () => {
+  it("does not offer Updates to an approver, who cannot read the update check", () => {
     at(["eddi-approver"], "/manage/approvals");
     expect(link("updates")).not.toBeInTheDocument();
   });
