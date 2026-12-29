@@ -260,7 +260,7 @@ The tenant quota and a team's budget apply to the same work independently.
 | Call | Access | |
 |---|---|---|
 | `POST /channelstore/watch/preview` | admin, editor | Body: a `watch` block. Reads the feeds and shows what the filter lets through. Stores and starts nothing; `eddi.watch.preview.max-per-minute` (10) a minute per caller |
-| `GET /channelstore/channels/{id}/watch/status` | view | Sources, errors, today's use, the limits in effect (`limits`), next poll |
+| `GET /channelstore/channels/{id}/watch/status` | view | Sources, errors, today's use, the limits in effect (`limits`), next poll (`pollSeconds`, or `cron` and `timeZone` for a watch with fixed times; fields that do not apply are absent) |
 | `GET /channelstore/channels/{id}/watch/items` | view | History; `sourceId`, `state`, `limit` (≤200), `after` |
 | `POST /channelstore/channels/{id}/watch/poll` | edit | Poll now, at most once a minute |
 | `POST /channelstore/channels/{id}/watch/items/{itemKey}/redeliver?sourceId=…` | edit | Queue an item again. A filtered or baseline item has no summary any more |
