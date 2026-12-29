@@ -612,6 +612,12 @@ export function SecretsPage() {
                   </th>
                   <th className="px-3 py-3 text-start font-semibold text-foreground">
                     <span className="inline-flex items-center gap-1.5">
+                      <Bot className="h-3.5 w-3.5" />
+                      {t("secrets.allowedAgents", "Allowed Agents")}
+                    </span>
+                  </th>
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
+                    <span className="inline-flex items-center gap-1.5">
                       <Clock className="h-3.5 w-3.5" />
                       {t("secrets.created", "Created")}
                     </span>
@@ -626,12 +632,6 @@ export function SecretsPage() {
                     <span className="inline-flex items-center gap-1.5">
                       <Hash className="h-3.5 w-3.5" />
                       {t("secrets.checksum", "Checksum")}
-                    </span>
-                  </th>
-                  <th className="px-3 py-3 text-start font-semibold text-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Bot className="h-3.5 w-3.5" />
-                      {t("secrets.allowedAgents", "Allowed Agents")}
                     </span>
                   </th>
                   <th className="sm:sticky sm:end-0 bg-card px-3 py-3 text-end font-semibold text-foreground">
@@ -668,25 +668,6 @@ export function SecretsPage() {
                         <Copy className="h-3 w-3" />
                         <span dir="ltr">{refString(s.keyName)}</span>
                       </button>
-                    </td>
-                    <td
-                      className="whitespace-nowrap px-3 py-3 text-muted-foreground"
-                      title={s.createdAt ? formatDate(s.createdAt, true) : undefined}
-                    >
-                      {formatDate(s.createdAt)}
-                    </td>
-                    <td
-                      className="whitespace-nowrap px-3 py-3 text-muted-foreground"
-                      title={s.lastRotatedAt ? formatDate(s.lastRotatedAt, true) : undefined}
-                    >
-                      {formatDate(s.lastRotatedAt)}
-                    </td>
-                    <td className="px-3 py-3">
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {s.checksum
-                          ? s.checksum.substring(0, 12) + "…"
-                          : "—"}
-                      </span>
                     </td>
                     <td className="px-3 py-3">
                       {/* The grant is editable in place: clicking what it says
@@ -774,12 +755,31 @@ export function SecretsPage() {
                         </div>
                       )}
                     </td>
+                    <td
+                      className="whitespace-nowrap px-3 py-3 text-muted-foreground"
+                      title={s.createdAt ? formatDate(s.createdAt, true) : undefined}
+                    >
+                      {formatDate(s.createdAt)}
+                    </td>
+                    <td
+                      className="whitespace-nowrap px-3 py-3 text-muted-foreground"
+                      title={s.lastRotatedAt ? formatDate(s.lastRotatedAt, true) : undefined}
+                    >
+                      {formatDate(s.lastRotatedAt)}
+                    </td>
+                    <td className="px-3 py-3">
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {s.checksum
+                          ? s.checksum.substring(0, 12) + "…"
+                          : "—"}
+                      </span>
+                    </td>
                     <td className="sm:sticky sm:end-0 bg-card px-3 py-3 text-end w-px whitespace-nowrap">
                       <RowActions className="flex-nowrap">
                         <button
                           type="button"
                           onClick={() => setGrantTarget(s)}
-                          className="inline-flex items-center justify-center rounded-lg p-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
+                          className="inline-flex items-center justify-center rounded-lg p-2 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
                           data-testid={`edit-grant-action-${s.keyName}`}
                           title={t("secrets.access", "Access")}
                           aria-label={t("secrets.editGrantKey", { key: s.keyName, defaultValue: `Edit access for ${s.keyName}` })}
@@ -788,7 +788,7 @@ export function SecretsPage() {
                         </button>
                         <button
                           onClick={() => openRotate(s)}
-                          className="inline-flex items-center justify-center rounded-lg p-1.5 text-xs font-medium text-warn-600 dark:text-warn-400 transition-colors hover:bg-warn-500/10"
+                          className="inline-flex items-center justify-center rounded-lg p-2 text-xs font-medium text-warn-600 dark:text-warn-400 transition-colors hover:bg-warn-500/10"
                           data-testid={`rotate-${s.keyName}`}
                           title={t("secrets.rotate", "Rotate")}
                           aria-label={t("secrets.rotateKey", { key: s.keyName, defaultValue: `Rotate ${s.keyName}` })}
@@ -797,7 +797,7 @@ export function SecretsPage() {
                         </button>
                         <button
                           onClick={() => setDeleteTarget(s)}
-                          className="inline-flex items-center justify-center rounded-lg p-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+                          className="inline-flex items-center justify-center rounded-lg p-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
                           data-testid={`delete-${s.keyName}`}
                           title={t("common.delete", "Delete")}
                           aria-label={t("secrets.deleteKey", {
