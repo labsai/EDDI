@@ -81,6 +81,14 @@ public final class AlertPayloads {
                 out.put("measureId", match.measureId());
             }
         }
+        if (match.watchEvent() != null) {
+            out.put("watchId", match.watchId());
+            out.put("watchEvent", match.watchEvent().name());
+            out.put("count", match.count());
+            if (match.sourceId() != null) {
+                out.put("sourceId", match.sourceId());
+            }
+        }
         if (match.ratingId() != null) {
             out.put("ratingId", match.ratingId());
             out.put("stepIndex", match.stepIndex());

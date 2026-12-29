@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.alerts;
 
+import ai.labs.eddi.engine.alerts.model.AlertCondition;
 import ai.labs.eddi.engine.alerts.model.AlertEvent;
 import ai.labs.eddi.engine.alerts.model.AlertEvent.Delivery;
 import ai.labs.eddi.engine.alerts.model.AlertMatch;
@@ -244,6 +245,28 @@ public class AlertEngine {
 
     private boolean reviewEnabled(TurnSnapshot snapshot) {
         return reviewPolicy != null && reviewPolicy.reviewOf(snapshot.agentId(), snapshot.agentVersion()).isPresent();
+    }
+
+    /**
+     * Reports a source watch occurrence to the WATCH rules that ask for it. The
+     * dedupe key names the watch, the event, the source and the UTC day, so a rule
+     * alerts once a day for each, on however many nodes it is reported.
+     */
+    public void evaluateWatch(WatchOccurrence occurrence) {
+        for (AlertRule rule : ruleCache.watchRules()) {
+            AlertCondition condition = rule.condition();
+            if (!rule.enabled() || condition == null || condition.watchEvents() == null
+                    || !condition.watchEvents().contains(occurrence.event())
+                    || condition.watchIds() != null && !condition.watchIds().isEmpty()
+                            && !condition.watchIds().contains(occurrence.watchId())) {
+                continue;
+            }
+            AlertMatch match = AlertMatch.watch(List.of(occurrence.describe()), occurrence.watchId(), occurrence.event(),
+                    occurrence.sourceId(), occurrence.count());
+            String subject = "watch:" + occurrence.watchId() + ":" + occurrence.event()
+                    + (occurrence.sourceId() == null ? "" : ":" + occurrence.sourceId()) + "@" + occurrence.day();
+            fire(rule, match, null, null, null, null, UnaryOperator.identity(), subject, true);
+        }
     }
 
     /**

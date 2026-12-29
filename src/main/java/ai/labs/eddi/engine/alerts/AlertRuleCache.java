@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.alerts;
 
 import ai.labs.eddi.engine.alerts.model.AlertRule;
+import ai.labs.eddi.engine.alerts.model.AlertSource;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -34,12 +35,14 @@ public class AlertRuleCache {
     private final IAlertRuleStore ruleStore;
     private final Cache<String, List<AlertRule>> rulesByAgent;
     private final Cache<String, OutputNeeds> outputNeedsByAgent;
+    private final Cache<String, List<AlertRule>> watchRules;
 
     @Inject
     public AlertRuleCache(IAlertRuleStore ruleStore) {
         this.ruleStore = ruleStore;
         this.rulesByAgent = Caffeine.newBuilder().expireAfterWrite(TTL).maximumSize(10_000).build();
         this.outputNeedsByAgent = Caffeine.newBuilder().expireAfterWrite(TTL).maximumSize(10_000).build();
+        this.watchRules = Caffeine.newBuilder().expireAfterWrite(TTL).maximumSize(1).build();
     }
 
     /**
@@ -66,8 +69,15 @@ public class AlertRuleCache {
         return rulesByAgent.get(key, id -> List.copyOf(ruleStore.findEnabledForAgent(id.isEmpty() ? null : id)));
     }
 
+    /** The enabled WATCH rules. */
+    public List<AlertRule> watchRules() {
+        return watchRules.get(NO_AGENT,
+                key -> ruleStore.findEnabled().stream().filter(rule -> rule.source() == AlertSource.WATCH).toList());
+    }
+
     public void invalidate() {
         rulesByAgent.invalidateAll();
         outputNeedsByAgent.invalidateAll();
+        watchRules.invalidateAll();
     }
 }

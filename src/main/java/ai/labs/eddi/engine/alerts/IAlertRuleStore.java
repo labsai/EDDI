@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.alerts;
 
 import ai.labs.eddi.engine.alerts.model.AlertRule;
+import ai.labs.eddi.engine.alerts.model.AlertSource;
 
 import java.util.List;
 import java.util.Optional;
@@ -47,6 +48,9 @@ public interface IAlertRuleStore {
     List<AlertRule> list(String agentId, boolean onlyThatAgent, int offset, int limit);
 
     long count(String agentId, boolean onlyThatAgent);
+
+    /** The rules of one source, enabled or not. */
+    long countBySource(AlertSource source);
 
     /** The rules over every agent, enabled or not. */
     long countAllAgents();

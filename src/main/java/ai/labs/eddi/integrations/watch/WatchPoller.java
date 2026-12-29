@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.watch;
 
 import ai.labs.eddi.configs.channels.model.WatchSettings;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
 import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory.WatchIntegration;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.ItemQuery;
@@ -62,6 +63,9 @@ public class WatchPoller {
      */
     private static final Duration BACKOFF_GRACE = Duration.ofSeconds(60);
 
+    /** Failures in a row from which a source is reported to alert rules. */
+    static final int FAILURES_TO_ALERT = 3;
+
     /** What one poll did. */
     public record PollReport(boolean failed, String message) {
     }
@@ -75,6 +79,10 @@ public class WatchPoller {
     private final WatchMetrics metrics;
     private final Duration maxDuration;
     private final Duration retention;
+
+    /** Null in tests built without one. */
+    @Inject
+    WatchAlerts alerts;
 
     Clock clock = Clock.systemUTC();
 
@@ -122,7 +130,7 @@ public class WatchPoller {
                     break;
                 }
                 try {
-                    Boolean ok = pollSource(integrationId, settings, source, states);
+                    Boolean ok = pollSource(integration, source, states);
                     if (ok != null) {
                         read++;
                         failed += ok ? 0 : 1;
@@ -143,6 +151,9 @@ public class WatchPoller {
                 return new PollReport(true, "The poll was interrupted.");
             }
             int overflow = ledger.failOverflow(integrationId, settings.maxWaitingItems());
+            if (overflow > 0) {
+                alert(integration, WatchAlertEvent.WAITING_OVERFLOW, null, overflow);
+            }
             metrics.items("overflow", overflow);
             delivery.deliver(integration, states, started.plus(maxDuration));
             if (!Thread.currentThread().isInterrupted()) {
@@ -188,8 +199,10 @@ public class WatchPoller {
     /**
      * @return null when the source was not due, else whether it was read
      */
-    private Boolean pollSource(String integrationId, WatchSettings settings, WatchSettings.Source source, Map<String, SourceState> states)
+    private Boolean pollSource(WatchIntegration integration, WatchSettings.Source source, Map<String, SourceState> states)
             throws InterruptedException {
+        String integrationId = integration.id();
+        WatchSettings settings = integration.settings();
         String url = source.url().strip();
         SourceState previous = states.get(source.id());
         boolean urlChanged = previous != null && !url.equals(previous.sourceUrl());
@@ -210,8 +223,19 @@ public class WatchPoller {
             case FeedFetchResult.Fetched fetched -> record(integrationId, settings, source, state, fetched, urlChanged);
         };
         stateStore.saveSource(next);
+        if (next.stopped() && !state.stopped()) {
+            alert(integration, WatchAlertEvent.SOURCE_STOPPED, source, next.failures());
+        } else if (result instanceof FeedFetchResult.Failed && !next.stopped() && next.failures() >= FAILURES_TO_ALERT) {
+            alert(integration, WatchAlertEvent.SOURCE_FAILING, source, next.failures());
+        }
         states.put(source.id(), next);
         return !(result instanceof FeedFetchResult.Failed);
+    }
+
+    private void alert(WatchIntegration integration, WatchAlertEvent event, WatchSettings.Source source, int count) {
+        if (alerts != null) {
+            alerts.report(integration, event, source, count);
+        }
     }
 
     private SourceState failed(WatchSettings settings, SourceState state, FeedFetchResult.Failed failure) {

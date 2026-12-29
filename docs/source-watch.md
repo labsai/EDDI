@@ -72,7 +72,7 @@ Deployment settings:
 | `eddi.watch.preview.max-per-minute` | 10 | Feed previews one caller may run per minute |
 | `eddi.watch.poll.max-duration` | `PT2M` | Longest one poll reads and delivers. Sources not reached are first next time |
 | `eddi.watch.item-retention` | `P90D` | Items are forgotten this long after they were last seen. A source that only answers "not modified" keeps its items |
-| `eddi.watch.sweep-interval` | `5m` | How often missing poll schedules are restored |
+| `eddi.watch.sweep-interval` | `5m` | How often missing poll schedules are restored and costs settled |
 
 ## Fixed times
 

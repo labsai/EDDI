@@ -324,7 +324,7 @@ Full narrative: [alerts.md](alerts.md#operating-alerts).
 | `eddi.alerts.webhook-timeout` | `10s` | Whole-exchange deadline of one webhook delivery; kept between 1 s and 60 s. The send claim lease is the longer of 30 s and three times this |
 | `eddi.alerts.manager-url` | *(unset)* | The Manager's base URL; when set, delivered alerts link to the inbox and the conversation |
 | `eddi.alerts.test-max-per-minute` | `6` | Test sends (`POST /alerts/rules/test`) one caller may make per minute, per node; each posts to every target of the rule. Over it, `429 TEST_THROTTLED`. `0` or less turns the bound off |
-| `eddi.alerts.max-rules-per-agent` | `50` | Most rules, enabled or not, that may list one agent, and most rules over every agent (at least 1). A save that would pass it is refused with 409 `RULE_LIMIT_REACHED`; only agents the save adds are counted, so rules already over a lowered limit stay editable |
+| `eddi.alerts.max-rules-per-agent` | `50` | Most rules, enabled or not, that may list one agent, most rules over every agent, and most `WATCH` rules (at least 1). A save that would pass it is refused with 409 `RULE_LIMIT_REACHED`; only agents the save adds are counted, so rules already over a lowered limit stay editable |
 
 ---
 
@@ -939,7 +939,7 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.watch.preview.max-per-minute` | `10` | Feed previews one caller may run per minute (`POST /channelstore/watch/preview`) |
 | `eddi.watch.poll.max-duration` | `PT2M` | Longest one poll of one watch reads and delivers. Sources it did not reach come first in the next poll. Keep it well below `eddi.schedule.fire-timeout` |
 | `eddi.watch.item-retention` | `P90D` | How long a watched item is remembered after it was last seen in its feed. An item forgotten too early is delivered again if the feed lists it again |
-| `eddi.watch.sweep-interval` | `5m` | How often each instance restores missing poll schedules of watches |
+| `eddi.watch.sweep-interval` | `5m` | How often each instance restores missing poll schedules of watches and settles their costs |
 | `eddi.teams.max-body-bytes` | `262144` | Largest Bot Connector activity, in bytes, the Microsoft Teams messaging endpoint (`POST /integrations/teams/messages`) reads before answering 413. Applied before the token is checked, so it bounds what an unauthenticated caller can make EDDI buffer ([Teams](teams-integration.md#settings)) |
 | `eddi.teams.request-timeout-seconds` | `60` | How long a Teams message waits for the agent's answer before EDDI posts a "took longer than …" notice instead (one budget per message, shared with the replacement of a conversation that turned out to have ended); the agent may still finish the turn, but that answer is not posted, and a turn still queued at that moment does not run |
 | `eddi.teams.max-in-flight` | `200` | Most Teams activities a node processes at once, from acceptance until the handler is done (the answer or the timeout notice is posted). An agent turn that runs on after the timeout no longer holds a slot, so this does not cap agent turns; `eddi.conversation.max-in-flight-turns` is the node's turn ceiling. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed, unless in cluster mode the shared cache could not be reached to release its de-duplication key (see [teams-integration.md](teams-integration.md#how-a-message-is-handled)) |

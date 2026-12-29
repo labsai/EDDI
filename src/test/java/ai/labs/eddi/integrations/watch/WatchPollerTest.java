@@ -7,6 +7,10 @@ package ai.labs.eddi.integrations.watch;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
+import ai.labs.eddi.engine.alerts.AlertDispatcher;
+import ai.labs.eddi.engine.alerts.AlertEngine;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
@@ -123,6 +127,7 @@ class WatchPollerTest {
     private final IConversationMemoryStore conversationStore = mock(IConversationMemoryStore.class);
     private final IGroupConversationStore groupStore = mock(IGroupConversationStore.class);
     private WatchCostSettlement costs;
+    private WatchDelivery delivery;
 
     private final ChannelTarget target = new ChannelTarget();
     private WatchPoller poller;
@@ -133,7 +138,7 @@ class WatchPollerTest {
         var metrics = new WatchMetrics(new SimpleMeterRegistry(), ledger);
         costs = new WatchCostSettlement(stateStore, conversationStore, groupStore);
         costs.clock = clock;
-        var delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics, mock(TeamHandoffService.class), costs);
+        delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics, mock(TeamHandoffService.class), costs);
         delivery.clock = clock;
         poller = new WatchPoller(directory, stateStore, ledger, fetcher, delivery, scheduler, metrics, Duration.ofMinutes(2),
                 Duration.ofDays(90));
@@ -579,6 +584,75 @@ class WatchPollerTest {
         assertEquals(1, turns().size());
         assertEquals(6.0, stateStore.spentOn(ID, clock.now.atZone(ZoneOffset.UTC).toLocalDate()));
         assertEquals(1, ledger.countPending(ID));
+    }
+
+    private final WatchAlerts alerts = mock(WatchAlerts.class);
+
+    @Test
+    @DisplayName("a source is reported from its third failure in a row, and when it is gone")
+    void sourceAlerts() throws Exception {
+        poller.alerts = alerts;
+        result(new FeedFetchResult.Failed(FeedFetchResult.Kind.HTTP_ERROR, 500, null, "HTTP 500"));
+        for (int i = 0; i < 3; i++) {
+            clock.now = clock.now.plus(Duration.ofDays(1));
+            poller.poll(ID);
+        }
+        verify(alerts).report(any(), eq(WatchAlertEvent.SOURCE_FAILING), any(WatchSettings.Source.class), eq(3));
+
+        result(new FeedFetchResult.Failed(FeedFetchResult.Kind.GONE, 410, null, "Gone"));
+        clock.now = clock.now.plus(Duration.ofDays(1));
+        poller.poll(ID);
+        verify(alerts).report(any(), eq(WatchAlertEvent.SOURCE_STOPPED), any(WatchSettings.Source.class), eq(4));
+    }
+
+    @Test
+    @DisplayName("a reached limit, given-up items and dropped items are reported")
+    void limitAlerts() throws Exception {
+        delivery.alerts = alerts;
+        poller.alerts = alerts;
+        settings(settings(null, null, null, new WatchSettings.DeliveryOptions("PER_ITEM", null),
+                new WatchSettings.Limits(null, 1, null, 1, 50)));
+        when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome(null, null, Refusal.UNEXPECTED, new RuntimeException("boom")));
+        baselined();
+        feed(IntStream.range(0, 60).mapToObj(i -> item("n" + i)).toArray(FeedItem[]::new));
+        poll();
+        verify(alerts).report(any(), eq(WatchAlertEvent.WAITING_OVERFLOW), isNull(), eq(10));
+        // Fifty deliveries given up in one pass, one report.
+        verify(alerts).report(any(), eq(WatchAlertEvent.ITEMS_FAILED), eq(50));
+
+        // A failed start gives its slot back, so the limit is reached only by starts.
+        verify(alerts, never()).report(any(), eq(WatchAlertEvent.DAILY_DELIVERY_LIMIT), eq(1));
+        when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome("conv", null, null, null));
+        feed(item("later-1"), item("later-2"));
+        poll();
+        verify(alerts).report(any(), eq(WatchAlertEvent.DAILY_DELIVERY_LIMIT), eq(1));
+    }
+
+    @Test
+    @DisplayName("a used-up cost budget is reported")
+    void budgetAlert() throws Exception {
+        delivery.alerts = alerts;
+        settings(settings(null, null, null, null, new WatchSettings.Limits(null, null, 1.0)));
+        stateStore.trackCost(ID, "old", IWatchStateStore.CostKind.AGENT, clock.now);
+        stateStore.bookCost(ID, "old", 0.0, 2.0, today());
+        baselined();
+        feed(item("a"));
+
+        poll();
+
+        // Reported on each look; the alert rules fire once a day.
+        verify(alerts, atLeastOnce()).report(any(), eq(WatchAlertEvent.DAILY_COST_BUDGET), eq(0));
+        verify(dispatcher, never()).startAgentTurn(any());
+    }
+
+    @Test
+    void anAlertNeverFailsTheCaller() {
+        var dispatcherThatThrows = mock(AlertDispatcher.class);
+        when(dispatcherThatThrows.submit(any())).thenThrow(new IllegalStateException("boom"));
+        var configuration = new ChannelIntegrationConfiguration();
+
+        new WatchAlerts(dispatcherThatThrows, mock(AlertEngine.class)).report(new WatchIntegration(ID, configuration),
+                WatchAlertEvent.ITEMS_FAILED, 1);
     }
 
     private LocalDate today() {

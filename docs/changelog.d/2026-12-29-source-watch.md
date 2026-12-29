@@ -10,6 +10,7 @@ The four engine features of [`planning/source-watch-and-newsroom-plan.md`](../..
   `limits.maxAttempts`, `limits.maxWaitingItems` and the deployment's preview rate (`eddi.watch.preview.max-per-minute`) are configurable, and the status answer reports the limits in effect.
   Instead of an interval a watch can be polled at fixed times (`watch.cron`, `watch.timeZone`), which makes a `CRON` schedule; the back-off under a cron starts from at most 15 minutes, so a daily watch retries a failed source at its next time.
   The daily cost budget also counts group discussions and work that goes on after an approval: each started conversation is remembered with the cost counted so far (`watch_costs`), and the difference to EDDI's own figure is booked to the day it is noticed on.
+  Alert rules have a new source, `WATCH`, for reached limits, failing and stopped sources, given-up items and dropped items, once per watch (and source) and day, with no feed text.
 - **Evidence sheets** ([`docs/evidence-sheets.md`](../evidence-sheets.md)). A group can keep claims with their sources beyond one discussion and share them with named groups. Changing a claim that others used files a correction task for them.
 - **Near-copy guardrail** (`near-copy`). Compares output, or the arguments of a tool call, with the sources of the same turn and flags long shared word runs.
 - **Metadata filters** ([`docs/rag.md`](../rag.md)). A knowledge base reference can restrict retrieval by source, title, URL, document id and ingestion date. The store applies the filter while searching.
@@ -28,7 +29,7 @@ The four engine features of [`planning/source-watch-and-newsroom-plan.md`](../..
 
 - Turns and tasks that come from a feed carry **no origin taint**, the same as webhooks. [`docs/security.md`](../security.md) says how to set such agents up. A separate `FEED` origin touches about 45 files and is left for its own change.
 - The daily cost budget of a watch is checked before a start, so running work can exceed it. It does not count tasks filed to a team (the team budget covers them), costs a conversation does not record (background summaries, embeddings), a start that crashed before it was recorded, or work older than 7 days.
-- A reached limit is only logged.
+- Under enforced workspaces `WATCH` rules and alerts are not in a non-administrator's lists (those are per agent), and the Manager's alert pages do not offer the new source yet.
 - The operator could already read a team's intake inbox. With a watch as a source, that inbox holds feed titles and summaries.
 - `ingestedAt` is when a chunk was embedded, not when the text was published. Language and publication date are not stored on chunks, and chunks written before this change have no date to filter on until they are ingested again.
 - An evidence claim's `retrievedAt` and `fetched` are not filled in yet.
