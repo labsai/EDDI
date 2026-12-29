@@ -5212,7 +5212,7 @@
       "unregisterConfirmTitle": "¿Anular el registro del operador de plataforma?",
       "unregisterConfirmBody": "Solo se elimina la configuración guardada del operador. No se pudo verificar que el agente registrado sea un operador configurado por este Manager, así que no se despliega, retira ni elimina: revísalo en la pantalla Agentes.",
       "unverifiedActions": "No se pudo verificar que este agente sea un operador configurado por el Manager, así que esta pantalla no lo sondeará, retirará ni eliminará. «Reconfigurar» aprovisiona un operador nuevo y deja este agente intacto.",
-      "preMarkerActions": "Este operador lo configuró una versión de EDDI anterior a la 6.6. Actualizar o «Reconfigurar» lo sustituye por uno nuevo y lo elimina."
+      "preMarkerActions": "Este operador lo configuró una versión del servidor anterior a la 6.6. Actualizar o «Reconfigurar» lo sustituye por uno nuevo y lo elimina."
     },
     "chat": {
       "empty": "Pregunta sobre tu instalación. El operador lo consulta y te muestra cada llamada que hace.",
@@ -5357,7 +5357,7 @@
       "reasonGate": "No se pudo verificar su puerta de aprobación: {{detail}}",
       "reasonUnreadable": "No se pudieron completar las comprobaciones: {{detail}}",
       "preMarkerTitle": "Actualice el operador de plataforma para seguir usándolo",
-      "preMarkerBody": "Este operador lo configuró una versión de EDDI anterior a la 6.6, que no le puso la marca que este Manager comprueba antes de abrir un chat. Al actualizar se sustituye por uno nuevo; sus ajustes se conservan.",
+      "preMarkerBody": "Este operador lo configuró una versión del servidor anterior a la 6.6, que no le puso la marca que este Manager comprueba antes de abrir un chat. Al actualizar se sustituye por uno nuevo; sus ajustes se conservan.",
       "recheck": "Comprobar de nuevo",
       "manage": "Abrir la pantalla del operador"
     },

@@ -42,6 +42,7 @@ vi.mock("@eddi/app-kit/hooks/use-auth", () => ({
     logout: () => {},
   }),
   useHasRole: () => true,
+  useCan: () => true,
 }));
 
 // The LLM probes run after activation and need a model; they are not under test.
@@ -321,5 +322,29 @@ describe("OperatorPage — the operator upgrade, end to end against a stateful b
     expect(screen.queryByTestId("grant-required-dialog")).not.toBeInTheDocument();
     expect(screen.queryByTestId("grant-required-allow-all")).not.toBeInTheDocument();
     unsubscribe();
+  });
+
+  it("offers the upgrade of a paused operator from before the marker, through the form", async () => {
+    const state: Backend = {
+      config: { ...oldOperator(), enabled: false },
+      grant: [OLD_AGENT],
+      oldUndeployed: true,
+      oldDeleted: false,
+      newDeployed: false,
+      setupPrompts: [],
+      preMarker: true,
+    };
+    serveBackend(state);
+    renderWithProviders(<OperatorPage />);
+
+    const upgrade = await screen.findByTestId("operator-paused-upgrade");
+    expect(screen.getByTestId("operator-pre-marker")).toBeInTheDocument();
+    // Never redeployed as it is: it is not a trusted agent.
+    expect(screen.queryByTestId("operator-reactivate")).not.toBeInTheDocument();
+
+    await userEvent.click(upgrade);
+    // The form opens on the stored settings, not on a blank setup.
+    expect(await screen.findByTestId("operator-provider")).toHaveValue(state.config.provider);
+    expect(screen.getByTestId("operator-model")).toHaveValue(state.config.model);
   });
 });

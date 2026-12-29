@@ -550,9 +550,18 @@ export function OperatorPage() {
               {t("operator.paused.action", "Turn back on")}
             </Button>
           )}
-          <Button variant="outline" onClick={() => setShowActivation(true)}>
-            {t("operator.status.reconfigure", "Reconfigure")}
-          </Button>
+          {/* The one-click upgrade is only assessed for a live operator, so the
+              panel above, which asks for an upgrade, gets its action here: the
+              same form, which keeps the settings and replaces the agent. */}
+          {trust.preMarker ? (
+            <Button onClick={() => setShowActivation(true)} data-testid="operator-paused-upgrade">
+              {t("operator.upgrade.hintAction", "Upgrade")}
+            </Button>
+          ) : (
+            <Button variant="outline" onClick={() => setShowActivation(true)}>
+              {t("operator.status.reconfigure", "Reconfigure")}
+            </Button>
+          )}
           <Button
             variant="ghost"
             onClick={() => setConfirmPausedReset(true)}

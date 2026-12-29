@@ -171,7 +171,7 @@ export function OperatorStatusPanel({
                 {preMarker
                   ? t(
                       "operator.status.preMarkerActions",
-                      "This operator was set up by an EDDI release before 6.6. Upgrade or Reconfigure replaces it with a new one and removes it.",
+                      "This operator was set up by a server version before 6.6. Upgrade or Reconfigure replaces it with a new one and removes it.",
                     )
                   : t(
                       "operator.status.unverifiedActions",

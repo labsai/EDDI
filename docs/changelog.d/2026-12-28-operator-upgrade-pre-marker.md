@@ -12,7 +12,7 @@ what would have added the marker. The upgrade guide said the Manager offers it.
 - `operator-trust.ts` reports such an operator as `untrusted` with `preMarker: true`. The operator page then
   shows a plain "upgrade to keep using it" panel and the upgrade notice. The upgrade retires the old agent and
   hands its vault grant on, like any other. Chat, history, redeploy, the probes and removal still need a
-  trusted operator.
+  trusted operator. A paused one gets an Upgrade button that opens the pre-filled form.
 - `isPreMarkerOperator` (`operator-discovery.ts`) decides, and only when the marker is the sole failure: the
   recorded revision is from before the marker (`OPERATOR_MARKER_SINCE_REVISION`), the agent is named as an
   operator, its gate is verified, and its current tools call an address this EDDI or this page reports.

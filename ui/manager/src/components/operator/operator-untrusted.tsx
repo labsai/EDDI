@@ -64,7 +64,7 @@ export function OperatorUntrusted({ trust, agentId, onRecheck, manageHref, compa
         <p className="max-w-md text-sm text-muted-foreground">
           {t(
             "operator.trust.preMarkerBody",
-            "This operator was set up by an EDDI release before 6.6, which did not mark it the way this Manager checks before opening a chat. Upgrading replaces it with a new one; your settings are kept.",
+            "This operator was set up by a server version before 6.6, which did not mark it the way this Manager checks before opening a chat. Upgrading replaces it with a new one; your settings are kept.",
           )}
         </p>
         {manageHref && (
