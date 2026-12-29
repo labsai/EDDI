@@ -152,7 +152,7 @@ Underneath, each message runs through a pipeline of steps that share the convers
 | 🧠 **LLMs** | 19 providers, among them OpenAI, Anthropic, Gemini, Mistral, Azure OpenAI, Bedrock, Vertex AI and Ollama, plus any OpenAI-compatible endpoint; tool calling; cost-aware model cascading | [LLM configuration](docs/langchain.md) · [Model cascading](docs/model-cascade.md) |
 | 💭 **Memory** | Persistent user memory across conversations, background consolidation, token-aware windowing, rolling summaries with recall | [User memory](docs/user-memory.md) · [Conversation memory](docs/conversation-memory.md) |
 | 📚 **RAG** | 8 embedding providers, 6 vector stores, a web crawler, Google Shared Drives, SharePoint, file uploads and scheduled ingestion | [RAG](docs/rag.md) |
-| 📄 **Documents** | Agents work through a PDF chapter by chapter, with its tables and figures; search inside it, hand parts to other agents or to the group, and keep files in a personal library | [Document handover](docs/document-handover.md) · [LLM configuration](docs/langchain.md#documents-documents) |
+| 📄 **Documents** | Agents work through a PDF chapter by chapter, with its tables and figures; search inside it, hand parts to other agents or to the group, and keep files in a personal or team library | [Document handover](docs/document-handover.md) · [LLM configuration](docs/langchain.md#documents-documents) |
 | 🛠️ **Tools** | Built-in tools (web search, calculator, web scraper, PDF reader and more), your own REST APIs as tools, external MCP servers, multimodal attachments | [HTTP calls](docs/httpcalls.md) · [MCP client](docs/mcp-client.md) · [Attachments](docs/attachments-guide.md) |
 | 💬 **Channels** | Slack, Microsoft Teams, Discord and email, each routing to agents through the same integration model | [Slack](docs/slack-integration.md) · [Teams](docs/teams-integration.md) · [Discord](docs/discord.md) · [Email](docs/email-integration.md) |
 | 🔗 **Protocols** | MCP server, A2A, an OpenAI-compatible API, SSE streaming | [MCP server](docs/mcp-server.md) · [A2A](docs/a2a-protocol.md) · [OpenAI-compatible API](docs/open-webui-integration.md) |
@@ -234,7 +234,7 @@ Everything in one place, for reading or searching without leaving the page. Each
 - **Bid-based assignment:** members bid for a task blind and in parallel, and the highest confidence wins.
 - **Team memory:** a `RETRO` phase turns lessons into group memory that later discussions see.
 - **Standing teams:** a persistent workspace per group with a backlog, cron cadences, retries and team metrics.
-- **Group templates:** five packaged group configurations that you fill by assigning agents to roles.
+- **Team templates:** five packaged group configurations that you fill by assigning agents to roles.
 - **Discussion overview:** a live phase rail, a members by phases matrix, and one-line member stances.
 - **Managed conversations:** intent-based routing, with one conversation per user per intent.
 - **Capability matching:** find and route to agents by skill, confidence and custom attributes.
@@ -305,7 +305,7 @@ Everything in one place, for reading or searching without leaving the page. Each
 
 | Tool | What it does |
 | --- | --- |
-| Web search | DuckDuckGo instant answers, Brave Search API, or Google Custom Search (until 2027-01-01) |
+| Web search | DuckDuckGo instant answers or the Brave Search API |
 | Calculator | A recursive-descent math parser with no `eval` |
 | Web scraper | Size-capped extraction of web pages as Markdown |
 | PDF reader | Document text extraction |
@@ -332,9 +332,10 @@ Everything here is off until an agent configures it.
 
 - **Chapter by chapter:** an agent sees how a PDF is structured and reads one part at a time.
 - **Tables, figures and rendered pages:** passed on with the part they belong to.
-- **Search:** a word search inside a document, with no embedding model.
+- **Search:** a word search inside a document, with no embedding model, or a search by meaning once you set up a document index.
 - **Handing on:** exactly one part goes to another agent, or a file goes to the whole discussion.
 - **Personal library:** a verified user's saved documents outlive the conversation, with a retention period and GDPR erasure.
+- **Team libraries:** with workspaces on, documents a whole team can use. An agent adds one only after the person confirms.
 
 ### ⏰ Scheduling
 
