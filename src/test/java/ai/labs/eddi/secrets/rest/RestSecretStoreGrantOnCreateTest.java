@@ -50,6 +50,7 @@ class RestSecretStoreGrantOnCreateTest {
     void setUp() throws Exception {
         secretProvider = mock(ISecretProvider.class);
         when(secretProvider.store(any(), any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
+        when(secretProvider.storeGrantingAllOnCreate(any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
         secretResolver = mock(SecretResolver.class);
         grantImpactAnalyzer = mock(VaultGrantImpactAnalyzer.class);
         when(secretProvider.isAvailable()).thenReturn(true);
@@ -68,6 +69,8 @@ class RestSecretStoreGrantOnCreateTest {
     private SecretMetadata existing(List<String> hosts) throws Exception {
         var metadata = new SecretMetadata("default", "k", Instant.EPOCH, null, null, "cs", "desc", List.of("agentOne"), hosts);
         when(secretProvider.getStoredMetadata(any())).thenReturn(metadata);
+        // A write over an existing row reports what it replaced.
+        when(secretProvider.store(any(), any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(metadata, metadata));
         return metadata;
     }
 
@@ -262,7 +265,7 @@ class RestSecretStoreGrantOnCreateTest {
         Response resp = rest(VaultGrantGate.Mode.WARN).storeSecret("default", "k", new IRestSecretStore.SecretRequest("v", null, null));
 
         assertEquals(201, resp.getStatus());
-        verify(secretProvider).store(any(SecretReference.class), eq("v"), isNull(), eq(List.of("*")), isNull());
+        verify(secretProvider).storeGrantingAllOnCreate(any(SecretReference.class), eq("v"), isNull(), isNull());
     }
 
     @Test
