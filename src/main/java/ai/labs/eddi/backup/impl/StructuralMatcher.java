@@ -274,7 +274,8 @@ public class StructuralMatcher {
         // the Manager moves the agent's workflow URIs, and that is not an edit to
         // the agent's own settings.
         DiffAction action;
-        if (contentEquals(withoutStoreOwnedAgentFields(sourceJson), withoutStoreOwnedAgentFields(targetJson))) {
+        if (isUnchanged(AbstractBackupService.AGENT_EXT, serializeSafe(sourceAgent.config()), withoutStoreOwnedAgentFields(sourceJson),
+                withoutStoreOwnedAgentFields(targetJson))) {
             action = DiffAction.SKIP;
         } else if (targetVersion != null && changedLocally(targetAgentId, targetVersion, targetJson,
                 version -> adoptableAgentJson(RestAgentStore.readUnredacted(agentStore, targetAgentId, version), targetConfig))) {
@@ -368,7 +369,7 @@ public class StructuralMatcher {
         // extension edited in the Manager moves a step's URI, and that is not a
         // change to the pipeline.
         DiffAction wfAction;
-        if (contentEquals(sourceJson, targetJson)) {
+        if (isUnchanged(AbstractBackupService.WORKFLOW_EXT, serializeSafe(sourceWf.config()), sourceJson, targetJson)) {
             wfAction = DiffAction.SKIP;
         } else if (changedLocally(targetId, targetVersion, targetJson,
                 version -> serializeSafe(
@@ -441,7 +442,7 @@ public class StructuralMatcher {
                         : sourceExt.contentJson();
                 String comparable = secretNeutral(srcContent, tgtContent);
                 DiffAction extAction;
-                if (contentEquals(comparable, tgtContent)) {
+                if (isUnchanged(sourceExt.type(), srcContent, comparable, tgtContent)) {
                     extAction = DiffAction.SKIP;
                 } else {
                     extAction = changedLocally(targetExt.id, targetExt.version, tgtContent,
@@ -595,9 +596,10 @@ public class StructuralMatcher {
 
         if (existing != null) {
             String targetJson = readTargetSnippetJson(existing.getId(), existing.getVersion());
-            String sourceJson = secretNeutral(serializeSafe(sourceSnippet.snippet()), targetJson);
+            String snippetJson = serializeSafe(sourceSnippet.snippet());
+            String sourceJson = secretNeutral(snippetJson, targetJson);
             DiffAction action;
-            if (contentEquals(sourceJson, targetJson)) {
+            if (isUnchanged(AbstractBackupService.SNIPPET_EXT, snippetJson, sourceJson, targetJson)) {
                 action = DiffAction.SKIP;
             } else {
                 action = changedLocally(existing.getId(), existing.getVersion(), targetJson,
@@ -1044,6 +1046,34 @@ public class StructuralMatcher {
      * store-owned in the same way.
      */
     private static final String SAVED_BY_FIELD = "savedBy";
+
+    /**
+     * Whether writing a source resource would leave the target as it is.
+     * <p>
+     * A source that brings a plaintext credential of its own always counts as a
+     * change, whatever the target holds. An export brings none: it has placeholders
+     * there, and by now they are the target's own values.
+     *
+     * @param original
+     *            the source's content before the target's values were put back
+     * @param sourceJson
+     *            what would be written
+     */
+    private boolean isUnchanged(String resourceType, String original, String sourceJson, String targetJson) {
+        return !bringsCredential(resourceType, original) && contentEquals(sourceJson, targetJson);
+    }
+
+    private boolean bringsCredential(String resourceType, String json) {
+        if (json == null) {
+            return false;
+        }
+        try {
+            return PreviewRedaction.hidesPartOf(resourceType, jsonSerialization.<Object>deserialize(json));
+        } catch (Exception e) {
+            LOGGER.debugf("Could not look for credentials in a %s: %s", LogSanitizer.sanitize(resourceType), LogSanitizer.sanitize(e.getMessage()));
+            return true;
+        }
+    }
 
     /**
      * Compares two configs for equality of <em>content</em>, not of text.

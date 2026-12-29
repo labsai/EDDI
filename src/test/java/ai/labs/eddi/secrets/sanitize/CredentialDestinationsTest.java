@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -96,5 +97,19 @@ class CredentialDestinationsTest {
         // target's destination and not a change.
         assertNull(CredentialDestinations.changedDestinationField(Map.of("baseUrl", "${vault:REDACTED}"),
                 Map.of("baseUrl", "https://llm.internal.example"), (s, t) -> s.contains("${vault:")));
+    }
+
+    @Test
+    @DisplayName("a text with a credential is compared by its host, or not at all")
+    void comparedWithoutCredential() {
+        String readable = "https://app:typed-credential@api.example.com/x";
+        assertEquals(readable, CredentialDestinations.comparedWithoutCredential(readable));
+
+        for (String text : List.of("jdbc:postgresql://app:typed-credential@db.example.com/x", "typed-credential")) {
+            String compared = CredentialDestinations.comparedWithoutCredential(text);
+            assertFalse(compared.contains("typed-credential"), compared);
+            assertEquals("path".equals(CredentialDestinations.changedDestinationField(Map.of("path", compared), Map.of("path", "/x"),
+                    (source, target) -> false)), CredentialDestinations.isAbsolute(text), text);
+        }
     }
 }

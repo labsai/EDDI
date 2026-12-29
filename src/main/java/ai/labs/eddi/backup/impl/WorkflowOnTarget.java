@@ -102,12 +102,12 @@ final class WorkflowOnTarget {
                                      Predicate<String> bound) {
         // All counterparts first: restoring a step changes what the others are compared
         // with.
-        List<Map<String, Object>> contents = compared.stream().map(WorkflowOnTarget::withoutReferences).toList();
-        List<Map<String, Object>> targetContents = targetSteps.stream().map(WorkflowOnTarget::withoutReferences).toList();
+        List<StepContent> contents = compared.stream().map(step -> StepContent.of(step, bound)).toList();
+        List<StepContent> targetContents = targetSteps.stream().map(step -> StepContent.of(step, bound)).toList();
         List<WorkflowStep> counterparts = new ArrayList<>(steps.size());
         for (int i = 0; i < steps.size(); i++) {
-            int counterpart = ScrubbedSecrets.containsBound(contents.get(i), bound)
-                    ? counterpartOf(i, compared, targetSteps, contents, targetContents, bound)
+            int counterpart = ScrubbedSecrets.containsBound(contents.get(i).withoutReferences().stored(), bound)
+                    ? counterpartOf(i, contents, targetContents, bound)
                     : -1;
             counterparts.add(counterpart < 0 ? null : targetSteps.get(counterpart));
         }
@@ -136,29 +136,23 @@ final class WorkflowOnTarget {
      * <li>the only step of the type with the same content, when no other source
      * step has that content either: the step was moved.</li>
      * </ol>
-     *
-     * @param contents
-     *            the steps without their references, which follow the place and not
-     *            the step; {@code targetContents} likewise
      */
-    private static int counterpartOf(int index, List<WorkflowStep> steps, List<WorkflowStep> targetSteps,
-                                     List<Map<String, Object>> contents, List<Map<String, Object>> targetContents,
-                                     Predicate<String> bound) {
-        if (index < targetSteps.size() && sameContent(steps.get(index), targetSteps.get(index), bound)) {
+    private static int counterpartOf(int index, List<StepContent> steps, List<StepContent> targetSteps, Predicate<String> bound) {
+        if (index < targetSteps.size() && steps.get(index).sameAs(targetSteps.get(index), bound)) {
             return index;
         }
         if (steps.size() == targetSteps.size()) {
             boolean othersAreTheSame = true;
             for (int i = 0; i < steps.size() && othersAreTheSame; i++) {
-                othersAreTheSame = i == index || sameContent(steps.get(i), targetSteps.get(i), bound);
+                othersAreTheSame = i == index || steps.get(i).sameAs(targetSteps.get(i), bound);
             }
             if (othersAreTheSame) {
                 return index;
             }
         }
         int match = -1;
-        for (int i = 0; i < targetContents.size(); i++) {
-            if (ScrubbedSecrets.equalApartFrom(contents.get(index), targetContents.get(i), bound)) {
+        for (int i = 0; i < targetSteps.size(); i++) {
+            if (steps.get(index).sameElsewhere(targetSteps.get(i), bound)) {
                 if (match >= 0) {
                     return -1;
                 }
@@ -168,12 +162,29 @@ final class WorkflowOnTarget {
         if (match < 0) {
             return -1;
         }
-        Object matched = targetContents.get(match);
-        return contents.stream().filter(content -> ScrubbedSecrets.equalApartFrom(content, matched, bound)).count() == 1 ? match : -1;
+        StepContent matched = targetSteps.get(match);
+        return steps.stream().filter(step -> step.sameElsewhere(matched, bound)).count() == 1 ? match : -1;
     }
 
-    private static boolean sameContent(WorkflowStep step, WorkflowStep target, Predicate<String> bound) {
-        return ScrubbedSecrets.equalApartFrom(contentOf(step), contentOf(target), bound);
+    /**
+     * @param withoutReferences
+     *            the content without the step's references, which follow the place
+     *            and not the step
+     */
+    private record StepContent(ScrubbedSecrets.Readable whole, ScrubbedSecrets.Readable withoutReferences) {
+
+        static StepContent of(WorkflowStep step, Predicate<String> bound) {
+            return new StepContent(ScrubbedSecrets.Readable.of(contentOf(step), bound),
+                    ScrubbedSecrets.Readable.of(WorkflowOnTarget.withoutReferences(step), bound));
+        }
+
+        boolean sameAs(StepContent target, Predicate<String> bound) {
+            return ScrubbedSecrets.equalApartFrom(whole, target.whole, bound);
+        }
+
+        boolean sameElsewhere(StepContent target, Predicate<String> bound) {
+            return ScrubbedSecrets.equalApartFrom(withoutReferences, target.withoutReferences, bound);
+        }
     }
 
     private static Map<String, Object> withoutReferences(WorkflowStep step) {
