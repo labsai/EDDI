@@ -238,3 +238,37 @@ describe("creating a watch", () => {
     expect(sent!.watch).toEqual({ sources: [{ id: "source-1", url: "https://example.org/rss" }] });
   });
 });
+
+describe("watch answers with omitted null fields", () => {
+  it("reads a status without a budget, errors, backoff or gap", async () => {
+    server.use(
+      http.get("*/channelstore/channels/:id/watch/status", () =>
+        HttpResponse.json({
+          integrationId: "ch-watch",
+          pollSeconds: 900,
+          pendingItems: 0,
+          today: { day: "2026-12-29", deliveries: 1, maxDeliveries: 100, spentUsd: 0 },
+          sources: [{ id: "council", label: "City council", url: "https://council.example.org/rss", failures: 0, stopped: false }],
+        }),
+      ),
+    );
+    renderWithProviders(<WatchStatusPanel integrationId="ch-watch" canEdit dirty={false} />);
+    const panel = await screen.findByTestId("watch-status");
+    expect(screen.getByTestId("watch-spent").textContent).toMatch(/^\$0(\.0+)?$/);
+    expect(screen.getByTestId("watch-last-poll")).toHaveTextContent("—");
+    expect(panel.textContent).not.toMatch(/undefined|NaN|Invalid Date|Backing off|Possible gap/);
+  });
+
+  it("reads rows without optional fields and a last page without a cursor", async () => {
+    server.use(
+      http.get("*/channelstore/channels/:id/watch/items", () =>
+        HttpResponse.json({ items: [{ sourceId: "council", itemKey: "bare", change: "NEW", state: "BASELINE", attempts: 0 }] }),
+      ),
+    );
+    renderWithProviders(<WatchItemsPanel integrationId="ch-watch" sources={[]} canEdit groupHref={null} />);
+    const row = await screen.findByTestId("watch-item");
+    expect(row).toHaveTextContent("(no title)");
+    expect(row.textContent).not.toMatch(/undefined|Last error|Reference|Open conversation|Discussion/);
+    expect(screen.queryByTestId("watch-items-more")).not.toBeInTheDocument();
+  });
+});

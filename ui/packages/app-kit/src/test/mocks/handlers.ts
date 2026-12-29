@@ -6267,14 +6267,13 @@ export const backupSyncHandlers = [
   // ── Evidence sheets (`IRestGroupEvidence`): none unless a test says otherwise ──
   http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json([])),
 
-  // ── Source watch (channelType "watch"), field names as in `WatchViews` ──
+  // ── Source watch (channelType "watch"), field names as in `WatchViews`; null fields are omitted, as the server does ──
   http.post("*/channelstore/watch/preview", async ({ request }) => {
     const settings = (await request.json()) as { sources?: { id: string; url: string; label?: string }[] };
     return HttpResponse.json({
       sources: (settings.sources ?? []).map((source) => ({
         id: source.id,
         label: source.label || source.id,
-        error: null,
         tdmReservation: "UNKNOWN",
         warnings: [],
         totalItems: 2,
@@ -6286,13 +6285,10 @@ export const backupSyncHandlers = [
             publishedAt: "2026-12-20T09:00:00Z",
             categories: [],
             wouldDeliver: true,
-            filteredBy: null,
           },
           {
             title: "Weekly horoscope",
             url: "javascript:alert(1)",
-            summary: null,
-            publishedAt: null,
             categories: [],
             wouldDeliver: false,
             filteredBy: "exclude",
@@ -6319,10 +6315,7 @@ export const backupSyncHandlers = [
           lastListedAt: "2026-12-29T10:00:00Z",
           baselinedAt: "2026-12-01T10:00:00Z",
           failures: 0,
-          backoffUntil: null,
-          lastError: null,
           stopped: false,
-          possibleGapAt: null,
           tdmReservation: "UNKNOWN",
         },
         {
@@ -6330,10 +6323,7 @@ export const backupSyncHandlers = [
           label: "police",
           url: "https://police.example.org/atom.xml",
           lastPolledAt: "2026-12-29T10:00:00Z",
-          lastListedAt: null,
-          baselinedAt: null,
           failures: 3,
-          backoffUntil: null,
           lastError: "HTTP 410",
           stopped: true,
           possibleGapAt: "2026-12-28T10:00:00Z",
@@ -6355,18 +6345,12 @@ export const backupSyncHandlers = [
       publishedAt: "2026-12-29T08:00:00Z",
       firstSeenAt: "2026-12-29T09:00:00Z",
       lastSeenAt: "2026-12-29T10:00:00Z",
-      deliveryId: null,
-      conversationId: null,
-      groupConversationId: null,
-      taskId: null,
       attempts: 0,
-      nextAttemptAt: null,
-      lastError: null,
       ...extra,
     });
     return HttpResponse.json(
       after
-        ? { items: [row("older-item", "BASELINE")], nextCursor: null }
+        ? { items: [row("older-item", "BASELINE")] }
         : {
             items: [
               row("tram-line", "DELIVERED", { deliveryId: "d1", conversationId: "conv-1", attempts: 1 }),

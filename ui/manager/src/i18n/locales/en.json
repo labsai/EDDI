@@ -7772,7 +7772,7 @@
     "budget": "Daily cost budget (USD)",
     "budgetHint": "Counts agent turns only, not group discussions.",
     "inputTemplate": "Input template",
-    "inputTemplateHint": "Empty sends the event type to an agent, and a list of titles and links to a group. The items are at {event.data.items}.",
+    "inputTemplateHint": "Empty sends a list of titles and links, to an agent as well as to a group. The items are at {event.data.items}.",
     "previewing": "Reading feeds…",
     "preview": "Preview",
     "previewHint": "Reads the feeds with these settings. Nothing is saved or started. At most 10 a minute.",

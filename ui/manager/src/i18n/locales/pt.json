@@ -7828,7 +7828,7 @@
     "budget": "Orçamento diário de custo (USD)",
     "budgetHint": "Conta apenas turnos de agente, não discussões em grupo.",
     "inputTemplate": "Modelo de entrada",
-    "inputTemplateHint": "Vazio: um agente recebe o tipo de evento e um grupo uma lista de títulos e ligações. Os itens estão em {event.data.items}.",
+    "inputTemplateHint": "Se ficar vazio, é enviada uma lista de títulos e links, tanto a um agente como a um grupo. Os itens estão em {event.data.items}.",
     "previewing": "A ler feeds…",
     "preview": "Pré-visualizar",
     "previewHint": "Lê os feeds com estas definições. Nada é guardado nem iniciado. No máximo 10 por minuto.",

@@ -7772,7 +7772,7 @@
     "budget": "1 日の費用予算（USD）",
     "budgetHint": "エージェントのターンのみを数えます。グループ議論は含みません。",
     "inputTemplate": "入力テンプレート",
-    "inputTemplateHint": "空欄の場合、エージェントにはイベントタイプ、グループにはタイトルとリンクの一覧が送られます。項目は {event.data.items} にあります。",
+    "inputTemplateHint": "空欄の場合は、エージェントにもグループにもタイトルとリンクの一覧が送られます。項目は {event.data.items} にあります。",
     "previewing": "フィードを読み込み中…",
     "preview": "プレビュー",
     "previewHint": "この設定でフィードを読みます。保存も開始も行いません。1 分あたり最大 10 回です。",

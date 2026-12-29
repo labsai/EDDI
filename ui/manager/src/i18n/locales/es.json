@@ -7828,7 +7828,7 @@
     "budget": "Presupuesto de coste diario (USD)",
     "budgetHint": "Solo cuenta turnos de agente, no debates de grupo.",
     "inputTemplate": "Plantilla de entrada",
-    "inputTemplateHint": "Si está vacía, un agente recibe el tipo de evento y un grupo una lista de títulos y enlaces. Los elementos están en {event.data.items}.",
+    "inputTemplateHint": "Si se deja vacío, se envía una lista de títulos y enlaces, tanto a un agente como a un grupo. Los elementos están en {event.data.items}.",
     "previewing": "Leyendo feeds…",
     "preview": "Vista previa",
     "previewHint": "Lee los feeds con estos ajustes. No se guarda ni se inicia nada. Máximo 10 por minuto.",

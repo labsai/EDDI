@@ -123,7 +123,7 @@ export function backlogProblems(watch: WatchSettings, targets: readonly { type?:
   // A backlog target files one task per item, so a digest makes no sense.
   if (watch.delivery?.mode?.toUpperCase() === "DIGEST") problems.push({ code: "backlogDigest" });
   // EDDI writes the task text itself: a template would apply to nothing.
-  if (watch.inputTemplate !== undefined && targets.every((target) => target.type === "BACKLOG")) {
+  if (watch.inputTemplate != null && targets.every((target) => target.type === "BACKLOG")) {
     problems.push({ code: "backlogTemplate" });
   }
   return problems;
@@ -133,7 +133,7 @@ export function backlogProblems(watch: WatchSettings, targets: readonly { type?:
 export function watchProblems(watch: WatchSettings): WatchProblem[] {
   const problems: WatchProblem[] = [];
   const range = (field: string, value: unknown, min: number, max: number) => {
-    if (value === undefined || value === null) return;
+    if (value == null) return;
     if (!Number.isInteger(value) || (value as number) < min || (value as number) > max) {
       problems.push({ code: "range", field, min, max });
     }
@@ -149,7 +149,7 @@ export function watchProblems(watch: WatchSettings): WatchProblem[] {
     if (!SOURCE_ID.test(source.id ?? "")) problems.push({ code: "sourceId", source: name });
     else if (ids.has(source.id)) problems.push({ code: "sourceIdTwice", source: name });
     ids.add(source.id);
-    if (source.type !== undefined && source.type !== "feed") problems.push({ code: "sourceType", source: name });
+    if (source.type != null && source.type !== "feed") problems.push({ code: "sourceType", source: name });
     const url = watchUrlProblem(source.url);
     if (url) problems.push({ code: "sourceUrl", source: name, url });
     if ((source.label?.length ?? 0) > WATCH_LIMITS.maxLabelLength) problems.push({ code: "labelTooLong", source: name });
@@ -170,17 +170,17 @@ export function watchProblems(watch: WatchSettings): WatchProblem[] {
     const events = watch.events.map((e) => e.toUpperCase());
     if (!events.includes("NEW") || events.some((e) => e !== "NEW" && e !== "CHANGED")) problems.push({ code: "events" });
   }
-  if (watch.firstRun !== undefined && !["BASELINE", "LATEST"].includes(watch.firstRun.toUpperCase())) {
+  if (watch.firstRun != null && !["BASELINE", "LATEST"].includes(watch.firstRun.toUpperCase())) {
     problems.push({ code: "firstRun" });
   }
-  if (watch.delivery?.mode !== undefined && !["DIGEST", "PER_ITEM"].includes(watch.delivery.mode.toUpperCase())) {
+  if (watch.delivery?.mode != null && !["DIGEST", "PER_ITEM"].includes(watch.delivery.mode.toUpperCase())) {
     problems.push({ code: "mode" });
   }
   range("delivery.maxItems", watch.delivery?.maxItems, 1, WATCH_LIMITS.maxItems);
   range("limits.maxItemsPerPoll", watch.limits?.maxItemsPerPoll, 1, WATCH_LIMITS.maxItemsPerPoll);
   range("limits.maxDeliveriesPerDay", watch.limits?.maxDeliveriesPerDay, 1, WATCH_LIMITS.maxDeliveriesPerDay);
   const budget = watch.limits?.dailyCostBudgetUsd;
-  if (budget !== undefined && budget !== null && !(Number.isFinite(budget) && budget > 0)) problems.push({ code: "budget" });
+  if (budget != null && !(Number.isFinite(budget) && budget > 0)) problems.push({ code: "budget" });
   if ((watch.inputTemplate?.length ?? 0) > WATCH_LIMITS.maxInputTemplateLength) problems.push({ code: "templateTooLong" });
   return problems;
 }

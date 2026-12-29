@@ -7772,7 +7772,7 @@
     "budget": "每日费用预算（美元）",
     "budgetHint": "仅统计智能体回合，不含群组讨论。",
     "inputTemplate": "输入模板",
-    "inputTemplateHint": "留空时，智能体收到事件类型，群组收到标题和链接列表。条目位于 {event.data.items}。",
+    "inputTemplateHint": "留空时，向智能体和群组都发送标题和链接列表。条目位于 {event.data.items}。",
     "previewing": "正在读取订阅源…",
     "preview": "预览",
     "previewHint": "按这些设置读取订阅源，不保存也不启动任何内容。每分钟最多 10 次。",

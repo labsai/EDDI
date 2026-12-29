@@ -18,7 +18,7 @@ export function FeedLink({ url, children }: { url: string | null | undefined; ch
 
 export function WatchPreviewResult({ preview }: { preview: WatchPreview }) {
   const { t, i18n } = useTranslation();
-  const filteredBy = (reason: string | null) => {
+  const filteredBy = (reason: string | null | undefined) => {
     switch (reason) {
       case "age": return t("sourceWatch.filteredAge", "Too old");
       case "include": return t("sourceWatch.filteredInclude", "Matches no include term");

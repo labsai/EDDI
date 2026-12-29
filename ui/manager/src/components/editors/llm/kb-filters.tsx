@@ -196,7 +196,7 @@ export function KbFilters({ reference, readOnly, onChange }: {
             onChange={(e) => {
               const updated = { ...reference, onEmptyFilterValue: e.target.value };
               // `noResults` is the default: do not add the key to a reference that never had it.
-              if (e.target.value === "noResults" && reference.onEmptyFilterValue === undefined) return;
+              if (e.target.value === "noResults" && reference.onEmptyFilterValue == null) return;
               onChange(updated);
             }}
             className={inputCls}

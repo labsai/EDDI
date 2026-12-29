@@ -1,4 +1,8 @@
-/** The source-watch endpoints of the channel store (`IRestWatchPreview`, `IRestChannelIntegrationStore`). */
+/**
+ * The source-watch endpoints of the channel store (`IRestWatchPreview`,
+ * `IRestChannelIntegrationStore`). The server omits null fields rather than
+ * sending them, so every nullable field is optional: test with `== null`.
+ */
 import { api } from "@eddi/app-kit/lib/api-client";
 import { nameSeg, seg } from "@eddi/app-kit/lib/api/path-segment";
 import type { WatchSettings } from "@/lib/watch-channel";
@@ -7,24 +11,24 @@ export interface WatchSourceStatus {
   id: string;
   label: string;
   url: string;
-  lastPolledAt: string | null;
-  lastListedAt: string | null;
-  baselinedAt: string | null;
+  lastPolledAt?: string | null;
+  lastListedAt?: string | null;
+  baselinedAt?: string | null;
   failures: number;
-  backoffUntil: string | null;
-  lastError: string | null;
+  backoffUntil?: string | null;
+  lastError?: string | null;
   stopped: boolean;
-  possibleGapAt: string | null;
-  tdmReservation: string | null;
+  possibleGapAt?: string | null;
+  tdmReservation?: string | null;
 }
 
 export interface WatchStatus {
   integrationId: string;
   pollSeconds: number;
-  nextPollAt: string | null;
-  lastPollAt: string | null;
+  nextPollAt?: string | null;
+  lastPollAt?: string | null;
   pendingItems: number;
-  today: { day: string; deliveries: number; maxDeliveries: number; spentUsd: number; budgetUsd: number | null };
+  today: { day: string; deliveries: number; maxDeliveries: number; spentUsd: number; budgetUsd?: number | null };
   sources: WatchSourceStatus[];
 }
 
@@ -36,44 +40,44 @@ export interface WatchItem {
   itemKey: string;
   change: string;
   state: string;
-  title: string | null;
-  url: string | null;
-  publishedAt: string | null;
-  firstSeenAt: string | null;
-  lastSeenAt: string | null;
-  deliveryId: string | null;
-  conversationId: string | null;
+  title?: string | null;
+  url?: string | null;
+  publishedAt?: string | null;
+  firstSeenAt?: string | null;
+  lastSeenAt?: string | null;
+  deliveryId?: string | null;
+  conversationId?: string | null;
   /** Backlog target: the task id, or the intake item's id under REVIEW intake. */
   taskId?: string | null;
-  groupConversationId: string | null;
+  groupConversationId?: string | null;
   attempts: number;
-  nextAttemptAt: string | null;
-  lastError: string | null;
+  nextAttemptAt?: string | null;
+  lastError?: string | null;
 }
 
 export interface WatchItemPage {
   items: WatchItem[];
-  nextCursor: string | null;
+  nextCursor?: string | null;
 }
 
 export interface WatchPreviewItem {
-  title: string | null;
-  url: string | null;
-  summary: string | null;
-  publishedAt: string | null;
-  categories: string[] | null;
+  title?: string | null;
+  url?: string | null;
+  summary?: string | null;
+  publishedAt?: string | null;
+  categories?: string[] | null;
   wouldDeliver: boolean;
-  filteredBy: string | null;
+  filteredBy?: string | null;
 }
 
 export interface WatchSourcePreview {
   id: string;
   label: string;
-  error: string | null;
-  tdmReservation: string | null;
-  warnings: string[] | null;
+  error?: string | null;
+  tdmReservation?: string | null;
+  warnings?: string[] | null;
   totalItems: number;
-  items: WatchPreviewItem[] | null;
+  items?: WatchPreviewItem[] | null;
 }
 
 export interface WatchPreview {

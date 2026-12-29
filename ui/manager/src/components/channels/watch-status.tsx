@@ -50,7 +50,7 @@ export function WatchStatusPanel({ integrationId, canEdit, dirty }: { integratio
           <dd data-testid="watch-deliveries">{t("sourceWatch.ofLimit", "{{used}} of {{limit}}", { used: today.deliveries, limit: today.maxDeliveries })}</dd>
           <dt className="text-muted-foreground">{t("sourceWatch.spentToday", "Spent today")}</dt>
           <dd data-testid="watch-spent">
-            {today.budgetUsd === null
+            {today.budgetUsd == null
               ? formatUsd(today.spentUsd)
               : t("sourceWatch.ofLimit", "{{used}} of {{limit}}", { used: formatUsd(today.spentUsd), limit: formatUsd(today.budgetUsd) })}
           </dd>

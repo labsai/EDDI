@@ -7772,7 +7772,7 @@
     "budget": "Tageskostenbudget (USD)",
     "budgetHint": "Zählt nur Agenten-Turns, keine Gruppendiskussionen.",
     "inputTemplate": "Eingabevorlage",
-    "inputTemplateHint": "Leer sendet einem Agenten den Ereignistyp und einer Gruppe eine Liste aus Titeln und Links. Die Einträge stehen unter {event.data.items}.",
+    "inputTemplateHint": "Leer gelassen wird eine Liste aus Titeln und Links gesendet, an einen Agenten ebenso wie an eine Gruppe. Die Einträge stehen unter {event.data.items}.",
     "previewing": "Feeds werden gelesen…",
     "preview": "Vorschau",
     "previewHint": "Liest die Feeds mit diesen Einstellungen. Nichts wird gespeichert oder gestartet. Höchstens 10 pro Minute.",

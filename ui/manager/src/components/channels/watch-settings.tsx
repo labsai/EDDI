@@ -273,11 +273,11 @@ export function WatchSettingsFields({
         </div>
         <div className="space-y-1">
           <label htmlFor={`${uid}-template`} className="text-xs font-medium">{t("sourceWatch.inputTemplate", "Input template")}</label>
-          <textarea id={`${uid}-template`} data-testid="watch-input-template" className={`${areaClass} font-mono text-xs`} rows={4} disabled={allBacklog && watch.inputTemplate === undefined} value={watch.inputTemplate ?? ""} placeholder="{event.data.items}" onChange={(e) => set({ inputTemplate: e.target.value || undefined })} />
+          <textarea id={`${uid}-template`} data-testid="watch-input-template" className={`${areaClass} font-mono text-xs`} rows={4} disabled={allBacklog && watch.inputTemplate == null} value={watch.inputTemplate ?? ""} placeholder="{event.data.items}" onChange={(e) => set({ inputTemplate: e.target.value || undefined })} />
           {hasBacklog && (
             <p className="text-[10px] text-muted-foreground" data-testid="watch-backlog-hint">{t("sourceWatch.backlogDeliveryHint", "A team backlog target delivers item by item, and EDDI writes the task text itself: the input template applies to other targets only.")}</p>
           )}
-          <p className="text-[10px] text-muted-foreground">{t("sourceWatch.inputTemplateHint", "Empty sends the event type to an agent, and a list of titles and links to a group. The items are at {event.data.items}.")}</p>
+          <p className="text-[10px] text-muted-foreground">{t("sourceWatch.inputTemplateHint", "Empty sends a list of titles and links, to an agent as well as to a group. The items are at {event.data.items}.")}</p>
         </div>
       </fieldset>
 

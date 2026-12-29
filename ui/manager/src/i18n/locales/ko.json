@@ -7772,7 +7772,7 @@
     "budget": "일일 비용 예산(USD)",
     "budgetHint": "에이전트 턴만 계산하며 그룹 토론은 제외합니다.",
     "inputTemplate": "입력 템플릿",
-    "inputTemplateHint": "비워 두면 에이전트에는 이벤트 유형이, 그룹에는 제목과 링크 목록이 전달됩니다. 항목은 {event.data.items}에 있습니다.",
+    "inputTemplateHint": "비워 두면 에이전트와 그룹 모두에게 제목과 링크 목록을 보냅니다. 항목은 {event.data.items}에 있습니다.",
     "previewing": "피드를 읽는 중…",
     "preview": "미리 보기",
     "previewHint": "이 설정으로 피드를 읽습니다. 저장하거나 시작하지 않습니다. 분당 최대 10회입니다.",

@@ -7828,7 +7828,7 @@
     "budget": "Budget de coût quotidien (USD)",
     "budgetHint": "Compte uniquement les tours d'agent, pas les discussions de groupe.",
     "inputTemplate": "Modèle d'entrée",
-    "inputTemplateHint": "Vide : un agent reçoit le type d'événement, un groupe la liste des titres et des liens. Les éléments se trouvent dans {event.data.items}.",
+    "inputTemplateHint": "Si vide, une liste de titres et de liens est envoyée, à un agent comme à un groupe. Les éléments se trouvent dans {event.data.items}.",
     "previewing": "Lecture des flux…",
     "preview": "Aperçu",
     "previewHint": "Lit les flux avec ces réglages. Rien n'est enregistré ni démarré. 10 par minute au maximum.",
