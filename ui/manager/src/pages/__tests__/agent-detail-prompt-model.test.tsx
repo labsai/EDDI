@@ -51,7 +51,7 @@ describe("Prompt & model card", () => {
     expect(task).toHaveTextContent("Be kind.");
     expect(task).toHaveTextContent("Built-in tools: 1");
     expect(task).toHaveTextContent("API tools: 1");
-    expect(task).toHaveTextContent("workflow's API calls".replace("'", "’"));
+    expect(task).toHaveTextContent("workflow’s API calls");
     expect(screen.queryByText(/sk-live-secret/)).not.toBeInTheDocument();
 
     const edit = screen.getByTestId("prompt-model-edit");
