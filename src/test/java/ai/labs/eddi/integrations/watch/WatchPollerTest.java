@@ -7,6 +7,10 @@ package ai.labs.eddi.integrations.watch;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
+import ai.labs.eddi.engine.alerts.AlertDispatcher;
+import ai.labs.eddi.engine.alerts.AlertEngine;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
@@ -34,6 +38,16 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import ai.labs.eddi.configs.groups.IGroupConversationStore;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationState;
+import java.time.LocalDate;
+import java.util.Date;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -111,6 +125,11 @@ class WatchPollerTest {
     private final WatchIntegrationDirectory directory = mock(WatchIntegrationDirectory.class);
     private final WatchPollScheduler scheduler = mock(WatchPollScheduler.class);
 
+    private final IConversationMemoryStore conversationStore = mock(IConversationMemoryStore.class);
+    private final IGroupConversationStore groupStore = mock(IGroupConversationStore.class);
+    private WatchCostSettlement costs;
+    private WatchDelivery delivery;
+
     private final ChannelTarget target = new ChannelTarget();
     private WatchPoller poller;
     private int conversations;
@@ -118,7 +137,9 @@ class WatchPollerTest {
     @BeforeEach
     void setUp() {
         var metrics = new WatchMetrics(new SimpleMeterRegistry(), ledger);
-        var delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics, mock(TeamHandoffService.class));
+        costs = new WatchCostSettlement(stateStore, conversationStore, groupStore);
+        costs.clock = clock;
+        delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics, mock(TeamHandoffService.class), costs);
         delivery.clock = clock;
         poller = new WatchPoller(directory, stateStore, ledger, fetcher, delivery, scheduler, metrics, Duration.ofMinutes(2),
                 Duration.ofDays(90));
@@ -488,6 +509,34 @@ class WatchPollerTest {
     }
 
     @Test
+    @DisplayName("limits.maxAttempts decides when a failing delivery is given up")
+    void configuredAttempts() throws Exception {
+        settings(settings(null, null, null, null, new WatchSettings.Limits(null, null, null, 2, null)));
+        when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome(null, null, Refusal.UNEXPECTED, new RuntimeException("boom")));
+        baselined();
+        feed(item("a"));
+        for (int i = 0; i < 4; i++) {
+            clock.now = clock.now.plus(Duration.ofDays(1));
+            poll();
+        }
+
+        assertEquals(State.FAILED, row("a").state());
+        assertEquals(2, turns().size());
+    }
+
+    @Test
+    @DisplayName("limits.maxWaitingItems decides how many items may wait")
+    void configuredWaitingItems() throws Exception {
+        settings(settings(null, null, null, null, new WatchSettings.Limits(null, null, null, null, 50)));
+        baselined();
+        feed(IntStream.range(0, 60).mapToObj(i -> item("n" + i)).toArray(FeedItem[]::new));
+
+        poll();
+
+        assertEquals(10, ledger.page(ID, new ItemQuery("src", State.FAILED, 200, null)).items().size());
+    }
+
+    @Test
     @DisplayName("a claim whose start was never recorded is delivered again under the same id")
     void claimRecovery() throws Exception {
         baselined();
@@ -535,8 +584,174 @@ class WatchPollerTest {
         poll();
 
         assertEquals(1, turns().size());
-        assertEquals(6.0, stateStore.readUsage(ID).orElseThrow().spentUsd());
+        assertEquals(6.0, stateStore.spentOn(ID, clock.now.atZone(ZoneOffset.UTC).toLocalDate()));
         assertEquals(1, ledger.countPending(ID));
+    }
+
+    private final WatchAlerts alerts = mock(WatchAlerts.class);
+
+    @Test
+    @DisplayName("a source is reported from its third failure in a row, and when it is gone")
+    void sourceAlerts() throws Exception {
+        poller.alerts = alerts;
+        result(new FeedFetchResult.Failed(FeedFetchResult.Kind.HTTP_ERROR, 500, null, "HTTP 500"));
+        for (int i = 0; i < 3; i++) {
+            clock.now = clock.now.plus(Duration.ofDays(1));
+            poller.poll(ID);
+        }
+        verify(alerts).report(any(), eq(WatchAlertEvent.SOURCE_FAILING), any(WatchSettings.Source.class), eq(3));
+
+        result(new FeedFetchResult.Failed(FeedFetchResult.Kind.GONE, 410, null, "Gone"));
+        clock.now = clock.now.plus(Duration.ofDays(1));
+        poller.poll(ID);
+        verify(alerts).report(any(), eq(WatchAlertEvent.SOURCE_STOPPED), any(WatchSettings.Source.class), eq(4));
+    }
+
+    @Test
+    @DisplayName("a reached limit, given-up items and dropped items are reported")
+    void limitAlerts() throws Exception {
+        delivery.alerts = alerts;
+        poller.alerts = alerts;
+        settings(settings(null, null, null, new WatchSettings.DeliveryOptions("PER_ITEM", null),
+                new WatchSettings.Limits(null, 1, null, 1, 50)));
+        when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome(null, null, Refusal.UNEXPECTED, new RuntimeException("boom")));
+        baselined();
+        feed(IntStream.range(0, 60).mapToObj(i -> item("n" + i)).toArray(FeedItem[]::new));
+        poll();
+        verify(alerts).report(any(), eq(WatchAlertEvent.WAITING_OVERFLOW), isNull(), eq(10));
+        // Fifty deliveries given up in one pass, one report.
+        verify(alerts).report(any(), eq(WatchAlertEvent.ITEMS_FAILED), eq(50));
+
+        // A failed start gives its slot back, so the limit is reached only by starts.
+        verify(alerts, never()).report(any(), eq(WatchAlertEvent.DAILY_DELIVERY_LIMIT), eq(1));
+        when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome("conv", null, null, null));
+        feed(item("later-1"), item("later-2"));
+        poll();
+        verify(alerts).report(any(), eq(WatchAlertEvent.DAILY_DELIVERY_LIMIT), eq(1));
+    }
+
+    @Test
+    @DisplayName("a used-up cost budget is reported")
+    void budgetAlert() throws Exception {
+        delivery.alerts = alerts;
+        settings(settings(null, null, null, null, new WatchSettings.Limits(null, null, 1.0)));
+        stateStore.trackCost(ID, "old", IWatchStateStore.CostKind.AGENT, clock.now);
+        stateStore.bookCost(ID, "old", 0.0, 2.0, today());
+        baselined();
+        feed(item("a"));
+
+        poll();
+
+        // Reported on each look; the alert rules fire once a day.
+        verify(alerts, atLeastOnce()).report(any(), eq(WatchAlertEvent.DAILY_COST_BUDGET), eq(0));
+        verify(dispatcher, never()).startAgentTurn(any());
+    }
+
+    @Test
+    void anAlertNeverFailsTheCaller() {
+        var dispatcherThatThrows = mock(AlertDispatcher.class);
+        when(dispatcherThatThrows.submit(any())).thenThrow(new IllegalStateException("boom"));
+        var configuration = new ChannelIntegrationConfiguration();
+
+        new WatchAlerts(dispatcherThatThrows, mock(AlertEngine.class)).report(new WatchIntegration(ID, configuration),
+                WatchAlertEvent.ITEMS_FAILED, 1);
+    }
+
+    private LocalDate today() {
+        return clock.now.atZone(ZoneOffset.UTC).toLocalDate();
+    }
+
+    private void storedConversation(String id, double cost, ConversationState state) throws Exception {
+        var step = new ConversationStepSnapshot();
+        var workflow = new WorkflowRunSnapshot();
+        workflow.getLifecycleTasks().add(new ResultSnapshot("audit:cost", cost, null, new Date(), null, true));
+        step.getWorkflows().add(workflow);
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.getConversationSteps().add(step);
+        snapshot.setConversationState(state);
+        when(conversationStore.loadConversationMemorySnapshot(id)).thenReturn(snapshot);
+    }
+
+    private void storedDiscussion(String id, double cost, GroupConversation.GroupConversationState state) throws Exception {
+        var conversation = new GroupConversation();
+        conversation.setTotalCost(cost);
+        conversation.setState(state);
+        when(groupStore.read(id)).thenReturn(conversation);
+    }
+
+    @Test
+    @DisplayName("what a conversation spends after an approval is counted on the day it is noticed, and only once")
+    void costAfterApproval() throws Exception {
+        baselined();
+        feed(item("a"));
+        poll();
+        storedConversation("conv-1", 1.0, ConversationState.AWAITING_HUMAN);
+        poll();
+        poll();
+        assertEquals(1.0, stateStore.spentOn(ID, today()), 1e-9);
+
+        clock.now = clock.now.plus(Duration.ofDays(1));
+        storedConversation("conv-1", 3.5, ConversationState.READY);
+        poll();
+        clock.now = clock.now.plus(Duration.ofMinutes(20));
+        poll();
+
+        assertEquals(2.5, stateStore.spentOn(ID, today()), 1e-9);
+        assertTrue(stateStore.openCosts(ID, 10).isEmpty(), "finished and read twice");
+    }
+
+    @Test
+    @DisplayName("a group discussion's cost counts against the budget and stops further starts")
+    void groupCostCounts() throws Exception {
+        target.setType(ChannelTarget.TargetType.GROUP);
+        when(dispatcher.startGroupDiscussion(anyString(), anyString(), anyString()))
+                .thenReturn(new Outcome(null, "talk-1", null, null));
+        settings(settings(null, null, null, new WatchSettings.DeliveryOptions("PER_ITEM", null),
+                new WatchSettings.Limits(null, null, 5.0)));
+        baselined();
+        feed(item("a"));
+        poll();
+        storedDiscussion("talk-1", 6.0, GroupConversation.GroupConversationState.IN_PROGRESS);
+        feed(item("a"), item("b"));
+
+        poll();
+
+        verify(dispatcher, times(1)).startGroupDiscussion(anyString(), anyString(), anyString());
+        assertEquals(6.0, stateStore.spentOn(ID, today()), 1e-9);
+        assertEquals(1, ledger.countPending(ID));
+    }
+
+    @Test
+    @DisplayName("a turn's own report and the stored cost count the same money once")
+    void callbackAndStoreAgree() throws Exception {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationCost(2.0);
+        when(dispatcher.startAgentTurn(any())).thenAnswer(a -> {
+            AgentTurn turn = a.getArgument(0);
+            turn.callback().onCompleted("conv-x", snapshot);
+            return new Outcome("conv-x", null, null, null);
+        });
+        baselined();
+        feed(item("a"));
+        poll();
+        storedConversation("conv-x", 2.0, ConversationState.READY);
+        poll();
+
+        assertEquals(2.0, stateStore.spentOn(ID, today()), 1e-9);
+    }
+
+    @Test
+    @DisplayName("work is not followed for more than seven days")
+    void costsAreBounded() throws Exception {
+        baselined();
+        feed(item("a"));
+        poll();
+        storedConversation("conv-1", 1.0, ConversationState.AWAITING_HUMAN);
+        clock.now = clock.now.plus(Duration.ofDays(8));
+
+        poll();
+
+        assertTrue(stateStore.openCosts(ID, 10).isEmpty());
     }
 
     @Test
@@ -554,6 +769,22 @@ class WatchPollerTest {
 
         assertEquals(State.PENDING, row("a").state());
         assertEquals(1, row("a").attempts());
+    }
+
+    @Test
+    @DisplayName("under a daily cron a failed source is read again at the next time, however often it failed")
+    void dailyCronBackOff() throws Exception {
+        settings(new WatchSettings(null, List.of(new WatchSettings.Source("src", null, URL, null, null)), null, null, null, null, null,
+                null, "0 10 * * *", null));
+        result(new FeedFetchResult.Failed(FeedFetchResult.Kind.HTTP_ERROR, 500, null, "HTTP 500"));
+        for (int day = 1; day <= 12; day++) {
+            clock.now = T0.plus(Duration.ofDays(day));
+            poller.poll(ID);
+            // The next fire starts exactly a day later, and reading takes up to 90 s.
+            assertFalse(stateStore.readSource(ID, "src").orElseThrow().backoffUntil().isAfter(T0.plus(Duration.ofDays(day + 1))),
+                    "day " + day);
+        }
+        assertEquals(12, stateStore.readSource(ID, "src").orElseThrow().failures());
     }
 
     // --- gaps, overflow, retention, removal ---

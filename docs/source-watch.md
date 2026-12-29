@@ -12,8 +12,8 @@ Three things to know first:
   the tools it needs, and keep approvals on tools that change something.
 - **Delivery is at least once.** After a crash an item can be delivered again, under the
   same delivery id. Make actions that must not repeat check that id.
-- **Group costs are not counted.** `dailyCostBudgetUsd` adds up agent turns only. For a
-  group target, limit the number of deliveries instead.
+- **A cost budget is checked before a start, not during it.** `dailyCostBudgetUsd` stops
+  further starts; work already running can exceed it. See [costs](#costs).
 
 ## A sample
 
@@ -38,7 +38,7 @@ Three things to know first:
 ```
 
 Save it with `POST /channelstore/channels`. The poll schedule is created with the
-integration, changed when `pollSeconds` changes, and removed with it. The schedule
+integration, changed when `pollSeconds`, `cron` or `timeZone` change, and removed with it. The schedule
 cannot be edited or forged through the schedule API.
 
 ## Settings and defaults
@@ -48,7 +48,9 @@ cannot be edited or forged through the schedule API.
 | `sources` | required, 1–50 | The feeds. `id` is lower-case letters, digits and `-`, and is how the history of a source is kept |
 | `sources[].url` | required | `http` or `https`. A URL with a user name, a password or a key in its query (`token`, `api_key`, …) is refused, as is an address in a private network |
 | `sources[].label`, `tags` | the id, none | Passed on with each item |
-| `pollSeconds` | 900 (300–86400) | How often the feeds are read |
+| `pollSeconds` | 900 (300–86400) | How often the feeds are read. Not together with `cron` |
+| `cron` | none | Read the feeds at [fixed times](#fixed-times) instead: a 5-field cron, two fires at least 300 s apart |
+| `timeZone` | `eddi.schedule.default-timezone` | IANA zone the `cron` is read in. Only with `cron` |
 | `filter.includeAny` / `excludeAny` | none | Case-insensitive plain text, searched in title, summary and categories |
 | `filter.maxAgeHours` | none | Older items are ignored. An item without a date passes |
 | `events` | `["NEW"]` | Add `"CHANGED"` to also hear about items whose title or summary changed. Without it changes are noted and never delivered later |
@@ -57,7 +59,9 @@ cannot be edited or forged through the schedule API.
 | `delivery.maxItems` | 20 (1–50) | Items in one digest; the rest follow with the next poll |
 | `limits.maxItemsPerPoll` | 50 (1–200) | Most items delivered by one poll |
 | `limits.maxDeliveriesPerDay` | 100 (1–1000) | Starts per UTC day. Waiting items stay until the next day |
-| `limits.dailyCostBudgetUsd` | none | Stops further starts once the day's agent turns cost this much. A turn is counted when it finishes, so a budget can be exceeded by the turns already running |
+| `limits.maxAttempts` | 5 (1–20) | Attempts before a delivery that keeps failing is given up |
+| `limits.maxWaitingItems` | 1000 (50–5000) | Items waiting for delivery per watch; the oldest beyond it are marked failed as `backlog_overflow` |
+| `limits.dailyCostBudgetUsd` | none | Stops further starts once the day's [counted costs](#costs) reach this |
 | `inputTemplate` | a list of titles and links | A template for the input of the turn or discussion; the items, with their summaries, are at `{event.data.items}` |
 
 Deployment settings:
@@ -65,9 +69,41 @@ Deployment settings:
 | Property | Default | |
 |---|---|---|
 | `eddi.watch.max-integrations` | 200 | Watches this deployment may hold |
+| `eddi.watch.preview.max-per-minute` | 10 | Feed previews one caller may run per minute |
 | `eddi.watch.poll.max-duration` | `PT2M` | Longest one poll reads and delivers. Sources not reached are first next time |
 | `eddi.watch.item-retention` | `P90D` | Items are forgotten this long after they were last seen. A source that only answers "not modified" keeps its items |
-| `eddi.watch.sweep-interval` | `5m` | How often missing poll schedules are restored |
+| `eddi.watch.sweep-interval` | `5m` | How often missing poll schedules are restored and costs settled |
+
+## Fixed times
+
+With `cron` the watch is polled at those times, for example on weekdays at 7:00, 12:00
+and 17:00 in Vienna:
+
+```json
+"watch": {
+  "cron": "0 7,12,17 * * 1-5",
+  "timeZone": "Europe/Vienna",
+  "sources": [ { "id": "council", "url": "https://council.example.org/rss" } ],
+  "delivery": { "maxItems": 50 }
+}
+```
+
+The fields are minute, hour, day of month, month and day of week; `pollSeconds` must be
+left out. A change of `cron`, `timeZone` or a switch between the two replaces the poll
+schedule. A restart after a missed time polls once and then returns to the cron.
+
+A sparse cron changes what some settings mean:
+
+- **One digest per poll.** A daily cron starts at most one digest of `delivery.maxItems`
+  items a day; the rest wait for the next time and count towards
+  `limits.maxWaitingItems`. Use `PER_ITEM` or a larger `maxItems` for busy feeds.
+- **Possible gaps** are more likely, because a feed lists only its latest entries.
+- **A failing source** is retried at the next cron time. The back-off grows from the
+  cron's shortest gap (at most 15 minutes) up to 24 hours, so with times a day or more
+  apart no time is skipped. With closer times some are skipped while the source keeps
+  failing. A `Retry-After` header is obeyed even when it skips a time, and **Poll now**
+  does not override a back-off.
+- **A failed delivery** is retried at the first cron time after its pause.
 
 ## What the target receives
 
@@ -177,8 +213,8 @@ USE access on the group.
 - **`inputTemplate`** does not apply to a backlog target, whose task text EDDI writes. It is refused
   on save when every target is a backlog; with other targets it applies to them only.
 - **Limits.** `maxDeliveriesPerDay` counts filed tasks. The team's handoff caps, inbox and backlog
-  limits and [team budget](team-budgets.md) apply too. `dailyCostBudgetUsd` sees only agent turns,
-  so limit the team's spending with its budget.
+  limits and [team budget](team-budgets.md) apply too. A filed task is worked and paid by the team,
+  so `dailyCostBudgetUsd` does not count it: limit the team's spending with its budget.
 
 What the filing answer does to an item:
 
@@ -188,7 +224,32 @@ What the filing answer does to an item:
 | backlog or inbox full, daily cap, store unavailable | stays waiting, no attempt counted; later items wait too |
 | refused by a screening policy, such as a spent team budget | stays waiting, asked again after an hour, no attempt counted |
 | team missing or not accepting the watch, declined by a person, invalid | failed, with the reason in `lastError` |
-| concurrent change of the workspace | retried with a growing pause, given up after five attempts |
+| concurrent change of the workspace | retried with a growing pause, given up after `limits.maxAttempts` attempts |
+
+## Costs
+
+`limits.dailyCostBudgetUsd` counts what the watch's agent conversations and group
+discussions cost, including what they spend later, for example after a person approved a
+tool call. The figures are EDDI's own: the conversation's recorded model and tool cost
+(delegated turns included) and the group conversation's `totalCost`.
+
+Each start is remembered, and the difference between its stored cost and what was already
+counted is added to **the UTC day on which it is noticed**: when a turn finishes, at the
+start of every poll, and every `eddi.watch.sweep-interval`. So an approval given the next
+morning counts against that day. Once the work is over an hour old it is read at most
+every 15 minutes. It is followed until it ends (a conversation that is only waiting for
+another turn: for 24 hours) and never longer than 7 days.
+
+Not counted:
+
+- tasks filed in a team's backlog — the team pays them (see [team budgets](team-budgets.md));
+- anything a conversation does not record as its own cost, such as background summaries
+  or embeddings, and a group member turn that ended without its cost reaching the group's
+  total;
+- the spending of work whose watch was deleted, and of a start that could not be recorded
+  (a crash right after it; the item is then delivered again).
+
+The tenant quota and a team's budget apply to the same work independently.
 
 ## Failures
 
@@ -199,18 +260,18 @@ What the filing answer does to an item:
   **possible gap**: the feed moved faster than the poll interval.
 - A target that is busy, over quota or during a cluster outage leaves items waiting and
   counts no attempt. A target that does not exist or is not allowed fails them. Other
-  errors are retried five times.
+  errors are retried up to `limits.maxAttempts` times.
 - In the item list, `BASELINE` means the item was already there at the first read,
   `FILTERED` that a term or the age limit kept it out, and `FAILED` comes with a last error.
-- More than 1000 waiting items per watch: the oldest are marked failed as
-  `backlog_overflow`.
+- More than `limits.maxWaitingItems` waiting items per watch: the oldest are marked
+  failed as `backlog_overflow`.
 
 ## Endpoints
 
 | Call | Access | |
 |---|---|---|
-| `POST /channelstore/watch/preview` | admin, editor | Body: a `watch` block. Reads the feeds and shows what the filter lets through. Stores and starts nothing; 10 a minute per caller |
-| `GET /channelstore/channels/{id}/watch/status` | view | Sources, errors, today's use, next poll |
+| `POST /channelstore/watch/preview` | admin, editor | Body: a `watch` block. Reads the feeds and shows what the filter lets through. Stores and starts nothing; `eddi.watch.preview.max-per-minute` (10) a minute per caller |
+| `GET /channelstore/channels/{id}/watch/status` | view | Sources, errors, today's use, the limits in effect (`limits`), next poll (`pollSeconds`, or `cron` and `timeZone` for a watch with fixed times; fields that do not apply are absent) |
 | `GET /channelstore/channels/{id}/watch/items` | view | History; `sourceId`, `state`, `limit` (≤200), `after` |
 | `POST /channelstore/channels/{id}/watch/poll` | edit | Poll now, at most once a minute |
 | `POST /channelstore/channels/{id}/watch/items/{itemKey}/redeliver?sourceId=…` | edit | Queue an item again. A filtered or baseline item has no summary any more |

@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.alerts.model.AlertSource;
 import ai.labs.eddi.engine.alerts.model.DeliveryTarget;
 import ai.labs.eddi.engine.alerts.model.ErrorKind;
 import ai.labs.eddi.engine.alerts.model.MatchOp;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -157,6 +158,9 @@ public interface AlertStoreContract {
         assertEquals(3, ruleStore().count(AGENT, false)); // mine, both, off
         assertEquals(2, ruleStore().count(AGENT, true)); // mine, off
         assertEquals(1, ruleStore().countAllAgents()); // all
+        assertEquals(5, ruleStore().countBySource(AlertSource.CONVERSATION_ERROR)
+                + ruleStore().countBySource(AlertSource.RATING));
+        assertEquals(0, ruleStore().countBySource(AlertSource.WATCH));
         List<String> listed = ruleStore().list(AGENT, true, 0, 10).stream().map(AlertRule::name).toList();
         assertEquals(Set.of("mine", "off"), new HashSet<>(listed));
         assertEquals(5, ruleStore().count(null, false));
@@ -587,6 +591,36 @@ public interface AlertStoreContract {
         assertEquals(0, eventStore().redactRatingComments(List.of("rating-1"), Instant.now()));
         assertEquals(Optional.empty(), eventStore().read("6aba70011a25f8be7920effff"));
         assertEquals(ErrorKind.TURN_ERROR, AlertMatch.error(ErrorKind.TURN_ERROR).errorKind());
+    }
+
+    @Test
+    default void watchRuleRoundTripsAndIsNotAnAgentsRule() {
+        var condition = AlertCondition.watch(List.of("w1", "w2"), List.of(WatchAlertEvent.SOURCE_FAILING, WatchAlertEvent.ITEMS_FAILED));
+        AlertRule created = ruleStore().create(new AlertRule(null, "watches", true, new AlertScope(false, List.of()), AlertSource.WATCH,
+                condition, List.of(), null, null, "alice", NOW, "alice", NOW));
+
+        AlertRule read = ruleStore().read(created.id()).orElseThrow();
+        assertEquals(condition, read.condition());
+        assertEquals(new AlertScope(false, List.of()), read.scope());
+        assertEquals(1, ruleStore().countBySource(AlertSource.WATCH));
+        assertEquals(List.of(created.id()), ruleStore().findEnabled().stream().map(AlertRule::id).toList());
+        assertTrue(ruleStore().findEnabledForAgent(AGENT).isEmpty());
+    }
+
+    @Test
+    default void watchEventKeepsItsWatchAndIsDeduplicated() {
+        AlertMatch match = AlertMatch.watch(List.of("watch \"Wire\": source failed"), "w1", WatchAlertEvent.SOURCE_FAILING, "src", 3);
+        var event = new AlertEvent(null, "6aba70011a25f8be7920e0aa", "watches", AlertSource.WATCH, AlertEvent.Kind.ALERT, null, null, null,
+                NOW, "watches: watch \"Wire\": source failed", match, List.of(), AlertEvent.State.INBOX_ONLY, null, "watch-key", 0, null,
+                null, null, null, 0);
+
+        AlertEvent stored = eventStore().insert(event).orElseThrow();
+
+        AlertEvent read = eventStore().read(stored.id()).orElseThrow();
+        assertNull(read.agentId());
+        assertEquals(AlertSource.WATCH, read.source());
+        assertEquals(match, read.match());
+        assertTrue(eventStore().insert(event).isEmpty());
     }
 
     @Test

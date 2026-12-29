@@ -98,6 +98,11 @@ public record AlertRule(String id, String name, boolean enabled, AlertScope scop
                 updatedAt, version);
     }
 
+    public AlertRule withScope(AlertScope newScope) {
+        return new AlertRule(id, name, enabled, newScope, source, condition, delivery, throttle, digest, createdBy, createdAt, updatedBy,
+                updatedAt, version);
+    }
+
     public AlertRule withId(String newId) {
         return new AlertRule(newId, name, enabled, scope, source, condition, delivery, throttle, digest, createdBy, createdAt, updatedBy,
                 updatedAt, version);

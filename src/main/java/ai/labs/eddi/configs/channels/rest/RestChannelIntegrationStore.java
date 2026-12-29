@@ -241,6 +241,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     @ConfigProperty(name = "eddi.watch.max-integrations", defaultValue = "200")
     int maxWatches = 200;
 
+    /** The zone a watch cron without a {@code timeZone} is read in. */
+    @Inject
+    @ConfigProperty(name = "eddi.schedule.default-timezone", defaultValue = "UTC")
+    String scheduleTimeZone = "UTC";
+
     /** A poll on demand is refused this soon after the last one. */
     private static final Duration POLL_NOW_INTERVAL = Duration.ofMinutes(1);
 
@@ -2134,7 +2139,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (config.getWatch() == null) {
                 throw new BadRequestException("A watch integration requires the 'watch' block.");
             }
-            List<String> watchErrors = config.getWatch().validate();
+            List<String> watchErrors = config.getWatch().validate(scheduleTimeZone);
             if (!watchErrors.isEmpty()) {
                 throw new BadRequestException(String.join(" ", watchErrors));
             }

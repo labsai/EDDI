@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.alerts.model.AlertCondition.HealthTrigger;
 import ai.labs.eddi.engine.alerts.model.AlertRule;
 import ai.labs.eddi.engine.alerts.model.AlertScope;
 import ai.labs.eddi.engine.alerts.model.AlertSource;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
 import ai.labs.eddi.engine.alerts.model.DeliveryTarget;
 import ai.labs.eddi.engine.alerts.model.ErrorKind;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
@@ -60,9 +61,15 @@ public final class AlertRuleValidator {
         } else if (rule.name().length() > MAX_NAME_LENGTH) {
             problems.add("name may be at most " + MAX_NAME_LENGTH + " characters");
         }
-        validateScope(rule.scope(), problems);
+        if (rule.source() == AlertSource.WATCH) {
+            if (rule.scope() != null && (rule.scope().allAgents() || !rule.scope().agentIds().isEmpty())) {
+                problems.add("a WATCH rule takes no agent scope: leave scope out; condition.watchIds selects the watches");
+            }
+        } else {
+            validateScope(rule.scope(), problems);
+        }
         if (rule.source() == null) {
-            problems.add("source is required: RATING, CONVERSATION_ERROR, OUTPUT_MATCH or HEALTH");
+            problems.add("source is required: RATING, CONVERSATION_ERROR, OUTPUT_MATCH, HEALTH or WATCH");
         } else {
             validateCondition(rule, problems);
         }
@@ -117,7 +124,16 @@ public final class AlertRuleValidator {
         if (rule.source() != AlertSource.HEALTH && condition.hasHealthFields()) {
             problems.add("condition.healthTriggers and healthStatuses belong to HEALTH rules");
         }
+        if (rule.source() != AlertSource.WATCH && condition.hasWatchFields()) {
+            problems.add("condition.watchIds and watchEvents belong to WATCH rules");
+        }
         switch (rule.source()) {
+            case WATCH -> {
+                if (ratingFields || errorFields) {
+                    problems.add("condition.maxNormalizedScore, onComment, tags and errorKinds do not belong to WATCH rules");
+                }
+                validateWatch(condition, problems);
+            }
             case HEALTH -> {
                 if (ratingFields || errorFields) {
                     problems.add("condition.maxNormalizedScore, onComment, tags and errorKinds do not belong to HEALTH rules");
@@ -163,6 +179,32 @@ public final class AlertRuleValidator {
                     problems.add("condition.errorKinds must not repeat a kind");
                 }
             }
+        }
+    }
+
+    /** The most watches one rule may list. */
+    public static final int MAX_WATCHES = 100;
+
+    private static void validateWatch(AlertCondition condition, List<String> problems) {
+        List<WatchAlertEvent> events = condition.watchEvents();
+        if (events == null || events.isEmpty()) {
+            problems.add("a WATCH rule needs condition.watchEvents (one or more of " + List.of(WatchAlertEvent.values()) + ")");
+        } else if (events.stream().anyMatch(Objects::isNull)) {
+            problems.add("condition.watchEvents must not contain null");
+        } else if (new HashSet<>(events).size() != events.size()) {
+            problems.add("condition.watchEvents must not repeat an event");
+        }
+        List<String> ids = condition.watchIds();
+        if (ids == null) {
+            return;
+        }
+        if (ids.size() > MAX_WATCHES) {
+            problems.add("condition.watchIds may list at most " + MAX_WATCHES + " watches");
+        }
+        if (ids.stream().anyMatch(id -> id == null || id.isBlank())) {
+            problems.add("condition.watchIds must not contain a blank id");
+        } else if (new HashSet<>(ids).size() != ids.size()) {
+            problems.add("condition.watchIds must not repeat a watch");
         }
     }
 

@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.watch;
 
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -33,6 +34,14 @@ public class WatchIntegrationDirectory {
 
     /** One watch integration, at its current version. */
     public record WatchIntegration(String id, ChannelIntegrationConfiguration configuration) {
+        /** The agents this watch delivers to. */
+        public List<String> agentTargets() {
+            var targets = configuration.getTargets();
+            return targets == null
+                    ? List.of()
+                    : targets.stream().filter(t -> t != null && t.getType() == ChannelTarget.TargetType.AGENT && t.getTargetId() != null)
+                            .map(ChannelTarget::getTargetId).toList();
+        }
 
         public WatchSettings settings() {
             return configuration.getWatch();

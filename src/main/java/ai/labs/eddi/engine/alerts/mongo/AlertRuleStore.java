@@ -109,6 +109,11 @@ public class AlertRuleStore implements IAlertRuleStore {
     }
 
     @Override
+    public long countBySource(AlertSource source) {
+        return collection.countDocuments(eq("source", source.name()));
+    }
+
+    @Override
     public long countAllAgents() {
         return collection.countDocuments(eq("scope.allAgents", true));
     }

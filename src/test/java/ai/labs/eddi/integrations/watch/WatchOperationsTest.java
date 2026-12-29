@@ -54,6 +54,22 @@ class WatchOperationsTest {
     }
 
     @Test
+    void statusReportsTheCronAndItsZoneInsteadOfAnInterval() throws Exception {
+        when(scheduleStore.readScheduleByName("watch-poll:w")).thenReturn(Optional.empty());
+        operations.defaultTimeZone = "Europe/Vienna";
+        var settings = new WatchSettings(null,
+                List.of(new WatchSettings.Source("src", null, "https://example.org/rss", null, null)), null, null, null, null,
+                new WatchSettings.Limits(null, 7, 2.0), null, "0 7 * * *", null);
+
+        var status = operations.status("w", settings);
+
+        assertNull(status.pollSeconds());
+        assertEquals("0 7 * * *", status.cron());
+        assertEquals("Europe/Vienna", status.timeZone());
+        assertEquals(new WatchSettings.Limits(50, 7, 2.0, 5, 1000), status.limits());
+    }
+
+    @Test
     void pagesItemsAndRefusesUnknownFilters() {
         Instant now = Instant.parse("2026-12-28T10:00:00Z");
         item("a", now);

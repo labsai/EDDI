@@ -46,6 +46,52 @@ class WatchSettingsTest {
     }
 
     @Test
+    void attemptAndWaitingLimitsHaveDefaultsAndBounds() {
+        var source = List.of(source("a", "https://example.org/rss"));
+        var defaults = new WatchSettings(null, source, null, null, null, null, new WatchSettings.Limits(1, 1, null), null);
+        assertEquals(5, defaults.maxAttempts());
+        assertEquals(1000, defaults.maxWaitingItems());
+
+        for (var allowed : List.of(new WatchSettings.Limits(null, null, null, 1, 50),
+                new WatchSettings.Limits(null, null, null, 20, 5000))) {
+            var settings = new WatchSettings(null, source, null, null, null, null, allowed, null);
+            assertTrue(settings.validate().isEmpty(), () -> String.join(" ", settings.validate()));
+        }
+        for (var refused : List.of(new WatchSettings.Limits(null, null, null, 0, 49),
+                new WatchSettings.Limits(null, null, null, 21, 5001))) {
+            String errors = String.join(" ", new WatchSettings(null, source, null, null, null, null, refused, null).validate());
+            assertTrue(errors.contains("maxAttempts") && errors.contains("maxWaitingItems"), errors);
+        }
+    }
+
+    @Test
+    void acceptsFixedTimesAndRefusesUnusableOnes() {
+        var source = List.of(source("a", "https://example.org/rss"));
+        var daily = new WatchSettings(null, source, null, null, null, null, null, null, "0 7 * * *", "Europe/Vienna");
+        assertTrue(daily.validate().isEmpty(), () -> String.join(" ", daily.validate()));
+        assertTrue(new WatchSettings(null, source, null, null, null, null, null, null, "*/5 * * * *", null).validate().isEmpty());
+
+        record Case(Integer pollSeconds, String cron, String timeZone, String expected) {
+        }
+        for (var c : List.of(new Case(600, "0 7 * * *", null, "not both"), new Case(null, null, "UTC", "only together with watch.cron"),
+                new Case(null, "0 7 * * *", "Mars/Base", "IANA"), new Case(null, "*/4 * * * *", null, "at least 300 s apart"),
+                new Case(null, "0 0 30 2 *", null, "watch.cron"), new Case(null, "0 7 * *", null, "watch.cron"),
+                new Case(null, " ", null, "watch.cron"))) {
+            String errors = String.join(" ",
+                    new WatchSettings(c.pollSeconds(), source, null, null, null, null, null, null, c.cron(), c.timeZone()).validate());
+            assertTrue(errors.contains(c.expected()), c + " -> " + errors);
+        }
+    }
+
+    @Test
+    void theBackOffOfACronGrowsFromAtMostAQuarterHour() {
+        var source = List.of(source("a", "https://example.org/rss"));
+        assertEquals(900, new WatchSettings(null, source, null, null, null, null, null, null, "0 7 * * *", null).backoffBaseSeconds());
+        assertEquals(300, new WatchSettings(null, source, null, null, null, null, null, null, "*/5 * * * *", null).backoffBaseSeconds());
+        assertEquals(3600, new WatchSettings(3600, source, null, null, null, null, null, null).backoffBaseSeconds());
+    }
+
+    @Test
     void roundTripsThroughJsonWithoutDerivedProperties() throws Exception {
         var mapper = new ObjectMapper();
         var settings = new WatchSettings(600, List.of(source("a", "https://example.org/rss")), null, List.of("NEW"), "LATEST",

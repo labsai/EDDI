@@ -38,11 +38,19 @@ import java.util.List;
  * @param measureId
  *            HEALTH {@code CRITICAL_TREND}: the measure that got worse;
  *            {@code BURN_RATE}: {@code agentFailureRate}
+ * @param watchId
+ *            WATCH: the watch integration
+ * @param watchEvent
+ *            WATCH: what happened
+ * @param sourceId
+ *            WATCH: the source, for the source events
+ * @param count
+ *            WATCH: the limit, the failures or the items concerned
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record AlertMatch(List<String> matched, ErrorKind errorKind, String ratingId, Integer stepIndex, String scale, Integer score,
         Double normalizedScore, List<String> tags, String commentExcerpt, String value, String healthStatus, String previousHealthStatus,
-        String measureId) {
+        String measureId, String watchId, WatchAlertEvent watchEvent, String sourceId, Integer count) {
 
     /** The longest rating comment an alert carries. */
     public static final int MAX_COMMENT_EXCERPT = 280;
@@ -50,6 +58,19 @@ public record AlertMatch(List<String> matched, ErrorKind errorKind, String ratin
     public AlertMatch {
         matched = matched == null ? List.of() : List.copyOf(matched);
         tags = tags == null ? null : List.copyOf(tags);
+    }
+
+    /** A match of any source but WATCH. */
+    public AlertMatch(List<String> matched, ErrorKind errorKind, String ratingId, Integer stepIndex, String scale, Integer score,
+            Double normalizedScore, List<String> tags, String commentExcerpt, String value, String healthStatus, String previousHealthStatus,
+            String measureId) {
+        this(matched, errorKind, ratingId, stepIndex, scale, score, normalizedScore, tags, commentExcerpt, value, healthStatus,
+                previousHealthStatus, measureId, null, null, null, null);
+    }
+
+    /** A WATCH match: words built from the watch's configuration and counts. */
+    public static AlertMatch watch(List<String> matched, String watchId, WatchAlertEvent event, String sourceId, Integer count) {
+        return new AlertMatch(matched, null, null, null, null, null, null, null, null, null, null, null, null, watchId, event, sourceId, count);
     }
 
     /** A match of any source but HEALTH. */
@@ -75,13 +96,13 @@ public record AlertMatch(List<String> matched, ErrorKind errorKind, String ratin
     /** This match with the rating comment excerpt blanked (GDPR erasure). */
     public AlertMatch withoutCommentExcerpt() {
         return new AlertMatch(matched, errorKind, ratingId, stepIndex, scale, score, normalizedScore, tags, null, value, healthStatus,
-                previousHealthStatus, measureId);
+                previousHealthStatus, measureId, watchId, watchEvent, sourceId, count);
     }
 
     /** This match with the captured output value blanked (GDPR erasure). */
     public AlertMatch withoutValue() {
         return new AlertMatch(matched, errorKind, ratingId, stepIndex, scale, score, normalizedScore, tags, commentExcerpt, null, healthStatus,
-                previousHealthStatus, measureId);
+                previousHealthStatus, measureId, watchId, watchEvent, sourceId, count);
     }
 
     public static AlertMatch error(ErrorKind kind) {

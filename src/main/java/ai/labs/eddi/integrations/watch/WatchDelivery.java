@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.watch;
 
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -25,7 +26,7 @@ import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.Delivery;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.DeliveryResult;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.WatchItem;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore;
-import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.DailyUsage;
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.CostKind;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.SourceState;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -43,6 +44,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -73,8 +75,6 @@ public class WatchDelivery {
     /** Context key that names the integration on a turn. */
     public static final String INTEGRATION_CONTEXT_KEY = "watchIntegrationId";
 
-    /** Attempts before a delivery is given up. */
-    static final int MAX_ATTEMPTS = 5;
     /**
      * How long a claim may stay without a recorded result before it is delivered
      * again. A claim only spans the start of the work, not the work itself.
@@ -91,18 +91,24 @@ public class WatchDelivery {
     private final ChannelTargetRouter router;
     private final WatchMetrics metrics;
     private final TeamHandoffService handoffs;
+    private final WatchCostSettlement costs;
+
+    /** Null in tests built without one. */
+    @Inject
+    WatchAlerts alerts;
 
     Clock clock = Clock.systemUTC();
 
     @Inject
     public WatchDelivery(IWatchItemLedger ledger, IWatchStateStore stateStore, EventDispatcher dispatcher, ChannelTargetRouter router,
-            WatchMetrics metrics, TeamHandoffService handoffs) {
+            WatchMetrics metrics, TeamHandoffService handoffs, WatchCostSettlement costs) {
         this.ledger = ledger;
         this.stateStore = stateStore;
         this.dispatcher = dispatcher;
         this.router = router;
         this.metrics = metrics;
         this.handoffs = handoffs;
+        this.costs = costs;
     }
 
     /**
@@ -113,13 +119,28 @@ public class WatchDelivery {
      *            the source states, for the reservation shown with each item
      */
     void deliver(WatchIntegration integration, Map<String, SourceState> sources, Instant until) {
+        // Items given up in this pass, reported once: a report per delivery would fill
+        // the alert queue other sources share.
+        var givenUp = new AtomicInteger();
+        try {
+            deliverDue(integration, sources, until, givenUp);
+        } finally {
+            if (givenUp.get() > 0) {
+                alert(integration, WatchAlertEvent.ITEMS_FAILED, givenUp.get());
+            }
+        }
+    }
+
+    private void deliverDue(WatchIntegration integration, Map<String, SourceState> sources, Instant until, AtomicInteger givenUp) {
         String id = integration.id();
         WatchSettings settings = integration.settings();
         Instant now = clock.instant();
-        int recovered = ledger.recoverExpired(id, now, now, MAX_ATTEMPTS);
+        int recovered = ledger.recoverExpired(id, now, now, settings.maxAttempts());
         if (recovered > 0) {
             LOGGER.warnf("Watch %s: %d item(s) were claimed and never recorded; they are delivered again", sanitize(id), recovered);
         }
+        // What work started earlier has cost since, before the budget is looked at.
+        costs.settle(id);
         int remaining = settings.maxItemsPerPoll();
         boolean perItem = perItem(integration);
         boolean first = true;
@@ -127,11 +148,12 @@ public class WatchDelivery {
             first = false;
             now = clock.instant();
             LocalDate day = day(now);
-            if (budgetExhausted(id, settings, day)) {
+            if (budgetExhausted(integration, day)) {
                 noticeOnce(id, "budget:" + day, now, "the daily cost budget is used up; items wait for the next UTC day");
                 return;
             }
             if (!stateStore.tryReserveDelivery(id, day, settings.maxDeliveriesPerDay())) {
+                alert(integration, WatchAlertEvent.DAILY_DELIVERY_LIMIT, settings.maxDeliveriesPerDay());
                 noticeOnce(id, "deliveries:" + day, now, "the daily delivery limit is reached; items wait for the next UTC day");
                 return;
             }
@@ -144,7 +166,7 @@ public class WatchDelivery {
             Delivery delivery = claimed.get();
             boolean retry = delivery.items().stream().anyMatch(i -> i.attempts() > 0);
             remaining -= delivery.items().size();
-            if (!deliverOne(integration, delivery, sources, day)) {
+            if (!deliverOne(integration, delivery, sources, day, givenUp)) {
                 return;
             }
             // One digest per poll; groups that are retried do not count.
@@ -165,7 +187,8 @@ public class WatchDelivery {
     }
 
     /** @return false when the target is paused and no further delivery is tried */
-    private boolean deliverOne(WatchIntegration integration, Delivery delivery, Map<String, SourceState> sources, LocalDate day) {
+    private boolean deliverOne(WatchIntegration integration, Delivery delivery, Map<String, SourceState> sources, LocalDate day,
+                               AtomicInteger givenUp) {
         String id = integration.id();
         WatchSettings settings = integration.settings();
         List<WatchItem> items = delivery.items();
@@ -177,11 +200,12 @@ public class WatchDelivery {
         if (target == null || target.getTargetId() == null) {
             stateStore.releaseDelivery(id, day);
             ledger.fail(id, delivery.claimToken(), "no target accepts " + type, clock.instant());
+            givenUp.addAndGet(items.size());
             metrics.delivery("none", "permanent");
             return true;
         }
         if (target.getType() == ChannelTarget.TargetType.BACKLOG) {
-            return fileInBacklog(integration, delivery, target.getTargetId(), day);
+            return fileInBacklog(integration, delivery, target.getTargetId(), day, givenUp);
         }
         Map<String, Object> event = event(id, delivery, type, settings, sources);
         boolean group = target.getType() == ChannelTarget.TargetType.GROUP;
@@ -209,6 +233,8 @@ public class WatchDelivery {
         boolean interrupted = Thread.interrupted();
         try {
             if (outcome.accepted() && !notRun.get()) {
+                costs.track(id, group ? outcome.groupConversationId() : outcome.conversationId(),
+                        group ? CostKind.GROUP : CostKind.AGENT);
                 ledger.complete(id, delivery.claimToken(),
                         new DeliveryResult(outcome.conversationId(), outcome.groupConversationId(), null), clock.instant());
                 recorded.set(true);
@@ -233,11 +259,12 @@ public class WatchDelivery {
             }
             if (!outcome.accepted() && outcome.refusal().category() == Category.PERMANENT) {
                 ledger.fail(id, delivery.claimToken(), reason, clock.instant());
+                givenUp.addAndGet(items.size());
                 metrics.delivery(kind, "permanent");
                 LOGGER.warnf("Watch %s: delivery failed: %s", sanitize(id), reason);
                 return true;
             }
-            retryLater(integration, delivery, kind, reason,
+            retryLater(integration, delivery, givenUp, kind, reason,
                     outcome.cause() == null ? "" : " (" + sanitize(outcome.cause().getMessage()) + ")");
             return true;
         } finally {
@@ -248,14 +275,16 @@ public class WatchDelivery {
     }
 
     /** Counts an attempt: asked again after a growing pause, then given up. */
-    private void retryLater(WatchIntegration integration, Delivery delivery, String kind, String reason, String detail) {
+    private void retryLater(WatchIntegration integration, Delivery delivery, AtomicInteger givenUp, String kind, String reason,
+                            String detail) {
         String id = integration.id();
         int attempts = delivery.items().stream().mapToInt(WatchItem::attempts).max().orElse(0) + 1;
-        if (attempts >= MAX_ATTEMPTS) {
+        if (attempts >= integration.settings().maxAttempts()) {
             ledger.fail(id, delivery.claimToken(), reason, clock.instant());
+            givenUp.addAndGet(delivery.items().size());
             metrics.delivery(kind, "failed");
         } else {
-            Duration wait = Duration.ofSeconds((long) integration.settings().effectivePollSeconds() << Math.min(attempts - 1, 20));
+            Duration wait = Duration.ofSeconds((long) integration.settings().backoffBaseSeconds() << Math.min(attempts - 1, 20));
             ledger.reschedule(id, delivery.claimToken(), clock.instant().plus(wait.compareTo(MAX_RETRY) > 0 ? MAX_RETRY : wait), reason);
             metrics.delivery(kind, "retry");
         }
@@ -269,7 +298,7 @@ public class WatchDelivery {
      *
      * @return false when the team cannot take more now
      */
-    private boolean fileInBacklog(WatchIntegration integration, Delivery delivery, String groupId, LocalDate day) {
+    private boolean fileInBacklog(WatchIntegration integration, Delivery delivery, String groupId, LocalDate day, AtomicInteger givenUp) {
         String id = integration.id();
         String reference = null;
         HandoffResult result = null;
@@ -288,7 +317,7 @@ public class WatchDelivery {
             if (!filed) {
                 stateStore.releaseDelivery(id, day);
             }
-            return recordFiled(integration, delivery, result, reference, groupId);
+            return recordFiled(integration, delivery, result, reference, groupId, givenUp);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -296,7 +325,8 @@ public class WatchDelivery {
         }
     }
 
-    private boolean recordFiled(WatchIntegration integration, Delivery delivery, HandoffResult result, String reference, String groupId) {
+    private boolean recordFiled(WatchIntegration integration, Delivery delivery, HandoffResult result, String reference, String groupId,
+                                AtomicInteger givenUp) {
         String id = integration.id();
         String claim = delivery.claimToken();
         String code = result.outcome().name().toLowerCase(Locale.ROOT);
@@ -323,46 +353,48 @@ public class WatchDelivery {
                 yield true;
             }
             case NOT_ACCEPTED -> {
-                failFiling(id, claim, "not_accepted: the team does not exist or does not accept " + USER_PREFIX + id
+                failFiling(integration, delivery, givenUp, "not_accepted: the team does not exist or does not accept " + USER_PREFIX + id
                         + "; list it in the group's handoffConfig.accept.from");
                 yield true;
             }
             case DECLINED_RECENTLY -> {
-                failFiling(id, claim, "declined_recently: a person on the team declined this item");
+                failFiling(integration, delivery, givenUp, "declined_recently: a person on the team declined this item");
                 yield true;
             }
             case INVALID, LOOP -> {
-                failFiling(id, claim, code + ": " + result.message());
+                failFiling(integration, delivery, givenUp, code + ": " + result.message());
                 yield true;
             }
             case CONFLICT -> {
-                retryLater(integration, delivery, "backlog", code, "");
+                retryLater(integration, delivery, givenUp, "backlog", code, "");
                 yield true;
             }
         };
     }
 
-    private void failFiling(String integrationId, String claimToken, String reason) {
-        ledger.fail(integrationId, claimToken, reason, clock.instant());
+    private void failFiling(WatchIntegration integration, Delivery delivery, AtomicInteger givenUp, String reason) {
+        String integrationId = integration.id();
+        ledger.fail(integrationId, delivery.claimToken(), reason, clock.instant());
+        givenUp.addAndGet(delivery.items().size());
         metrics.delivery("backlog", "permanent");
         LOGGER.warnf("Watch %s: delivery failed: %s", sanitize(integrationId), sanitize(reason));
     }
 
     /**
-     * Books the turn's cost when it completes, like the email channel does. Called
-     * on the thread that finishes the turn, possibly before the start returns.
+     * Books the turn's cost as soon as it completes. Called on the thread that
+     * finishes the turn, possibly before the start returns.
      */
     private EventDispatcher.TurnCallback callback(String id, AtomicBoolean notRun, AtomicBoolean recorded, Runnable requeue) {
         return new EventDispatcher.TurnCallback() {
             @Override
             public void onCompleted(String conversationId, SimpleConversationMemorySnapshot snapshot) {
-                bookCost(id, snapshot);
+                costs.observe(id, conversationId, cost(snapshot));
             }
 
             @Override
             public void onNotStored(String conversationId, SimpleConversationMemorySnapshot snapshot) {
                 // The turn ran, so it is not run again.
-                bookCost(id, snapshot);
+                costs.observe(id, conversationId, cost(snapshot));
                 LOGGER.warnf("Watch %s: the turn of conversation %s ran but was not stored", sanitize(id), sanitize(conversationId));
             }
 
@@ -389,27 +421,28 @@ public class WatchDelivery {
         }
     }
 
-    private void bookCost(String integrationId, SimpleConversationMemorySnapshot snapshot) {
-        // A new conversation per delivery, so its whole cost is this turn's.
-        Double cost = snapshot == null ? null : snapshot.getConversationCost();
-        if (cost == null || !Double.isFinite(cost) || cost <= 0) {
-            return;
-        }
-        try {
-            stateStore.addSpend(integrationId, day(clock.instant()), cost);
-        } catch (RuntimeException e) {
-            LOGGER.warnf("Watch %s: the cost of a turn could not be recorded: %s", sanitize(integrationId), sanitize(e.getMessage()));
+    private static Double cost(SimpleConversationMemorySnapshot snapshot) {
+        return snapshot == null ? null : snapshot.getConversationCost();
+    }
+
+    private void alert(WatchIntegration integration, WatchAlertEvent event, int count) {
+        if (alerts != null) {
+            alerts.report(integration, event, count);
         }
     }
 
-    private boolean budgetExhausted(String integrationId, WatchSettings settings, LocalDate day) {
-        Double budget = settings.dailyCostBudgetUsd();
+    private boolean budgetExhausted(WatchIntegration integration, LocalDate day) {
+        String integrationId = integration.id();
+        Double budget = integration.settings().dailyCostBudgetUsd();
         if (budget == null) {
             return false;
         }
         try {
-            Optional<DailyUsage> usage = stateStore.readUsage(integrationId);
-            return usage.isPresent() && day.equals(usage.get().day()) && usage.get().spentUsd() >= budget;
+            boolean exhausted = stateStore.spentOn(integrationId, day) >= budget;
+            if (exhausted) {
+                alert(integration, WatchAlertEvent.DAILY_COST_BUDGET, 0);
+            }
+            return exhausted;
         } catch (RuntimeException e) {
             // An unreadable budget counts as spent: items wait rather than run uncapped.
             return true;

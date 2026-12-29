@@ -34,6 +34,7 @@ class PostgresWatchStateStoreIT extends PostgresTestBase implements WatchStateSt
 
     @Override
     public void clear() throws Exception {
-        truncateTables(dataSource, PostgresWatchStateStore.SOURCES, PostgresWatchStateStore.USAGE, PostgresWatchStateStore.NOTICES);
+        truncateTables(dataSource, PostgresWatchStateStore.SOURCES, PostgresWatchStateStore.USAGE, PostgresWatchStateStore.NOTICES,
+                PostgresWatchStateStore.COSTS);
     }
 }

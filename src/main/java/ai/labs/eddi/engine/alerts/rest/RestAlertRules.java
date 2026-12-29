@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.alerts.model.AlertEvent;
 import ai.labs.eddi.engine.alerts.model.AlertMatch;
 import ai.labs.eddi.engine.alerts.model.AlertRule;
 import ai.labs.eddi.engine.alerts.model.AlertScope;
+import ai.labs.eddi.engine.alerts.model.AlertSource;
 import ai.labs.eddi.engine.alerts.model.DeliveryTarget;
 import ai.labs.eddi.engine.api.IRestAlertRules;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -117,6 +118,7 @@ public class RestAlertRules implements IRestAlertRules {
         AlertRule rule = assignTargetIds(forStorage(body), null);
         validate(rule);
         access.requireWritable(rule);
+        access.requireKnownWatches(rule);
         access.requireDeliverable(rule);
         rule = access.withAdmission(rule);
         requireRuleCapacity(rule, null);
@@ -159,6 +161,7 @@ public class RestAlertRules implements IRestAlertRules {
         AlertRule rule = assignTargetIds(restoreUrls(forStorage(body), current), current);
         validate(rule);
         access.requireWritable(rule);
+        access.requireKnownWatches(rule);
         rule = admitted(rule, current);
         requireRuleCapacity(rule, current);
         String caller = access.caller();
@@ -206,6 +209,7 @@ public class RestAlertRules implements IRestAlertRules {
         }
         validate(rule);
         access.requireWritable(rule);
+        access.requireKnownWatches(rule);
         access.requireDeliverable(rule);
         if (testThrottle != null && !testThrottle.tryAcquire(access.caller())) {
             throw AlertErrors.tooManyRequests(AlertErrors.TEST_THROTTLED,
@@ -268,7 +272,11 @@ public class RestAlertRules implements IRestAlertRules {
             return null;
         }
         List<DeliveryTarget> targets = rule.delivery().stream().map(t -> t == null ? null : t.forStorage()).toList();
-        return rule.withDelivery(targets);
+        AlertRule stored = rule.withDelivery(targets);
+        // A WATCH rule has no agent scope; the stores expect one to be there.
+        return stored.source() == AlertSource.WATCH && stored.scope() == null
+                ? stored.withScope(new AlertScope(false, List.of()))
+                : stored;
     }
 
     /**
@@ -352,6 +360,16 @@ public class RestAlertRules implements IRestAlertRules {
      */
     private void requireRuleCapacity(AlertRule rule, AlertRule current) {
         int max = settings.maxRulesPerAgent();
+        if (rule.source() == AlertSource.WATCH) {
+            if (current == null || current.source() != AlertSource.WATCH) {
+                long existing = ruleStore.countBySource(AlertSource.WATCH);
+                if (existing >= max) {
+                    throw AlertErrors.conflict(AlertErrors.RULE_LIMIT_REACHED, "There are already " + existing
+                            + " WATCH alert rules; at most " + max + " (eddi.alerts.max-rules-per-agent)");
+                }
+            }
+            return;
+        }
         AlertScope before = current == null ? null : current.scope();
         AlertScope scope = rule.scope();
         if (scope.allAgents()) {
