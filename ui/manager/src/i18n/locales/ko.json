@@ -7825,7 +7825,7 @@
     "maxItemsPerPoll": "폴링당 항목 수",
     "maxDeliveries": "하루 시작 횟수 또는 팀 작업 수(UTC)",
     "budget": "일일 비용 예산(USD)",
-    "budgetHint": "에이전트 턴, 그룹 토론, 승인 이후 작업을 포함합니다. 팀 백로그 작업은 팀 예산에서 지출됩니다.",
+    "budgetHint": "에이전트 턴, 그룹 토론, 승인 이후 작업을 포함합니다. 팀 백로그 작업은 팀 예산에서 지출됩니다. 가격이 없는 모델은 $0로 계산되므로 예산으로 멈출 수 없습니다.",
     "inputTemplate": "입력 템플릿",
     "inputTemplateHint": "비워 두면 에이전트와 그룹 모두에게 제목과 링크 목록을 보냅니다. 항목은 {event.data.items}에 있습니다.",
     "previewing": "피드를 읽는 중…",

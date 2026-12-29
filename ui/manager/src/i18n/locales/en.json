@@ -7825,7 +7825,7 @@
     "maxItemsPerPoll": "Items per poll",
     "maxDeliveries": "Starts or team tasks per day (UTC)",
     "budget": "Daily cost budget (USD)",
-    "budgetHint": "Counts agent turns, group discussions and work after an approval. Team backlog tasks are paid from the team's budget.",
+    "budgetHint": "Counts agent turns, group discussions and work after an approval. Team backlog tasks are paid from the team's budget. A model without a price counts as $0, so the budget cannot stop it.",
     "inputTemplate": "Input template",
     "inputTemplateHint": "Empty sends a list of titles and links, to an agent as well as to a group. The items are at {event.data.items}.",
     "previewing": "Reading feeds…",

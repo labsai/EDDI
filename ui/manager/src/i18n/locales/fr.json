@@ -7881,7 +7881,7 @@
     "maxItemsPerPoll": "Éléments par interrogation",
     "maxDeliveries": "Démarrages ou tâches d'équipe par jour (UTC)",
     "budget": "Budget de coût quotidien (USD)",
-    "budgetHint": "Compte les tours des agents, les discussions de groupe et le travail après une approbation. Les tâches du backlog d'équipe sont payées sur le budget de l'équipe.",
+    "budgetHint": "Compte les tours des agents, les discussions de groupe et le travail après une approbation. Les tâches du backlog d'équipe sont payées sur le budget de l'équipe. Un modèle sans prix compte pour 0 $ : le budget ne peut donc pas l'arrêter.",
     "inputTemplate": "Modèle d'entrée",
     "inputTemplateHint": "Si vide, une liste de titres et de liens est envoyée, à un agent comme à un groupe. Les éléments se trouvent dans {event.data.items}.",
     "previewing": "Lecture des flux…",

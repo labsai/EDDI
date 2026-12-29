@@ -7825,7 +7825,7 @@
     "maxItemsPerPoll": "每次轮询的条目数",
     "maxDeliveries": "每天启动次数或团队任务数（UTC）",
     "budget": "每日费用预算（美元）",
-    "budgetHint": "计入智能体回合、群组讨论以及审批之后的工作。团队待办任务从团队预算中支付。",
+    "budgetHint": "计入智能体回合、群组讨论以及审批之后的工作。团队待办任务从团队预算中支付。没有价格的模型按 0 美元计算，因此预算无法阻止它。",
     "inputTemplate": "输入模板",
     "inputTemplateHint": "留空时，向智能体和群组都发送标题和链接列表。条目位于 {event.data.items}。",
     "previewing": "正在读取订阅源…",

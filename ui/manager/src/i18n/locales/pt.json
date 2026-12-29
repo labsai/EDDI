@@ -7881,7 +7881,7 @@
     "maxItemsPerPoll": "Itens por consulta",
     "maxDeliveries": "Arranques ou tarefas de equipa por dia (UTC)",
     "budget": "Orçamento diário de custo (USD)",
-    "budgetHint": "Conta turnos de agentes, discussões em grupo e trabalho após uma aprovação. As tarefas do backlog da equipe são pagas pelo orçamento da equipe.",
+    "budgetHint": "Conta turnos de agentes, discussões em grupo e trabalho após uma aprovação. As tarefas do backlog da equipe são pagas pelo orçamento da equipe. Um modelo sem preço conta como US$ 0, portanto o orçamento não pode interrompê-lo.",
     "inputTemplate": "Modelo de entrada",
     "inputTemplateHint": "Se ficar vazio, é enviada uma lista de títulos e links, tanto a um agente como a um grupo. Os itens estão em {event.data.items}.",
     "previewing": "A ler feeds…",
