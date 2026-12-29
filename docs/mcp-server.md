@@ -80,14 +80,14 @@ The files then go through the code the REST endpoints use, so an MCP client can 
 
 | Tool                    | Description                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------- |
-| `deploy_agent`          | Deploy an agent version to an environment                                        |
+| `deploy_agent`          | Deploy an agent version to an environment. `warnings` in the answer names what will not work yet, also when the agent is deployed |
 | `undeploy_agent`        | Undeploy an agent from an environment                                            |
 | `upgrade_conversations` | Move an agent's running conversations on older compatibility generations onto the current one — dry run by default, see [Moving running conversations onto the current version](deployment-management-of-agents.md#moving-running-conversations-onto-the-current-version) |
 | `get_deployment_status` | Get deployment status of a specific agent version                               |
 | `list_workflows`        | List all workflows (pipeline configurations)                                     |
 | `create_agent`          | Create a new agent                                                              |
 | `delete_agent`          | Delete an agent (with optional cascade). A deployed agent with open conversations is refused; `endAllActiveConversations=true` deletes it and ends them. Conversations waiting for a human approval (`AWAITING_HUMAN`) neither block the delete nor are ended. `conversationsLeftOpen: true` in the answer means some could not be ended; see [Delete guards](deployment-management-of-agents.md) for how to end those |
-| `update_agent`          | Update an agent's name/description and optionally redeploy                       |
+| `update_agent`          | Update an agent's name/description and optionally redeploy (with the same `warnings`) |
 | `read_workflow`         | Read a workflow's full pipeline configuration                                    |
 | `read_resource`         | Read any resource config by type (behavior, langchain, httpcalls, output, rag, etc.) — read only; `rag` has no create/update/delete case |
 | `list_agent_triggers`   | List all agent triggers (intent→agent mappings) for managed conversations       |

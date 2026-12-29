@@ -138,6 +138,8 @@ public final class OrgContext {
             "ai.labs.eddi.engine.groups.budget.PostgresTeamBudgetStore",
             "ai.labs.eddi.engine.delegation.MongoDelegationAllowanceStore",
             "ai.labs.eddi.engine.delegation.PostgresDelegationAllowanceStore",
+            "ai.labs.eddi.configs.rag.approvals.MongoKnowledgeBaseApprovalStore",
+            "ai.labs.eddi.configs.rag.approvals.PostgresKnowledgeBaseApprovalStore",
             "ai.labs.eddi.configs.properties.mongo.LegacyPropertiesGdprParticipant");
 
     /**

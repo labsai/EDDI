@@ -9,6 +9,9 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
+import ai.labs.eddi.configs.rag.approvals.IKnowledgeBaseApprovalStore;
+import ai.labs.eddi.configs.rag.approvals.InMemoryKnowledgeBaseApprovalStore;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApproval;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.gdpr.IGdprParticipant;
@@ -19,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.WaitsFor;
 
 import java.net.URI;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -320,5 +325,44 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     void exports() throws Exception {
         assertEquals(1, ((List<?>) participant.export("alice")).size());
         assertNull(participant.export("carol"));
+    }
+
+    @Test
+    @DisplayName("exports and erases which agents the person approved, of a knowledge base long gone too")
+    void approvals() throws Exception {
+        var approvals = new InMemoryKnowledgeBaseApprovalStore();
+        participant.useApprovals(approvals);
+        for (String knowledgeBase : List.of(ALICES, "gone")) {
+            approvals.approve(new KnowledgeBaseApproval(knowledgeBase, "alice", "agent-1", 3, "digest", "", Instant.EPOCH));
+        }
+        approvals.approve(new KnowledgeBaseApproval(BOBS, "bob", "agent-1", 3, "digest", "", Instant.EPOCH));
+
+        List<?> held = (List<?>) participant.export("alice");
+        assertEquals(2, held.size());
+        assertEquals(List.of(Map.of("agentId", "agent-1", "agentVersion", 3, "approvedAt", "1970-01-01T00:00:00Z")),
+                ((Map<?, ?>) held.getFirst()).get("approvedAgents"));
+        assertEquals("gone", ((Map<?, ?>) held.getLast()).get("knowledgeBaseId"));
+
+        participant.erase("alice");
+        assertEquals(List.of(), approvals.findByOwner("alice", 10));
+        assertEquals(1, approvals.findByOwner("bob", 10).size());
+    }
+
+    @Test
+    @DisplayName("the export says when the person gave more approvals than it lists")
+    void moreApprovalsThanListed() throws Exception {
+        var approvals = mock(IKnowledgeBaseApprovalStore.class);
+        participant.useApprovals(approvals);
+        int listed = PersonalKnowledgeBaseGdprParticipant.MAX_EXPORTED_APPROVALS;
+        var approval = new KnowledgeBaseApproval(ALICES, "alice", "agent-1", 3, "digest", "", Instant.EPOCH);
+        when(approvals.findByOwner(eq("alice"), anyInt()))
+                .thenAnswer(call -> Collections.nCopies(Math.min(listed + 5, call.getArgument(1)), approval));
+
+        List<?> held = (List<?>) participant.export("alice");
+        assertEquals(listed, ((List<?>) ((Map<?, ?>) held.getFirst()).get("approvedAgents")).size());
+        assertTrue(String.valueOf(((Map<?, ?>) held.getLast()).get("moreApprovedAgents")).contains("there are more"));
+
+        when(approvals.findByOwner(eq("alice"), anyInt())).thenReturn(Collections.nCopies(listed, approval));
+        assertFalse(String.valueOf(participant.export("alice")).contains("moreApprovedAgents"));
     }
 }

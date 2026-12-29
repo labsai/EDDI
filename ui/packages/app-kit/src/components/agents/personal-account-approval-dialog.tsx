@@ -15,6 +15,7 @@ import {
 import { approvePersonalAccountUse, getPersonalAccountUse } from "../../lib/api/personal-accounts";
 import { ApiClientError, getErrorMessage } from "../../lib/api-client";
 import { agentWriteInvalidations } from "../../lib/query-keys";
+import { KnowledgeBaseApprovalDialog } from "./knowledge-base-approval-dialog";
 
 /**
  * The version an approval was stored as although the request failed afterwards, or
@@ -34,6 +35,15 @@ function storedDespite(error: unknown): { version: number; deployable: boolean }
 export function PersonalAccountApprovalPrompt() {
   const pending = usePersonalAccountDialogStore((s) => s.pending);
   const answer = usePersonalAccountDialogStore((s) => s.answer);
+  if (pending?.knowledgeBases) {
+    return (
+      <KnowledgeBaseApprovalDialog
+        key={`${pending.agentId}/${pending.version}`}
+        request={pending}
+        onDecision={answer}
+      />
+    );
+  }
   return <PersonalAccountApprovalDialog request={pending} onDecision={answer} />;
 }
 
@@ -334,8 +344,8 @@ function PersonalAccountBody({
           {t("personalAccounts.deployUnapproved", "Deploy without approval")}
         </Button>
         {mayApprove && (
-          // Nobody approves what they were not shown.
-          <Button onClick={handleApprove} disabled={busy || !use.isSuccess} data-testid="personal-account-approve">
+          // Nobody approves what they were not shown, nor what is just being read again.
+          <Button onClick={handleApprove} disabled={busy || !use.isSuccess || use.isFetching} data-testid="personal-account-approve">
             {busy ? (
               <Loader2 className="me-2 h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (

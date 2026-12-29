@@ -815,6 +815,12 @@ fields.
 - **Before a rollback**, delete them or unbind them from every workflow, and purge the sources with a folder scope
   if what lies outside it must not be answered.
 
+**A personal knowledge base needs its owner's approval of the agent.** It is searched only for an agent whose content
+its owner approved, once per agent and again only when the agent does something else. No release before 6.8 has
+personal knowledge bases, so nothing is migrated. A deployment built from `main` that already holds some needs one
+approval per agent: until then the agent answers without that knowledge base and says why. See
+[Approving an agent for a personal knowledge base](rag.md#approving-an-agent-for-a-personal-knowledge-base).
+
 ### Export again: backups made with 6.7.1 or earlier can carry `${vault:REDACTED}`
 
 The export's secret scrubber in 6.7.1 and earlier mistook some ordinary values for keys and wrote

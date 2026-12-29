@@ -167,6 +167,38 @@ describe("deploying an agent that acts with people's own accounts", () => {
     expect(calls.filter((call) => call.startsWith("approve"))).toEqual([]);
   });
 
+  it("nobody approves while what they were shown is read again", async () => {
+    serve();
+    const user = userEvent.setup();
+    const queryClient = createTestQueryClient();
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <AuthContext.Provider value={{ ...EDITOR, roles: ["eddi-admin"] }}>
+            <Harness />
+            <PersonalAccountApprovalHost />
+          </AuthContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    await user.click(screen.getByTestId("go"));
+    await waitFor(() => expect(screen.getByTestId("personal-account-approve")).toBeEnabled());
+
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.get("*/agentstore/agents/:agentId/personal-accounts", async () => {
+        await held;
+        return HttpResponse.json({ ...USE, connections: ["personal-mail", "personal-files"] });
+      }),
+    );
+    void queryClient.invalidateQueries({ queryKey: ["agents", "personal-accounts"] });
+    await waitFor(() => expect(screen.getByTestId("personal-account-approve")).toBeDisabled());
+    answer();
+    await waitFor(() => expect(screen.getByTestId("personal-account-approve")).toBeEnabled());
+    expect(screen.getByTestId("personal-account-connections")).toHaveTextContent("personal-files");
+  });
+
   it("a refused approval is said in the dialog and nothing is deployed", async () => {
     serve({
       approval: () =>

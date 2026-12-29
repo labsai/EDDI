@@ -10,6 +10,8 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.approvals.ApprovalOverview;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
@@ -196,6 +198,80 @@ public class RestRagStore implements IRestRagStore {
     @Inject
     void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
         this.ownerGuard = guard;
+    }
+
+    /**
+     * Which agents a personal knowledge base's owner lets answer from it. Null when
+     * built outside the container, where the endpoints answer 503.
+     */
+    private KnowledgeBaseApprovals approvals;
+
+    @Inject
+    void useApprovals(KnowledgeBaseApprovals knowledgeBaseApprovals) {
+        this.approvals = knowledgeBaseApprovals;
+    }
+
+    private KnowledgeBaseApprovals approvalsOf(String id) {
+        if (approvals == null) {
+            throw new ServiceUnavailableException("The approvals of this knowledge base cannot be read right now.");
+        }
+        restVersionInfo.requireViewAccess(id);
+        return approvals;
+    }
+
+    @Override
+    public ApprovalOverview readApprovals(String id, String agentId, Integer agentVersion) {
+        try {
+            return approvalsOf(id).overview(id, agentId, agentVersion);
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw sneakyThrow(e);
+        }
+    }
+
+    @Override
+    public ApprovalOverview.AgentApproval approveAgent(String id, String agentId, Integer agentVersion, String seen) {
+        return approvalsOf(id).approve(id, agentId, agentVersion, seen);
+    }
+
+    @Override
+    public Response revokeAgentApproval(String id, String agentId, Integer agentVersion) {
+        approvalsOf(id).revoke(id, agentId, agentVersion);
+        return Response.noContent().build();
+    }
+
+    /**
+     * Before a permanent delete removes anything: afterwards nobody could repeat it
+     * for an approval that is left.
+     */
+    private void forgetApprovalsFirst(String id) {
+        if (approvals == null) {
+            return;
+        }
+        try {
+            approvals.forgetKnowledgeBase(id);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Knowledge base %s is not deleted: its approvals could not be removed: %s", LogSanitizer.sanitize(id),
+                    LogSanitizer.sanitize(e.getMessage()));
+            throw new ServiceUnavailableException("Nothing was deleted, because the approvals of agents for this knowledge base could not be "
+                    + "removed just now. Repeat the permanent delete in a moment.");
+        }
+    }
+
+    /**
+     * Again after the delete, for an approval given meanwhile. One stored after
+     * this is removed by the approving request, which finds the knowledge base
+     * gone.
+     */
+    private void forgetApprovals(String id) {
+        if (approvals == null) {
+            return;
+        }
+        try {
+            approvals.forgetKnowledgeBase(id);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Could not remove the approvals of deleted knowledge base %s: %s", LogSanitizer.sanitize(id),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
     }
 
     /**
@@ -1201,6 +1277,10 @@ public class RestRagStore implements IRestRagStore {
         }
         Response response = restVersionInfo.delete(id, version, permanent, Boolean.TRUE.equals(force));
 
+        if (Boolean.TRUE.equals(permanent)) {
+            forgetApprovals(id);
+        }
+
         // Only once no readable version is left. Deleting an OLD version of a
         // knowledge base that is still deployed at a newer one used to remove the
         // live version's schedules, so it silently stopped crawling.
@@ -1492,6 +1572,7 @@ public class RestRagStore implements IRestRagStore {
         }
         if (newest == null) {
             // Deleted for good already: what an earlier permanent delete had to leave.
+            forgetApprovalsFirst(id);
             removingContent(id, () -> settleOwedByHand(id, version, leftBehind));
             return false;
         }
@@ -1503,6 +1584,8 @@ public class RestRagStore implements IRestRagStore {
             // version of is in use, and its documents must still be there then.
             restVersionInfo.requireUnusedByAnyVersion(id, version);
         }
+        restVersionInfo.requireCurrentVersion(id, version);
+        forgetApprovalsFirst(id);
         if (hasCurrentVersion(id)) {
             restVersionInfo.delete(id, version, false, force);
         }

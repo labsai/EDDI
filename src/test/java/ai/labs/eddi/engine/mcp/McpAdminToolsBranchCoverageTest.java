@@ -130,6 +130,23 @@ class McpAdminToolsBranchCoverageTest {
         }
 
         @Test
+        @DisplayName("what the deployment warns about is passed on, when it worked too")
+        void passesWarningsOn() throws Exception {
+            List<String> warnings = List.of("Your personal knowledge base 'Notes' is not searched yet.");
+            when(jsonSerialization.serialize(any())).thenAnswer(call -> String.valueOf(call.<Object>getArgument(0)));
+            for (Response response : List.of(Response.ok(Map.of("status", "READY", "warnings", warnings)).build(),
+                    Response.ok(Map.of("status", "ERROR", "warnings", warnings)).build(),
+                    Response.accepted(Map.of("warnings", warnings)).build())) {
+                when(agentAdmin.deployAgent(any(), anyString(), anyInt(), anyBoolean(), anyBoolean())).thenReturn(response);
+                assertTrue(tools.deployAgent("agent1", 2, "production").contains("warnings=" + warnings));
+                assertTrue(tools.updateAgent("agent1", 2, null, null, true, "production").contains("warnings=" + warnings));
+            }
+            when(agentAdmin.deployAgent(any(), anyString(), anyInt(), anyBoolean(), anyBoolean()))
+                    .thenReturn(Response.ok(Map.of("status", "READY")).build());
+            assertFalse(tools.deployAgent("agent1", 2, "production").contains("warnings"));
+        }
+
+        @Test
         @DisplayName("HTTP 200 ERROR status → deploy_failed")
         void http200ErrorStatus() throws Exception {
             Response response = mock(Response.class);

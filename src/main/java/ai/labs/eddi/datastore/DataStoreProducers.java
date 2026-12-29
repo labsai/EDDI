@@ -52,6 +52,9 @@ import ai.labs.eddi.engine.audit.AuditStore;
 import ai.labs.eddi.datastore.mongo.MongoDocumentJobStore;
 import ai.labs.eddi.datastore.postgres.PostgresDocumentJobStore;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import ai.labs.eddi.configs.rag.approvals.IKnowledgeBaseApprovalStore;
+import ai.labs.eddi.configs.rag.approvals.MongoKnowledgeBaseApprovalStore;
+import ai.labs.eddi.configs.rag.approvals.PostgresKnowledgeBaseApprovalStore;
 import ai.labs.eddi.engine.documents.library.team.ITeamLibrarySettingsStore;
 import ai.labs.eddi.engine.documents.library.team.MongoTeamLibrarySettingsStore;
 import ai.labs.eddi.engine.documents.library.team.PostgresTeamLibrarySettingsStore;
@@ -627,6 +630,13 @@ public class DataStoreProducers {
     @ApplicationScoped
     public ITeamLibrarySettingsStore teamLibrarySettingsStore(Instance<MongoTeamLibrarySettingsStore> mongo,
                                                               Instance<PostgresTeamLibrarySettingsStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IKnowledgeBaseApprovalStore knowledgeBaseApprovalStore(Instance<MongoKnowledgeBaseApprovalStore> mongo,
+                                                                  Instance<PostgresKnowledgeBaseApprovalStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 
