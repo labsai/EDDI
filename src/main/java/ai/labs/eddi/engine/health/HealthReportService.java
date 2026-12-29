@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import ai.labs.eddi.engine.health.model.HealthUsage;
 import ai.labs.eddi.engine.health.model.HealthUsagePoint;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
+import ai.labs.eddi.engine.health.report.HealthMessageCode;
 import ai.labs.eddi.engine.health.report.HealthReports.AgentHealth;
 import ai.labs.eddi.engine.health.report.HealthReports.Check;
 import ai.labs.eddi.engine.health.report.HealthReports.CompareSide;
@@ -330,7 +331,8 @@ public class HealthReportService {
         List<Reason> reasons = verdict.reasons();
         List<Check> checks = List.of(goldenSuite(scope.agentId()));
         if (shown != null) {
-            reasons = reasons.stream().map(r -> new Reason(r.measureId(), r.severity(), r.text(), null)).toList();
+            reasons = reasons.stream().map(r -> new Reason(r.measureId(), r.severity(), r.text(), null, r.code(), r.params()))
+                    .toList();
             checks = shown.contains(HealthDefaults.RELIABILITY) ? checks : List.of();
         }
 
@@ -377,7 +379,7 @@ public class HealthReportService {
             return null;
         }
         return measures.stream().map(m -> new Measure(m.id(), m.label(), m.kind(), m.critical(), m.unit(), m.value(), m.n(), m.interval(),
-                m.baseline(), m.delta(), m.significant(), m.tested(), m.band(), m.thresholds(), m.breakdown(), null)).toList();
+                m.baseline(), m.delta(), m.significant(), m.tested(), m.band(), m.thresholds(), m.breakdown(), null, null)).toList();
     }
 
     /**
@@ -399,7 +401,7 @@ public class HealthReportService {
                 ? null
                 : eventCounts(new HealthUsageQuery(agentId, baseline.from(), baseline.to(), version, origins), false);
         double ratio = exposureDays(baseline) > 0 ? exposureDays(window) / exposureDays(baseline) : 1.0;
-        String hint = window.from().isBefore(oldestTurnDay()) ? HealthBusinessMeasures.HINT_RETENTION : null;
+        HealthHint hint = window.from().isBefore(oldestTurnDay()) ? HealthBusinessMeasures.RETENTION : null;
         return HealthBusinessMeasures.measures(declared, now, before, ratio, hint);
     }
 
@@ -483,7 +485,7 @@ public class HealthReportService {
      * take). When the watermark cannot be read, the hint says so rather than
      * reporting the evaluation as caught up.
      */
-    public String outcomesPendingHint(Window window) {
+    HealthHint outcomesPendingHint(Window window) {
         if (outcomeStore == null) {
             return null;
         }
@@ -492,7 +494,7 @@ public class HealthReportService {
             watermark = cache.get(List.of("outcomeWatermark"), () -> outcomeStore.watermark().orElse(Instant.EPOCH));
         } catch (RuntimeException e) {
             // An unreadable watermark is not "caught up": the outcome measures say so.
-            return OUTCOMES_PROGRESS_UNREADABLE;
+            return HealthHint.of(HealthMessageCode.OUTCOMES_PROGRESS_UNREADABLE, OUTCOMES_PROGRESS_UNREADABLE);
         }
         Instant now = clock.instant();
         Instant end = window.to().plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
@@ -500,9 +502,12 @@ public class HealthReportService {
         if (!watermark.isBefore(needed)) {
             return null;
         }
-        return Instant.EPOCH.equals(watermark)
-                ? "Outcomes are still being evaluated"
-                : "Outcomes are still being evaluated (through " + LocalDate.ofInstant(watermark, ZoneOffset.UTC) + ")";
+        if (Instant.EPOCH.equals(watermark)) {
+            return HealthHint.of(HealthMessageCode.OUTCOMES_PENDING, "Outcomes are still being evaluated");
+        }
+        String through = LocalDate.ofInstant(watermark, ZoneOffset.UTC).toString();
+        return HealthHint.of(HealthMessageCode.OUTCOMES_PENDING_THROUGH, Map.of("through", through),
+                "Outcomes are still being evaluated (through " + through + ")");
     }
 
     /** Outcome counts, cached; null when unavailable. */
@@ -713,7 +718,7 @@ public class HealthReportService {
                 }
             }
         }
-        String pendingHint = outcomesAvailable ? outcomesPendingHint(window) : null;
+        HealthHint pendingHint = outcomesAvailable ? outcomesPendingHint(window) : null;
         boolean grouped = groupBy != null && !"none".equals(groupBy);
         Map<LocalDate, RatingStats> ratingsByDay = !grouped && qualityAllowed && measures.stream().anyMatch(HealthReportService::usesRatings)
                 ? dailyRatings(scope.agentId(), window, scope.version(), origins)

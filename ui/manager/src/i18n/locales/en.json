@@ -4605,7 +4605,53 @@
       "title": "Changes in this period"
     },
     "loadError": "The agent's health could not be loaded.",
-    "noTrendSection": "Trends appear once this section has data on at least two days."
+    "noTrendSection": "Trends appear once this section has data on at least two days.",
+    "reason": {
+      "band": "{{measure}} {{value}}",
+      "targetAtLeast": "{{measure}} {{value}} (target ≥ {{target}})",
+      "targetAtMost": "{{measure}} {{value}} (target ≤ {{target}})",
+      "changePrevious": "{{measure}} {{value}} ({{delta}} vs. the previous period)",
+      "changeSince": "{{measure}} {{value}} ({{delta}} since {{since}} on {{day}})",
+      "changeSinceNoDay": "{{measure}} {{value}} ({{delta}} since {{since}})",
+      "mostlySilence": "Resolution rests mostly on silence: {{share}} of resolved sessions are assumed because people went quiet",
+      "notEnoughData": "Not enough data in this period",
+      "notEnoughDataBecause": "Not enough data: {{hints}}"
+    },
+    "hint": {
+      "noData": "No data in this period",
+      "noTurnsInWindow": "This version has no turns in this window",
+      "outcomesUnavailable": "Older than the turn-row retention, or the session outcomes could not be read",
+      "noClosedSessions": "No engaged session closed in this period",
+      "lowOutcomeCoverage": "Outcome coverage {{coverage}} is below the {{required}} this rate needs: map the actions that end sessions (healthConfig.outcomes, see outcome-suggestions)",
+      "ratingsUnavailable": "Ratings could not be read",
+      "mixedApdexThresholds": "Days of this period were rolled up with different Apdex thresholds (eddi.health.apdex-t)",
+      "apdexThresholdChanged": "Not compared: the two periods were rolled up with different Apdex thresholds (eddi.health.apdex-t)",
+      "usageUnavailable": "Older than the turn-row retention: people and sessions are not counted",
+      "notRolledUp": "Not rolled up yet: the sessions are counted, their spend is not",
+      "outcomesPending": "Outcomes are still being evaluated",
+      "outcomesPendingThrough": "Outcomes are still being evaluated (through {{date}})",
+      "outcomesProgressUnreadable": "Outcome evaluation progress could not be read",
+      "ignoredInStatus": "Ignored in the status until {{date}}: {{reason}}",
+      "businessNoEvents": "No event of this type matched a session in this period",
+      "businessEventsUnavailable": "Business events could not be read",
+      "businessEventsRetention": "Business events are kept as long as turn rows (eddi.health.facts-retention)",
+      "fewTurns_one": "Fewer than {{count}} turn in this period",
+      "fewTurns_other": "Fewer than {{count}} turns in this period",
+      "fewTimedTurns_one": "Fewer than {{count}} timed turn in this period",
+      "fewTimedTurns_other": "Fewer than {{count}} timed turns in this period",
+      "fewSessions_one": "Fewer than {{count}} session in this period",
+      "fewSessions_other": "Fewer than {{count}} sessions in this period",
+      "fewEngagedSessions_one": "Fewer than {{count}} engaged session in this period",
+      "fewEngagedSessions_other": "Fewer than {{count}} engaged sessions in this period",
+      "fewResolvedSessions_one": "Fewer than {{count}} resolved session in this period",
+      "fewResolvedSessions_other": "Fewer than {{count}} resolved sessions in this period",
+      "fewConversationRatings_one": "Fewer than {{count}} conversation rating in this period",
+      "fewConversationRatings_other": "Fewer than {{count}} conversation ratings in this period",
+      "fewRatedReplies_one": "Fewer than {{count}} rated reply in this period",
+      "fewRatedReplies_other": "Fewer than {{count}} rated replies in this period",
+      "fewUsers_one": "Fewer than {{count}} user in this period",
+      "fewUsers_other": "Fewer than {{count}} users in this period"
+    }
   },
   "hitl": {
     "loadingApprovalDetails": "Loading approval details…",
@@ -5170,7 +5216,8 @@
       "unregister": "Unregister operator",
       "unregisterConfirmTitle": "Unregister the Platform Operator?",
       "unregisterConfirmBody": "Only the saved operator configuration is removed. The registered agent could not be verified as one this Manager set up, so it is not deployed, undeployed or deleted — review it on the Agents screen.",
-      "unverifiedActions": "This agent could not be verified as an operator the Manager set up, so this screen will not probe, undeploy or delete it. Reconfigure provisions a new operator and leaves this agent in place."
+      "unverifiedActions": "This agent could not be verified as an operator the Manager set up, so this screen will not probe, undeploy or delete it. Reconfigure provisions a new operator and leaves this agent in place.",
+      "preMarkerActions": "This operator was set up by a server version before 6.6. Upgrade or Reconfigure replaces it with a new one and removes it."
     },
     "chat": {
       "empty": "Ask about your deployment. The operator looks things up and shows you every call it makes.",
@@ -5312,6 +5359,8 @@
       "reasonMarker": "It does not carry the Platform Operator marker, so it may not be the agent the Manager provisioned.",
       "reasonGate": "Its approval gate could not be verified: {{detail}}",
       "reasonUnreadable": "The checks could not be completed: {{detail}}",
+      "preMarkerTitle": "Upgrade the Platform Operator to keep using it",
+      "preMarkerBody": "This operator was set up by a server version before 6.6, which did not mark it the way this Manager checks before opening a chat. Upgrading replaces it with a new one; your settings are kept.",
       "recheck": "Check again",
       "manage": "Open the operator screen"
     },

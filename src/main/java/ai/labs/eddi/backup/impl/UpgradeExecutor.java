@@ -505,7 +505,7 @@ public class UpgradeExecutor {
      * What the save-time checks find in a document: LLM configurations and
      * workflows have them.
      */
-    private static List<String> validatorFindings(Object content) {
+    static List<String> validatorFindings(Object content) {
         if (content instanceof LlmConfiguration llm) {
             return LlmConfigSaveValidator.problems(llm);
         }

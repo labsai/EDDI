@@ -39,6 +39,7 @@ import { ApiClientError, getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import {
   adoptOperatorAgent,
   findUnregisteredOperators,
+  isPreMarkerOperator,
   removeOperatorAgent,
   type DiscoveredOperator,
 } from "@/lib/api/operator-discovery";
@@ -204,7 +205,8 @@ export interface ActivateParams {
    * Whether the agent this activation replaces may be retired — undeployed and
    * permanently deleted — once the replacement has passed every check. `true`
    * unless the caller says otherwise. The operator page passes `false` when the
-   * registered agent did not pass the trust checks (`useOperatorTrust`):
+   * registered agent did not pass the trust checks (`useOperatorTrust`) and is not
+   * an operator from before the marker either:
    * the id in `platform.operator` may then name an agent
    * nobody provisioned as an operator, and the Manager then leaves it exactly as
    * it found it and says so in `supersededWarning` rather than destroying it.
@@ -961,8 +963,20 @@ export function useOperatorTrust(
     staleTime: 30_000,
     retry: false,
   });
+  // An operator from before the marker existed fails the check above through no
+  // fault of its own. Asked only then: it reads the agent's workflows and tools.
+  const askPreMarker = live && marker.data === false && gate.data?.verified === true;
+  const recordedRevision = config?.provisionedRevision;
+  const preMarker = useQuery({
+    queryKey: [...operatorKeys.marker(agentId), "pre-marker", recordedRevision ?? 0],
+    queryFn: () => isPreMarkerOperator({ agentId, provisionedRevision: recordedRevision }),
+    enabled: askPreMarker,
+    staleTime: 30_000,
+    retry: false,
+  });
   const { refetch: refetchGate } = gate;
   const { refetch: refetchMarker } = marker;
+  const { refetch: refetchPreMarker } = preMarker;
 
   const trust = useMemo(
     () =>
@@ -978,13 +992,34 @@ export function useOperatorTrust(
           : gate.data === undefined
             ? { status: "pending" }
             : { status: "success", value: gate.data },
+        preMarker: !askPreMarker
+          ? undefined
+          : preMarker.isError
+            ? { status: "error", error: preMarker.error }
+            : preMarker.data === undefined
+              ? { status: "pending" }
+              : { status: "success", value: preMarker.data },
       }),
-    [live, marker.isError, marker.error, marker.data, gate.isError, gate.error, gate.data],
+    [
+      live,
+      marker.isError,
+      marker.error,
+      marker.data,
+      gate.isError,
+      gate.error,
+      gate.data,
+      askPreMarker,
+      preMarker.isError,
+      preMarker.error,
+      preMarker.data,
+    ],
   );
   const recheck = useCallback(() => {
     void refetchMarker();
     void refetchGate();
-  }, [refetchMarker, refetchGate]);
+    // Only where it was asked: refetch() runs even a disabled query.
+    if (askPreMarker) void refetchPreMarker();
+  }, [refetchMarker, refetchGate, refetchPreMarker, askPreMarker]);
   return { ...trust, recheck };
 }
 

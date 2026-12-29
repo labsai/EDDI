@@ -680,6 +680,31 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             assertNull(store.readSchedule(id).getPersistentConversationId());
         }
 
+        @Test
+        @DisplayName("releaseClaim frees only the held claim, counts no failure and leaves the run due again")
+        void releaseClaim() throws Exception {
+            var cfg = createCronSchedule("Release", "a", "t");
+            cfg.setEnabled(true);
+            cfg.setNextFire(Instant.now().minusSeconds(60));
+            String id = store.createSchedule(cfg);
+            Instant claimedAt = Instant.now().minusSeconds(30);
+            assertTrue(store.tryClaim(id, "node-1", claimedAt, Duration.ofMinutes(5)).isPresent());
+            String fireId = IScheduleStore.fireIdOf(id, claimedAt);
+
+            store.releaseClaim(id, "another-fire", Instant.now().minusSeconds(1));
+            assertEquals(FireStatus.CLAIMED, store.readSchedule(id).getFireStatus(), "a stale fire releases nothing");
+
+            Instant retryAt = Instant.now().minusSeconds(1);
+            store.releaseClaim(id, fireId, retryAt);
+
+            var read = store.readSchedule(id);
+            assertEquals(FireStatus.FAILED, read.getFireStatus());
+            assertEquals(0, read.getFailCount());
+            assertNull(read.getClaimedBy());
+            assertEquals(retryAt.toEpochMilli(), read.getNextRetryAt().toEpochMilli());
+            assertTrue(store.tryClaim(id, "node-2", Instant.now(), Duration.ofMinutes(5)).isPresent(), "another node takes the run over");
+        }
+
         /**
          * The poller fires the row the claim matched, not the copy it polled: the claim
          * hands back that row as it stood before the claim.

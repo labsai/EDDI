@@ -200,6 +200,7 @@ public class RestSecretStore implements IRestSecretStore {
                 before = null;
             }
             boolean exists = before != null;
+            boolean defaultsGrant = false;
 
             if (!exists) {
                 try {
@@ -211,6 +212,7 @@ public class RestSecretStore implements IRestSecretStore {
                 if (allowedAgents == null) {
                     // warn / off: the convenience those modes opted into, stated here rather
                     // than left to a persistence default.
+                    defaultsGrant = true;
                     allowedAgents = List.of(SecretMetadata.WILDCARD_AGENT);
                 }
                 // Agents deployed while this secret was absent were never checked against
@@ -225,15 +227,21 @@ public class RestSecretStore implements IRestSecretStore {
             }
 
             // A list that is not sent stays as it is, so only a sent one is an edit.
-            boolean sendsLists = allowedAgents != null || allowedHosts != null;
+            // The defaulted wildcard is not a list that was sent.
+            List<String> sentAgents = defaultsGrant ? null : allowedAgents;
+            boolean sendsLists = sentAgents != null || allowedHosts != null;
             ISecretProvider.GrantWrite write;
             try {
-                write = secretProvider.store(ref, body.value(), body.description(), allowedAgents, allowedHosts);
+                // A default for a new secret only: a concurrent create may have stored
+                // this one since the read above, and its grant stays.
+                write = defaultsGrant
+                        ? secretProvider.storeGrantingAllOnCreate(ref, body.value(), body.description(), allowedHosts)
+                        : secretProvider.store(ref, body.value(), body.description(), allowedAgents, allowedHosts);
             } catch (ISecretProvider.WriteOutcomeUnknownException e) {
                 // It may be stored: neither the old value nor the old lists may stay cached.
                 evictAfterFailure(ref, true, e);
                 if (sendsLists && e.isUpdate()) {
-                    recordAttemptedGrantEdit(ref, allowedAgents, allowedHosts);
+                    recordAttemptedGrantEdit(ref, sentAgents, allowedHosts);
                 }
                 throw e;
             }
@@ -255,7 +263,9 @@ public class RestSecretStore implements IRestSecretStore {
             }
             addAuditWarning(responseRef, recorded);
 
-            if (exists) {
+            // By what the write replaced: of concurrent creates, only the one that
+            // inserted the secret created it.
+            if (write.before() != null) {
                 return Response.ok(responseRef).build();
             } else {
                 return Response.status(Response.Status.CREATED).entity(responseRef).build();

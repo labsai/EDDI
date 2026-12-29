@@ -83,7 +83,8 @@ export function AgentDetailsPanel({
   const { data: agentData, isLoading } = useQuery({
     queryKey: ["agent", realAgentId, realAgentVersion],
     queryFn: () => getAgent(realAgentId!, realAgentVersion),
-    enabled: !!realAgentId,
+    // Not before the descriptor has said which version: without one it is a 400.
+    enabled: !!realAgentId && realAgentVersion !== undefined,
     staleTime: 10_000,
     retry: 1,
   });

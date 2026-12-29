@@ -144,7 +144,7 @@ final class LlmFallbackHandler {
         String taskId = task.getId() != null ? task.getId() : "default";
         ResponseValidation config = task.getResponseValidation();
 
-        String text = renderMessage(config, templateData);
+        String text = renderMessage(config, templateData, defaultMessage(trigger, failureClass));
         Fallback fallback = wrap(text, config, convertToObject);
 
         step.storeData(dataFactory.createData(MemoryKeys.LLM_FALLBACK_PREFIX + taskId, Boolean.TRUE));
@@ -178,21 +178,31 @@ final class LlmFallbackHandler {
         return wrap(text, task.getResponseValidation(), convertToObject);
     }
 
-    private String renderMessage(ResponseValidation config, Map<String, Object> templateData) {
+    /**
+     * The sentence served when no {@code fallbackMessage} can be: after a refusal
+     * for a used-up budget it must not invite a retry, which cannot succeed.
+     */
+    private static String defaultMessage(String trigger, String failureClass) {
+        boolean budgetUsedUp = "spend_refused".equals(trigger) && (LlmSpendGate.REASON_CONVERSATION_CEILING.equals(failureClass)
+                || LlmSpendGate.REASON_TENANT_BUDGET.equals(failureClass));
+        return budgetUsedUp ? ResponseValidation.DEFAULT_USAGE_LIMIT_MESSAGE : ResponseValidation.DEFAULT_FALLBACK_MESSAGE;
+    }
+
+    private String renderMessage(ResponseValidation config, Map<String, Object> templateData, String defaultMessage) {
         String template = config != null ? config.getFallbackMessage() : null;
         if (isNullOrEmpty(template) || template.isBlank()) {
-            return ResponseValidation.DEFAULT_FALLBACK_MESSAGE;
+            return defaultMessage;
         }
         try {
             String rendered = templatingEngine.processTemplate(template, templateData);
             if (rendered == null || rendered.isBlank()) {
                 LOGGER.warnf("fallbackMessage rendered blank — serving the default sentence instead");
-                return ResponseValidation.DEFAULT_FALLBACK_MESSAGE;
+                return defaultMessage;
             }
             return rendered;
         } catch (Exception e) {
             LOGGER.warnf("fallbackMessage failed to render (%s) — serving the default sentence instead", e.getClass().getSimpleName());
-            return ResponseValidation.DEFAULT_FALLBACK_MESSAGE;
+            return defaultMessage;
         }
     }
 

@@ -134,7 +134,7 @@ public class RestSpaceResources implements IRestSpaceResources {
         try {
             String createWarning = null;
             SecretMetadata before = stored(reference);
-            boolean sendsLists = allowedAgents != null || allowedHosts != null;
+            boolean defaultsGrant = false;
             if (before == null) {
                 try {
                     VaultGrantRequests.requireGrantOnCreate(grantEnforcement, allowedAgents);
@@ -144,6 +144,7 @@ public class RestSpaceResources implements IRestSpaceResources {
                 }
                 if (allowedAgents == null) {
                     // warn / off: the convenience those modes opted into, said here.
+                    defaultsGrant = true;
                     allowedAgents = List.of(SecretMetadata.WILDCARD_AGENT);
                 }
                 // As on RestSecretStore: refused (409) under enforce unless every node is
@@ -159,9 +160,15 @@ public class RestSpaceResources implements IRestSpaceResources {
                     createWarning = check.message();
                 }
             }
+            // The defaulted wildcard is not a list that was sent.
+            List<String> sentAgents = defaultsGrant ? null : allowedAgents;
+            boolean sendsLists = sentAgents != null || allowedHosts != null;
             ISecretProvider.GrantWrite write;
             try {
-                write = secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
+                // A default for a new secret only: see RestSecretStore.
+                write = defaultsGrant
+                        ? secretProvider.storeGrantingAllOnCreate(reference, body.value(), body.description(), allowedHosts)
+                        : secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
             } catch (ISecretProvider.WriteOutcomeUnknownException e) {
                 // It may be stored: neither the old value nor the old lists may stay cached.
                 try {
@@ -170,7 +177,7 @@ public class RestSpaceResources implements IRestSpaceResources {
                     e.addSuppressed(eviction); // Logged with it; the caller must learn of the write.
                 }
                 if (sendsLists && e.isUpdate() && grantService != null) {
-                    grantService.recordAttemptedGrantEdit(reference, allowedAgents, allowedHosts, accessGuard.currentPrincipal(), "space");
+                    grantService.recordAttemptedGrantEdit(reference, sentAgents, allowedHosts, accessGuard.currentPrincipal(), "space");
                 }
                 throw e;
             }

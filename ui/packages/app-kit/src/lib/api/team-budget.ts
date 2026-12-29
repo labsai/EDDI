@@ -15,8 +15,11 @@ export interface TeamBudgetSnapshot {
   /** The configured monthly cap; `null` when the group has no `teamBudget`. */
   baseUsd: number | null;
   adjustmentUsd: number;
-  /** `base + adjustment`; `null` without a budget. */
-  capUsd: number | null;
+  /**
+   * `base + adjustment`. Absent without a budget: the REST mapper omits null
+   * fields. Test it with `hasBudgetCap`, never `=== null`.
+   */
+  capUsd?: number | null;
   spentUsd: number;
   remainingUsd: number | null;
   exhausted: boolean;
@@ -105,6 +108,11 @@ export function newIdempotencyKey(): string {
 }
 
 /* ─── Helpers ─── */
+
+/** Whether the team has a cap this month. A cap of 0 is a cap. */
+export function hasBudgetCap<T extends Pick<TeamBudgetSnapshot, "capUsd">>(snapshot: T): snapshot is T & { capUsd: number } {
+  return snapshot.capUsd != null;
+}
 
 /** Fraction of the cap spent, clamped to 0..1; 0 without a cap. */
 export function spentFraction(snapshot: Pick<TeamBudgetSnapshot, "capUsd" | "spentUsd">): number {

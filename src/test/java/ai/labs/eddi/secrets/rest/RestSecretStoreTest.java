@@ -88,7 +88,9 @@ class RestSecretStoreTest {
 
     @Test
     void storeSecret_returns200WhenUpdating() throws Exception {
-        when(secretProvider.getStoredMetadata(any())).thenReturn(new SecretMetadata("default", "myKey", Instant.now(), null, null, "cs", null, null));
+        var stored = new SecretMetadata("default", "myKey", Instant.now(), null, null, "cs", null, null);
+        when(secretProvider.getStoredMetadata(any())).thenReturn(stored);
+        when(secretProvider.store(any(), any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(stored, stored));
 
         Response resp = rest.storeSecret("default", "myKey", new IRestSecretStore.SecretRequest("newVal", null, null));
 

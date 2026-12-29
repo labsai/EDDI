@@ -71,11 +71,20 @@ public final class RenderExecutor {
      *            renders that may wait for a thread; more are refused
      */
     RenderExecutor(int threads, int queue) {
+        this(threads(threads, queue));
+    }
+
+    /** On threads a test supplies, so that it decides when work is taken. */
+    RenderExecutor(ThreadPoolExecutor executor) {
+        this.executor = Objects.requireNonNull(executor, "executor");
+    }
+
+    private static ThreadPoolExecutor threads(int threads, int queue) {
         if (threads < 1 || queue < 1) {
             throw new IllegalArgumentException("threads and queue must be positive");
         }
         AtomicInteger number = new AtomicInteger();
-        this.executor = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(queue),
+        return new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(queue),
                 runnable -> {
                     Thread thread = new Thread(runnable, "eddi-pdf-render-" + number.incrementAndGet());
                     thread.setDaemon(true);

@@ -16,7 +16,7 @@ describe("HealthOverviewPage", () => {
     // The backend sorts by attention; the page keeps its order.
     expect(rows[0]).toHaveAttribute("data-agent-id", "health-attention");
     expect(within(rows[0]!).getByTestId("health-status-badge")).toHaveAttribute("data-status", "NEEDS_ATTENTION");
-    expect(within(rows[0]!).getByTestId("health-row-reason")).toHaveTextContent("Resolution 41 %");
+    expect(within(rows[0]!).getByTestId("health-row-reason")).toHaveTextContent("Resolution 41%");
     expect(within(rows[0]!).getAllByTestId("health-row-measure")).toHaveLength(3);
     expect(within(rows[0]!).getByRole("link")).toHaveAttribute("href", "/manage/agentview/health-attention#health");
   });
@@ -90,7 +90,7 @@ describe("HealthOverviewPage", () => {
     const row = screen.getAllByTestId("health-overview-row").find((r) => r.getAttribute("data-agent-id") === "health-evaluating")!;
     expect(within(row).getByTestId("health-row-sessions-unknown")).toHaveTextContent("—");
     expect(within(row).getByTestId("health-row-sessions")).not.toHaveTextContent("0");
-    expect(within(row).getByTestId("health-row-hint")).toHaveTextContent("90-day");
+    expect(within(row).getByTestId("health-row-hint")).toHaveTextContent("turn-row retention");
     // The key measure without a value says why, too.
     expect(within(row).getByTestId("health-row-measure-hint")).toBeInTheDocument();
     expect(within(row).getByTestId("health-row-measure")).toHaveTextContent("—");

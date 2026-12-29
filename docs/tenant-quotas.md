@@ -65,7 +65,7 @@ undeploy some; until then every further new agent is refused.
   priced calls directly.
 - **Gating (before the next spend).** Once the month's total reaches the limit, every LLM task
   skips its model call and serves its configured fallback answer (`responseValidation.fallbackMessage`,
-  or the default sentence), recording `llm:spend_refused:<taskId>` on the step; a task already
+  or, when none is configured, "I'm sorry, I can't answer this because a usage limit has been reached."), recording `llm:spend_refused:<taskId>` on the step; a task already
   running sends no further re-ask, cascade escalation or guardrail reprompt, and a `classifier`
   guardrail does not call its model (reason `spend_refused`); tool calls are
   refused with an error result; and Dream stops consolidating. Nothing already running is cut

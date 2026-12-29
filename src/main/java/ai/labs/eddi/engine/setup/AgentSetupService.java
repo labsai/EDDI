@@ -1486,10 +1486,50 @@ public class AgentSetupService {
 
         if (promptResponseJson != null) {
             task.setPostResponse(buildPostResponse(quickReplies, sentiment));
+            addFallbackSettings(task);
         }
 
         return new LlmConfiguration(List.of(task));
     }
+
+    /**
+     * Gives a JSON-answering task a readable answer when the model's reply is
+     * unusable: it is asked for once more, and what still fails serves
+     * {@link #FALLBACK_MESSAGE} in the field the output template reads. Without it
+     * the user sees an empty bubble, and every deployment logs that the task has no
+     * fallback path.
+     * <p>
+     * {@code onError} is deliberately left at {@code error}. A fallback there turns
+     * a failed model call into a completed turn, so a schedule or a long job would
+     * not retry it, an A2A peer would receive the apology as the task's result, and
+     * a rejected API key would be hidden from whoever is setting the agent up.
+     * <p>
+     * Only for JSON tasks: a validation policy that can replace the answer buffers
+     * it, which would cost a plain-text agent its live streaming. A JSON task here
+     * has {@code addToOutput=false} and streams nothing anyway.
+     */
+    private static void addFallbackSettings(LlmConfiguration.Task task) {
+        var validation = new LlmConfiguration.ResponseValidation();
+        validation.setEnabled(true);
+        validation.setOnEmpty("retry");
+        validation.setOnTruncation("retry");
+        validation.setOnContentFilter("fallback");
+        validation.setOnInvalidJson("retry");
+        validation.setMaxRetries(1);
+        validation.setFallbackAction("fallback");
+        validation.setFallbackMessage(FALLBACK_MESSAGE);
+        validation.setFallbackField(RESPONSE_TEXT_FIELD);
+        task.setResponseValidation(validation);
+    }
+
+    /**
+     * The JSON field that holds the user-visible reply of a JSON-answering agent:
+     * named in the prompt, read by the output template and filled by the fallback.
+     */
+    static final String RESPONSE_TEXT_FIELD = "htmlResponseText";
+
+    /** What a JSON-answering agent says when no usable answer was produced. */
+    static final String FALLBACK_MESSAGE = "Sorry, I could not answer that just now. Please try again.";
 
     /**
      * The provider an omitted {@code provider} resolves to. Public because a caller
@@ -2451,7 +2491,7 @@ public class AgentSetupService {
         outputInstruction.setIterationObjectName("obj");
         outputInstruction.setTemplateFilterExpression("");
         outputInstruction.setOutputType("text");
-        outputInstruction.setOutputValue("{aiOutput.htmlResponseText}");
+        outputInstruction.setOutputValue("{aiOutput." + RESPONSE_TEXT_FIELD + "}");
         postResponse.setOutputBuildInstructions(List.of(outputInstruction));
 
         if (quickReplies) {
@@ -2632,7 +2672,7 @@ public class AgentSetupService {
         }
 
         var schema = new LinkedHashMap<String, Object>();
-        schema.put("htmlResponseText", "String - your main reply to the user, optionally formatted with basic inline HTML tags for readability.");
+        schema.put(RESPONSE_TEXT_FIELD, "String - your main reply to the user, optionally formatted with basic inline HTML tags for readability.");
 
         if (quickReplies) {
             schema.put("quickReplies",

@@ -460,6 +460,24 @@ public class VaultSecretProvider implements ISecretProvider {
     @Override
     public GrantWrite store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
             throws SecretProviderException {
+        return write(reference, plaintext, description, allowedAgents, allowedAgents, allowedHosts);
+    }
+
+    @Override
+    public GrantWrite storeGrantingAllOnCreate(SecretReference reference, String plaintext, String description, List<String> allowedHosts)
+            throws SecretProviderException {
+        return write(reference, plaintext, description, null, List.of(SecretMetadata.WILDCARD_AGENT), allowedHosts);
+    }
+
+    /**
+     * @param allowedAgents
+     *            the grant of an existing row; null keeps it
+     * @param agentsOnCreate
+     *            the grant of a row this call inserts
+     */
+    private GrantWrite write(SecretReference reference, String plaintext, String description, List<String> allowedAgents,
+                             List<String> agentsOnCreate, List<String> allowedHosts)
+            throws SecretProviderException {
         ensureAvailable();
         storeCounter.increment();
         Timer.Sample sample = Timer.start(meterRegistry);
@@ -469,7 +487,7 @@ public class VaultSecretProvider implements ISecretProvider {
             var existingOpt = persistence.findSecret(reference.tenantId(), reference.keyName());
             Instant now = Instant.now();
             if (existingOpt.isEmpty()) {
-                requireExplicitGrant(reference, allowedAgents);
+                requireExplicitGrant(reference, agentsOnCreate);
             }
 
             // A null grant, host list or description is passed through as null — "not
@@ -479,8 +497,8 @@ public class VaultSecretProvider implements ISecretProvider {
             // on every value rotation that did not restate them, and the whole-row write
             // also reverted any grant edit that landed between the read above and the
             // write below.
-            EncryptedSecret secret = seal(reference, plaintext, description, allowedAgents, allowedHosts,
-                    existingOpt.map(EncryptedSecret::getId).orElse(null), existingOpt.map(EncryptedSecret::getCreatedAt).orElse(now),
+            EncryptedSecret secret = seal(reference, plaintext, description, existingOpt.isPresent() ? allowedAgents : agentsOnCreate,
+                    allowedHosts, existingOpt.map(EncryptedSecret::getId).orElse(null), existingOpt.map(EncryptedSecret::getCreatedAt).orElse(now),
                     existingOpt.isPresent() ? now : null);
 
             // A rotation is an update and never an insert. As an upsert, a row deleted
@@ -496,6 +514,9 @@ public class VaultSecretProvider implements ISecretProvider {
             // so what it replaces is known as well.
             EncryptedSecret replaced = null;
             if (existingOpt.isPresent() || !written(reference, false, () -> persistence.insertSecretIfAbsent(secret))) {
+                // The insert lost the race: what was meant for a new row only must not
+                // replace the winner's grant.
+                secret.setAllowedAgents(allowedAgents);
                 replaced = written(reference, true, () -> persistence.updateSecretIfPresent(secret))
                         .orElseThrow(() -> new SecretProviderException(describe(reference)
                                 + " was deleted while it was being rotated; nothing was written. Store it again to create it anew."));
