@@ -240,14 +240,14 @@ export function AgentCard({ agent, onDuplicate, onDelete, onExport, onShare }: A
         {access.canView ? (
           <Link
             to={`/manage/agentview/${agent.id}`}
-            className="text-lg font-semibold text-foreground hover:text-primary transition-colors"
+            className="wrap-anywhere text-lg font-semibold text-foreground hover:text-primary transition-colors"
             data-testid={`agent-open-${agent.id}`}
           >
             {agent.name || t("agents.unnamed", "Unnamed Agent")}
             <ExternalLink className="ms-1 inline h-3.5 w-3.5 opacity-0 group-hover:opacity-50" />
           </Link>
         ) : (
-          <span className="text-lg font-semibold text-foreground">
+          <span className="wrap-anywhere text-lg font-semibold text-foreground">
             {agent.name || t("agents.unnamed", "Unnamed Agent")}
           </span>
         )}

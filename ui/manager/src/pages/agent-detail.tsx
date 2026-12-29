@@ -940,12 +940,12 @@ export function AgentDetailPage() {
   return (
     <div ref={pageRootRef} className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-2">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div className="min-w-0 flex-1 space-y-2">
           <BackLink />
           <div className="flex items-center gap-3">
-            <Bot className="h-8 w-8 text-primary" />
-            <div>
+            <Bot className="h-8 w-8 shrink-0 text-primary" />
+            <div className="min-w-0">
               <EditableTitle
                 name={versions?.find((v) => v.version === resolvedVersion)?.name}
                 description={versions?.find((v) => v.version === resolvedVersion)?.description}
@@ -982,7 +982,9 @@ export function AgentDetailPage() {
         </div>
 
         {/* Actions — edit state, then primary (deploy/chat), then secondary (tools) */}
-        <div className="flex flex-col gap-2 items-end">
+        {/* Not squeezed to one button a line by a long description, and never
+            more than half the row, so the buttons wrap within it. */}
+        <div className="flex flex-col gap-2 items-end lg:max-w-[50%] lg:shrink-0">
           {/* Edits — same controls as the workflow and resource editors */}
           {!readOnly && (
             <div className="flex flex-wrap items-center justify-end gap-2" data-testid="agent-save-controls">

@@ -1,5 +1,5 @@
-import { test, expect, type APIRequestContext, type Page, type Request } from "@playwright/test";
-import { API_BASE, KEYCLOAK_BASE, USERS, authHeaders, tokenFor, waitForBackend } from "../auth/auth-helpers";
+import { test, expect, type APIRequestContext, type Request } from "@playwright/test";
+import { API_BASE, USERS, authHeaders, signIn, tokenFor, waitForBackend } from "../auth/auth-helpers";
 
 /**
  * Operator activation under Keycloak, with the operator's tool calls running as
@@ -32,17 +32,6 @@ const MODEL = "operator-e2e-stub";
 const PROBE_USER = "eddi-operator-probe";
 const ACTIVATION_TIMEOUT = 180_000;
 const DESCRIPTOR_PATCH = { method: "patch", path: "/descriptorstore/descriptors/{id}" };
-
-/** Sign in through Keycloak's login form, as a person would. */
-async function signIn(page: Page, path: string) {
-  await page.goto(path);
-  await page.waitForURL((url) => url.href.startsWith(KEYCLOAK_BASE), { timeout: 30_000 });
-  await page.locator("#username").fill(USERS.admin.username);
-  await page.locator("#password").fill(USERS.admin.password);
-  await page.locator("#kc-login").click();
-  await page.waitForURL((url) => url.href.startsWith(API_BASE), { timeout: 30_000 });
-  await page.getByTestId("app-layout").waitFor({ timeout: 30_000 });
-}
 
 type AdminAction = { userId: string; input?: { method?: string; path?: string }; output?: { status?: number } };
 

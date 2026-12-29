@@ -6,7 +6,7 @@ import { useGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
 import { useIsAdminOrUnknown } from "@eddi/app-kit/hooks/use-auth";
 import { useTeamBudgets } from "@eddi/app-kit/hooks/use-team-budget";
 import { groupGroupsByName } from "@eddi/app-kit/lib/api/groups";
-import { TEAM_BUDGET_MAX_LISTED_GROUPS, type TeamBudgetSnapshot } from "@eddi/app-kit/lib/api/team-budget";
+import { TEAM_BUDGET_MAX_LISTED_GROUPS, hasBudgetCap, type TeamBudgetSnapshot } from "@eddi/app-kit/lib/api/team-budget";
 import { formatUsd } from "@eddi/app-kit/lib/utils";
 import { BudgetBar } from "@eddi/app-kit/components/workforce/team-budget-card";
 import { AdjustBudgetDialog, TransferBudgetDialog } from "@eddi/app-kit/components/quotas/team-budget-dialogs";
@@ -27,7 +27,7 @@ export function TeamBudgetsTable() {
   const [adjusting, setAdjusting] = useState<TeamBudgetSnapshot | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
 
-  const teams = (budgets.data?.teams ?? []).filter((s) => s.capUsd !== null);
+  const teams = (budgets.data?.teams ?? []).filter(hasBudgetCap);
   // Only a failure with nothing loaded replaces the table. A failed background poll
   // keeps the cached table — and with it an open TransferBudgetDialog, whose
   // Idempotency-Key and completion callback would be lost on unmount, inviting a
@@ -116,7 +116,7 @@ export function TeamBudgetsTable() {
                     <BudgetBar snapshot={s} />
                     <span className="text-xs text-muted-foreground">{formatUsd(s.spentUsd)}</span>
                   </td>
-                  <td className="py-2 text-end">{formatUsd(s.capUsd ?? 0)}</td>
+                  <td className="py-2 text-end" data-testid={`team-budget-row-cap-${s.groupId}`}>{formatUsd(s.capUsd)}</td>
                   <td className="py-2 text-end">{formatUsd(s.remainingUsd ?? 0)}</td>
                   {isAdmin && (
                     <td className="py-2 text-end">

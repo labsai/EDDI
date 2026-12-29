@@ -153,7 +153,8 @@ function ApprovalQueueRow({
   // A HUMAN turn names its member by id; the group's roster has the name a
   // person would recognise. Only fetched for those rows.
   const { data: turnGroup } = useGroup(
-    isHumanTurn && item.groupId ? item.groupId : "",
+    // Only with its version: the server answers a read without one with 400.
+    isHumanTurn && item.groupId && groupVersion != null ? item.groupId : "",
     groupVersion ?? undefined,
   );
   const turnMemberName =
@@ -211,8 +212,8 @@ function ApprovalQueueRow({
 
   return (
     <>
-      <tr className="hover:bg-muted/20 transition-colors max-md:block max-md:px-4 max-md:py-3">
-        <td className="px-4 py-3 max-md:block max-md:px-0 max-md:py-0.5">
+      <tr className="hover:bg-muted/20 transition-colors max-xl:block max-xl:px-4 max-xl:py-3">
+        <td className="px-4 py-3 max-xl:block max-xl:px-0 max-xl:py-0.5">
           <span className={cn(
             "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium",
             item.groupId
@@ -226,7 +227,7 @@ function ApprovalQueueRow({
             )}
           </span>
         </td>
-        <td className="px-4 py-3 max-md:block max-md:px-0 max-md:py-0.5 max-md:before:me-2 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-muted-foreground max-md:before:content-[attr(data-label)]" data-label={t("hitl.conversationColumn", "Conversation")}>
+        <td className="px-4 py-3 max-xl:block max-xl:px-0 max-xl:py-0.5 max-xl:before:me-2 max-xl:before:text-[10px] max-xl:before:font-semibold max-xl:before:uppercase max-xl:before:text-muted-foreground max-xl:before:content-[attr(data-label)]" data-label={t("hitl.conversationColumn", "Conversation")}>
           {/* Two rows of "conv-awaitin…" were indistinguishable: lead with the
               agent's (or group's) name, and keep the id as the secondary line. */}
           {displayName && (
@@ -257,7 +258,7 @@ function ApprovalQueueRow({
             </Link>
           )}
         </td>
-        <td className="px-4 py-3 text-muted-foreground max-w-[15rem] truncate max-md:block max-md:max-w-none max-md:whitespace-normal max-md:px-0 max-md:py-0.5 max-md:before:me-2 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-muted-foreground max-md:before:content-[attr(data-label)]" data-label={t("hitl.pauseReason", "Reason")}>
+        <td className="px-4 py-3 text-muted-foreground max-w-[15rem] truncate max-xl:block max-xl:max-w-none max-xl:whitespace-normal max-xl:px-0 max-xl:py-0.5 max-xl:before:me-2 max-xl:before:text-[10px] max-xl:before:font-semibold max-xl:before:uppercase max-xl:before:text-muted-foreground max-xl:before:content-[attr(data-label)]" data-label={t("hitl.pauseReason", "Reason")}>
           {item.pauseType === "TOOL_CALL" && (
             <span
               className="me-1.5 inline-flex items-center gap-1 rounded-full bg-warn-500/10 px-2 py-0.5 text-[10px] font-medium text-warn-600"
@@ -323,22 +324,22 @@ function ApprovalQueueRow({
                 )
               : item.pauseReason || "—"}
         </td>
-        <td className="px-4 py-3 text-muted-foreground text-xs max-md:block max-md:px-0 max-md:py-0.5 max-md:before:me-2 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-muted-foreground max-md:before:content-[attr(data-label)]" data-label={t("hitl.pausedAt", "Paused")}>
+        <td className="px-4 py-3 text-muted-foreground text-xs max-xl:block max-xl:px-0 max-xl:py-0.5 max-xl:before:me-2 max-xl:before:text-[10px] max-xl:before:font-semibold max-xl:before:uppercase max-xl:before:text-muted-foreground max-xl:before:content-[attr(data-label)]" data-label={t("hitl.pausedAt", "Paused")}>
           {item.pausedAt
             ? new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" }).format(new Date(item.pausedAt))
             : "—"}
         </td>
-        <td className="px-4 py-3 max-md:block max-md:px-0 max-md:py-0.5 max-md:before:me-2 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-muted-foreground max-md:before:content-[attr(data-label)]" data-label={t("hitl.timeoutPolicy", "Timeout")}>
+        <td className="px-4 py-3 max-xl:block max-xl:px-0 max-xl:py-0.5 max-xl:before:me-2 max-xl:before:text-[10px] max-xl:before:font-semibold max-xl:before:uppercase max-xl:before:text-muted-foreground max-xl:before:content-[attr(data-label)]" data-label={t("hitl.timeoutPolicy", "Timeout")}>
           <span className="text-xs text-muted-foreground">
             {timeoutPolicyLabel(t, item.timeoutPolicy) || "—"}
           </span>
         </td>
-        <td className="w-px whitespace-nowrap px-4 py-3 max-md:block max-md:w-auto max-md:whitespace-normal max-md:px-0 max-md:pt-2">
+        <td className="w-px whitespace-nowrap px-4 py-3 max-xl:block max-xl:w-auto max-xl:whitespace-normal max-xl:px-0 max-xl:pt-2">
           {/* One layout for every row type: the secondary group (Review / View)
               always comes first, the decisions always last, so the buttons line
               up from row to row. The cell is `w-px nowrap` so the table gives
               the column its natural width instead of squeezing it. */}
-          <RowActions className="xl:flex-nowrap max-md:justify-start">
+          <RowActions className="min-[1440px]:flex-nowrap max-xl:justify-start">
             {(isToolCall || isGroupDecision || item.groupId) && (
               <RowActionsGroup>
                 {(isToolCall || isGroupDecision) && (
@@ -424,9 +425,9 @@ function ApprovalQueueRow({
         </td>
       </tr>
       {isGroupDecision && expanded && (
-        <tr className="max-md:block" data-testid={`group-review-row-${item.conversationId}`}>
-          <td colSpan={6} className="bg-muted/10 p-0 max-md:block">
-            <div className="w-0 min-w-full space-y-3 px-4 py-4 max-md:w-auto">
+        <tr className="max-xl:block" data-testid={`group-review-row-${item.conversationId}`}>
+          <td colSpan={6} className="bg-muted/10 p-0 max-xl:block">
+            <div className="w-0 min-w-full space-y-3 px-4 py-4 max-xl:w-auto">
               {/* Enough of the discussion to decide on: where it stopped and the
                   last things said — not just why it paused. */}
               <div className="rounded-lg border border-border bg-background/60 p-3" data-testid={`group-review-context-${item.conversationId}`}>
@@ -478,8 +479,8 @@ function ApprovalQueueRow({
         </tr>
       )}
       {isToolCall && expanded && (
-        <tr className="max-md:block" data-testid={`tool-decision-row-${item.conversationId}`}>
-          <td colSpan={6} className="bg-muted/10 p-0 max-md:block">
+        <tr className="max-xl:block" data-testid={`tool-decision-row-${item.conversationId}`}>
+          <td colSpan={6} className="bg-muted/10 p-0 max-xl:block">
             {/* `w-0 min-w-full`, not padding on the cell: an auto-layout table
                 sizes its columns from their content's min-content width, and
                 the banner's redacted-arguments <pre> is a single very long
@@ -1014,15 +1015,15 @@ export function ApprovalsPage() {
             {t("pages.approvalsSubtitle", "Review and decide on conversations awaiting human input")}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="relative">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="relative min-w-0">
             <Search className="absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t("common.search", "Search…")}
-              className="h-10 w-64 rounded-lg border border-input bg-background ps-9 pe-4 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+              className="h-10 w-64 max-w-full rounded-lg border border-input bg-background ps-9 pe-4 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
               data-testid="approval-search"
             />
           </div>
@@ -1101,12 +1102,13 @@ export function ApprovalsPage() {
         // of reach there — the decision buttons sat ~350px past the card edge
         // with no way to scroll to them. Now the table scrolls inside its card.
         //
-        // On a phone the table is laid out as cards (each row a block, each cell
-        // labelled by `data-label`) rather than scrolled: a horizontal scroll
-        // still left Approve/Reject a swipe away from the row they belong to.
+        // Below `xl` (a phone, or a narrow desktop window beside the sidebar) the
+        // table is laid out as cards (each row a block, each cell labelled by
+        // `data-label`) rather than scrolled: a horizontal scroll left
+        // Approve/Reject a swipe away from the row they belong to.
         <div className="rounded-xl border bg-card shadow-sm overflow-x-auto">
-          <table className="w-full text-sm max-md:block" data-testid="approval-queue-table">
-            <thead className="max-md:hidden">
+          <table className="w-full text-sm max-xl:block" data-testid="approval-queue-table">
+            <thead className="max-xl:hidden">
               <tr className="border-b bg-muted/30">
                 <th className="px-4 py-3 text-start font-medium text-muted-foreground">{t("hitl.surface", "Surface")}</th>
                 <th className="px-4 py-3 text-start font-medium text-muted-foreground">{t("hitl.conversationColumn", "Conversation")}</th>
@@ -1116,7 +1118,7 @@ export function ApprovalsPage() {
                 <th className="px-4 py-3 text-end font-medium text-muted-foreground">{t("common.actions", "Actions")}</th>
               </tr>
             </thead>
-            <tbody className="divide-y max-md:block">
+            <tbody className="divide-y max-xl:block">
               {filtered.map((item) => (
                 <ApprovalQueueRow
                   key={item.conversationId}

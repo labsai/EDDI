@@ -110,6 +110,36 @@ change unless the request says `compatible=true`; a breaking version leaves the 
 running on the agent where they are, a compatible one lets them follow. See
 [Promoting an agent by import or sync](deployment-management-of-agents.md#promoting-an-agent-by-import-or-sync).
 
+### Credentials on an Import
+
+An export replaces the credentials it recognizes with the placeholder `${vault:REDACTED}`. What an
+import over an existing resource does with it:
+
+| In the archive | Merge | Upgrade |
+| -------------- | ----- | ------- |
+| The placeholder | The value stored here stays | The value stored here stays |
+| A vault reference such as `${vault:openai-key}` | The archive's reference is written | The value stored here stays |
+
+With Merge this holds for every resource the import updates: the agent, its workflows and their
+configurations, prompt snippets and schedules. It has limits:
+
+- **A changed destination.** If the archive sends the request somewhere else (another host,
+  provider, port, …), a credential stored in plain text is not carried along. The placeholder is
+  written and has to be replaced. A stored value made of vault references alone (`Bearer ${vault:key}`
+  included) does stay, because the secret's `allowedHosts` decides where it may go.
+- **No counterpart.** The placeholder is also written where nothing is stored yet, or where it is
+  not clear which entry of a list belongs to which. Entries are matched by `name`, `id` or `key`;
+  entries without one, and workflow steps, only where the rest of their content shows which is which.
+- **A credential inside a longer text**, such as a URL or a prompt. The stored text stays as a
+  whole, so a change the archive made around the credential is not taken over.
+
+In the last case, and wherever a placeholder was written, `warnings` in the response names the
+resource and up to ten fields. The warning about a longer text appears whether or not the archive
+changed it: saying which would reveal something about a stored credential. Prompt snippets and the
+agent's schedules are found by name, all other resources by their origin ID.
+
+**Create** has nothing to keep, so it writes the placeholder and warns.
+
 ### Export/Import Workflow
 
 **First-time import (Create):**
@@ -514,6 +544,15 @@ are cleared (the export carries the source's `persistentConversationId`, which n
 when creating a schedule by hand: a schedule may not run as another user unless you are an
 administrator, its agent's USE gate is checked, and its cron expression is validated. A
 schedule that is refused fails the whole import with that status.
+
+**A schedule waits for its agent's deployment.** An import deploys nothing, so an enabled
+schedule it *creates* for an agent that is not deployed in the schedule's environment is stored
+disabled with `disabledReason: "agent-undeployed"`, and the first successful deploy to that
+environment enables it — exactly as after an undeploy. A schedule whose next fire time has passed
+by then fires once, right after the deploy. A schedule the archive holds disabled stays off, and a
+merge onto an already deployed agent leaves new schedules enabled. (A deployment made with
+`autoDeploy=false` is not recorded, so a merge treats that agent as not deployed: enable the
+schedule or deploy again.)
 
 **`userId` is source-deployment state too.** It is the identity every fire *acts as*, minted by
 whichever identity provider the source instance used, so it is kept only when it is already

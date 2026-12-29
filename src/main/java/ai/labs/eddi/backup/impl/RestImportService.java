@@ -58,6 +58,9 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.engine.schedule.IRestScheduleStore;
+import ai.labs.eddi.configs.deployment.IDeploymentStore;
+import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
@@ -239,6 +242,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useSigningAudit(AdminActionRecorder recorder) {
         this.signingAudit = recorder;
+    }
+
+    private IDeploymentStore deploymentStore;
+
+    /** Absent in plain unit tests: imported schedules then stay as written. */
+    @Inject
+    void useDeploymentStore(IDeploymentStore store) {
+        this.deploymentStore = store;
     }
 
     @Inject
@@ -1712,7 +1723,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             if (localResId != null) {
                 WorkflowConfiguration workflowConfig = jsonSerialization.deserialize(workflowFileString, WorkflowConfiguration.class);
                 IRestWorkflowStore restWorkflowStore = getRestResourceStore(IRestWorkflowStore.class);
-                transaction.addFindings(WorkflowConfigSaveValidator.problems(workflowConfig));
                 return updateTracked(IWorkflowStore.class, IRestWorkflowStore.resourceURI, localResId.getId(),
                         localResId.getVersion(), workflowConfig, restWorkflowStore::updateWorkflow, transaction);
             }
@@ -1813,6 +1823,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * origin id stay as the merge left them, which is logged.
      *
      * <p>
+     * Where the archive has only the export placeholder of a credential, the value
+     * stored here stays ({@link ExistingCredentials}).
+     *
+     * <p>
      * A store that refuses the update - a dictionary whose regular expression does
      * not compile, httpcalls over this deployment's batch ceiling - fails the merge
      * with the store's own answer. The resource exists here, so creating it instead
@@ -1837,7 +1851,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * store whose save-time checks can refuse content it already holds — see
      * {@link #updateApiCalls}.
      */
-    private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
+    private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T imported,
                                   RestUpdate<T> restUpdate, RestUpdate<T> restoreUpdate, ImportTransaction transaction) {
         ImportTransaction.TrackedUpdate tracked = transaction.trackedUpdate(storeClass, localId);
         T previous = null;
@@ -1845,6 +1859,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (tracked == null) {
             previous = readForRollback(storeClass, localId, localVersion);
             requireRestorable(previous, localId);
+        }
+        // Before the checks below, which have to see what is written. A later update of
+        // the same resource takes the credentials from the original as well.
+        @SuppressWarnings("unchecked")
+        T existing = tracked == null ? previous : (T) tracked.original;
+        var kept = ExistingCredentials.keepIn(imported, existing, jsonSerialization);
+        T document = kept.document();
+        if (tracked == null) {
             if (llmProviderAuthorPolicy != null) {
                 // Same reasoning for restricted LLM settings: an editor may replace an
                 // administrator's Bedrock config (removing it is allowed), but writing it
@@ -1873,6 +1895,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // Only for a write the store took: a refused snippet update costs that snippet
         // alone and the import goes on. Without the version: one merge can update a
         // resource twice, and that is still one document to repair.
+        transaction.addFindings(UpgradeExecutor.validatorFindings(document));
+        transaction.addFindings(ImportRedactedPlaceholders.labelled(kept.findings(), resourceUri + localId));
         transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri + localId));
         int newVersion = localVersion + 1;
         if (tracked != null) {
@@ -2484,7 +2508,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateLangchain(LlmConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestLlmStore store = getRestResourceStore(IRestLlmStore.class);
-        transaction.addFindings(LlmConfigSaveValidator.problems(config));
         // Entered inside the callback: updateTracked also calls it for the
         // compensation.
         return updateTracked(ILlmStore.class, IRestLlmStore.resourceURI, localId, localVersion, config,
@@ -3541,11 +3564,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             String matchedId = existingByName.remove(schedule.getName());
             // $.id is assigned here (or by the store), whatever the archive carried; an
             // export scrubs a schedule's UUID id to the placeholder, which is harmless.
+            List<String> keptTexts = List.of();
             ScheduleConfiguration overwritten = matchedId != null ? readScheduleForRollback(matchedId) : null;
             if (matchedId != null && overwritten != null) {
                 final String existingId = matchedId;
                 schedule.setId(existingId);
                 keepOwnerOfOverwrittenSchedule(schedule, overwritten);
+                keptTexts = ExistingCredentials.keepInSchedule(schedule, overwritten);
                 requireScheduleWritten(restScheduleStore.updateSchedule(existingId, schedule), 200, scheduleFilePath);
                 transaction.recordCompensation(() -> restoreScheduleQuietly(existingId, overwritten));
             } else {
@@ -3554,12 +3579,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 String createdId = schedule.getId();
                 if (createdId != null) {
                     transaction.recordCompensation(() -> deleteScheduleQuietly(createdId));
+                    disableUntilDeployed(schedule, createdId, agentId, isMerge);
                 }
             }
             // After the write. Schedule names are not unique, so the archive file and
             // the id the schedule has here are named as well.
-            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"),
-                    schedule.getName() + ", " + scheduleFilePath.getFileName() + ", " + schedule.getId()));
+            String scheduleIdentity = schedule.getName() + ", " + scheduleFilePath.getFileName() + ", " + schedule.getId();
+            transaction.addFindings(ImportRedactedPlaceholders.labelled(keptTexts, scheduleIdentity));
+            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"), scheduleIdentity));
             imported++;
         }
 
@@ -3645,6 +3672,63 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         throw new WebApplicationException("Could not restore the schedule from '"
                 + scheduleFilePath.getFileName() + "': "
                 + (entity != null ? entity : "the schedule store answered " + status), status);
+    }
+
+    /**
+     * Switches a schedule this import created off while its agent is not deployed
+     * where it fires, as an undeploy does ({@code agent-undeployed}), so that the
+     * next successful deploy switches it on. Left on, every fire failed until the
+     * schedule dead-lettered. A schedule imported disabled is left alone, and so is
+     * one of an already deployed agent (a merge). Best effort: a failure leaves the
+     * schedule enabled.
+     */
+    private void disableUntilDeployed(ScheduleConfiguration schedule, String scheduleId, String agentId, boolean isMerge) {
+        if (deploymentStore == null || !schedule.isEnabled()) {
+            return;
+        }
+        Deployment.Environment environment = ScheduleConfiguration.resolveEnvironment(schedule.getEnvironment());
+        try {
+            // A new agent has never been deployed; only a merge can meet a deployed one.
+            if (isMerge && isDeployed(agentId, environment)) {
+                return;
+            }
+            scheduleStore.setScheduleEnabled(scheduleId, false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+            if (enabledByAnOverlappingDeploy(scheduleId, agentId, environment)) {
+                return;
+            }
+            LOGGER.infof("Imported schedule %s stays disabled until agent %s is deployed", LogSanitizer.sanitize(scheduleId),
+                    LogSanitizer.sanitize(agentId));
+        } catch (Exception e) {
+            LOGGER.warnf("Could not match imported schedule %s to the deployment of agent %s: %s", LogSanitizer.sanitize(scheduleId),
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * A deploy that ran while the schedule was being switched off saw it still on
+     * and passed it by, so the deployment records are read again after that write.
+     * The switch back on is conditional on the reason written here: a schedule a
+     * user has switched off since keeps their choice. An undeploy passes a disabled
+     * schedule by too, so one that lands in between is checked for afterwards.
+     *
+     * @return whether the schedule was left switched on
+     */
+    private boolean enabledByAnOverlappingDeploy(String scheduleId, String agentId, Deployment.Environment environment)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        if (!isDeployed(agentId, environment)
+                || !scheduleStore.transitionDisabledSchedule(scheduleId, ScheduleConfiguration.DISABLED_BY_UNDEPLOY, null)) {
+            return false;
+        }
+        if (isDeployed(agentId, environment) || !scheduleStore.readSchedule(scheduleId).isEnabled()) {
+            return true;
+        }
+        scheduleStore.setScheduleEnabled(scheduleId, false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+        return false;
+    }
+
+    private boolean isDeployed(String agentId, Deployment.Environment environment) throws IResourceStore.ResourceStoreException {
+        return deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed).stream()
+                .anyMatch(info -> agentId.equals(info.getAgentId()) && info.getEnvironment() == environment);
     }
 
     /**

@@ -125,7 +125,7 @@ In the Manager: the agent's page, **Response time and disconnects** (in seconds 
 | `responseValidation.maxRetryCostUsd` | Dollar cap on what the re-asks of one model may cost; needs `inputPricePer1M` / `outputPricePer1M`. Every re-ask and escalation is also checked against the agent's `maxCostPerConversationUsd` and the tenant budget, counting the attempts already made ([cost ceiling](langchain.md#per-conversation-llm-cost-ceiling)) | none |
 | `responseValidation.minAttemptMs` | A re-ask only starts if at least this much time remains for the model | `3000` |
 | `responseValidation.fallbackAction` | What happens when re-asks and cascade steps did not help: `fallback`, `error` or `warn` | `fallback` |
-| `responseValidation.fallbackMessage` | The fallback text; a Qute template over the task's template data | "I'm sorry, I wasn't able to generate a complete response. Please try again." |
+| `responseValidation.fallbackMessage` | The fallback text; a Qute template over the task's template data | "I'm sorry, I wasn't able to generate a complete response. Please try again." A call refused for a used-up budget has [its own default](langchain.md#default-sentences) |
 | `responseValidation.fallbackField` | Under `convertToObject`, store the fallback as `{"<field>": "<message>"}` so output templates render it unchanged | none |
 | `responseValidation.fallbackQuickReplies` | Quick replies added next to the fallback | none |
 | `onError.action` | `fallback` absorbs a failed model phase and serves the fallback (HTTP 200, conversation not `ERROR`); `error` fails the turn | `error` |
@@ -136,6 +136,24 @@ In the Manager: the agent's page, **Response time and disconnects** (in seconds 
 | `answerMode` / `answerToolChoice` | `tool` makes the model answer through a terminal `reply` tool whose arguments are the `responseSchema` — provider-enforced also with tools on Gemini, Anthropic and Bedrock. A plain-text answer still goes through `onInvalidJson`; no extra model call compared to `text` ([details](langchain.md#answering-through-a-reply-tool-answermode-tool)) | `text` / `required` |
 | `modelCascade.steps[i].maxFormatRetries` | Per-step override of `maxRetries` | task value |
 | `modelCascade.steps[i].timeoutMs` | Per-step timeout; also caps the step model's request `timeout` | `30000` |
+
+### What the setup wizard writes
+
+An agent created by the Agent Setup Wizard, `setup_agent` or `create_api_agent` **with quick replies or sentiment
+analysis** answers in JSON (`convertToObject`), so its LLM task is created with `responseValidation`: one re-ask for
+an empty, truncated or non-JSON reply (`maxRetries: 1`), then `fallbackMessage` in
+`fallbackField: "htmlResponseText"`, the field its output template reads. Edit or remove it in the LLM configuration
+like any other setting.
+
+`onError` is not set, so a failed model call (a rejected API key, a provider outage after the retries) still fails
+the turn. Add `"onError": { "action": "fallback" }` for an agent that only talks to people and should apologise
+instead. Do not add it to an agent that runs on a schedule, continues [long jobs](long-jobs.md) or serves
+[A2A](a2a-protocol.md) peers: the turn then counts as completed, so the work is not retried and the peer receives the
+apology as the result.
+
+An agent without quick replies and sentiment analysis gets no `responseValidation`, because a policy that can replace
+the answer would buffer it instead of streaming it. Agents created by an earlier version are not changed; if their
+deployment logs "convertToObject is on but there is no fallback path", add the block by hand.
 
 ### Per request
 

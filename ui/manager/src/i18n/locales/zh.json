@@ -4609,7 +4609,53 @@
       "title": "此时间段内的变更"
     },
     "loadError": "无法加载该代理的健康状况。",
-    "noTrendSection": "本部分至少有两天的数据后才会显示趋势。"
+    "noTrendSection": "本部分至少有两天的数据后才会显示趋势。",
+    "reason": {
+      "band": "{{measure}}：{{value}}",
+      "targetAtLeast": "{{measure}}：{{value}}（目标：不低于 {{target}}）",
+      "targetAtMost": "{{measure}}：{{value}}（目标：不高于 {{target}}）",
+      "changePrevious": "{{measure}}：{{value}}（较上一周期 {{delta}}）",
+      "changeSince": "{{measure}}：{{value}}（自 {{day}} 的 {{since}} 起 {{delta}}）",
+      "changeSinceNoDay": "{{measure}}：{{value}}（自 {{since}} 起 {{delta}}）",
+      "mostlySilence": "解决率主要依赖沉默推断：{{share}} 的已解决会话是因为用户不再回复而推定为已解决",
+      "notEnoughData": "本周期数据不足",
+      "notEnoughDataBecause": "数据不足：{{hints}}"
+    },
+    "hint": {
+      "noData": "本周期没有数据",
+      "noTurnsInWindow": "该版本在此时间窗口内没有回合",
+      "outcomesUnavailable": "早于回合记录的保留期限，或无法读取会话结果",
+      "noClosedSessions": "本周期内没有结束的有互动会话",
+      "lowOutcomeCoverage": "结果覆盖率 {{coverage}} 低于该比率所需的 {{required}}：请映射结束会话的操作（healthConfig.outcomes，参见 outcome-suggestions）",
+      "ratingsUnavailable": "无法读取评分",
+      "mixedApdexThresholds": "本周期中的部分日期使用了不同的 Apdex 阈值汇总（eddi.health.apdex-t）",
+      "apdexThresholdChanged": "未作比较：两个周期使用了不同的 Apdex 阈值汇总（eddi.health.apdex-t）",
+      "usageUnavailable": "早于回合记录的保留期限：不统计用户和会话",
+      "notRolledUp": "尚未汇总：会话已计数，费用尚未计入",
+      "outcomesPending": "结果仍在评估中",
+      "outcomesPendingThrough": "结果仍在评估中（已评估至 {{date}}）",
+      "outcomesProgressUnreadable": "无法读取结果评估进度",
+      "ignoredInStatus": "{{date}} 前在状态判定中忽略：{{reason}}",
+      "businessNoEvents": "本周期内没有此类事件与会话匹配",
+      "businessEventsUnavailable": "无法读取业务事件",
+      "businessEventsRetention": "业务事件的保留时间与回合记录相同（eddi.health.facts-retention）",
+      "fewTurns_one": "本周期内的回合少于 {{count}} 个",
+      "fewTurns_other": "本周期内的回合少于 {{count}} 个",
+      "fewTimedTurns_one": "本周期内的计时回合少于 {{count}} 个",
+      "fewTimedTurns_other": "本周期内的计时回合少于 {{count}} 个",
+      "fewSessions_one": "本周期内的会话少于 {{count}} 个",
+      "fewSessions_other": "本周期内的会话少于 {{count}} 个",
+      "fewEngagedSessions_one": "本周期内有互动的会话少于 {{count}} 个",
+      "fewEngagedSessions_other": "本周期内有互动的会话少于 {{count}} 个",
+      "fewResolvedSessions_one": "本周期内已解决的会话少于 {{count}} 个",
+      "fewResolvedSessions_other": "本周期内已解决的会话少于 {{count}} 个",
+      "fewConversationRatings_one": "本周期内的对话评分少于 {{count}} 条",
+      "fewConversationRatings_other": "本周期内的对话评分少于 {{count}} 条",
+      "fewRatedReplies_one": "本周期内获得评价的回复少于 {{count}} 条",
+      "fewRatedReplies_other": "本周期内获得评价的回复少于 {{count}} 条",
+      "fewUsers_one": "本周期内的用户少于 {{count}} 位",
+      "fewUsers_other": "本周期内的用户少于 {{count}} 位"
+    }
   },
   "hitl": {
     "loadingApprovalDetails": "正在加载审批详情…",
@@ -5215,7 +5261,8 @@
       "unregister": "取消注册操作员",
       "unregisterConfirmTitle": "取消注册平台操作员？",
       "unregisterConfirmBody": "仅移除已保存的操作员配置。无法验证已注册的智能体是由此管理器设置的操作员，因此不会部署、取消部署或删除它——请在“智能体”页面查看。",
-      "unverifiedActions": "无法验证此智能体是由管理器设置的操作员，因此本页面不会探测、取消部署或删除它。“重新配置”会创建一个新的操作员，并保留此智能体不动。"
+      "unverifiedActions": "无法验证此智能体是由管理器设置的操作员，因此本页面不会探测、取消部署或删除它。“重新配置”会创建一个新的操作员，并保留此智能体不动。",
+      "preMarkerActions": "此操作员由 6.6 之前的服务器版本设置。升级或“重新配置”会用新的操作员替换并移除它。"
     },
     "chat": {
       "empty": "来问问你的部署。操作员会去查，并向你展示它发出的每一次调用。",
@@ -5357,6 +5404,8 @@
       "reasonMarker": "它没有平台操作员标记，因此可能不是管理器所创建的智能体。",
       "reasonGate": "无法验证其审批关卡：{{detail}}",
       "reasonUnreadable": "检查未能完成：{{detail}}",
+      "preMarkerTitle": "请升级平台操作员以继续使用",
+      "preMarkerBody": "此操作员由 6.6 之前的服务器版本设置，当时未添加本管理器在打开聊天前要检查的标记。升级会用新的操作员替换它，并保留您的设置。",
       "recheck": "重新检查",
       "manage": "打开操作员页面"
     },

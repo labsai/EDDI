@@ -709,6 +709,17 @@ public interface IScheduleStore {
     }
 
     /**
+     * {@link #markFailed} without the count: releases the claim of a fire this node
+     * could not finish because it is shutting down. The row becomes FAILED with
+     * {@code nextRetryAt}, so the next claim is a retry of the same run, and
+     * {@code failCount}, {@code nextFire} and the occurrence record are untouched.
+     *
+     * @param expectedFireId
+     *            fences the write to the claim that fired
+     */
+    void releaseClaim(String scheduleId, String expectedFireId, Instant nextRetryAt) throws IResourceStore.ResourceStoreException;
+
+    /**
      * Release the claim of a fire that was SKIPPED and re-arm the schedule at
      * {@code nextFire}.
      * <p>

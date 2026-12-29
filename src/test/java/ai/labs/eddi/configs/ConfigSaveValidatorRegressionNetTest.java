@@ -149,9 +149,13 @@ class ConfigSaveValidatorRegressionNetTest {
         List<String> failures = new ArrayList<>();
         for (String provider : providers) {
             for (boolean tools : List.of(true, false)) {
-                LlmConfiguration generated = setup.createLlmConfig(provider, AgentSetupService.defaultModelFor(provider), "${vault:llm-key}",
-                        "You are helpful.", tools, null, "https://llm.example.com/v1", null, false, false, List.of());
-                LlmConfigSaveValidator.findProblems(generated).forEach(problem -> failures.add(provider + ": " + problem));
+                for (boolean json : List.of(true, false)) {
+                    LlmConfiguration generated = setup.createLlmConfig(provider, AgentSetupService.defaultModelFor(provider), "${vault:llm-key}",
+                            "You are helpful.", tools, null, "https://llm.example.com/v1", AgentSetupService.buildPromptResponseJson(json, json),
+                            json,
+                            json, List.of());
+                    LlmConfigSaveValidator.findProblems(generated).forEach(problem -> failures.add(provider + ": " + problem));
+                }
             }
         }
         assertTrue(failures.isEmpty(), String.join("\n", failures));

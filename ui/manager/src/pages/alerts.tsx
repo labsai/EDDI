@@ -202,7 +202,7 @@ function Inbox({ agentId, params, setParam }: { agentId: string; params: URLSear
           />
           {t("alerts.showAcknowledged", "Show acknowledged")}
         </label>
-        <div className="ms-auto flex gap-2">
+        <div className="ms-auto flex flex-wrap justify-end gap-2">
           <Button size="sm" variant="outline" disabled={selected.size === 0 || bulk.isPending} onClick={() => void acknowledgeSelected()} data-testid="alerts-ack-selected">
             <CheckCheck className="h-4 w-4" />
             {t("alerts.acknowledgeSelected", { n: selected.size, defaultValue: "Acknowledge selected ({{n}})" })}

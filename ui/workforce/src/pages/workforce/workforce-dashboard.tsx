@@ -449,7 +449,8 @@ function AuthorDashboard() {
 
   // Populated — 3-pillar Intelligence Dashboard
   return (
-    <div className="flex-1 overflow-auto p-5 md:p-8 space-y-8">
+    // On a phone, room to scroll the last card clear of the floating button.
+    <div className="flex-1 overflow-auto p-5 max-sm:pb-24 md:p-8 space-y-8">
       {/* ─── Home (T1.4): ask an agent, pick up where you left off ── */}
       <div className="mx-auto w-full max-w-2xl space-y-6">
         <HomeComposer />

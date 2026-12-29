@@ -3,6 +3,7 @@ import type { HealthStatus, Reason } from "@eddi/app-kit/lib/api/health";
 import { cn } from "./deps";
 import { BAND_META, bandMeta, statusLabelKey } from "./format";
 import { StatusIcon } from "./band-badge";
+import { reasonText } from "./messages";
 
 const STATUS_BAND = {
   HEALTHY: "GREEN",
@@ -33,7 +34,7 @@ export function StatusRing({ status, reasons }: { status: HealthStatus; reasons:
             {reasons.slice(0, 3).map((r) => (
               <li key={`${r.measureId}-${r.text}`} className="flex items-start gap-2">
                 <span aria-hidden="true" className={cn("mt-1.5 h-2 w-2 shrink-0 rounded-full bg-current", bandMeta(r.severity).text)} />
-                <span className="text-foreground">{r.text}</span>
+                <span className="text-foreground" dir="auto">{reasonText(t, r)}</span>
               </li>
             ))}
           </ul>

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { http, HttpResponse } from "msw";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { ThemeProvider } from "@eddi/ui";
@@ -10,6 +11,7 @@ import { UserEventBridge } from "@eddi/app-kit/components/layout/user-event-brid
 import { appUserEventStream } from "@eddi/app-kit/lib/user-event-stream";
 import { createTestQueryClient } from "@eddi/app-kit/test/test-utils";
 import { closeMockUserEventStreams, pushMockUserEvent } from "@eddi/app-kit/test/mocks/handlers";
+import { server } from "@eddi/app-kit/test/mocks/server";
 import { ApprovalsIndicator } from "@/components/workforce/approvals-indicator";
 import { WorkforceNotices } from "@/components/workforce/workforce-notices";
 import { BROWSER_NOTICES_KEY } from "@/lib/workforce-notices";
@@ -65,6 +67,8 @@ afterEach(() => {
 
 describe("ApprovalsIndicator (T2.3)", () => {
   it("counts what waits on a human and lists one's own apart from what to review", async () => {
+    // An approver who is no author learns an agent's name from the catalog.
+    server.use(http.get("*/catalog/agents", () => HttpResponse.json([{ agentId: "agent1", name: "Support Agent" }])));
     mount();
     expect(await screen.findByTestId("workforce-approvals-count")).toHaveTextContent("3");
     const button = screen.getByTestId("workforce-approvals-button");
@@ -81,6 +85,10 @@ describe("ApprovalsIndicator (T2.3)", () => {
     expect(within(review).getByTestId("workforce-approval-conv-awaiting-2")).toHaveAttribute("href", "/manage/approvals");
     expect(within(review).getByTestId("workforce-approval-conv-awaiting-2")).toHaveTextContent("Rejected automatically at");
     expect(within(review).getByTestId("workforce-approval-gconv-awaiting-1")).toHaveTextContent("Team session waiting for approval");
+    // Two chats waiting read the same without saying whose they are and since when.
+    await waitFor(() =>
+      expect(within(mine).getByTestId("workforce-approval-conv-awaiting-1")).toHaveTextContent(/Support Agent · \S+ ago/),
+    );
   });
 
   it("jumps to the paused turn in Workforce and closes the panel", async () => {

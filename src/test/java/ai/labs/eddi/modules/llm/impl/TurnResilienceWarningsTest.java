@@ -10,9 +10,13 @@ import ai.labs.eddi.configs.apicalls.model.ForEachInstruction;
 import ai.labs.eddi.configs.apicalls.model.HttpPostResponse;
 import ai.labs.eddi.configs.apicalls.model.RetryApiCallInstruction;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
+import ai.labs.eddi.engine.api.IRestAgentAdministration;
+import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
+import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.CascadeStep;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ModelCascadeConfig;
+import ai.labs.eddi.secrets.ISecretProvider;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 @DisplayName("TurnResilienceWarnings (deploy-time, warning-only)")
 class TurnResilienceWarningsTest {
@@ -236,6 +241,22 @@ class TurnResilienceWarningsTest {
         forEach.setMaxItems(null);
         forEach.setMaxConcurrency(null);
         assertEquals(100, TurnResilienceWarnings.forEachWaves(forEach), "unset: the engine default, one at a time");
+    }
+
+    @Test
+    @DisplayName("an agent the setup wizard creates deploys without warnings")
+    void setupWizardAgentHasNoWarnings() {
+        var wizard = new AgentSetupService(mock(IRestInterfaceFactory.class), mock(IRestAgentAdministration.class),
+                mock(ISecretProvider.class), "http://localhost:11434");
+        for (boolean quickReplies : new boolean[]{true, false}) {
+            for (boolean sentiment : new boolean[]{true, false}) {
+                var config = wizard.createLlmConfig("anthropic", "claude-sonnet-4-6", "${vault:llm-key}", "prompt", false, null, null,
+                        AgentSetupService.buildPromptResponseJson(quickReplies, sentiment), quickReplies, sentiment, null);
+
+                assertEquals(List.of(), TurnResilienceWarnings.taskWarnings(config.tasks().getFirst()),
+                        "quickReplies=" + quickReplies + ", sentiment=" + sentiment);
+            }
+        }
     }
 
     // ─── the budget rule ────────────────────────────────────────────

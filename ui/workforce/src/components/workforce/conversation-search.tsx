@@ -102,7 +102,7 @@ export function ConversationSearch({ children }: { children: ReactNode }) {
             }}
             onKeyDown={onKeyDown}
             dir="auto"
-            className="h-8 w-full rounded-md border border-input bg-background ps-7 pe-7 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="text-ellipsis h-8 w-full rounded-md border border-input bg-background ps-7 pe-7 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="conversation-search-input"
           />
           {text && (

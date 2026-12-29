@@ -55,7 +55,7 @@ describe("outcome-coverage gate", () => {
     renderPanel(HEALTH_AGENTS.evaluating);
     const resolution = await measureCard("resolutionRate");
     expect(within(resolution).getByTestId("health-value")).toHaveTextContent("71");
-    expect(within(resolution).getByTestId("health-hint")).toHaveTextContent("2026-11-02");
+    expect(within(resolution).getByTestId("health-hint")).toHaveTextContent("through Nov 2");
     // A split with a value is still drawn.
     expect(within(resolution).getByTestId("resolution-split")).toBeInTheDocument();
   });

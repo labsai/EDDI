@@ -382,6 +382,9 @@ Rules for clients:
   `streamingClientDisconnect` (`cancel` or `finish`). A client that leaves after
   the turn finished generating never cancels it. A cancelled turn is discarded
   whole — the user's input included.
+- **A stream that ends without `done` or `error` was cut off** (a restart, a
+  proxy, a dropped connection). Do not show it as a finished reply: read the
+  conversation before sending again.
 - **Silent stretches carry a keep-alive.** A model can work for a minute before
   its first token or tool call. When a stream has carried nothing for
   `eddi.streaming.keepalive-interval-seconds` (default `15`, `0` = off), EDDI

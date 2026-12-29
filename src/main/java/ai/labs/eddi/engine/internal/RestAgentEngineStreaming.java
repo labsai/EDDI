@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.engine.runtime.ConversationQueueRefusedException;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.AgentMismatchException;
 import ai.labs.eddi.engine.api.IConversationService.AgentNotReadyException;
@@ -377,7 +378,7 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         // The stream slot comes before the ownership check and its database read: a
         // node at its stream capacity answers 503 without touching the store. Every
         // refusal below gives the slot back. The sink is not written to until the
-        // first event, so the refusals still surface as plain HTTP errors.
+        // turn is admitted, so the refusals still surface as plain HTTP errors.
         final SseStream stream = new SseStream(conversationId, safeConversationId, eventSink, sse, cancelOnClientDisconnect, true);
         try {
             admitTurn(conversationId, inputData);
@@ -385,6 +386,9 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             stream.releaseIfUnused();
             throw refusal;
         }
+        // Admitted. This thread writes the response head now, before the turn's
+        // thread can: see SseChannel.openResponse.
+        stream.openResponse();
         stream.startKeepAlive();
 
         try {
@@ -459,8 +463,11 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         // checks and the pre-commit refusals (400/403/404/409/503, a pause that is no
         // longer current, a secret-context error) all happen here, BEFORE the sink is
         // touched, so each surfaces as the plain HTTP error it is on /resume rather
-        // than as an 'error' event on a 200 stream. The stream object only holds the
-        // sink; it writes nothing until its first send.
+        // than as an 'error' event on a 200 stream. The resumed turn is submitted
+        // inside this call, after the last of those checks but with a refusal still
+        // possible (a submit that is rejected), so the stream is held: the turn's
+        // events wait until this thread has written the response head.
+        stream.holdUntilOpened();
         Response refusal;
         try {
             refusal = restAgentEngine.resumeStreaming(conversationId, decision,
@@ -475,8 +482,10 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             stream.releaseIfUnused();
             throw new WebApplicationException(refusal);
         }
-        // The decision is committed: only now keep the connection warm. A turn that
+        // The decision is committed: write the response head and what the turn has
+        // produced meanwhile, and only now keep the connection warm. A turn that
         // already finished stops the tick itself (it sees the terminal flag).
+        stream.openResponse();
         stream.startKeepAlive();
     }
 
@@ -841,8 +850,13 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         } else {
             return logAndBuildOpaqueErrorEvent(context, e);
         }
-        // WARN, not ERROR with stack trace: the request was rejected by design.
-        LOGGER.warnf("%s: %s", context, e.getMessage());
+        // WARN, not ERROR with stack trace: the request was rejected by design. A
+        // coordinator refusal has its WARN line from the coordinator already.
+        if (e instanceof ConversationQueueRefusedException) {
+            LOGGER.debugf("%s: %s", context, e.getMessage());
+        } else {
+            LOGGER.warnf("%s: %s", context, e.getMessage());
+        }
         return typedError(message, code);
     }
 
@@ -1016,6 +1030,16 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             channel.startKeepAlive();
         }
 
+        /** See {@link SseChannel#openResponse()}. */
+        void openResponse() {
+            channel.openResponse();
+        }
+
+        /** See {@link SseChannel#holdUntilOpened()}. */
+        void holdUntilOpened() {
+            channel.holdUntilOpened();
+        }
+
         /** See {@link SseChannel#tryMarkTerminal()}. */
         boolean tryMarkTerminal() {
             return channel.tryMarkTerminal();
@@ -1043,7 +1067,8 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
          * plain HTTP error that follows is written by the framework.
          */
         void releaseIfUnused() {
-            if (!channel.eventSent()) {
+            // A held stream has put nothing on the wire, whatever its turn produced.
+            if (channel.isHeld() || !channel.eventSent()) {
                 channel.releaseUnused();
             }
         }

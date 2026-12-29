@@ -1,6 +1,7 @@
 import { api } from "@eddi/app-kit/lib/api-client";
 import {
   getAgent,
+  getAgentCurrentVersion,
   getAgentDescriptors,
   getDeploymentStatus,
   parseResourceUri,
@@ -11,7 +12,7 @@ import {
   type DeploymentStatus,
 } from "@eddi/app-kit/lib/api/agents";
 import { getDescriptor } from "@eddi/app-kit/lib/api/descriptors";
-import { hasOperatorMarker, markOperatorDescriptor } from "./operator-marker";
+import { hasOperatorMarker, markOperatorDescriptor, OPERATOR_MARKER_SINCE_REVISION } from "./operator-marker";
 import { getWorkflow } from "@eddi/app-kit/lib/api/workflows";
 import {
   fetchPlatformSelfUrl,
@@ -107,6 +108,32 @@ export async function findUnregisteredOperators(
       }
     }),
   );
+}
+
+/**
+ * Whether the agent `platform.operator` names is an operator set up before the
+ * Manager stamped the marker (EDDI 6.5 and earlier), so that it can be upgraded.
+ *
+ * The same recognition the listing above applies to a marker-less candidate, at
+ * the agent's CURRENT version, with two differences. The recorded revision must
+ * predate the marker: a later operator without it is not one this Manager set up.
+ * And the tools must target an address the platform or this page reports, never
+ * the config's own `apiBaseUrl`: that value sits in the variable whose agent id
+ * is being checked, so it cannot vouch for it. An operator pointed at some other
+ * address by hand is therefore not recognised, and is replaced with Reconfigure.
+ */
+export async function isPreMarkerOperator(
+  config: Pick<OperatorConfig, "agentId" | "provisionedRevision">,
+): Promise<boolean> {
+  const { agentId } = config;
+  if (!agentId || (config.provisionedRevision ?? 0) >= OPERATOR_MARKER_SINCE_REVISION) return false;
+  const version = await getAgentCurrentVersion(agentId);
+  if (version == null) return false;
+  const descriptor = await getDescriptor(agentId, version);
+  if (!/operator/i.test(descriptor.name ?? "")) return false;
+  const agent = await getAgent(agentId, version);
+  if (!gateLooksInstalled(agent).ok) return false;
+  return targetsThisInstance(agent, await selfAddresses(null));
 }
 
 /** Every address this instance answers on that an operator's tools could have been pointed at. */

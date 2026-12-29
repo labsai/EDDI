@@ -1,4 +1,4 @@
-import { activeLocale, formatDuration, formatUsd, type BadgeProps } from "./deps";
+import { activeLocale, formatDuration, formatUsd, isRtlLanguage, type BadgeProps } from "./deps";
 import type { TFunction } from "i18next";
 import {
   SECTION_IDS,
@@ -114,11 +114,14 @@ export function formatDelta(delta: number | null | undefined, unit: MeasureUnit,
   if (delta === null || delta === undefined || !Number.isFinite(delta)) return "—";
   const sign = delta > 0 ? "+" : delta < 0 ? "−" : "±";
   const abs = Math.abs(delta);
+  // After Arabic letters the bidi rules turn digits into Arabic numbers, which leaves a sign on the
+  // wrong side ("12−"): the number keeps its sign in a left-to-right isolate, the unit label stays outside.
+  const ltr = (text: string) => (isRtlLanguage(activeLocale() ?? "en") ? `\u2066${text}\u2069` : text);
   if (unit === "ratio") {
     const pp = abs * 100;
-    return `${sign}${number(pp, { maximumFractionDigits: pp < 10 ? 1 : 0 })} ${ppLabel}`;
+    return `${ltr(`${sign}${number(pp, { maximumFractionDigits: pp < 10 ? 1 : 0 })}`)} ${ppLabel}`;
   }
-  return `${sign}${formatMeasureValue(abs, unit)}`;
+  return ltr(`${sign}${formatMeasureValue(abs, unit)}`);
 }
 
 /** A relative change with a sign ("−8%", "+12%"), for figures that are a ratio of themselves (session counts). */

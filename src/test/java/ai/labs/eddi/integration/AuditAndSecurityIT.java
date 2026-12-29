@@ -7,7 +7,13 @@ package ai.labs.eddi.integration;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.http.ContentType;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.*;
 
 import static io.restassured.RestAssured.given;
@@ -231,6 +237,38 @@ public class AuditAndSecurityIT extends BaseIntegrationIT {
             Assertions.assertEquals("INTACT", report.getString("chainStatus"));
         } finally {
             undeployAgentQuietly(agentId.id(), agentId.version());
+        }
+    }
+
+    @Test
+    @Order(30)
+    @DisplayName("Concurrent creates of one secret answer 201 exactly once (when vault is enabled)")
+    void concurrentCreatesOfOneSecret() throws Exception {
+        Assumptions.assumeTrue(isVaultAvailable(), "vault disabled");
+        String url = SECRET_BASE + TEST_TENANT + "/raced-key";
+        int requests = 10;
+        var pool = Executors.newFixedThreadPool(requests);
+        try {
+            var start = new CountDownLatch(1);
+            List<Future<Integer>> answers = new ArrayList<>();
+            for (int i = 0; i < requests; i++) {
+                answers.add(pool.submit(() -> {
+                    start.await();
+                    return given().contentType(ContentType.JSON)
+                            .body("{\"value\": \"v\", \"allowedAgents\": [\"*\"], \"allowedHosts\": [\"*\"]}")
+                            .put(url).getStatusCode();
+                }));
+            }
+            start.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (var answer : answers) {
+                statuses.add(answer.get(60, TimeUnit.SECONDS));
+            }
+            Assertions.assertEquals(1, Collections.frequency(statuses, 201), statuses.toString());
+            Assertions.assertEquals(requests - 1, Collections.frequency(statuses, 200), statuses.toString());
+        } finally {
+            pool.shutdownNow();
+            given().delete(url);
         }
     }
 

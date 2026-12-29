@@ -1754,7 +1754,7 @@ eddi_org_platform_scope_total               # Entries into OrgScope.platform, th
 ```
 
 A non-zero `eddi_org_context_fallback_total` is harmless in single mode, but the `site` it names
-has to be fixed before multi mode can be enabled. To keep the series bounded, only the first 200
+has to be fixed before multi mode can be enabled. Each call site is also logged once, at DEBUG. To keep the series bounded, only the first 200
 call sites and the first 100 reasons get a tag of their own. Later ones are counted under
 `(overflow)`.
 

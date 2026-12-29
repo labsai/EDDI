@@ -3498,8 +3498,9 @@ jobs:
     name: Auth E2E (Keycloak)
     runs-on: ubuntu-latest
     # Bounded so a stalled runner fails in minutes rather than at GitHub's
-    # 6-hour default. Normally about 2 minutes.
-    timeout-minutes: 15
+    # 6-hour default. Normally a few minutes; the operator upgrade at the end
+    # pulls the previous release's image and starts a second Keycloak stack.
+    timeout-minutes: 25
     needs: [detect-changes, build-image]
     if: needs.detect-changes.outputs.code == 'true'
     env:
@@ -3595,6 +3596,25 @@ jobs:
         if: ${{ !cancelled() }}
         run: docker compose $COMPOSE_FILES logs > auth-logs.txt 2>&1
 
+      # The upgrade spec brings up its own stack on the same ports, so this one
+      # goes first. Its report is kept apart, as above.
+      - name: Stop the auth stack
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose $COMPOSE_FILES down -v
+          if [ -d ui/manager/playwright-report ]; then mv ui/manager/playwright-report ui/manager/playwright-report-operator; fi
+
+      # The previous release's operator, activated with caller-identity by a
+      # signed-in administrator, upgraded on this image: its tool calls must still
+      # run as that user (e2e/operator/*.oidc-upgrade.spec.ts). The unauthenticated
+      # upgrades in e2e-operator cannot tell, since every call succeeds there.
+      - name: Upgrade a real older operator under Keycloak
+        if: ${{ !cancelled() }}
+        working-directory: ui/manager
+        env:
+          PORT: "7070"
+        run: npm run test:e2e:operator-oidc-upgrade
+
       - name: Upload report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -3603,13 +3623,17 @@ jobs:
           path: |
             ui/manager/playwright-report/
             ui/manager/playwright-report-auth/
+            ui/manager/playwright-report-operator/
+            ui/manager/test-results/operator-upgrade-*-logs.txt
             auth-logs.txt
           if-no-files-found: ignore
           retention-days: 14
 
       - name: Tear down
         if: always()
-        run: docker compose $COMPOSE_FILES down -v
+        run: |
+          docker compose $COMPOSE_FILES down -v
+          docker compose -p eddi-operator-oidc-upgrade $COMPOSE_FILES down -v
 
   # ─── Job 3e: Operator Activation E2E ────────────────────────────
   # The Platform Operator activated through the shipped Manager against the image
@@ -3632,16 +3656,18 @@ jobs:
   # (ui/manager/e2e/operator/previous-release.json) activates it through its own
   # Manager, then this image replaces that container on the same MongoDB volume
   # and the current Manager upgrades it (operator-real-upgrade.upgrade.spec.ts).
+  # It then does the same from each release in older-releases.json, one per kind
+  # of operator still deployed: no marker (6.5.0), 6.6.0, trimmed prompt (6.7.0).
   # It shares this job rather than taking one of its own: the image download,
   # npm ci and the browser install are most of a job's cost, and it needs all three.
   e2e-operator:
     name: Operator Activation E2E
     runs-on: ubuntu-latest
     # Bounded so a stalled runner fails in minutes rather than at GitHub's
-    # 6-hour default. The activation test takes under a minute; the real upgrade
-    # (two full cycles of: previous release up, activate, swap, upgrade) took
-    # 2.2-2.5 minutes on a laptop, plus the previous release's image pull here.
-    timeout-minutes: 35
+    # 6-hour default. The activation test takes under a minute; a real upgrade
+    # (older release up, activate, swap, upgrade) takes a bit over one, and there
+    # are five, plus the pull of four published images.
+    timeout-minutes: 45
     needs: [detect-changes, build-image]
     if: needs.detect-changes.outputs.code == 'true'
     env:
