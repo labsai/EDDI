@@ -430,7 +430,10 @@ and upgrades it with the image under test. That release is named in
 a release pointer and which the script above does not touch. After a GA release, once its image is on
 Docker Hub, point it at the new release in the same PR as the post-release bump: the tag and the digest
 together (the `Digest:` line of `docker buildx imagetools inspect labsai/eddi:<version>`). A release whose operator revision equals main's still works: the spec then
-lowers the stored revision by one and says so in an annotation.
+lowers the stored revision by one and says so in an annotation. The same file is where the upgrade with
+login on (`Auth E2E (Keycloak)`, step *Upgrade a real older operator under Keycloak*) starts from. The
+releases in `older-releases.json` beside it are fixed and are **not** moved: each stands for a kind of
+operator that deployments still have.
 
 **Tokens.** The PR is opened with `RELEASE_BOT_TOKEN`, or `CHANGELOG_BOT_TOKEN`, a bot account's
 fine-grained PAT. With neither set, it falls back to the default `GITHUB_TOKEN`, and GitHub then

@@ -239,6 +239,31 @@ function streamChunks(decision) {
   ];
 }
 
+/**
+ * The same decision in Ollama's `/api/chat` protocol: one JSON object, or — when
+ * streaming, which is Ollama's default — newline-delimited objects ending in a
+ * `done` one. For operators set up by releases without `openai-compatible`.
+ */
+function ollamaMessages(decision) {
+  sequence += 1;
+  const base = { model: MODEL, created_at: new Date().toISOString() };
+  const message = decision.toolCall
+    ? {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ function: { name: decision.toolCall.name, arguments: decision.toolCall.arguments } }],
+      }
+    : { role: "assistant", content: decision.text };
+  const end = { done: true, done_reason: "stop", prompt_eval_count: 10, eval_count: 10 };
+  return {
+    whole: { ...base, message, ...end },
+    parts: [
+      { ...base, message, done: false },
+      { ...base, message: { role: "assistant", content: "" }, ...end },
+    ],
+  };
+}
+
 /** Answer with a JSON body. */
 function send(res, status, payload) {
   res.writeHead(status, { "content-type": "application/json" });
@@ -271,7 +296,8 @@ const server = http.createServer((req, res) => {
   if (req.method === "GET" && /\/models$/.test(url.pathname)) {
     return send(res, 200, { object: "list", data: [{ id: MODEL, object: "model", owned_by: "e2e" }] });
   }
-  if (req.method !== "POST" || !/\/chat\/completions$/.test(url.pathname)) {
+  const ollama = url.pathname === "/api/chat";
+  if (req.method !== "POST" || !(ollama || /\/chat\/completions$/.test(url.pathname))) {
     console.log(`[llm-stub] 404 ${req.method} ${url.pathname}`);
     return send(res, 404, { error: { message: `no route ${req.method} ${url.pathname}` } });
   }
@@ -298,6 +324,13 @@ const server = http.createServer((req, res) => {
     const decision = decide(body);
     const tools = Array.isArray(body.tools) ? body.tools.length : 0;
     console.log(`[llm-stub] #${sequence + 1} stream=${!!body.stream} tools=${tools} messages=${body.messages?.length ?? 0} → ${decision.why}`);
+    if (ollama) {
+      const { whole, parts } = ollamaMessages(decision);
+      if (body.stream === false) return send(res, 200, whole);
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      res.end(parts.map((part) => `${JSON.stringify(part)}\n`).join(""));
+      return;
+    }
     if (body.stream) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       for (const c of streamChunks(decision)) res.write(`data: ${JSON.stringify(c)}\n\n`);

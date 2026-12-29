@@ -5170,7 +5170,8 @@
       "unregister": "Unregister operator",
       "unregisterConfirmTitle": "Unregister the Platform Operator?",
       "unregisterConfirmBody": "Only the saved operator configuration is removed. The registered agent could not be verified as one this Manager set up, so it is not deployed, undeployed or deleted — review it on the Agents screen.",
-      "unverifiedActions": "This agent could not be verified as an operator the Manager set up, so this screen will not probe, undeploy or delete it. Reconfigure provisions a new operator and leaves this agent in place."
+      "unverifiedActions": "This agent could not be verified as an operator the Manager set up, so this screen will not probe, undeploy or delete it. Reconfigure provisions a new operator and leaves this agent in place.",
+      "preMarkerActions": "This operator was set up by a server version before 6.6. Upgrade or Reconfigure replaces it with a new one and removes it."
     },
     "chat": {
       "empty": "Ask about your deployment. The operator looks things up and shows you every call it makes.",
@@ -5312,6 +5313,8 @@
       "reasonMarker": "It does not carry the Platform Operator marker, so it may not be the agent the Manager provisioned.",
       "reasonGate": "Its approval gate could not be verified: {{detail}}",
       "reasonUnreadable": "The checks could not be completed: {{detail}}",
+      "preMarkerTitle": "Upgrade the Platform Operator to keep using it",
+      "preMarkerBody": "This operator was set up by a server version before 6.6, which did not mark it the way this Manager checks before opening a chat. Upgrading replaces it with a new one; your settings are kept.",
       "recheck": "Check again",
       "manage": "Open the operator screen"
     },

@@ -476,6 +476,13 @@ what it finds. Off by default. Worth knowing before touching it:
 - **`authMode: "caller-identity"`** makes tool calls run as the signed-in user
   via the backend's `${caller:token}` resolver (EDDI 6.2.0+). `"none"` is
   blocked at activation when OIDC is on, because every tool call would 401.
+- **An operator without the marker is not trusted, but one from before the marker may
+  be upgraded.** `operator-trust.ts` needs the descriptor marker and a verified gate
+  before the page chats with, redeploys or deletes the registered agent. Operators
+  from EDDI 6.5 and earlier never got the marker; `isPreMarkerOperator`
+  (`operator-discovery.ts`) recognises them and the page then offers the upgrade
+  and nothing else. Do not widen it: `platform.operator` can name any agent, and
+  its own `apiBaseUrl` must not vouch for the agent it names.
 - **Activation runs a canary** — one probe read counting tool calls — because a
   READY deployment badge says nothing about whether the tools can authenticate.
 - **Activation is tested against a real backend, not MSW.** Every unit and
@@ -486,13 +493,17 @@ what it finds. Off by default. Worth knowing before touching it:
   canaries, the tool generator or a tool's argument shape can break the stub's
   assumptions too: it calls `readAgentDescriptors` for "list the agents" and the
   tool the write canary names, filling arguments from the tool's own schema.
-  Two more tiers use the same stub. `operator-upgrade` (`*.upgrade.spec.ts`, same
+  Three more tiers use the same stub. `operator-upgrade` (`*.upgrade.spec.ts`, same
   CI job) activates the operator on the **previous release's** image through that
   release's own Manager, swaps in the image under test on the same MongoDB volume
   and upgrades it; the release it starts from is pinned in
   `e2e/operator/previous-release.json` and bumped after each GA release
-  (`docs/release-versioning.md`). `operator-oidc` (`*.oidc.spec.ts`, in the
-  `Auth E2E (Keycloak)` job) activates it with `caller-identity` under Keycloak
+  (`docs/release-versioning.md`). It repeats that once from each release in
+  `older-releases.json`, which is fixed: each stands for a kind of operator still
+  deployed (no marker, trimmed instructions). `operator-oidc-upgrade`
+  (`*.oidc-upgrade.spec.ts`, `Auth E2E (Keycloak)`) is the same upgrade
+  with login on. `operator-oidc` (`*.oidc.spec.ts`, in the `Auth E2E (Keycloak)`
+  job) activates it with `caller-identity` under Keycloak
   and checks the admin-action audit records an approved write under the signed-in
   user. The stub reads a tool result from inside the engine's
   `[tool result — …]` envelope; reading the raw text once let every refused call
