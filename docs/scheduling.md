@@ -233,7 +233,9 @@ Heartbeats are **drift-proof** — the next fire is the time this fire was *due*
 > **Firing a heartbeat manually consumes its next scheduled fire.** Same reason:
 > a successful fire re-arms the schedule from the fire it was *due* to make, so
 > firing a daily heartbeat by hand in the morning moves the next one to a day
-> after that due time — tonight's run is skipped, not brought forward.
+> after that due time — tonight's run is skipped, not brought forward. The
+> exception is a [source watch](source-watch.md), which is polled again one interval
+> after the manual poll.
 >
 > **A *skipped* manual fire does not.** If the coordinator drops the turn because
 > the conversation is busy or `AWAITING_HUMAN`, nothing was delivered, so nothing

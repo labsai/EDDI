@@ -11,11 +11,12 @@ The four engine features of [`planning/source-watch-and-newsroom-plan.md`](../..
   Instead of an interval a watch can be polled at fixed times (`watch.cron`, `watch.timeZone`), which makes a `CRON` schedule; the back-off under a cron starts from at most 15 minutes, so a daily watch retries a failed source at its next time.
   The daily cost budget also counts group discussions and work that goes on after an approval: each started conversation is remembered with the cost counted so far (`watch_costs`), and the difference to EDDI's own figure is booked to the day it is noticed on.
   Alert rules have a new source, `WATCH`, for reached limits, failing and stopped sources, given-up items and dropped items, once per watch (and source) and day, with no feed text.
+  **Poll now** does not push the next poll out: a watch is polled again one interval later. Other heartbeats keep the documented rule that a manual fire consumes the next one.
 - **Evidence sheets** ([`docs/evidence-sheets.md`](../evidence-sheets.md)). A group can keep claims with their sources beyond one discussion and share them with named groups. Changing a claim that others used files a correction task for them.
 - **Near-copy guardrail** (`near-copy`). Compares output, or the arguments of a tool call, with the sources of the same turn and flags long shared word runs.
 - **Metadata filters** ([`docs/rag.md`](../rag.md)). A knowledge base reference can restrict retrieval by source, title, URL, document id and ingestion date. The store applies the filter while searching.
 - **Shared parts.** `EventDispatcher` now starts turns and discussions for webhooks and watches. `HandoffResult` has a `reference`, and handoffs accept the source `watch:<integrationId>`.
-- **Manager and Platform Operator.** The Manager configures watches, team backlog targets, evidence sharing and filters, and shows watch status, item history and evidence sheets. The operator reads a watch's status and explains the settings.
+- **Manager and Platform Operator.** The Manager configures watches, team backlog targets, evidence sharing and filters, and shows watch status, item history, watch alert rules, feed-origin badges and evidence sheets. Workforce shows a team's evidence sheets read-only to authors. The operator reads a watch's status and explains the settings.
 
 ### Design decisions
 
@@ -28,7 +29,7 @@ The four engine features of [`planning/source-watch-and-newsroom-plan.md`](../..
 
 ### Known limits
 
-- The daily cost budget of a watch is checked before a start, so running work can exceed it. It does not count tasks filed to a team (the team budget covers them), costs a conversation does not record (background summaries, embeddings), a start that crashed before it was recorded, or work older than 7 days.
+- The daily cost budget of a watch is checked before a start, so running work can exceed it. It does not count models without a price, tasks filed to a team (the team budget covers them), costs a conversation does not record (background summaries, embeddings), a start that crashed before it was recorded, or work older than 7 days.
 - Under enforced workspaces `WATCH` rules and alerts are not in a non-administrator's lists, because those lists are per agent.
 - The operator could already read a team's intake inbox. With a watch as a source, that inbox holds feed titles and summaries.
 - `ingestedAt` is when a chunk was embedded, not when the text was published. Language and publication date are not stored on chunks, and chunks written before this change have no date to filter on until they are ingested again.

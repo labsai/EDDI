@@ -242,6 +242,9 @@ another turn: for 24 hours) and never longer than 7 days.
 
 Not counted:
 
+- a **model without a price**, which costs $0 for EDDI, so the budget never stops it. Set
+  `inputPricePer1M` and `outputPricePer1M` on the LLM task or add the model to the Model
+  Prices; EDDI logs `unpriced-model` when it deploys such an agent;
 - tasks filed in a team's backlog — the team pays them (see [team budgets](team-budgets.md));
 - anything a conversation does not record as its own cost, such as background summaries
   or embeddings, and a group member turn that ended without its cost reaching the group's
@@ -273,7 +276,7 @@ The tenant quota and a team's budget apply to the same work independently.
 | `POST /channelstore/watch/preview` | admin, editor | Body: a `watch` block. Reads the feeds and shows what the filter lets through. Stores and starts nothing; `eddi.watch.preview.max-per-minute` (10) a minute per caller |
 | `GET /channelstore/channels/{id}/watch/status` | view | Sources, errors, today's use, the limits in effect (`limits`), next poll (`pollSeconds`, or `cron` and `timeZone` for a watch with fixed times; fields that do not apply are absent) |
 | `GET /channelstore/channels/{id}/watch/items` | view | History; `sourceId`, `state`, `limit` (≤200), `after` |
-| `POST /channelstore/channels/{id}/watch/poll` | edit | Poll now, at most once a minute |
+| `POST /channelstore/channels/{id}/watch/poll` | edit | Poll now, at most once a minute. The next poll follows one `pollSeconds` later, or at the next `cron` time |
 | `POST /channelstore/channels/{id}/watch/items/{itemKey}/redeliver?sourceId=…` | edit | Queue an item again. A filtered or baseline item has no summary any more |
 
 In the Manager, a watch is created and edited on the **Channels** page. A saved

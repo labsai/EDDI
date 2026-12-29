@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.integrations.watch.WatchPollSchedules;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1825,6 +1826,22 @@ class SchedulePollerServiceTest {
         poller.recordManualFireOutcome(dispatched(schedule), makeFireLog("manual-6", FireStatus.COMPLETED.name()));
 
         verify(scheduleStore).markCompleted(eq("manual-6"), any(), eq(Instant.parse("2099-01-01T01:00:00Z")));
+    }
+
+    /** "Poll now" on a source watch never pushes its next poll out. */
+    @Test
+    void recordManualFireOutcome_aWatchPollRunsAgainOneIntervalFromNow() throws Exception {
+        var schedule = makeHeartbeatSchedule("manual-watch", 3600, "");
+        schedule.setMetadata(WatchPollSchedules.metadata("watch-1"));
+        schedule.setNextFire(Instant.now().plusSeconds(3000));
+        Instant before = Instant.now();
+
+        poller.recordManualFireOutcome(dispatched(schedule), makeFireLog("manual-watch", FireStatus.COMPLETED.name()));
+
+        var next = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).markCompleted(eq("manual-watch"), any(), next.capture());
+        assertFalse(next.getValue().isBefore(before.plusSeconds(3600)));
+        assertFalse(next.getValue().isAfter(Instant.now().plusSeconds(3600)));
     }
 
     /**
