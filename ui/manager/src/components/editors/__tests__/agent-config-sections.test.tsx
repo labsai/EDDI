@@ -850,6 +850,19 @@ describe("ChannelsSection", () => {
     expect(screen.getByTestId("legacy-channels").querySelectorAll("input, select, textarea")).toHaveLength(0);
   });
 
+  // The migration runs once and the router still answers through an uncovered
+  // entry, so "the server converts it" would lead to removing a live channel.
+  it("says an entry may still be in use, in the notice and before removing it", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<ChannelsSection agent={legacy} onChange={mockOnChange} />);
+    const notice = screen.getByTestId("legacy-channels");
+    expect(notice).toHaveTextContent(/may still be in use/i);
+    expect(notice).toHaveTextContent(/create the channel if it is missing/i);
+    expect(notice).not.toHaveTextContent(/at startup/i);
+    await user.click(screen.getByTestId("remove-channel-0"));
+    expect(screen.getByRole("dialog")).toHaveTextContent(/the agent stops answering there/i);
+  });
+
   it("removes the chosen legacy entry after confirmation", async () => {
     const user = userEvent.setup();
     renderWithProviders(<ChannelsSection agent={legacy} onChange={mockOnChange} />);

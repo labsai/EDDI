@@ -878,7 +878,7 @@
       "title": "Channels",
       "description": "Slack, email and other channels are set up on the Channels page, where each channel points to the agent that answers.",
       "open": "Manage channels",
-      "legacy": "This agent document still holds channel entries from an older version. They are deprecated: the server converts them into channels on the Channels page at startup. You can only remove them here.",
+      "legacy": "This agent document still holds channel entries in the old format. An entry may still be in use: Slack messages are answered through it when no channel on the Channels page has the same channel ID. Before you remove an entry, check that page and create the channel if it is missing. Entries can no longer be edited here.",
       "type": "Type",
       "channelId": "Channel ID",
       "teamId": "Agent team ID",
@@ -888,7 +888,7 @@
       "hidden": "Stored value (hidden)",
       "remove": "Remove",
       "removeTitle": "Remove this legacy channel entry?",
-      "removeDesc": "It is removed from the agent document when you save."
+      "removeDesc": "If no channel on the Channels page has this channel ID, the agent stops answering there. The entry is removed from the agent document when you save, and this takes effect once the agent is deployed."
     },
     "links": {
       "approvals": "Open Approvals",

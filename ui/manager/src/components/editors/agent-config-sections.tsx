@@ -2157,8 +2157,10 @@ export const SessionManagementSection = memo(function SessionManagementSection({
 
 /**
  * Channels are standalone integrations now (Channels page). `channels` on the
- * agent is deprecated and migrated at startup, so the section only points there,
- * and offers Remove for entries an agent document still carries.
+ * agent is deprecated, so the section points there and offers only Remove for
+ * entries an agent document still carries. Such an entry can be live: the server
+ * migrates once, and the router keeps answering Slack through an entry no
+ * channel covers. The notice and the dialog have to say so.
  */
 export const ChannelsSection = memo(function ChannelsSection({
   agent,
@@ -2194,7 +2196,7 @@ export const ChannelsSection = memo(function ChannelsSection({
         {channels.length > 0 && (
           <div className="space-y-2 rounded-lg border border-warn-500/30 p-3" data-testid="legacy-channels">
             <p className="text-xs text-foreground">
-              {t("agentDetail.channelsCard.legacy", "This agent document still holds channel entries from an older version. They are deprecated: the server converts them into channels on the Channels page at startup. You can only remove them here.")}
+              {t("agentDetail.channelsCard.legacy", "This agent document still holds channel entries in the old format. An entry may still be in use: Slack messages are answered through it when no channel on the Channels page has the same channel ID. Before you remove an entry, check that page and create the channel if it is missing. Entries can no longer be edited here.")}
             </p>
             {channels.map((channel, index) => (
               <div key={index} className="flex items-start justify-between gap-3 rounded-md border border-border p-3" data-testid={`legacy-channel-${index}`}>
@@ -2232,7 +2234,7 @@ export const ChannelsSection = memo(function ChannelsSection({
           if (!open) setRemoving(null);
         }}
         title={t("agentDetail.channelsCard.removeTitle", "Remove this legacy channel entry?")}
-        description={t("agentDetail.channelsCard.removeDesc", "It is removed from the agent document when you save.")}
+        description={t("agentDetail.channelsCard.removeDesc", "If no channel on the Channels page has this channel ID, the agent stops answering there. The entry is removed from the agent document when you save, and this takes effect once the agent is deployed.")}
         confirmLabel={t("agentDetail.channelsCard.remove", "Remove")}
         cancelLabel={t("common.cancel", "Cancel")}
         onConfirm={() => {

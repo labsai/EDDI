@@ -848,7 +848,7 @@
       "title": "Kanäle",
       "description": "Slack, E-Mail und andere Kanäle werden auf der Seite „Kanäle“ eingerichtet; dort verweist jeder Kanal auf den Agenten, der antwortet.",
       "open": "Kanäle verwalten",
-      "legacy": "Dieses Agentendokument enthält noch Kanaleinträge aus einer älteren Version. Sie sind veraltet: Der Server wandelt sie beim Start in Kanäle auf der Seite „Kanäle“ um. Hier können Sie sie nur entfernen.",
+      "legacy": "Dieses Agentendokument enthält noch Kanaleinträge im alten Format. Ein Eintrag kann noch in Gebrauch sein: Slack-Nachrichten werden darüber beantwortet, wenn kein Kanal auf der Seite „Kanäle“ dieselbe Kanal-ID hat. Prüfen Sie diese Seite, bevor Sie einen Eintrag entfernen, und legen Sie den Kanal an, falls er fehlt. Hier lassen sich Einträge nicht mehr bearbeiten.",
       "type": "Typ",
       "channelId": "Kanal-ID",
       "teamId": "Agententeam-ID",
@@ -858,7 +858,7 @@
       "hidden": "Gespeicherter Wert (verborgen)",
       "remove": "Entfernen",
       "removeTitle": "Diesen alten Kanaleintrag entfernen?",
-      "removeDesc": "Er wird beim Speichern aus dem Agentendokument entfernt."
+      "removeDesc": "Wenn kein Kanal auf der Seite „Kanäle“ diese Kanal-ID hat, antwortet der Agent dort nicht mehr. Der Eintrag wird beim Speichern aus dem Agentendokument entfernt; wirksam wird das, sobald der Agent bereitgestellt ist."
     },
     "links": {
       "approvals": "Freigaben öffnen",
