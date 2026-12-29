@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "频道",
-      "subtitle": "将代理和组连接到 Slack 等消息平台"
+      "subtitle": "将智能体和群组连接到消息平台、Webhook、邮件和订阅源"
     },
     "groups": {
       "title": "群组",
@@ -2836,7 +2836,7 @@
     },
     "totalCappedHint": "服务器返回了完整的一页，因此实际计划任务可能多于此处显示的数量。",
     "systemManaged": "系统",
-    "systemManagedHint": "由 {{productName}} 管理（知识库摄取、记忆整合或团队节奏）。请在其定义处修改，而不是在这里。",
+    "systemManagedHint": "由 {{productName}} 管理（知识库摄取、记忆整合、团队节奏或渠道轮询）。请在定义处修改，而不是这里。",
     "persistentConversationIdLocked": "在创建计划时设置。服务器会保留各次触发一直追加到的那个对话。",
     "failedScheduleGone": "该计划已不存在",
     "disabledByPerson": "由人工停用。在 服务器版本 6.6 之前因取消部署而关闭的计划也会显示为此状态：请手动启用一次。",
@@ -2853,7 +2853,9 @@
     "openKnowledgeBase": "打开知识库",
     "serverOwnedHint": "由 {{productName}} 自身运行（告警重试、汇总和保留清理）。无法修改、停用或删除。",
     "typeFollowUp": "智能体回访",
-    "maxCostMustBePositive": "请输入大于 0 美元的金额，或勾选“无限制”。0 美元的上限会被视为没有上限。"
+    "maxCostMustBePositive": "请输入大于 0 美元的金额，或勾选“无限制”。0 美元的上限会被视为没有上限。",
+    "openWatch": "来源监控轮询：打开监控",
+    "openMailbox": "邮箱轮询：打开渠道"
   },
   "promptPreview": {
     "preview": "预览",
@@ -4224,7 +4226,7 @@
     "defaultAgentId": "默认代理 ID",
     "defaultTargetHint": "默认目标处理所有不匹配触发关键词的消息。创建后可添加更多目标。",
     "empty": "暂无频道",
-    "emptyDesc": "创建频道集成以将代理连接到 Slack。",
+    "emptyDesc": "创建渠道集成，将智能体连接到消息平台、Webhook、邮箱或订阅源。",
     "name": "名称",
     "namePlaceholder": "例如 Engineering AI Hub",
     "openSlackApps": "打开 Slack 应用仪表板",
@@ -4243,7 +4245,8 @@
     "warning": {
       "slackWorkspaceFromToken": "已保存。工作区取自机器人令牌：Slack 确认后即可接收消息。您也可以输入工作区 ID（以 T 开头）；无论如何，机器人令牌都必须有效。",
       "slackWorkspaceUnconfirmed": "已保存，但此 Slack 集成尚不能接收消息：Slack 未确认其机器人令牌所属的工作区。请更正机器人令牌，然后重新保存。也可以输入工作区 ID（以 T 开头），但它不能代替有效的令牌。"
-    }
+    },
+    "otherTypes": "其他平台、Webhook、邮箱和订阅源的设置方式相同：创建渠道时选择类型即可。"
   },
   "channelDetail": {
     "saveSuccess": "频道已保存",
@@ -7926,7 +7929,11 @@
     "timeZone": "时区",
     "nextRuns": "下次运行（您的本地时间）：{{times}}",
     "maxAttempts": "每个条目的投递尝试次数",
-    "maxWaitingItems": "等待条目上限"
+    "maxWaitingItems": "等待条目上限",
+    "maxItemsFirstRun": "首次运行时投递的最新条目数",
+    "acceptedTitle": "团队已接受此监控",
+    "accepted": "已接受",
+    "notAccepted": "未接受"
   },
   "evidence": {
     "title": "证据表",

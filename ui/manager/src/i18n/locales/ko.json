@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "채널",
-      "subtitle": "에이전트와 그룹을 Slack 같은 메시징 플랫폼에 연결"
+      "subtitle": "에이전트와 그룹을 메시징 플랫폼, 웹훅, 메일, 소스 피드에 연결"
     },
     "groups": {
       "title": "그룹",
@@ -2836,7 +2836,7 @@
     },
     "totalCappedHint": "서버가 한 페이지를 가득 채워 반환했으므로 여기에 표시된 것보다 일정이 더 많을 수 있습니다.",
     "systemManaged": "시스템",
-    "systemManagedHint": "{{productName}}(이)가 관리합니다(지식 베이스 수집, 메모리 통합 또는 팀 주기). 여기가 아니라 정의된 곳에서 변경하세요.",
+    "systemManagedHint": "{{productName}}에서 관리합니다(지식 베이스 수집, 메모리 통합, 팀 주기 또는 채널 폴링). 여기가 아니라 정의된 곳에서 변경하세요.",
     "persistentConversationIdLocked": "일정을 만들 때 설정됩니다. 서버는 실행이 계속 추가되어 온 대화를 유지합니다.",
     "failedScheduleGone": "일정이 더 이상 존재하지 않습니다",
     "disabledByPerson": "사람이 비활성화했습니다. 서버 버전 6.6 이전에 배포 해제로 꺼진 일정도 이렇게 표시됩니다. 한 번 수동으로 활성화하세요.",
@@ -2853,7 +2853,9 @@
     "openKnowledgeBase": "지식 베이스 열기",
     "serverOwnedHint": "{{productName}}(이)가 직접 실행합니다(알림 재시도, 요약, 보존). 변경, 비활성화 또는 삭제할 수 없습니다.",
     "typeFollowUp": "에이전트 후속 확인",
-    "maxCostMustBePositive": "0달러보다 큰 금액을 입력하거나 무제한을 선택하세요. 0달러 한도는 한도가 없는 것으로 처리됩니다."
+    "maxCostMustBePositive": "0달러보다 큰 금액을 입력하거나 무제한을 선택하세요. 0달러 한도는 한도가 없는 것으로 처리됩니다.",
+    "openWatch": "소스 감시 폴링: 감시 열기",
+    "openMailbox": "메일함 폴링: 채널 열기"
   },
   "promptPreview": {
     "preview": "미리보기",
@@ -4224,7 +4226,7 @@
     "defaultAgentId": "기본 에이전트 ID",
     "defaultTargetHint": "기본 대상은 트리거 키워드와 일치하지 않는 모든 메시지를 처리합니다. 생성 후 대상을 추가할 수 있습니다.",
     "empty": "아직 채널이 없습니다",
-    "emptyDesc": "채널 통합을 만들어 에이전트를 Slack에 연결하세요.",
+    "emptyDesc": "채널 통합을 만들어 에이전트를 메시징 플랫폼, 웹훅, 메일함, 피드에 연결하세요.",
     "name": "이름",
     "namePlaceholder": "예: Engineering AI Hub",
     "openSlackApps": "Slack 앱 대시보드 열기",
@@ -4243,7 +4245,8 @@
     "warning": {
       "slackWorkspaceFromToken": "저장했습니다. 워크스페이스는 봇 토큰에서 가져오며, Slack이 확인하면 메시지를 받을 수 있습니다. 워크스페이스 ID(T로 시작)도 입력할 수 있지만, 어느 경우든 봇 토큰은 유효해야 합니다.",
       "slackWorkspaceUnconfirmed": "저장했지만 이 Slack 연동은 아직 메시지를 받을 수 없습니다. Slack이 봇 토큰의 워크스페이스를 확인하지 않았습니다. 봇 토큰을 수정한 뒤 다시 저장하세요. 워크스페이스 ID(T로 시작)도 입력할 수 있지만 유효한 토큰을 대신하지는 않습니다."
-    }
+    },
+    "otherTypes": "다른 플랫폼, 웹훅, 메일함, 소스 피드도 같은 방식으로 설정합니다. 채널을 만들 때 유형을 선택하세요."
   },
   "channelDetail": {
     "saveSuccess": "채널이 저장되었습니다",
@@ -7926,7 +7929,11 @@
     "timeZone": "시간대",
     "nextRuns": "다음 실행(현지 시간): {{times}}",
     "maxAttempts": "항목당 전달 시도 횟수",
-    "maxWaitingItems": "대기 항목 최대 수"
+    "maxWaitingItems": "대기 항목 최대 수",
+    "maxItemsFirstRun": "첫 실행에 전달하는 최신 항목 수",
+    "acceptedTitle": "팀이 이 감시를 수락합니다",
+    "accepted": "수락됨",
+    "notAccepted": "수락되지 않음"
   },
   "evidence": {
     "title": "근거 시트",

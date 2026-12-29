@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "Canaux",
-      "subtitle": "Connectez des agents et des groupes à des plateformes de messagerie comme Slack"
+      "subtitle": "Connectez agents et groupes aux messageries, aux webhooks, à la messagerie électronique et aux flux de sources"
     },
     "groups": {
       "title": "Groupes",
@@ -2864,7 +2864,7 @@
     },
     "totalCappedHint": "Le serveur a renvoyé une page complète : il peut donc y avoir plus de planifications que celles-ci.",
     "systemManaged": "Système",
-    "systemManagedHint": "Géré par {{productName}} (ingestion de base de connaissances, consolidation de la mémoire ou cadence d'équipe). Modifiez-le là où il est défini, pas ici.",
+    "systemManagedHint": "Géré par {{productName}} (ingestion de base de connaissances, consolidation de la mémoire, cadence d'équipe ou relevé d'un canal). Modifiez-le là où il est défini, pas ici.",
     "persistentConversationIdLocked": "Défini à la création de la planification. Le serveur conserve la conversation à laquelle les déclenchements ont été ajoutés.",
     "failedScheduleGone": "La planification n'existe plus",
     "disabledByPerson": "Désactivée par une personne. Une planification qu'un retrait de déploiement a coupée avant la version serveur 6.6 apparaît aussi ainsi : réactivez-la une fois à la main.",
@@ -2881,7 +2881,9 @@
     "openKnowledgeBase": "Ouvrir la base de connaissances",
     "serverOwnedHint": "Exécutée par {{productName}} lui-même (nouvelles tentatives d'alerte, récapitulatifs et rétention). Elle ne peut être ni modifiée, ni désactivée, ni supprimée.",
     "typeFollowUp": "Rappel de l'agent",
-    "maxCostMustBePositive": "Saisissez un montant supérieur à 0 $, ou cochez Illimité. Un plafond de 0 $ est interprété comme aucun plafond."
+    "maxCostMustBePositive": "Saisissez un montant supérieur à 0 $, ou cochez Illimité. Un plafond de 0 $ est interprété comme aucun plafond.",
+    "openWatch": "Relevé d'une surveillance : ouvrir la surveillance",
+    "openMailbox": "Relevé d'une boîte : ouvrir le canal"
   },
   "promptPreview": {
     "preview": "Aperçu",
@@ -4256,7 +4258,7 @@
     "defaultAgentId": "ID de l’agent par défaut",
     "defaultTargetHint": "La cible par défaut traite tous les messages ne correspondant à aucun mot-clé déclencheur. Vous pouvez ajouter d’autres cibles après la création.",
     "empty": "Aucun canal",
-    "emptyDesc": "Créez une intégration de canal pour connecter des agents à Slack.",
+    "emptyDesc": "Créez une intégration de canal pour relier des agents à une messagerie, un webhook, une boîte aux lettres ou un flux.",
     "name": "Nom",
     "namePlaceholder": "ex. Engineering AI Hub",
     "openSlackApps": "Ouvrir le tableau de bord Slack App",
@@ -4275,7 +4277,8 @@
     "warning": {
       "slackWorkspaceFromToken": "Enregistré. L'espace de travail est déduit du jeton de bot : les messages arriveront dès que Slack l'aura confirmé. Vous pouvez aussi saisir l'identifiant de l'espace de travail (il commence par T) ; dans tous les cas, le jeton de bot doit être valide.",
       "slackWorkspaceUnconfirmed": "Enregistré, mais cette intégration Slack ne peut pas encore recevoir de messages : Slack n'a confirmé aucun espace de travail pour son jeton de bot. Corrigez le jeton de bot, puis enregistrez de nouveau. L'identifiant de l'espace de travail (il commence par T) peut aussi être saisi, mais il ne remplace pas un jeton valide."
-    }
+    },
+    "otherTypes": "Les autres plateformes, webhooks, boîtes aux lettres et flux de sources se configurent de la même façon : choisissez le type à la création du canal."
   },
   "channelDetail": {
     "saveSuccess": "Canal enregistré",
@@ -7982,7 +7985,11 @@
     "timeZone": "Fuseau horaire",
     "nextRuns": "Prochaines exécutions (votre heure locale) : {{times}}",
     "maxAttempts": "Tentatives de livraison par élément",
-    "maxWaitingItems": "Nombre maximal d'éléments en attente"
+    "maxWaitingItems": "Nombre maximal d'éléments en attente",
+    "maxItemsFirstRun": "Éléments les plus récents livrés à la première exécution",
+    "acceptedTitle": "L'équipe accepte cette surveillance",
+    "accepted": "Acceptée",
+    "notAccepted": "Non acceptée"
   },
   "evidence": {
     "title": "Fiches de preuves",

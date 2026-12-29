@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "Canais",
-      "subtitle": "Conecte agentes e grupos a plataformas de mensagens como o Slack"
+      "subtitle": "Conecte agentes e grupos a plataformas de mensagens, webhooks, e-mail e feeds de fontes"
     },
     "groups": {
       "title": "Grupos",
@@ -2864,7 +2864,7 @@
     },
     "totalCappedHint": "O servidor devolveu uma página completa, por isso pode haver mais agendamentos do que os apresentados.",
     "systemManaged": "Sistema",
-    "systemManagedHint": "Gerido pelo {{productName}} (ingestão da base de conhecimento, consolidação de memória ou cadência da equipa). Altere-o onde está definido, não aqui.",
+    "systemManagedHint": "Gerenciado pelo {{productName}} (ingestão de base de conhecimento, consolidação de memória, cadência de equipe ou coleta de um canal). Altere onde foi definido, não aqui.",
     "persistentConversationIdLocked": "Definido quando o agendamento é criado. O servidor mantém a conversa à qual as execuções têm sido acrescentadas.",
     "failedScheduleGone": "O agendamento já não existe",
     "disabledByPerson": "Desativado por uma pessoa. Um agendamento que um undeploy desligou antes da versão do servidor 6.6 também aparece assim: ative-o uma vez manualmente.",
@@ -2881,7 +2881,9 @@
     "openKnowledgeBase": "Abrir a base de conhecimento",
     "serverOwnedHint": "Executada pelo próprio {{productName}} (novas tentativas de alertas, resumos e retenção). Não pode ser alterada, desativada nem excluída.",
     "typeFollowUp": "Acompanhamento do agente",
-    "maxCostMustBePositive": "Introduza um valor acima de 0 $ ou marque Ilimitado. Um limite de 0 $ é lido como nenhum limite."
+    "maxCostMustBePositive": "Introduza um valor acima de 0 $ ou marque Ilimitado. Um limite de 0 $ é lido como nenhum limite.",
+    "openWatch": "Coleta de monitoramento: abrir o monitoramento",
+    "openMailbox": "Coleta de caixa de correio: abrir o canal"
   },
   "promptPreview": {
     "preview": "Pré-visualização",
@@ -4256,7 +4258,7 @@
     "defaultAgentId": "ID do agente padrão",
     "defaultTargetHint": "O destino padrão processa todas as mensagens que não correspondem a uma palavra-chave de ativação. Você pode adicionar mais destinos após a criação.",
     "empty": "Nenhum canal ainda",
-    "emptyDesc": "Crie uma integração de canal para conectar agentes ao Slack.",
+    "emptyDesc": "Crie uma integração de canal para conectar agentes a uma plataforma de mensagens, um webhook, uma caixa de correio ou um feed.",
     "name": "Nome",
     "namePlaceholder": "ex. Engineering AI Hub",
     "openSlackApps": "Abrir painel do Slack App",
@@ -4275,7 +4277,8 @@
     "warning": {
       "slackWorkspaceFromToken": "Salvo. O workspace é obtido do token do bot: as mensagens chegam assim que o Slack o confirmar. Você também pode informar o ID do workspace (começa com T); de qualquer forma, o token do bot precisa ser válido.",
       "slackWorkspaceUnconfirmed": "Salvo, mas esta integração do Slack ainda não pode receber mensagens: o Slack não confirmou nenhum workspace para o token do bot. Corrija o token do bot e salve novamente. O ID do workspace (começa com T) também pode ser informado, mas não substitui um token válido."
-    }
+    },
+    "otherTypes": "Outras plataformas, webhooks, caixas de correio e feeds de fontes são configurados do mesmo modo: escolha o tipo ao criar o canal."
   },
   "channelDetail": {
     "saveSuccess": "Canal salvo",
@@ -7982,7 +7985,11 @@
     "timeZone": "Fuso horário",
     "nextRuns": "Próximas execuções (seu horário local): {{times}}",
     "maxAttempts": "Tentativas de entrega por item",
-    "maxWaitingItems": "Máximo de itens em espera"
+    "maxWaitingItems": "Máximo de itens em espera",
+    "maxItemsFirstRun": "Itens mais recentes entregues na primeira execução",
+    "acceptedTitle": "A equipe aceita este monitoramento",
+    "accepted": "Aceito",
+    "notAccepted": "Não aceito"
   },
   "evidence": {
     "title": "Fichas de evidências",

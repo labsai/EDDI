@@ -176,7 +176,7 @@
     },
     "channels": {
       "title": "Channels",
-      "subtitle": "Connect agents and groups to messaging platforms like Slack"
+      "subtitle": "Connect agents and groups to messaging platforms, webhooks, mail and source feeds"
     },
     "approvals": "Pending Approvals",
     "approvalsSubtitle": "Review and decide on conversations awaiting human input",
@@ -2919,7 +2919,7 @@
     },
     "totalCappedHint": "The server returned a full page, so there may be more schedules than this.",
     "systemManaged": "System",
-    "systemManagedHint": "Managed by {{productName}} (knowledge-base ingestion, memory consolidation or a team cadence). Change it where it is defined, not here.",
+    "systemManagedHint": "Managed by {{productName}} (knowledge-base ingestion, memory consolidation, a team cadence or a channel poll). Change it where it is defined, not here.",
     "persistentConversationIdLocked": "Set when the schedule is created. The server keeps the conversation the fires have been appending to.",
     "failedScheduleGone": "Schedule no longer exists",
     "disabledByPerson": "Disabled by a person. A schedule an undeploy switched off before server version 6.6 also shows this: enable it once by hand.",
@@ -2936,7 +2936,9 @@
     "openKnowledgeBase": "Open the knowledge base",
     "serverOwnedHint": "Run by {{productName}} itself (alert retries, digests and retention). It cannot be changed, disabled or deleted.",
     "typeFollowUp": "Agent check-back",
-    "maxCostMustBePositive": "Enter an amount above $0, or tick Unlimited. A cap of $0 is read as no cap at all."
+    "maxCostMustBePositive": "Enter an amount above $0, or tick Unlimited. A cap of $0 is read as no cap at all.",
+    "openWatch": "Source watch poll: open the watch",
+    "openMailbox": "Mailbox poll: open the channel"
   },
   "promptPreview": {
     "preview": "Preview",
@@ -4265,7 +4267,7 @@
     "defaultAgentId": "Default Agent ID",
     "defaultTargetHint": "The default target handles all messages that don't match a trigger keyword. You can add more targets after creation.",
     "empty": "No channels yet",
-    "emptyDesc": "Create a channel integration to connect agents to Slack.",
+    "emptyDesc": "Create a channel integration to connect agents to a messaging platform, a webhook, a mailbox or a feed.",
     "name": "Name",
     "namePlaceholder": "e.g. Engineering AI Hub",
     "openSlackApps": "Open Slack App Dashboard",
@@ -4284,7 +4286,8 @@
     "warning": {
       "slackWorkspaceFromToken": "Saved. The workspace is taken from the bot token: messages arrive once Slack confirms it. You can also enter the workspace ID (it starts with T); the bot token has to be valid either way.",
       "slackWorkspaceUnconfirmed": "Saved, but this Slack integration cannot receive messages yet: Slack did not confirm a workspace for its bot token. Correct the bot token and save again. A workspace ID (it starts with T) can be entered as well, but does not replace a working token."
-    }
+    },
+    "otherTypes": "Other platforms, webhooks, mailboxes and source feeds are set up the same way: choose the type when you create a channel."
   },
   "channelDetail": {
     "saveSuccess": "Channel saved",
@@ -7926,7 +7929,11 @@
     "timeZone": "Time zone",
     "nextRuns": "Next runs (your local time): {{times}}",
     "maxAttempts": "Delivery attempts per item",
-    "maxWaitingItems": "Most items waiting"
+    "maxWaitingItems": "Most items waiting",
+    "maxItemsFirstRun": "Newest items delivered on the first run",
+    "acceptedTitle": "The team accepts this watch",
+    "accepted": "Accepted",
+    "notAccepted": "Not accepted"
   },
   "evidence": {
     "title": "Evidence sheets",

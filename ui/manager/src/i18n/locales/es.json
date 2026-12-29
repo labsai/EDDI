@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "Canales",
-      "subtitle": "Conecte agentes y grupos a plataformas de mensajería como Slack"
+      "subtitle": "Conecte agentes y grupos a plataformas de mensajería, webhooks, correo y fuentes web"
     },
     "groups": {
       "title": "Grupos",
@@ -2864,7 +2864,7 @@
     },
     "totalCappedHint": "El servidor devolvió una página completa, así que puede haber más programaciones de las mostradas.",
     "systemManaged": "Sistema",
-    "systemManagedHint": "Gestionado por {{productName}} (ingesta de la base de conocimiento, consolidación de memoria o cadencia de equipo). Cámbielo donde se define, no aquí.",
+    "systemManagedHint": "Gestionado por {{productName}} (ingesta de base de conocimiento, consolidación de memoria, cadencia de equipo o consulta de un canal). Cámbielo donde está definido, no aquí.",
     "persistentConversationIdLocked": "Se establece al crear la programación. El servidor conserva la conversación a la que se han ido añadiendo las ejecuciones.",
     "failedScheduleGone": "La programación ya no existe",
     "disabledByPerson": "Desactivada por una persona. Una programación que un repliegue desactivó antes de la versión de servidor 6.6 también aparece así: actívala una vez a mano.",
@@ -2881,7 +2881,9 @@
     "openKnowledgeBase": "Abrir la base de conocimiento",
     "serverOwnedHint": "La ejecuta el propio {{productName}} (reintentos de alertas, resúmenes y retención). No se puede cambiar, desactivar ni eliminar.",
     "typeFollowUp": "Seguimiento del agente",
-    "maxCostMustBePositive": "Introduzca un importe superior a 0 $ o marque Ilimitado. Un límite de 0 $ se interpreta como ningún límite."
+    "maxCostMustBePositive": "Introduzca un importe superior a 0 $ o marque Ilimitado. Un límite de 0 $ se interpreta como ningún límite.",
+    "openWatch": "Consulta de una vigilancia: abrir la vigilancia",
+    "openMailbox": "Consulta de buzón: abrir el canal"
   },
   "promptPreview": {
     "preview": "Vista previa",
@@ -4256,7 +4258,7 @@
     "defaultAgentId": "ID del agente predeterminado",
     "defaultTargetHint": "El destino predeterminado gestiona todos los mensajes que no coinciden con una palabra clave de activación. Puede agregar más destinos después de la creación.",
     "empty": "Aún no hay canales",
-    "emptyDesc": "Cree una integración de canal para conectar agentes a Slack.",
+    "emptyDesc": "Cree una integración de canal para conectar agentes a una plataforma de mensajería, un webhook, un buzón o una fuente web.",
     "name": "Nombre",
     "namePlaceholder": "p. ej. Engineering AI Hub",
     "openSlackApps": "Abrir panel de Slack App",
@@ -4275,7 +4277,8 @@
     "warning": {
       "slackWorkspaceFromToken": "Guardado. El espacio de trabajo se toma del token de bot: los mensajes llegarán en cuanto Slack lo confirme. También puede introducir el ID del espacio de trabajo (empieza por T); en cualquier caso, el token de bot debe ser válido.",
       "slackWorkspaceUnconfirmed": "Guardado, pero esta integración de Slack aún no puede recibir mensajes: Slack no confirmó ningún espacio de trabajo para su token de bot. Corrija el token de bot y guarde de nuevo. También puede introducir el ID del espacio de trabajo (empieza por T), pero no sustituye a un token que funcione."
-    }
+    },
+    "otherTypes": "Las demás plataformas, webhooks, buzones y fuentes web se configuran igual: elija el tipo al crear el canal."
   },
   "channelDetail": {
     "saveSuccess": "Canal guardado",
@@ -7982,7 +7985,11 @@
     "timeZone": "Zona horaria",
     "nextRuns": "Próximas ejecuciones (su hora local): {{times}}",
     "maxAttempts": "Intentos de entrega por elemento",
-    "maxWaitingItems": "Máximo de elementos en espera"
+    "maxWaitingItems": "Máximo de elementos en espera",
+    "maxItemsFirstRun": "Elementos más recientes entregados en la primera ejecución",
+    "acceptedTitle": "El equipo acepta esta vigilancia",
+    "accepted": "Aceptada",
+    "notAccepted": "No aceptada"
   },
   "evidence": {
     "title": "Fichas de evidencias",

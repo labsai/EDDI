@@ -252,7 +252,16 @@ export function WatchSettingsFields({
               {!["DIGEST", "PER_ITEM"].includes(mode) && <option value={mode}>{delivery?.mode}</option>}
             </select>
           </div>
-          <NumberField label={t("sourceWatch.maxItems", "Items per digest")} testId="watch-max-items" value={delivery?.maxItems} placeholder={String(WATCH_DEFAULTS.maxItems)} onChange={(maxItems) => setBlock("delivery", { maxItems })} />
+          {/* Per item, `maxItems` only limits what a first run with LATEST delivers. */}
+          {(mode !== "PER_ITEM" || firstRun === "LATEST") && (
+            <NumberField
+              label={mode === "PER_ITEM" ? t("sourceWatch.maxItemsFirstRun", "Newest items delivered on the first run") : t("sourceWatch.maxItems", "Items per digest")}
+              testId="watch-max-items"
+              value={delivery?.maxItems}
+              placeholder={String(WATCH_DEFAULTS.maxItems)}
+              onChange={(maxItems) => setBlock("delivery", { maxItems })}
+            />
+          )}
           <NumberField label={t("sourceWatch.maxItemsPerPoll", "Items per poll")} testId="watch-max-items-per-poll" value={limits?.maxItemsPerPoll} placeholder={String(WATCH_DEFAULTS.maxItemsPerPoll)} onChange={(maxItemsPerPoll) => setBlock("limits", { maxItemsPerPoll })} />
           <NumberField label={t("sourceWatch.maxDeliveries", "Starts or team tasks per day (UTC)")} testId="watch-max-deliveries" value={limits?.maxDeliveriesPerDay} placeholder={String(WATCH_DEFAULTS.maxDeliveriesPerDay)} onChange={(maxDeliveriesPerDay) => setBlock("limits", { maxDeliveriesPerDay })} />
           <NumberField

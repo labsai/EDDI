@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "チャネル",
-      "subtitle": "エージェントとグループを Slack などのメッセージングプラットフォームに接続"
+      "subtitle": "エージェントとグループをメッセージングサービス、Webhook、メール、ソースフィードに接続"
     },
     "groups": {
       "title": "グループ",
@@ -2836,7 +2836,7 @@
     },
     "totalCappedHint": "サーバーが 1 ページ分すべてを返したため、ここに表示されている以上のスケジュールが存在する可能性があります。",
     "systemManaged": "システム",
-    "systemManagedHint": "{{productName}} が管理しています（ナレッジベースの取り込み、メモリ統合、またはチームのケイデンス）。ここではなく、定義されている場所で変更してください。",
+    "systemManagedHint": "{{productName}}が管理しています（ナレッジベースの取り込み、メモリ統合、チームの定期実行、チャンネルのポーリング）。定義元で変更してください。",
     "persistentConversationIdLocked": "スケジュール作成時に設定されます。サーバーは、実行が追記されてきた会話を保持します。",
     "failedScheduleGone": "スケジュールはもう存在しません",
     "disabledByPerson": "人が無効化しました。サーバーバージョン 6.6 より前のアンデプロイで停止したスケジュールもこう表示されます。一度手動で有効にしてください。",
@@ -2853,7 +2853,9 @@
     "openKnowledgeBase": "ナレッジベースを開く",
     "serverOwnedHint": "{{productName}} 自身が実行します（アラートの再試行、ダイジェスト、保持期間の管理）。変更、無効化、削除はできません。",
     "typeFollowUp": "エージェントのフォローアップ",
-    "maxCostMustBePositive": "0 ドルより大きい金額を入力するか、「無制限」を選択してください。0 ドルの上限は上限なしとして扱われます。"
+    "maxCostMustBePositive": "0 ドルより大きい金額を入力するか、「無制限」を選択してください。0 ドルの上限は上限なしとして扱われます。",
+    "openWatch": "ソース監視のポーリング：監視を開く",
+    "openMailbox": "メールボックスのポーリング：チャンネルを開く"
   },
   "promptPreview": {
     "preview": "プレビュー",
@@ -4224,7 +4226,7 @@
     "defaultAgentId": "デフォルトエージェント ID",
     "defaultTargetHint": "デフォルトターゲットはトリガーキーワードに一致しないすべてのメッセージを処理します。作成後にターゲットを追加できます。",
     "empty": "チャネルはまだありません",
-    "emptyDesc": "チャネル統合を作成してエージェントを Slack に接続します。",
+    "emptyDesc": "チャンネル連携を作成して、エージェントをメッセージングサービス、Webhook、メールボックス、フィードに接続します。",
     "name": "名前",
     "namePlaceholder": "例: Engineering AI Hub",
     "openSlackApps": "Slack アプリダッシュボードを開く",
@@ -4243,7 +4245,8 @@
     "warning": {
       "slackWorkspaceFromToken": "保存しました。ワークスペースはボットトークンから判別されます。Slack が確認すると、メッセージを受信できるようになります。ワークスペース ID（T で始まります）も入力できますが、いずれの場合もボットトークンは有効である必要があります。",
       "slackWorkspaceUnconfirmed": "保存しましたが、この Slack 連携はまだメッセージを受信できません。Slack がボットトークンに対応するワークスペースを確認しませんでした。ボットトークンを修正して、もう一度保存してください。ワークスペース ID（T で始まります）も入力できますが、有効なトークンの代わりにはなりません。"
-    }
+    },
+    "otherTypes": "他のサービス、Webhook、メールボックス、ソースフィードも同じ方法で設定します。チャンネル作成時に種類を選んでください。"
   },
   "channelDetail": {
     "saveSuccess": "チャンネルを保存しました",
@@ -7926,7 +7929,11 @@
     "timeZone": "タイムゾーン",
     "nextRuns": "次の実行（ローカル時刻）：{{times}}",
     "maxAttempts": "項目ごとの配信試行回数",
-    "maxWaitingItems": "待機できる項目の上限"
+    "maxWaitingItems": "待機できる項目の上限",
+    "maxItemsFirstRun": "初回実行で配信する最新項目数",
+    "acceptedTitle": "チームはこの監視を受け付けています",
+    "accepted": "受付済み",
+    "notAccepted": "未受付"
   },
   "evidence": {
     "title": "エビデンスシート",

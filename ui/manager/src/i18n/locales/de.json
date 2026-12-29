@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "Kanäle",
-      "subtitle": "Verbinden Sie Agenten und Gruppen mit Messaging-Plattformen wie Slack"
+      "subtitle": "Agenten und Gruppen mit Messaging-Plattformen, Webhooks, E-Mail und Quellen-Feeds verbinden"
     },
     "groups": {
       "title": "Gruppen",
@@ -2836,7 +2836,7 @@
     },
     "totalCappedHint": "Der Server hat eine volle Seite zurückgegeben, es kann also mehr Zeitpläne geben als hier angezeigt.",
     "systemManaged": "System",
-    "systemManagedHint": "Von {{productName}} verwaltet (Wissensbasis-Ingestion, Gedächtniskonsolidierung oder Team-Kadenz). Ändern Sie ihn dort, wo er definiert ist, nicht hier.",
+    "systemManagedHint": "Von {{productName}} verwaltet (Wissensdatenbank-Import, Speicherkonsolidierung, Team-Rhythmus oder Kanal-Abruf). Ändern Sie es dort, wo es definiert ist, nicht hier.",
     "persistentConversationIdLocked": "Wird beim Anlegen des Zeitplans festgelegt. Der Server behält die Konversation bei, an die die Ausführungen bisher angehängt wurden.",
     "failedScheduleGone": "Zeitplan existiert nicht mehr",
     "disabledByPerson": "Von einer Person deaktiviert. Ein Zeitplan, den ein Undeploy vor Serverversion 6.6 ausgeschaltet hat, erscheint ebenfalls so: Aktiviere ihn einmal von Hand.",
@@ -2853,7 +2853,9 @@
     "openKnowledgeBase": "Wissensbasis öffnen",
     "serverOwnedHint": "Wird von {{productName}} selbst ausgeführt (Alarm-Wiederholungen, Sammelmeldungen und Aufbewahrung). Er kann nicht geändert, deaktiviert oder gelöscht werden.",
     "typeFollowUp": "Wiedervorlage des Agenten",
-    "maxCostMustBePositive": "Geben Sie einen Betrag über 0 $ ein oder wählen Sie Unbegrenzt. Eine Grenze von 0 $ gilt als gar keine Grenze."
+    "maxCostMustBePositive": "Geben Sie einen Betrag über 0 $ ein oder wählen Sie Unbegrenzt. Eine Grenze von 0 $ gilt als gar keine Grenze.",
+    "openWatch": "Abruf einer Quellenüberwachung: Überwachung öffnen",
+    "openMailbox": "Postfach-Abruf: Kanal öffnen"
   },
   "promptPreview": {
     "preview": "Vorschau",
@@ -4224,7 +4226,7 @@
     "defaultAgentId": "Standard-Agenten-ID",
     "defaultTargetHint": "Das Standardziel verarbeitet alle Nachrichten, die keinem Trigger-Schlüsselwort entsprechen. Nach der Erstellung können weitere Ziele hinzugefügt werden.",
     "empty": "Noch keine Kanäle",
-    "emptyDesc": "Erstellen Sie eine Kanalintegration, um Agenten mit Slack zu verbinden.",
+    "emptyDesc": "Erstellen Sie eine Kanalintegration, um Agenten mit einer Messaging-Plattform, einem Webhook, einem Postfach oder einem Feed zu verbinden.",
     "name": "Name",
     "namePlaceholder": "z. B. Engineering AI Hub",
     "openSlackApps": "Slack-App-Dashboard öffnen",
@@ -4243,7 +4245,8 @@
     "warning": {
       "slackWorkspaceFromToken": "Gespeichert. Der Workspace wird aus dem Bot-Token übernommen: Nachrichten kommen an, sobald Slack ihn bestätigt. Sie können auch die Workspace-ID angeben (sie beginnt mit T); das Bot-Token muss in jedem Fall gültig sein.",
       "slackWorkspaceUnconfirmed": "Gespeichert, aber diese Slack-Integration kann noch keine Nachrichten empfangen: Slack hat zu ihrem Bot-Token keinen Workspace bestätigt. Korrigieren Sie das Bot-Token und speichern Sie erneut. Eine Workspace-ID (sie beginnt mit T) kann zusätzlich angegeben werden, ersetzt aber kein funktionierendes Token."
-    }
+    },
+    "otherTypes": "Andere Plattformen, Webhooks, Postfächer und Quellen-Feeds werden genauso eingerichtet: Wählen Sie beim Erstellen eines Kanals den Typ."
   },
   "channelDetail": {
     "saveSuccess": "Kanal gespeichert",
@@ -7926,7 +7929,11 @@
     "timeZone": "Zeitzone",
     "nextRuns": "Nächste Läufe (Ihre Ortszeit): {{times}}",
     "maxAttempts": "Zustellversuche je Eintrag",
-    "maxWaitingItems": "Höchstzahl wartender Einträge"
+    "maxWaitingItems": "Höchstzahl wartender Einträge",
+    "maxItemsFirstRun": "Beim ersten Lauf zugestellte neueste Einträge",
+    "acceptedTitle": "Das Team nimmt diese Überwachung an",
+    "accepted": "Angenommen",
+    "notAccepted": "Nicht angenommen"
   },
   "evidence": {
     "title": "Beleglisten",

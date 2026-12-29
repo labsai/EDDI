@@ -9,6 +9,24 @@ import { usePollWatch, useWatchStatus } from "@/hooks/use-watch";
 import { formatWatchTime } from "@/lib/watch-format";
 import { FeedLink } from "./watch-preview";
 
+/** How much of a day's limit is used, as a bar; nothing without a limit. */
+function UsageBar({ used, limit, label }: { used: number; limit?: number | null; label: string }) {
+  if (limit == null || limit <= 0) return null;
+  const percent = Math.min(100, (used / limit) * 100);
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(percent)}
+      className="mt-1 h-1.5 w-40 max-w-full overflow-hidden rounded-full bg-muted"
+    >
+      <div className={percent >= 100 ? "h-full bg-destructive" : percent >= 80 ? "h-full bg-warn-500" : "h-full bg-primary"} style={{ width: `${percent}%` }} />
+    </div>
+  );
+}
+
 /** The state of a saved watch: schedule, today's use against its limits, and every source. */
 export function WatchStatusPanel({ integrationId, canEdit, dirty }: { integrationId: string; canEdit: boolean; dirty: boolean }) {
   const { t, i18n } = useTranslation();
@@ -51,12 +69,16 @@ export function WatchStatusPanel({ integrationId, canEdit, dirty }: { integratio
           <dt className="text-muted-foreground">{t("sourceWatch.pending", "Items waiting")}</dt>
           <dd data-testid="watch-pending">{data.pendingItems}</dd>
           <dt className="text-muted-foreground">{t("sourceWatch.startsToday", "Starts today")}</dt>
-          <dd data-testid="watch-deliveries">{t("sourceWatch.ofLimit", "{{used}} of {{limit}}", { used: today.deliveries, limit: today.maxDeliveries })}</dd>
+          <dd data-testid="watch-deliveries">
+            {t("sourceWatch.ofLimit", "{{used}} of {{limit}}", { used: today.deliveries, limit: today.maxDeliveries })}
+            <UsageBar used={today.deliveries} limit={today.maxDeliveries} label={t("sourceWatch.startsToday", "Starts today")} />
+          </dd>
           <dt className="text-muted-foreground">{t("sourceWatch.spentToday", "Spent today")}</dt>
           <dd data-testid="watch-spent">
             {today.budgetUsd == null
               ? formatUsd(today.spentUsd)
               : t("sourceWatch.ofLimit", "{{used}} of {{limit}}", { used: formatUsd(today.spentUsd), limit: formatUsd(today.budgetUsd) })}
+            <UsageBar used={today.spentUsd} limit={today.budgetUsd} label={t("sourceWatch.spentToday", "Spent today")} />
           </dd>
         </dl>
         <Button size="sm" variant="outline" className="gap-1" onClick={pollNow} disabled={!canEdit || poll.isPending} data-testid="watch-poll-now">
