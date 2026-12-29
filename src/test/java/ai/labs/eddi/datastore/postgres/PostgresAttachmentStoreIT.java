@@ -60,7 +60,9 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -781,5 +783,88 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
                 assertEquals(0, rs.getInt(1), "no grant row survives the withdrawal");
             }
         }
+    }
+
+    @Test
+    @DisplayName("pruning a deleted conversation's legacy grants locks the rows in storage_ref order")
+    void theLegacyGrantPruneDoesNotDeadlockWithAnOrderedLocker() throws Exception {
+        String[] refs = twoRootsStoredBackwards("grants = ARRAY['conv-gone']");
+
+        assertEquals(0L, (long) runAgainstAnOrderedLocker(refs, () -> store.deleteByConversation("conv-gone")));
+
+        assertEquals(0, countAll("SELECT COUNT(*) FROM attachments WHERE cardinality(grants) > 0"));
+    }
+
+    @Test
+    @DisplayName("erasing a library locks its documents in storage_ref order")
+    void aLibraryErasureDoesNotDeadlockWithAnOrderedLocker() throws Exception {
+        String[] refs = twoRootsStoredBackwards("owner_scope = 'USER', owner_key = 'library-owner', saved_at = NOW()");
+
+        assertEquals(2L, (long) runAgainstAnOrderedLocker(refs, () -> store.deleteByOwner("library-owner")));
+    }
+
+    @Test
+    @DisplayName("pseudonymising team references locks the documents in storage_ref order")
+    void pseudonymisingDoesNotDeadlockWithAnOrderedLocker() throws Exception {
+        for (String column : List.of("approved_by", "on_behalf_of", "user_id", "contributed_by")) {
+            truncateTables(DATA_SOURCE, "attachments");
+            String[] refs = twoRootsStoredBackwards("owner_scope = 'TEAM', owner_key = 'team-key', " + column + " = 'leaver'");
+
+            runAgainstAnOrderedLocker(refs, () -> store.pseudonymizeTeamReferences("leaver", "gdpr-erased:0123456789abcdef", true));
+
+            assertEquals(0, count("SELECT COUNT(*) FROM attachments WHERE " + column + " = ?", "leaver"), column);
+        }
+    }
+
+    /**
+     * Two uploaded files with {@code assignments} applied, returned in storage_ref
+     * order and stored the other way round, so that a statement which locks rows as
+     * it scans them takes the second one first.
+     */
+    private String[] twoRootsStoredBackwards(String assignments) throws Exception {
+        String[] refs = new String[2];
+        for (int i = 0; i < 2; i++) {
+            refs[i] = store.store(("doc " + i).getBytes(StandardCharsets.UTF_8), "text/plain", "a.txt", "conv-owner", "default", null)
+                    .storageRef();
+        }
+        Arrays.sort(refs);
+        execute("UPDATE attachments SET " + assignments + " WHERE storage_ref = ?", refs[1]);
+        execute("UPDATE attachments SET " + assignments + " WHERE storage_ref = ?", refs[0]);
+        try (Connection conn = DATA_SOURCE.getConnection();
+                Statement st = conn.createStatement();
+                ResultSet rs = st.executeQuery("SELECT storage_ref FROM attachments ORDER BY ctid")) {
+            assertTrue(rs.next());
+            assertEquals(refs[1], rs.getString(1), "precondition: the second ref is stored first");
+        }
+        return refs;
+    }
+
+    /**
+     * Runs {@code action} while another transaction locks the two rows one after
+     * the other in storage_ref order, as a conversation's deletion does: the first
+     * before {@code action} starts, the second once {@code action} waits.
+     * PostgreSQL ends a lock cycle between the two by failing one of them.
+     */
+    private static <T> T runAgainstAnOrderedLocker(String[] refs, Callable<T> action) throws Exception {
+        String lock = "SELECT 1 FROM attachments WHERE storage_ref = ? FOR UPDATE";
+        FutureTask<T> task = new FutureTask<>(action);
+        try (Connection conn = DATA_SOURCE.getConnection(); PreparedStatement ps = conn.prepareStatement(lock)) {
+            conn.setAutoCommit(false);
+            ps.setString(1, refs[0]);
+            ps.execute();
+            Thread thread = new Thread(task);
+            thread.setDaemon(true);
+            thread.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (countAll("SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") == 0) {
+                assertFalse(task.isDone(), "the action must wait for the locked row");
+                assertTrue(System.nanoTime() < deadline, "the action never waited for the locked row");
+                Thread.sleep(20);
+            }
+            ps.setString(1, refs[1]);
+            ps.execute();
+            conn.commit();
+        }
+        return task.get(30, TimeUnit.SECONDS);
     }
 }

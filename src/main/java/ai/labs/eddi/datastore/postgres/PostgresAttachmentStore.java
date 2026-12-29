@@ -1696,10 +1696,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * {@link #grantAccess} on one of them to commit, so the grant delete that
      * follows sees its row.
      * <p>
-     * The legacy prune runs after the commit, as its own statement: it locks
+     * The legacy prune runs after the commit, in a transaction of its own: it locks
      * <em>other</em> conversations' blob rows, and holding this conversation's
      * deleted rows at the same time let two such deletes wait on each other in
-     * opposite order (A's blob granted to B, B's blob granted to A).
+     * opposite order (A's blob granted to B, B's blob granted to A). It locks those
+     * rows in storage_ref order, as every delete locks its roots.
      * <p>
      * The conversation's roots are locked first, in a fixed order, before the bulk
      * DELETE touches any view: that statement locks rows in no defined order, and a
@@ -1795,12 +1796,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 }
             });
             committed = true;
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "UPDATE attachments SET grants = array_remove(grants, ?) WHERE grants @> ARRAY[?]::text[]")) {
-                ps.setString(1, conversationId);
-                ps.setString(2, conversationId);
-                ps.executeUpdate();
-            }
+            pruneLegacyGrants(conn, conversationId);
             if (!refs.isEmpty() || held > 0) {
                 LOGGER.debugf("Deleted %d attachments (%d roots) and %d grant rows for conversation '%s'", refs.size(), roots.size(), held,
                         sanitize(conversationId));
@@ -1817,6 +1813,25 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         }
         requireNoPendingBlobs(conversationId);
         return roots.size();
+    }
+
+    /**
+     * Takes {@code conversationId} out of the legacy grant lists. The rows are
+     * other conversations' and libraries', which their own deletions lock in
+     * storage_ref order, so they are locked in that order before the UPDATE, which
+     * by itself would lock them as it scans them and deadlock. None is skipped: a
+     * skipped row would keep the grant. A row that lost the grant while this waited
+     * for it is left out by the locking SELECT, which reads it again.
+     */
+    private static void pruneLegacyGrants(Connection conn, String conversationId) throws SQLException, AttachmentStoreException {
+        inTransaction(conn, () -> {
+            List<String> refs = update(conn,
+                    "SELECT storage_ref FROM attachments WHERE grants @> ARRAY[?]::text[] ORDER BY storage_ref FOR UPDATE", conversationId);
+            if (!refs.isEmpty()) {
+                update(conn, "UPDATE attachments SET grants = array_remove(grants, ?) WHERE storage_ref = ANY(?)", conversationId, refs);
+            }
+            return null;
+        });
     }
 
     /** Sweep batches an erasure runs to reach its own tombstones. */
@@ -2848,8 +2863,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * {@code storageRef} {@code null} (and then the owner's reservations too) —
      * with their lineage and the grants on them, in one transaction; then their
      * located bytes and one announcement per root. The roots are locked FOR UPDATE
-     * first, so the lineage DELETE, a later statement, sees a view a concurrent
-     * {@code storeDerived} committed while it waited.
+     * first, in storage_ref order like every multi-row writer's, so the lineage
+     * DELETE, a later statement, sees a view a concurrent {@code storeDerived}
+     * committed while it waited.
      */
     private long deleteLibraryRoots(String ownerKey, String storageRef) {
         return deleteLibraryRoots(ownerKey, storageRef, null);
@@ -2872,7 +2888,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 located.clear();
                 try (PreparedStatement ps = conn.prepareStatement("SELECT storage_ref, owner_scope, conversation_id, user_id FROM attachments "
                         + "WHERE owner_key = ? AND " + LIBRARY_ROOT + (storageRef != null ? " AND storage_ref = ?" : "")
-                        + (savedNotAfter != null ? " AND saved_at <= ?" : "") + " FOR UPDATE")) {
+                        + (savedNotAfter != null ? " AND saved_at <= ?" : "") + " ORDER BY storage_ref FOR UPDATE")) {
                     ps.setString(1, ownerKey);
                     int next = 2;
                     if (storageRef != null) {
@@ -2982,18 +2998,39 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     public long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions) {
         LibraryStoreSupport.requirePseudonym(userId, pseudonym);
         ensureSchema();
-        executeUpdate("UPDATE attachments SET approved_by = ? WHERE owner_scope = 'TEAM' AND approved_by = ?", pseudonym, userId);
-        executeUpdate("UPDATE attachments SET on_behalf_of = ? WHERE owner_scope = 'TEAM' AND on_behalf_of = ?", pseudonym, userId);
+        rewriteTeamRows("approved_by", pseudonym, userId);
+        rewriteTeamRows("on_behalf_of", pseudonym, userId);
         // Twice: the first waits for a view being stored under a root it locks, and
-        // only
-        // a statement started after that sees the view.
+        // only a run started after that sees the view.
         for (int run = 0; run < 2; run++) {
-            executeUpdate("UPDATE attachments SET user_id = NULL WHERE owner_scope = 'TEAM' AND user_id = ?", userId);
+            rewriteTeamRows("user_id", null, userId);
         }
         // Last: it is what a retry finds the documents by.
-        return contributions
-                ? executeUpdate("UPDATE attachments SET contributed_by = ? WHERE owner_scope = 'TEAM' AND contributed_by = ?", pseudonym, userId)
-                : 0;
+        return contributions ? rewriteTeamRows("contributed_by", pseudonym, userId) : 0;
+    }
+
+    /**
+     * Writes {@code value} into {@code column} of the team rows that hold
+     * {@code userId} there, after locking them in the order every multi-row writer
+     * takes: roots by storage_ref, then views.
+     *
+     * @param column
+     *            a column name of this class's own, never a caller's
+     * @return the number of rows written
+     */
+    private long rewriteTeamRows(String column, String value, String userId) {
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            return inTransaction(conn, () -> {
+                List<String> refs = update(conn, "SELECT storage_ref FROM attachments WHERE owner_scope = 'TEAM' AND " + column
+                        + " = ? ORDER BY root_ref IS NOT NULL, storage_ref FOR UPDATE", userId);
+                if (!refs.isEmpty()) {
+                    update(conn, "UPDATE attachments SET " + column + " = ? WHERE storage_ref = ANY(?)", value, refs);
+                }
+                return (long) refs.size();
+            });
+        } catch (SQLException | AttachmentStoreException e) {
+            throw new RuntimeException("Failed to pseudonymise team library references", e);
+        }
     }
 
     @Override
