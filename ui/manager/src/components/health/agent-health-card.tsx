@@ -10,6 +10,7 @@ import { useHealthPortfolio } from "./use-agent-health";
 import { Card, CardContent, CardHeader, CardTitle, ErrorState, Skeleton, cn } from "./deps";
 import { StatusBadge, StatusIcon } from "./band-badge";
 import { STATUS_META } from "./format";
+import { reasonText } from "./messages";
 import { STATUS_ORDER, attentionItems, countByStatus, statusAccent } from "./portfolio-summary";
 
 /** The open HEALTH alerts the dashboard counts: the inbox's own query, one event fetched for the total. */
@@ -151,7 +152,7 @@ function AgentHealthCardBody({ mayAlerts, isAdmin }: { mayAlerts: boolean; isAdm
                       >
                         <span className="min-w-0 truncate text-sm font-medium text-foreground">{item.agentName || t("agents.unnamed", "Unnamed Agent")}</span>
                         {item.status && <StatusBadge status={item.status} />}
-                        {item.topReason && <span className="w-full truncate text-xs text-muted-foreground @xl/main:w-auto @xl/main:flex-1">{item.topReason.text}</span>}
+                        {item.topReason && <span className="w-full truncate text-xs text-muted-foreground @xl/main:w-auto @xl/main:flex-1" dir="auto">{reasonText(t, item.topReason)}</span>}
                       </Link>
                     </li>
                   ))}
