@@ -202,7 +202,7 @@ export function WatchSettingsFields({
   return (
     <div className="space-y-5" data-testid="watch-settings">
       <p className="text-xs text-muted-foreground">
-        {t("sourceWatch.intro", "EDDI reads these feeds on a schedule and, for what is new, starts a turn or a discussion, or files a task for a team. Feed text is untrusted: give whoever works on it only the tools they need.")}
+        {t("sourceWatch.intro", "{{productName}} reads these feeds on a schedule and, for what is new, starts a turn or a discussion, or files a task for a team. Feed text is untrusted: give whoever works on it only the tools they need.")}
       </p>
       <WatchSourcesFields watch={watch} onChange={onChange} />
 
@@ -275,7 +275,7 @@ export function WatchSettingsFields({
           <label htmlFor={`${uid}-template`} className="text-xs font-medium">{t("sourceWatch.inputTemplate", "Input template")}</label>
           <textarea id={`${uid}-template`} data-testid="watch-input-template" className={`${areaClass} font-mono text-xs`} rows={4} disabled={allBacklog && watch.inputTemplate == null} value={watch.inputTemplate ?? ""} placeholder="{event.data.items}" onChange={(e) => set({ inputTemplate: e.target.value || undefined })} />
           {hasBacklog && (
-            <p className="text-[10px] text-muted-foreground" data-testid="watch-backlog-hint">{t("sourceWatch.backlogDeliveryHint", "A team backlog target delivers item by item, and EDDI writes the task text itself: the input template applies to other targets only.")}</p>
+            <p className="text-[10px] text-muted-foreground" data-testid="watch-backlog-hint">{t("sourceWatch.backlogDeliveryHint", "A team backlog target delivers item by item, and {{productName}} writes the task text itself: the input template applies to other targets only.")}</p>
           )}
           <p className="text-[10px] text-muted-foreground">{t("sourceWatch.inputTemplateHint", "Empty sends a list of titles and links, to an agent as well as to a group. The items are at {event.data.items}.")}</p>
         </div>
