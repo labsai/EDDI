@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Bot, LayoutDashboard, Workflow } from "lucide-react";
+import { Bot, LayoutDashboard, Users } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { brandPreviewStyle, type BrandColorValues } from "@eddi/app-kit/lib/brand-css";
 import type { BrandAssetFlags } from "@eddi/app-kit/lib/brand";
@@ -99,8 +99,8 @@ function PreviewPanel({ mode, colors, productName, branded, assets, revision }: 
               {t("nav.agents", "Agents")}
             </div>
             <div className="flex items-center gap-1.5 px-2 py-1.5 text-sidebar-foreground">
-              <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("nav.packages", "Workflows")}
+              <Users className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("nav.groups", "Agent teams")}
             </div>
           </div>
         </div>

@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { AlertCircle } from "lucide-react";
 import type { ValidationCode } from "@eddi/app-kit/lib/connection-validation";
 
@@ -35,7 +36,7 @@ export function ValidationMessage({ code, id, testId }: ValidationMessageProps) 
       className="mt-1 flex items-start gap-1 text-[11px] text-destructive"
     >
       <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
-      <span>{messageFor(t, code)}</span>
+      <span>{isolateReferences(messageFor(t, code))}</span>
     </p>
   );
 }

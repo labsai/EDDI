@@ -340,7 +340,7 @@ export function ToolApprovalsEditor({
       <p className="text-[10px] text-muted-foreground">
         {t(
           "agentDetail.toolInGroupTurns",
-          "Inside a group turn, a member's gated tool call is auto-rejected (REJECT).",
+          "Inside a team turn, a member's gated tool call is auto-rejected (REJECT).",
         )}
       </p>
     </div>

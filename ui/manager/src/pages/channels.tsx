@@ -121,7 +121,7 @@ export function ChannelsPage() {
           <p className="text-sm text-muted-foreground mt-1">
             {t(
               "pages.channels.subtitle",
-              "Connect agents and groups to messaging platforms like Slack",
+              "Connect agents and agent teams to messaging platforms like Slack",
             )}
           </p>
         </div>

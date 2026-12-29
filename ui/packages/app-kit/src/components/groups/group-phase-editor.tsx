@@ -195,7 +195,7 @@ export function GroupPhaseEditor({
         <p className="text-[10px] text-muted-foreground">
           {t(
             "groups.phasesNoneToEdit",
-            "This group defines no phases. Choose a discussion style, or add phases to the config, before tuning per-phase behaviour.",
+            "This team defines no phases. Choose a discussion style, or add phases to the config, before tuning per-phase behaviour.",
           )}
         </p>
         <Button variant="outline" size="sm" className="mt-2 h-7 text-xs" onClick={onDone}>

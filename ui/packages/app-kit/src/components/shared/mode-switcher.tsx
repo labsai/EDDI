@@ -61,7 +61,7 @@ export function ModeSwitcher({ collapsed = false }: ModeSwitcherProps) {
           "flex w-full items-center justify-center rounded-lg p-2 transition-all",
           "text-sidebar-foreground/70 hover:bg-sidebar-accent/10 hover:text-sidebar-foreground",
         )}
-        aria-label={`${t("nav.switchMode", "Switch workspace")}: ${getModeLabel(inactiveMode.key)}`}
+        aria-label={`${t("nav.switchMode", "Switch app")}: ${getModeLabel(inactiveMode.key)}`}
         title={getModeLabel(inactiveMode.key)}
         data-testid="mode-switcher-trigger"
       >
@@ -76,7 +76,7 @@ export function ModeSwitcher({ collapsed = false }: ModeSwitcherProps) {
   return (
     <nav
       className="flex items-center gap-0.5 rounded-lg bg-sidebar-accent/5 p-0.5"
-      aria-label={t("nav.switchMode", "Switch workspace")}
+      aria-label={t("nav.switchMode", "Switch app")}
       data-testid="mode-switcher-trigger"
     >
       {MODES.map((mode) => {

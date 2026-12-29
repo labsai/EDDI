@@ -190,7 +190,7 @@ function PersonalAccountBody({
     return (
       <div className="space-y-4 p-5" data-testid="personal-account-approved">
         <p className="flex items-start gap-2 text-sm" role="status">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
           <span>
             {t("personalAccounts.approved", {
               agent: agentLabel,

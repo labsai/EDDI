@@ -202,9 +202,10 @@ function AddMemberForm({
         handleSubmit();
       }}
       className="rounded-xl border border-primary/20 bg-primary/5 p-4 space-y-3 animate-in fade-in-0 slide-in-from-top-2 duration-200"
+      data-testid="settings-add-member-form"
     >
       <p className="text-sm font-medium text-foreground">
-        {t("Workforce.settings.addMemberTitle", "Add Team Member")}
+        {t("Workforce.settings.addMemberTitle", "Add member")}
       </p>
 
       <div className="space-y-1.5">
@@ -448,7 +449,7 @@ function WorkforceSettings() {
   const handleSave = useCallback(async () => {
     if (!boardId || !config || resolvedVersion === undefined) return;
     if (!name.trim()) {
-      toast.error(t("Workforce.settings.nameRequired", "Task force name is required"));
+      toast.error(t("Workforce.settings.nameRequired", "Team name is required"));
       return;
     }
     // The backend silently coerces a non-positive ceiling to "unlimited" — the
@@ -512,7 +513,7 @@ function WorkforceSettings() {
         );
       }
       toast.success(
-        t("Workforce.settings.saveSuccess", "Task force settings saved")
+        t("Workforce.settings.saveSuccess", "Team settings saved")
       );
     } catch {
       toast.error(
@@ -552,7 +553,7 @@ function WorkforceSettings() {
         toast.success(
           t(
             "Workforce.settings.deleteAllSuccess",
-            "Task force and all agents deleted"
+            "Team and all its agents deleted"
           )
         );
         // The group is gone: its edits are moot, and `isDirty` has not
@@ -571,7 +572,7 @@ function WorkforceSettings() {
               return;
             }
             toast.error(
-              t("Workforce.settings.deleteError", "Failed to delete task force"),
+              t("Workforce.settings.deleteError", "Failed to delete team"),
               { description: describeGroupDeleteError(err, t) }
             );
           },
@@ -583,7 +584,7 @@ function WorkforceSettings() {
         {
           onSuccess: () => {
             toast.success(
-              t("Workforce.settings.deleteSuccess", "Task force deleted")
+              t("Workforce.settings.deleteSuccess", "Team deleted")
             );
             // The group is gone: its edits are moot, and `isDirty` has not
             // re-rendered yet, so the navigation guard would still block this.
@@ -592,7 +593,7 @@ function WorkforceSettings() {
           },
           onError: () => {
             toast.error(
-              t("Workforce.settings.deleteError", "Failed to delete task force")
+              t("Workforce.settings.deleteError", "Failed to delete team")
             );
           },
         }
@@ -670,7 +671,7 @@ function WorkforceSettings() {
       // fails the whole save with a validation error rather than the one add.
       if (members.length >= MAX_GROUP_MEMBERS) {
         toast.error(
-          t("Workforce.settings.memberLimit", "A task force can hold at most {{max}} members", {
+          t("Workforce.settings.memberLimit", "A team can hold at most {{max}} members", {
             max: MAX_GROUP_MEMBERS,
           })
         );
@@ -727,20 +728,21 @@ function WorkforceSettings() {
       <AppLink
         to={`/workforce/${boardId}?version=${version}`}
         className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors mb-6 group"
+        data-testid="settings-back"
       >
         <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
-        {t("Workforce.settings.backToBoard", "Back to Task Force")}
+        {t("Workforce.settings.backToBoard", "Back to team")}
       </AppLink>
 
       {/* ── Page header ─────────────────────────────────────────── */}
       <div className="mb-8">
         <h1 className="text-2xl font-bold text-foreground tracking-tight">
-          {name || t("Workforce.settings.untitled", "Untitled Task Force")}
+          {name || t("Workforce.settings.untitled", "Untitled team")}
         </h1>
         <p className="text-sm text-muted-foreground mt-1">
           {t(
             "Workforce.settings.subtitle",
-            "Configure your task force settings and workforce"
+            "Configure your agent team and its members"
           )}
         </p>
       </div>
@@ -755,24 +757,25 @@ function WorkforceSettings() {
           id="section-general"
           description={t(
             "Workforce.settings.generalDesc",
-            "Basic configuration for your task force"
+            "Basic configuration for your team"
           )}
         />
 
         <div className="space-y-5 rounded-xl border border-border bg-card p-5 shadow-sm">
           {/* Board Name */}
           <FormField
-            label={t("Workforce.settings.boardName", "Task Force Name")}
+            label={t("Workforce.settings.boardName", "Team name")}
             htmlFor="settings-name"
           >
             <input
               id="settings-name"
+              data-testid="settings-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t(
                 "Workforce.settings.boardNameHint",
-                "Enter task force name…"
+                "Enter a team name…"
               )}
               className="h-10 w-full rounded-lg border border-input bg-background ps-3 pe-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-shadow"
             />
@@ -790,7 +793,7 @@ function WorkforceSettings() {
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t(
                 "Workforce.settings.descriptionHint",
-                "What is this task force about?"
+                "What is this team for?"
               )}
               className="w-full rounded-lg border border-input bg-background ps-3 pe-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-shadow resize-none"
             />
@@ -834,7 +837,7 @@ function WorkforceSettings() {
               <p className="text-xs text-muted-foreground">
                 {t(
                   "Workforce.settings.explicitPhasesNote",
-                  "This task force defines its phases explicitly ({{phases}}), so those run as written — the framework and round count above no longer change the flow.",
+                  "This team defines its phases explicitly ({{phases}}), so those run as written — the framework and round count above no longer change the flow.",
                   { phases: (config?.phases ?? []).map((p) => p.name).join(" → ") },
                 )}{" "}
                 <AppLink
@@ -911,7 +914,7 @@ function WorkforceSettings() {
               <p className="text-xs text-muted-foreground">
                 {t(
                   "Workforce.settings.moderatorlessWarning",
-                  "Restricted to a moderator this task force does not have: {{phases}}. The first member by speaking order will stand in.",
+                  "Restricted to a moderator this team does not have: {{phases}}. The first member by speaking order will stand in.",
                   { phases: moderatorlessPhases.join(", ") },
                 )}
               </p>
@@ -965,11 +968,11 @@ function WorkforceSettings() {
               <path d="M16 3.13a4 4 0 0 1 0 7.75" />
             </svg>
           }
-          title={t("Workforce.settings.team", "Workforce")}
+          title={t("Workforce.settings.team", "Members")}
           id="section-team"
           description={t(
             "Workforce.settings.teamDesc",
-            "Manage the agents participating in your task force"
+            "Manage the agents in your team"
           )}
         />
 
@@ -1084,6 +1087,7 @@ function WorkforceSettings() {
             <button
               type="button"
               onClick={() => setShowAddMember(true)}
+              data-testid="settings-add-member"
               className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-border py-3 text-sm font-medium text-muted-foreground transition-all hover:border-primary/40 hover:text-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Plus className="h-4 w-4" />
@@ -1293,7 +1297,7 @@ function WorkforceSettings() {
                 <p className="text-xs text-muted-foreground">
                   {t(
                     "Workforce.settings.agentFiledTasksDesc",
-                    "Work an agent discovers mid-discussion becomes a real task the next execution wave picks up. Off means the tools do not exist for this group at all.",
+                    "Work an agent discovers mid-discussion becomes a real task the next execution wave picks up. Off means the tools do not exist for this team at all.",
                   )}
                 </p>
               </div>
@@ -1722,12 +1726,12 @@ function WorkforceSettings() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <p className="text-sm font-medium text-foreground">
-                {t("Workforce.settings.deleteBoard", "Dissolve Task Force")}
+                {t("Workforce.settings.deleteBoard", "Delete team only")}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
                 {t(
                   "Workforce.settings.deleteBoardDesc",
-                  "Remove this task force configuration. Agents will remain."
+                  "Delete this agent team. Its agents are kept."
                 )}
               </p>
             </div>
@@ -1740,9 +1744,10 @@ function WorkforceSettings() {
                 setShowDeleteDialog(true);
               }}
               className="shrink-0"
+              data-testid="settings-delete-team"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              {t("Workforce.settings.deleteBoard", "Dissolve Task Force")}
+              {t("Workforce.settings.deleteBoard", "Delete team only")}
             </Button>
           </div>
 
@@ -1753,13 +1758,13 @@ function WorkforceSettings() {
               <p className="text-sm font-medium text-foreground">
                 {t(
                   "Workforce.settings.deleteBoardAll",
-                  "Dissolve Task Force + All Agents"
+                  "Delete team and all its agents"
                 )}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
                 {t(
                   "Workforce.settings.deleteBoardAllDesc",
-                  "Remove this task force and all of its member agents."
+                  "Delete this team and all of its member agents."
                 )}
               </p>
             </div>
@@ -1776,7 +1781,7 @@ function WorkforceSettings() {
               <Trash2 className="h-3.5 w-3.5" />
               {t(
                 "Workforce.settings.deleteBoardAll",
-                "Dissolve Task Force + All Agents"
+                "Delete team and all its agents"
               )}
             </Button>
           </div>
@@ -1847,19 +1852,19 @@ function WorkforceSettings() {
           deleteMode === "all"
             ? t(
                 "Workforce.settings.deleteAllTitle",
-                "Dissolve Task Force & All Agents?"
+                "Delete team and all its agents?"
               )
-            : t("Workforce.settings.deleteTitle", "Dissolve Task Force?")
+            : t("Workforce.settings.deleteTitle", "Delete team?")
         }
         description={
           deleteMode === "all"
             ? t(
                 "Workforce.settings.deleteAllConfirm",
-                "This dissolves this task force and deletes all of its member agents."
+                "This deletes this team and all of its member agents."
               )
             : t(
                 "Workforce.settings.deleteConfirm",
-                "This dissolves this task force. Member agents are not affected."
+                "This deletes this team. Its member agents are not affected."
               )
         }
         confirmLabel={
@@ -1875,7 +1880,7 @@ function WorkforceSettings() {
         <PermanentDeleteOption
           checked={deletePermanently}
           onChange={setDeletePermanently}
-          consequence={deleteMode === "all" ? t("groups.deletePermanentlyWithMembersHint", "Cannot be undone: the group, its workspace and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.") : t("groups.deletePermanentlyHint", "Cannot be undone: the group and its standing workspace (backlog, cadences and their schedules) are removed for good. Without this the group is only marked deleted and stays recoverable until purged.")}
+          consequence={deleteMode === "all" ? t("groups.deletePermanentlyWithMembersHint", "Cannot be undone: the team, its backlog and schedules and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.") : t("groups.deletePermanentlyHint", "Cannot be undone: the team, its backlog, cadences and their schedules are removed for good. Without this the team is only marked deleted and stays recoverable until purged.")}
         />
       </AlertDialog>
     </div>

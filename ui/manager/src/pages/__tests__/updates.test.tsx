@@ -10,7 +10,7 @@ describe("UpdatesPage", () => {
     renderWithProviders(<UpdatesPage />);
 
     const title = screen.getByTestId("updates-page-title");
-    expect(title).toHaveTextContent("EDDI Updates");
+    expect(title).toHaveTextContent(/^Updates$/);
     // The page owns the heading now that the card has none — so this has to be
     // the h1, or the screen has no top-level heading at all (WCAG 2.4.6).
     expect(title.tagName).toBe("H1");
@@ -40,6 +40,6 @@ describe("UpdatesPage", () => {
     renderWithProviders(<UpdatesPage />);
 
     const card = await screen.findByTestId("update-check-card");
-    expect(within(card).queryByText("EDDI Updates")).not.toBeInTheDocument();
+    expect(within(card).queryByText("Updates")).not.toBeInTheDocument();
   });
 });

@@ -1,4 +1,5 @@
 import { localId } from "@/lib/local-id";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -1210,7 +1211,7 @@ export function RagEditor({
               <p className="mt-1 text-xs text-foreground/80" data-testid="rag-owner-only">
                 {t(
                   "ragEditor.ownerOnly",
-                  "Personal: only its owner gets answers from it, and never in a group conversation.",
+                  "Personal: only its owner gets answers from it, and never in a team discussion.",
                 )}
               </p>
             )}
@@ -1302,7 +1303,7 @@ export function RagEditor({
               {t("ragEditor.embeddingParams", "Provider Parameters")}
             </label>
             <p className="mb-1 text-[10px] text-muted-foreground">
-              {t("ragEditor.embeddingParamsHint", "Model name, API key (use ${vault:...} for secrets), base URL, etc.")}
+              {isolateReferences(t("ragEditor.embeddingParamsHint", "Model name, API key (use ${vault:...} for secrets), base URL, etc."))}
             </p>
             <KeyValueEditor
               key={data.embeddingProvider ?? "openai"}

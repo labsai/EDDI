@@ -23,15 +23,12 @@ import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { PermanentDeleteOption } from "@eddi/app-kit/components/shared/permanent-delete-option";
 import { WorkforceCard } from "@/components/workforce/workforce-card";
 import { AgentWorkforceCard } from "@/components/workforce/agent-workforce-card";
-import { KnowledgeHealthCard } from "@/components/workforce/knowledge-health-card";
-import { QuickActions } from "@/components/workforce/quick-actions";
 import { OnboardingHero } from "@/components/workforce/onboarding-hero";
 import { useRecentAgents } from "@/hooks/use-recent-agents";
 import { usePinnedGroups } from "@/hooks/use-pinned-groups";
-import { TemplatesPanel } from "@/components/workforce/templates-panel";
-import type { DiscussionTemplate } from "@/hooks/use-templates";
+import { HomeAuthorSection } from "@/components/workforce/home-author-section";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
-import { EndUserCatalog, CatalogPreview } from "@/components/workforce/catalog-view";
+import { EndUserCatalog } from "@/components/workforce/catalog-view";
 import { HomeComposer, RecentSessions } from "@/components/workforce/workforce-home";
 import { toast } from "sonner";
 
@@ -93,7 +90,7 @@ function DashboardError({ onRetry }: { onRetry: () => void }) {
       <p className="text-sm text-muted-foreground text-center max-w-xs">
         {t(
           "Workforce.dashboard.loadError",
-          "Couldn't load your workspace. Please try again.",
+          "Couldn't load your home page. Please try again.",
         )}
       </p>
       <Button variant="outline" size="sm" onClick={onRetry}>
@@ -168,11 +165,11 @@ function NewTaskForceCard() {
         "min-h-48",
       )}
       to="/workforce/new"
-      aria-label={t("Workforce.dashboard.assembleTaskForce", "Assemble Task Force")}
+      aria-label={t("Workforce.dashboard.assembleTaskForce", "New agent team")}
     >
       <Plus className="h-8 w-8" />
       <span className="text-sm font-medium">
-        {t("Workforce.dashboard.assembleTaskForce", "Assemble Task Force")}
+        {t("Workforce.dashboard.assembleTaskForce", "New agent team")}
       </span>
     </Link>
   );
@@ -194,7 +191,7 @@ function MobileFab() {
         "transition-colors duration-150",
         "sm:hidden",
       )}
-      aria-label={t("Workforce.dashboard.assembleTaskForce", "Assemble Task Force")}
+      aria-label={t("Workforce.dashboard.assembleTaskForce", "New agent team")}
     >
       <Plus className="h-6 w-6" />
     </Link>
@@ -230,16 +227,17 @@ function WorkforceSection() {
 
   return (
     <section
-      aria-label={t("workforce.title", "Your Digital Workforce")}
+      aria-label={t("workforce.title", "Agents")}
+      data-testid="home-agents"
       className="br-section-enter"
       style={{ '--enter-delay': '0ms' } as React.CSSProperties}
     >
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-lg font-semibold text-foreground">
-          {t("workforce.title", "Your Digital Workforce")}
+          {t("workforce.title", "Agents")}
         </h2>
         <span className="text-xs text-muted-foreground">
-          {t("workforce.count", "{{count}} experts", {
+          {t("workforce.count", "{{count}} agents", {
             count: agents.length,
           })}
         </span>
@@ -279,7 +277,7 @@ function WorkforceSection() {
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
           <span>
-            {t("workforce.loadIncomplete", "Some experts could not be loaded.")}
+            {t("workforce.loadIncomplete", "Some agents could not be loaded.")}
           </span>
           <Button
             variant="ghost"
@@ -333,7 +331,6 @@ function AuthorDashboard() {
   const { data: boards, isLoading, isError, refetch } = useAllEnrichedGroupDescriptors();
   const { pinned, togglePin, isPinned } = usePinnedGroups();
   const deleteGroup = useDeleteGroup();
-  const navigate = useNavigate();
 
   const [viewMode, setViewMode] = useState<"grid" | "list">(getStoredViewMode);
   const [bulkMode, setBulkMode] = useState(false);
@@ -391,8 +388,8 @@ function AuthorDashboard() {
     if (failCount === 0) {
       toast.success(
         t("Workforce.dashboard.deletedCount", {
-          defaultValue: "Deleted {{count}} task force",
-          defaultValue_other: "Deleted {{count}} task forces",
+          defaultValue: "Deleted {{count}} agent team",
+          defaultValue_other: "Deleted {{count}} agent teams",
           count: successCount,
         }),
       );
@@ -442,12 +439,17 @@ function AuthorDashboard() {
   if (!boards || boards.length === 0) {
     return (
       <div className="flex-1 min-h-0 overflow-y-auto">
+        {/* "New chat" lands here too, so the composer is never missing. */}
+        <div className="mx-auto w-full max-w-2xl space-y-6 p-5 pb-0 md:p-8 md:pb-0">
+          <HomeComposer />
+          <RecentSessions />
+        </div>
         <OnboardingHero />
       </div>
     );
   }
 
-  // Populated — 3-pillar Intelligence Dashboard
+  // Home: composer, recent, agents, agent teams, then the author section
   return (
     // On a phone, room to scroll the last card clear of the floating button.
     <div className="flex-1 overflow-auto p-5 max-sm:pb-24 md:p-8 space-y-8">
@@ -457,111 +459,25 @@ function AuthorDashboard() {
         <RecentSessions />
       </div>
 
-      {/* ─── Pillar 1: Your Digital Workforce ────────────────── */}
+      {/* ─── Agents ──────────────────────────────────────────── */}
       <WorkforceSection />
 
-      {/* ─── Quick Actions ───────────────────────────────────── */}
+      {/* ─── Agent teams ─────────────────────────────────────── */}
       <section
-        aria-label={t("quickActions.title", "Quick Actions")}
-        className="br-section-enter"
-        style={{ '--enter-delay': '50ms' } as React.CSSProperties}
-      >
-        <h2 className="text-lg font-semibold text-foreground mb-3">
-          {t("quickActions.title", "Quick Actions")}
-        </h2>
-        <QuickActions />
-      </section>
-
-      {/* ─── Knowledge Health ────────────────────────────────── */}
-      <KnowledgeHealthCard />
-
-      {/* ─── What end users see (the catalog) ────────────────── */}
-      <CatalogPreview />
-
-      {/* ─── Templates ────────────────────────────────────────── */}
-      <TemplatesPanel
-        onUseTemplate={(template: DiscussionTemplate) => {
-          navigate(`/workforce/new?template=${template.id}`);
-        }}
-      />
-
-      {/* ─── Pinned Task Forces ───────────────────────────────── */}
-      {pinnedBoards.length > 0 && (
-        <section
-          aria-label={t("Workforce.dashboard.pinned", "Pinned")}
-          className="br-section-enter"
-          style={{ '--enter-delay': '50ms' } as React.CSSProperties}
-        >
-          <div className="flex items-center gap-2 mb-3">
-            <Star className="h-4 w-4 text-primary fill-primary" />
-            <h2 className="text-lg font-semibold text-foreground">
-              {t("Workforce.dashboard.pinned", "Pinned")}
-            </h2>
-          </div>
-          <div className="@container/br-dash">
-            <div className={viewMode === "grid" ? "grid grid-cols-1 @[32rem]/br-dash:grid-cols-2 @[56rem]/br-dash:grid-cols-3 gap-5" : "flex flex-col gap-2"}>
-              {pinnedBoards.map((board) => (
-                <div key={board.id} className="group relative">
-                  {bulkMode && (
-                    <button
-                      type="button"
-                      className="absolute top-2 start-2 z-10 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
-                      aria-label={selectedIds.has(board.id) ? t("Workforce.dashboard.deselect", "Deselect") : t("Workforce.dashboard.selectItem", "Select")}
-                      aria-pressed={selectedIds.has(board.id)}
-                      data-testid={`select-board-${board.id}`}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        toggleSelect(board.id);
-                      }}
-                    >
-                      {selectedIds.has(board.id) ? (
-                        <CheckSquare className="h-5 w-5 text-primary" />
-                      ) : (
-                        <Square className="h-5 w-5 text-muted-foreground" />
-                      )}
-                    </button>
-                  )}
-                  <WorkforceCard
-                    id={board.id}
-                    name={board.name}
-                    description={board.description}
-                    style={board.style}
-                    members={board.members?.map((m) => ({
-                      agentId: m.agentId,
-                      displayName: m.displayName,
-                      speakingOrder: null,
-                      role: null,
-                      memberType: m.memberType,
-                    }))}
-                    lastModified={board.lastModifiedOn ?? board.createdOn}
-                    version={board.version}
-                    viewMode={viewMode}
-                    isPinned={true}
-                    onTogglePin={() => togglePin(board.id)}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* ─── Pillar 2: Active Task Forces ────────────────────── */}
-      <section
-        aria-label={t("Workforce.dashboard.taskForcesLabel", "Active Task Forces")}
+        aria-label={t("Workforce.dashboard.taskForcesLabel", "Agent teams")}
+        data-testid="home-teams"
         className="br-section-enter"
         style={{ '--enter-delay': '100ms' } as React.CSSProperties}
       >
         <div className="mb-4 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-foreground">
-              {t("Workforce.dashboard.title", "Active Task Forces")}
+              {t("Workforce.dashboard.title", "Agent teams")}
             </h2>
             <p className="mt-0.5 text-sm text-muted-foreground">
               {t(
                 "Workforce.dashboard.subtitle",
-                "Collaborative agent groups solving complex challenges.",
+                "Agents that work together on a question.",
               )}
             </p>
           </div>
@@ -585,11 +501,72 @@ function AuthorDashboard() {
             <Button asChild variant="primary" size="sm" className="hidden sm:inline-flex">
               <Link to="/workforce/new">
                 <Users className="h-4 w-4" />
-                {t("Workforce.dashboard.assembleTaskForce", "Assemble Task Force")}
+                {t("Workforce.dashboard.assembleTaskForce", "New agent team")}
               </Link>
             </Button>
           </div>
         </div>
+
+        {/* Pinned teams first, under the section they belong to. */}
+        {pinnedBoards.length > 0 && (
+          <section
+            aria-label={t("Workforce.dashboard.pinned", "Pinned")}
+            className="mb-5"
+          >
+            <div className="flex items-center gap-2 mb-3">
+              <Star className="h-4 w-4 text-primary fill-primary" />
+              <h3 className="text-sm font-semibold text-foreground">
+                {t("Workforce.dashboard.pinned", "Pinned")}
+              </h3>
+            </div>
+            <div className="@container/br-dash">
+              <div className={viewMode === "grid" ? "grid grid-cols-1 @[32rem]/br-dash:grid-cols-2 @[56rem]/br-dash:grid-cols-3 gap-5" : "flex flex-col gap-2"}>
+                {pinnedBoards.map((board) => (
+                  <div key={board.id} className="group relative">
+                    {bulkMode && (
+                      <button
+                        type="button"
+                        className="absolute top-2 start-2 z-10 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+                        aria-label={selectedIds.has(board.id) ? t("Workforce.dashboard.deselect", "Deselect") : t("Workforce.dashboard.selectItem", "Select")}
+                        aria-pressed={selectedIds.has(board.id)}
+                        data-testid={`select-board-${board.id}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          toggleSelect(board.id);
+                        }}
+                      >
+                        {selectedIds.has(board.id) ? (
+                          <CheckSquare className="h-5 w-5 text-primary" />
+                        ) : (
+                          <Square className="h-5 w-5 text-muted-foreground" />
+                        )}
+                      </button>
+                    )}
+                    <WorkforceCard
+                      id={board.id}
+                      name={board.name}
+                      description={board.description}
+                      style={board.style}
+                      members={board.members?.map((m) => ({
+                        agentId: m.agentId,
+                        displayName: m.displayName,
+                        speakingOrder: null,
+                        role: null,
+                        memberType: m.memberType,
+                      }))}
+                      lastModified={board.lastModifiedOn ?? board.createdOn}
+                      version={board.version}
+                      viewMode={viewMode}
+                      isPinned={true}
+                      onTogglePin={() => togglePin(board.id)}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* Responsive card grid / list */}
         <div className="@container/br-dash">
@@ -642,7 +619,7 @@ function AuthorDashboard() {
                 </div>
               ))}
 
-              {/* New task force dashed card */}
+              {/* New team dashed card */}
               <NewTaskForceCard />
             </div>
           ) : (
@@ -694,6 +671,9 @@ function AuthorDashboard() {
         </div>
       </section>
 
+      {/* ─── Author-only: templates, health, catalog preview ── */}
+      <HomeAuthorSection />
+
       {/* ─── Bulk action floating bar ─────────────────────────── */}
       {bulkMode && selectedIds.size > 0 && (
         <div className="fixed bottom-6 inset-x-0 z-40 flex justify-center">
@@ -716,7 +696,7 @@ function AuthorDashboard() {
         </div>
       )}
 
-      {/* Deleting one task force asks first (WorkforceCard's own AlertDialog);
+      {/* Deleting one team asks first (WorkforceCard's own AlertDialog);
           deleting several used to not, which had the more destructive action
           carrying the weaker guard. Same dialog, count in the wording. */}
       <AlertDialog
@@ -726,13 +706,13 @@ function AuthorDashboard() {
           if (!open) setBulkPermanent(false);
         }}
         title={t("Workforce.dashboard.bulkDeleteTitle", {
-          defaultValue: "Dissolve this task force?",
-          defaultValue_other: "Dissolve {{count}} task forces?",
+          defaultValue: "Delete this agent team?",
+          defaultValue_other: "Delete {{count}} agent teams?",
           count: selectedIds.size,
         })}
         description={t(
           "Workforce.dashboard.bulkDeleteConfirm",
-          "This dissolves every selected task force. Member agents are not affected.",
+          "This deletes every selected team. Member agents are not affected.",
         )}
         confirmLabel={
           bulkPermanent
@@ -746,7 +726,7 @@ function AuthorDashboard() {
         <PermanentDeleteOption
           checked={bulkPermanent}
           onChange={setBulkPermanent}
-          consequence={t("groups.deletePermanentlyHint", "Cannot be undone: the group and its standing workspace (backlog, cadences and their schedules) are removed for good. Without this the group is only marked deleted and stays recoverable until purged.")}
+          consequence={t("groups.deletePermanentlyHint", "Cannot be undone: the team, its backlog, cadences and their schedules are removed for good. Without this the team is only marked deleted and stays recoverable until purged.")}
         />
       </AlertDialog>
 

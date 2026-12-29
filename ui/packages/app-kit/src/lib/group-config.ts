@@ -360,7 +360,7 @@ export function groupSaveProblemMessage(t: TFunction, problem: GroupSaveProblem)
     case "devilAdvocateRole":
       return t(
         "groups.saveProblem.devilAdvocateRole",
-        "A Devil's Advocate group needs a member with the role DEVIL_ADVOCATE.",
+        "A Devil's Advocate team needs a member with the role DEVIL_ADVOCATE.",
       );
     case "memberUnassigned":
       return t("groups.saveProblem.memberUnassigned", {
@@ -389,12 +389,12 @@ export function groupSaveProblemMessage(t: TFunction, problem: GroupSaveProblem)
     case "humanInTaskForce":
       return t(
         "groups.saveProblem.humanInTaskForce",
-        "Human members cannot join a task-force group (planning, execution and verification phases).",
+        "Human members cannot join a Task Force team (planning, execution and verification phases).",
       );
     case "humanWithPeerPhases":
       return t(
         "groups.saveProblem.humanWithPeerPhases",
-        "Human members cannot join a group whose phases address each peer in turn, such as peer review.",
+        "Human members cannot join a team whose phases address each peer in turn, such as peer review.",
       );
   }
 }

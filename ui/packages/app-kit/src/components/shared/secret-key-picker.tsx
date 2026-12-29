@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useRef, useEffect, useId } from "react";
+import { isolateReferences } from "./isolate-references";
 import { useTranslation } from "react-i18next";
 import {
   KeyRound,
@@ -1595,10 +1596,10 @@ export function SecretKeyPicker({
                   "secretPicker.mustBeReferenceAuthor",
                   "This field takes a reference to a stored key, not the secret itself. Pick a key, or ask an administrator to store it.",
                 ) + ownKeyHint
-              : t(
+              : isolateReferences(t(
                   "secretPicker.mustBeReference",
                   "This field takes a vault reference, not the secret itself. Pick a key, or store the value in the vault first.",
-                )}
+                ))}
           </span>
         </p>
       )}

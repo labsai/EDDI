@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button, Badge } from "@eddi/ui";
@@ -45,7 +46,7 @@ export function DiscordPlatformFields({ platformConfig, onChange }: DiscordPlatf
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${uid}-${key}-hint ${uid}-${key}-error` : `${uid}-${key}-hint`}
       />
-      <p className="text-xs text-muted-foreground" id={`${uid}-${key}-hint`}>{hint}</p>
+      <p className="text-xs text-muted-foreground" id={`${uid}-${key}-hint`}>{isolateReferences(hint)}</p>
       {error ? (
         <p className="text-xs text-destructive" id={`${uid}-${key}-error`} role="alert" data-testid={`discord-${key}-invalid`}>{error}</p>
       ) : null}

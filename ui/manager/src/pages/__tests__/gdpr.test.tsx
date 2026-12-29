@@ -34,7 +34,7 @@ describe("GDPR Privacy Admin Page", () => {
 
   it("renders the page title", () => {
     renderPage();
-    expect(screen.getByText(/Privacy & Compliance/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Privacy$/)).toBeInTheDocument();
   });
 
   it("renders the user ID input", () => {
@@ -282,7 +282,7 @@ describe("GDPR Privacy Admin Page", () => {
       ["Audit Pseudonymized", "23"],
       ["Logs Pseudonymized", "89"],
       ["Attachments Deleted", "4"],
-      ["Group Conversations Deleted", "3"],
+      ["Team discussions deleted", "3"],
       ["Schedules Deleted", "1"],
     ] as const) {
       const card = screen.getByText(label).closest("div");

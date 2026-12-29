@@ -1,4 +1,5 @@
 import { isNonIdempotentMethod } from "../../lib/http-methods";
+import { isolateReferences } from "../shared/isolate-references";
 import { useState, useCallback, useId, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionTags } from "./action-tags";
@@ -446,10 +447,10 @@ function PropertyInstructionRow({
 
       {instruction.scope === "secret" && (
         <p className="text-[10px] text-muted-foreground" data-testid="property-instruction-secret-hint">
-          {t(
+          {isolateReferences(t(
             "apiCallsEditor.scopeSecretHint",
             "Vaulted: the property holds a ${vault:…} reference, never the value itself. Only a text value can be vaulted, and the turn fails if the vault is not configured.",
-          )}
+          ))}
         </p>
       )}
       {instruction.scope === "secret" && !!instruction.toObjectPath && (
@@ -2170,6 +2171,8 @@ export function ApiCallsEditor({
                 "apiCallsEditor.authHeaderRefPlaceholder",
                 "Optional — ${vault:my-api-key} for a spec behind auth",
               )}
+              // A reference, and so is the example in the placeholder.
+              dir="ltr"
               aria-invalid={!authRefValid}
               aria-label={t(
                 "apiCallsEditor.authHeaderRefLabel",
@@ -2189,10 +2192,10 @@ export function ApiCallsEditor({
                     "apiCallsEditor.authHeaderRefHint",
                     "A vault reference, resolved when the call runs. The stored secret must be the whole header value, including any Bearer prefix.",
                   )
-                : t(
+                : isolateReferences(t(
                     "apiCallsEditor.authHeaderRefInvalid",
                     "Must start with ${vault:…}, ${vars:…} or ${caller:…}. Pasting the key itself would put it in the request URL and every log along the way.",
-                  )}
+                  ))}
             </p>
           </div>
 
@@ -2215,7 +2218,7 @@ export function ApiCallsEditor({
             >
               <AlertCircle className="h-4 w-4 shrink-0 text-destructive" />
               <p className="flex-1 text-xs text-destructive">
-                {discoveryError}
+                {isolateReferences(discoveryError)}
               </p>
               <button
                 type="button"

@@ -23,12 +23,12 @@ export function TaskPricingSection({ task, onChange, readOnly }: TaskSectionProp
   const outputPriceId = useId();
 
   return (
-    <EditorSection label={t("llmEditor.taskPricing", "Plain-Call Pricing")} icon={DollarSign} accent="text-emerald-500">
+    <EditorSection label={t("llmEditor.taskPricing", "Model prices (for cost tracking)")} icon={DollarSign} accent="text-emerald-500">
       <div className="space-y-2" data-testid="task-pricing-section">
         <p className="text-[10px] leading-relaxed text-muted-foreground">
           {t(
             "llmEditor.taskPricingDesc",
-            "Prices this task's ordinary (non-cascade) model calls for cost tracking and group cost ceilings. Unpriced (blank) contributes $0.",
+            "Prices this task's ordinary (non-cascade) model calls for cost tracking and team cost ceilings. Unpriced (blank) contributes $0.",
           )}
         </p>
         <div className="grid grid-cols-2 gap-2">
@@ -171,7 +171,7 @@ function AdvancedPricing({ task, onChange, readOnly }: TaskSectionProps) {
       <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">
         {t(
           "modelPrices.advancedHint",
-          "Blank fields come from the Model Prices catalog. A blank cache price charges cached tokens at the input price; the long-context threshold is the catalog's.",
+          "Blank fields come from the Model prices catalog. A blank cache price charges cached tokens at the input price; the long-context threshold is the catalog's.",
         )}
       </p>
     </details>

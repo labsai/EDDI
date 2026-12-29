@@ -2,7 +2,8 @@ import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Hand, MessageSquare, Pencil, Pin, PinOff, Trash2, Users } from "lucide-react";
+import { ChevronDown, Hand, MessageSquare, Pencil, Pin, PinOff, Trash2, Users } from "lucide-react";
+import { Button } from "@eddi/ui";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
@@ -23,6 +24,11 @@ import {
 import { useChatStore } from "@eddi/app-kit/hooks/use-chat";
 import { ConversationSearch } from "@/components/workforce/conversation-search";
 import { useWorkforceApprovals } from "@/hooks/use-workforce-approvals";
+import { SidebarSectionHeading } from "@/components/workforce/sidebar-section-heading";
+import { useStoredFlag } from "@/hooks/use-stored-flag";
+
+/** Unpinned conversations listed before "Show all", so agents and teams stay in reach. */
+const SIDEBAR_SESSION_LIMIT = 8;
 
 /**
  * The sidebar's list of the signed-in person's chats and team sessions
@@ -34,7 +40,6 @@ import { useWorkforceApprovals } from "@/hooks/use-workforce-approvals";
 export function SessionList() {
   const { t, i18n } = useTranslation();
   const { sessions, isLoading, isError, refetch } = useWorkforceSessions();
-  const groups = useMemo(() => groupSessions(sessions, Date.now()), [sessions]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<WorkforceSession | null>(null);
   const patchChat = usePatchChat();
@@ -45,7 +50,30 @@ export function SessionList() {
   const pausedIds = new Set(pausedItems.map((item) => item.conversationId));
   const location = useLocation();
   const navigate = useNavigate();
-  const activeHref = location.pathname + location.search;
+  // By id, not by href: a handoff link to a team session also names a version.
+  const isOpenSession = (s: WorkforceSession) => {
+    const target = new URL(s.href, window.location.origin);
+    const param = s.kind === "team" ? "conversation" : "conversationId";
+    return location.pathname === target.pathname && new URLSearchParams(location.search).get(param) === s.id;
+  };
+  const [showAll, setShowAll] = useState(false);
+  const allGroups = useMemo(() => groupSessions(sessions, Date.now()), [sessions]);
+  // Pinned, waiting and open conversations are listed however old they are.
+  let recent = 0;
+  let hidden = 0;
+  const shortGroups = allGroups
+    .map((group) => ({
+      ...group,
+      sessions: group.sessions.filter((s) => {
+        const listed = s.pinned || recent++ < SIDEBAR_SESSION_LIMIT || pausedIds.has(s.id) || isOpenSession(s);
+        if (!listed) hidden++;
+        return listed;
+      }),
+    }))
+    .filter((group) => group.sessions.length > 0);
+  const groups = showAll ? allGroups : shortGroups;
+  // A long history can be folded away so agents and teams stay close.
+  const [open, toggleOpen] = useStoredFlag("workforce-sidebar-open-conversations", true);
 
   const formatDate = (ms: number) =>
     new Intl.DateTimeFormat(i18n.language, { month: "short", day: "numeric" }).format(new Date(ms));
@@ -106,7 +134,7 @@ export function SessionList() {
         session.kind === "chat" &&
         location.pathname.startsWith("/workforce/chat") &&
         useChatStore.getState().conversationId === session.id;
-      if (!openInChat && activeHref !== session.href) return;
+      if (!openInChat && !isOpenSession(session)) return;
       navigate("/workforce", { replace: true });
       if (session.kind === "chat" && useChatStore.getState().conversationId === session.id) {
         useChatStore.getState().clearMessages();
@@ -118,9 +146,14 @@ export function SessionList() {
 
   return (
     <section aria-label={t("Workforce.sessions.title", "Your conversations")} data-testid="workforce-sessions">
-      <p className="ps-2 pe-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-        {t("Workforce.sessions.title", "Your conversations")}
-      </p>
+      <SidebarSectionHeading
+        label={t("Workforce.sessions.title", "Your conversations")}
+        open={open}
+        onToggle={toggleOpen}
+        testId="workforce-sessions-toggle"
+      />
+      {open && (
+      <>
       {/* T1.3: while the box holds text, its results replace the list. */}
       <ConversationSearch>
       {isLoading ? (
@@ -150,7 +183,7 @@ export function SessionList() {
                   key={`${session.kind}-${session.id}`}
                   session={session}
                   label={sessionLabel(session, formatDate)}
-                  active={activeHref === session.href}
+                  active={isOpenSession(session)}
                   paused={pausedIds.has(session.id)}
                   renaming={renamingId === session.id}
                   onStartRename={() => setRenamingId(session.id)}
@@ -164,7 +197,22 @@ export function SessionList() {
           </div>
         ))
       )}
+      {hidden > 0 && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="mt-0.5 w-full justify-start text-muted-foreground"
+          aria-expanded={showAll}
+          data-testid="workforce-sessions-show-all"
+          onClick={() => setShowAll((v) => !v)}
+        >
+          <ChevronDown className={cn("h-4 w-4 transition-transform", showAll && "rotate-180")} aria-hidden="true" />
+          {showAll ? t("workforce.showLess", "Show fewer") : t("workforce.showAll", "Show all {{total}}", { total: sessions.length })}
+        </Button>
+      )}
       </ConversationSearch>
+      </>
+      )}
 
       <AlertDialog
         open={deleting !== null}

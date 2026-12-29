@@ -35,9 +35,9 @@ describe("TaskResponseValidationSection", () => {
     renderWithProviders(
       <TaskResponseValidationSection task={emptyTask} onChange={onChange} />
     );
-    expect(
-      screen.getByText("Response Validation & Recovery")
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("llm-section-validation-toggle")).toHaveTextContent(
+      "Check the answer and recover"
+    );
   });
 
   it("renders a selector for each policy field when expanded", () => {
@@ -103,7 +103,7 @@ describe("TaskResponseValidationSection", () => {
       <TaskResponseValidationSection task={emptyTask} onChange={onChange} />
     );
     // Section is collapsed by default (disabled + no timeout) — expand it first
-    await user.click(screen.getByText("Response Validation & Recovery"));
+    await user.click(screen.getByTestId("llm-section-validation-toggle"));
     await user.click(screen.getByTestId("rv-enabled"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({

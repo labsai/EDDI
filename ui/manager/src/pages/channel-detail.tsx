@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useId } from "react";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -180,7 +181,7 @@ function TargetCard({
                 }}
               >
                 <option value="AGENT">{t("channelDetail.typeAgent", "Agent")}</option>
-                <option value="GROUP">{t("channelDetail.typeGroup", "Group")}</option>
+                <option value="GROUP">{t("channelDetail.typeGroup", "Agent team")}</option>
               </select>
             </div>
           </div>
@@ -191,7 +192,7 @@ function TargetCard({
               htmlFor={`target-id-${index}`}
             >
               {target.type === "GROUP"
-                ? t("channelDetail.groupId", "Group ID")
+                ? t("channelDetail.groupId", "Agent team ID")
                 : t("channelDetail.agentId", "Agent ID")}
             </label>
             {/* Both id spaces are UUIDs the user has no way to know by heart,
@@ -299,7 +300,7 @@ function GroupTargetPicker({
       <option value="">
         {isLoading
           ? t("common.loading", "Loading…")
-          : t("channelDetail.selectGroup", "Select a group…")}
+          : t("channelDetail.selectGroup", "Select an agent team…")}
       </option>
       {value && !known && (
         // The group this channel already points at, which the list does not
@@ -634,10 +635,10 @@ export function ChannelDetailPage() {
     const literal = plaintextSecretFields(draft.platformConfig);
     if (literal.length > 0) {
       toast.error(
-        t("channelDetail.plaintextSecret", {
+        isolateReferences(t("channelDetail.plaintextSecret", {
           fields: literal.join(", "),
           defaultValue: `Store ${literal.join(", ")} in the secrets vault and reference it as \${vault:…} — plaintext credentials are not saved.`,
-        }),
+        })),
       );
       return;
     }

@@ -126,7 +126,7 @@ describe("GroupWizardPage — why Next is disabled", () => {
     await user.click(screen.getByTestId("template-blank"));
 
     expect(screen.getByTestId("group-wizard-next")).toBeDisabled();
-    expect(screen.getByTestId("group-wizard-blockers")).toHaveTextContent("Enter a group name.");
+    expect(screen.getByTestId("group-wizard-blockers")).toHaveTextContent("Enter a team name.");
 
     await user.type(screen.getByTestId("gw-name"), "Named");
     expect(screen.queryByTestId("group-wizard-blockers")).not.toBeInTheDocument();
@@ -204,7 +204,7 @@ describe("GroupWizardPage — unsaved work", () => {
     expect(dirty.defaultPrevented).toBe(true);
   });
 
-  it("asks before 'Back to Groups' discards a configured team", async () => {
+  it("asks before 'Back to agent teams' discards a configured team", async () => {
     const user = userEvent.setup();
     renderWithProviders(<GroupWizardPage />, { initialRoute: "/manage/groups/wizard" });
     await user.click(screen.getByTestId("template-blank"));
@@ -234,7 +234,7 @@ describe("GroupWizardPage — presets and role chips", () => {
 
     const note = screen.getByTestId("presets-note");
     expect(note).toHaveTextContent(/starter presets/i);
-    expect(within(note).getByRole("link", { name: "Group Templates" })).toHaveAttribute(
+    expect(within(note).getByRole("link", { name: "Team templates" })).toHaveAttribute(
       "href",
       "/manage/groups/templates",
     );

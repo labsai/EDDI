@@ -221,7 +221,7 @@ function ApprovalQueueRow({
               : "bg-purple-500/10 text-purple-600"
           )}>
             {item.groupId ? (
-              <><Users className="h-3 w-3" /> {t("hitl.group", "Group")}</>
+              <><Users className="h-3 w-3" /> {t("hitl.group", "Agent team")}</>
             ) : (
               <><MessageSquare className="h-3 w-3" /> {t("hitl.regular", "Conversation")}</>
             )}
@@ -241,7 +241,7 @@ function ApprovalQueueRow({
               className="font-mono text-xs text-muted-foreground"
               title={t(
                 "hitl.groupLinkUnavailable",
-                "This group could not be located, so there is no safe link to it.",
+                "This team could not be located, so there is no safe link to it.",
               )}
               data-testid={`link-pending-${item.conversationId}`}
             >
@@ -316,7 +316,7 @@ function ApprovalQueueRow({
                       >
                         {t(
                           "hitl.humanTurnMemberRemoved",
-                          "This person is no longer a member of the group and cannot answer. Cancel the discussion, or let the turn time out.",
+                          "This person is no longer a member of the team and cannot answer. Cancel the discussion, or let the turn time out.",
                         )}
                       </span>
                     )}
@@ -373,7 +373,7 @@ function ApprovalQueueRow({
                       aria-disabled="true"
                       title={t(
                         "hitl.groupLinkUnavailable",
-                        "This group could not be located, so there is no safe link to it.",
+                        "This team could not be located, so there is no safe link to it.",
                       )}
                       data-testid={`view-pending-${item.conversationId}`}
                     >
@@ -901,7 +901,7 @@ export function ApprovalsPage() {
             title: t("hitl.confirmApproveTitle", "Approve request?"),
             description: t(
               "hitl.confirmApproveGroupDescription",
-              "Approve the whole paused phase and resume the discussion. Every task waiting on this pause is approved with it — open the group to decide them individually.",
+              "Approve the whole paused phase and resume the discussion. Every task waiting on this pause is approved with it — open the team to decide them individually.",
             ),
             confirmLabel: t("hitl.approve", "Approve"),
             variant: "warning" as const,
@@ -923,7 +923,7 @@ export function ApprovalsPage() {
             title: t("hitl.confirmRejectTitle", "Reject request?"),
             description: t(
               "hitl.confirmRejectGroupDescription",
-              "Reject the whole paused phase. Every task waiting on this pause is rejected with it, and the discussion does not continue past it — open the group to decide them individually.",
+              "Reject the whole paused phase. Every task waiting on this pause is rejected with it, and the discussion does not continue past it — open the team to decide them individually.",
             ),
             confirmLabel: t("hitl.reject", "Reject"),
             variant: "destructive" as const,
@@ -970,7 +970,7 @@ export function ApprovalsPage() {
         <div className="space-y-2">
           <h1 className="flex items-center gap-2 text-3xl font-bold text-foreground">
             <Hand className="h-8 w-8 text-primary" />
-            {t("pages.approvals", "Pending Approvals")}
+            {t("pages.approvals", "Approvals")}
           </h1>
           <p className="text-muted-foreground">
             {t("pages.approvalsSubtitle", "Review and decide on conversations awaiting human input")}
@@ -989,7 +989,7 @@ export function ApprovalsPage() {
       <div className="space-y-6">
         <h1 className="flex items-center gap-2 text-3xl font-bold text-foreground">
           <Hand className="h-8 w-8 text-primary" />
-          {t("pages.approvals", "Pending Approvals")}
+          {t("pages.approvals", "Approvals")}
         </h1>
         <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-8 text-center">
           <AlertTriangle className="mx-auto h-8 w-8 text-destructive" />
@@ -1009,7 +1009,7 @@ export function ApprovalsPage() {
         <div className="space-y-2">
           <h1 className="flex items-center gap-2 text-3xl font-bold text-foreground">
             <Hand className="h-8 w-8 text-primary" />
-            {t("pages.approvals", "Pending Approvals")}
+            {t("pages.approvals", "Approvals")}
           </h1>
           <p className="text-muted-foreground">
             {t("pages.approvalsSubtitle", "Review and decide on conversations awaiting human input")}
@@ -1072,14 +1072,14 @@ export function ApprovalsPage() {
         {groupsTruncated && (
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" data-testid="approvals-truncated">
             <AlertTriangle className="h-3.5 w-3.5 text-warn-500" />
-            {t("hitl.groupsTruncated", "More group approvals exist than are shown here.")}
+            {t("hitl.groupsTruncated", "More team approvals exist than are shown here.")}
           </span>
         )}
         {/* Group inbox failed but regular list is fine — warn without blocking. */}
         {groupsError && !isError && (
           <span className="inline-flex items-center gap-1 text-xs text-destructive" data-testid="approvals-groups-error">
             <AlertTriangle className="h-3.5 w-3.5" />
-            {t("hitl.groupsLoadError", "Group approvals could not be loaded.")}
+            {t("hitl.groupsLoadError", "Team approvals could not be loaded.")}
           </span>
         )}
       </div>

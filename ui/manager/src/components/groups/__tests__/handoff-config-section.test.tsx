@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { HandoffConfigSection } from "@eddi/app-kit/components/groups/handoff-config-section";
@@ -51,7 +51,7 @@ describe("HandoffConfigSection", () => {
     fireEvent.click(screen.getByTestId("adv-handoff-add-target"));
     const row = screen.getByTestId("adv-handoff-target-0");
     fireEvent.change(row.querySelector('input[aria-label="alias"]')!, { target: { value: "account-desk" } });
-    fireEvent.change(row.querySelector('input[aria-label="target group id"]')!, { target: { value: "g-desk" } });
+    fireEvent.change(within(row).getByTestId("group-select-id"), { target: { value: "g-desk" } });
     expect(last(spy)!.targets).toEqual([{ alias: "account-desk", groupId: "g-desk", description: "" }]);
   });
 
@@ -116,7 +116,7 @@ describe("HandoffConfigSection", () => {
     renderWithProviders(<Harness initial={bad} spy={vi.fn()} />);
     const text = screen.getByTestId("adv-handoff-problems").textContent!;
     expect(text).toContain("Team 1: the alias must be 1-40 characters");
-    expect(text).toContain("Team 1: enter the id of the group");
+    expect(text).toContain("Team 1: enter the id of the team it hands off to.");
     expect(text).toContain("Team 3: the alias 'ok' is used twice.");
     expect(text).toContain("Accepted source 1 must be agent:<id> or group:<id>");
     expect(text).toContain("Accepted source 3 is listed twice.");

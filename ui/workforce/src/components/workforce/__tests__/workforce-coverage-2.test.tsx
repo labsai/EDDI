@@ -154,7 +154,7 @@ describe("Workforce Components – Coverage Batch 2", () => {
         />,
       );
 
-      expect(screen.getByText("Sessions")).toBeInTheDocument();
+      expect(screen.getByText("Discussions")).toBeInTheDocument();
       expect(screen.getByText("Contributions")).toBeInTheDocument();
       expect(screen.getByText("Error Rate")).toBeInTheDocument();
       expect(screen.getByText("Avg Response")).toBeInTheDocument();
@@ -479,13 +479,13 @@ describe("Workforce Components – Coverage Batch 2", () => {
         />,
       );
 
-      expect(screen.getByText("Sessions")).toBeInTheDocument();
+      expect(screen.getByText("Discussions")).toBeInTheDocument();
       // Should have skeleton placeholders
       const skeletons = container.querySelectorAll("[class*='skeleton'], [class*='animate-pulse']");
       expect(skeletons.length).toBeGreaterThan(0);
     });
 
-    it("renders 'No sessions yet' when there are no conversations", async () => {
+    it("renders 'No discussions yet' when there are no conversations", async () => {
       server.use(
         http.get("*/groups/:groupId/conversations", () => {
           return HttpResponse.json([]);
@@ -501,7 +501,7 @@ describe("Workforce Components – Coverage Batch 2", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText("No sessions yet")).toBeInTheDocument();
+        expect(screen.getByText("No discussions yet")).toBeInTheDocument();
       });
     });
 
@@ -646,7 +646,7 @@ describe("Workforce Components – Coverage Batch 2", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText("No sessions yet")).toBeInTheDocument();
+        expect(screen.getByText("No discussions yet")).toBeInTheDocument();
       });
 
       expect(
@@ -930,9 +930,9 @@ describe("Workforce Components – Coverage Batch 2", () => {
         expect(screen.getByText("Knowledge Health")).toBeInTheDocument();
       });
 
-      expect(screen.getByText("Workforce Size")).toBeInTheDocument();
+      expect(screen.getByText("Agents")).toBeInTheDocument();
       expect(screen.getByText("Active Rate")).toBeInTheDocument();
-      expect(screen.getByText("Task Forces")).toBeInTheDocument();
+      expect(screen.getByText("Agent teams")).toBeInTheDocument();
       expect(screen.getByText("Dormant")).toBeInTheDocument();
     });
 

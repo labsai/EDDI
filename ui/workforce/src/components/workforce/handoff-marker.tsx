@@ -38,7 +38,7 @@ export function HandoffOriginMarker({ handoff }: { handoff: WorkforceHandoff }) 
       <ArrowRightLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
       <span dir="auto">
         {handoff.to.kind === "team"
-          ? t("Workforce.handoff.toTeam", "You handed “{{question}}” over to the team {{name}}.", {
+          ? t("Workforce.handoff.toTeam", "You handed “{{question}}” over to the agent team {{name}}.", {
               question: handoff.question,
               name: handoff.to.name,
             })
@@ -50,7 +50,7 @@ export function HandoffOriginMarker({ handoff }: { handoff: WorkforceHandoff }) 
       {href ? (
         <Link to={href} className={linkClass} data-testid={`handoff-open-${handoff.id}`}>
           {handoff.to.kind === "team"
-            ? t("Workforce.handoff.openSession", "Open the team session")
+            ? t("Workforce.handoff.openSession", "Open the team discussion")
             : t("Workforce.handoff.openChat", "Open that chat")}
         </Link>
       ) : (

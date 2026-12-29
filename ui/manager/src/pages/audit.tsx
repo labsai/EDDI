@@ -631,7 +631,7 @@ function AuditHeader({ actions }: { actions?: ReactNode }) {
         </div>
         <div className="flex-1">
           <h1 className="text-2xl font-bold text-foreground">
-            {t("audit.title", "Audit Trail")}
+            {t("audit.title", "Audit trail")}
           </h1>
           <p className="text-sm text-muted-foreground">
             {t("audit.description", "Browse the immutable audit ledger for compliance and debugging.")}
