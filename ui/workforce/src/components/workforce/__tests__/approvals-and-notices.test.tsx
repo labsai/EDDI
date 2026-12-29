@@ -91,6 +91,28 @@ describe("ApprovalsIndicator (T2.3)", () => {
     );
   });
 
+  it("names the team on a team discussion's approval", async () => {
+    server.use(
+      http.get("*/groups/pending-approvals", () =>
+        HttpResponse.json([
+          {
+            conversationId: "gconv-awaiting-1",
+            groupId: "grp1",
+            userId: "manager-user",
+            pausedAt: new Date(Date.now() - 90_000).toISOString(),
+            timeoutPolicy: "WAIT_INDEFINITELY",
+          },
+        ]),
+      ),
+    );
+    mount();
+
+    fireEvent.click(await screen.findByTestId("workforce-approvals-button"));
+
+    const row = await screen.findByTestId("workforce-approval-gconv-awaiting-1");
+    await waitFor(() => expect(row).toHaveTextContent(/Product Review Panel · .*ago/));
+  });
+
   it("jumps to the paused turn in Workforce and closes the panel", async () => {
     mount();
     fireEvent.click(await screen.findByTestId("workforce-approvals-button"));
