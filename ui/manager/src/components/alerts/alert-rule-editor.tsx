@@ -17,6 +17,7 @@ import {
   HEALTH_ALERT_STATUSES,
   HEALTH_TRIGGERS,
   MASKED_URL_SUFFIX,
+  NO_AGENTS,
   type AlertRule,
   type AlertSource,
   type DeliveryTarget,
@@ -70,15 +71,15 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
       return { ...r, delivery };
     });
 
-  // A WATCH rule names no agent; leaving it, a non-administrator starts from no agent again.
+  // A WATCH rule names no agent; leaving it, an administrator starts from every agent, as a new rule does.
   const changeSource = (source: AlertSource) =>
     set({
       source,
       condition: defaultCondition(source),
       ...(source === "WATCH"
-        ? { scope: { allAgents: true, agentIds: [] } }
-        : rule.source === "WATCH" && !isAdmin
-          ? { scope: { allAgents: false, agentIds: [] } }
+        ? { scope: NO_AGENTS }
+        : rule.source === "WATCH" && isAdmin
+          ? { scope: { allAgents: true, agentIds: [] } }
           : {}),
     });
 
