@@ -274,6 +274,23 @@ class SseResponseHeadTest {
         }
 
         @Test
+        @DisplayName("delivers a turn cancelled while held, to the client that is still reading")
+        void keepsFramesOfACancelledTurn() {
+            var channel = held();
+            onTurnThread(() -> {
+                channel.send("cancelled", "{}");
+                channel.send("done", "{}");
+                channel.close(SseChannel.CloseReason.CANCELLED);
+            });
+
+            channel.openResponse();
+
+            assertEquals(List.of("head", "cancelled", "done"), sink.frames());
+            assertTrue(sink.closed);
+            assertEquals(0, streams.pendingBytesTotal());
+        }
+
+        @Test
         @DisplayName("frees the frames of a stream closed for a client that fell behind")
         void dropsFramesOfASlowClient() {
             var channel = held();

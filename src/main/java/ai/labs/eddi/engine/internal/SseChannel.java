@@ -974,8 +974,9 @@ final class SseChannel {
 
     /**
      * Closing a sink writes the response head too, so a held stream leaves it to
-     * {@link #openResponse()}. Its frames are kept only for a stream that ended of
-     * itself: one closed for a vanished or slow client frees them at once.
+     * {@link #openResponse()}. Its frames are kept while a client still reads it
+     * (completed, failed or cancelled): a vanished, slow or timed-out stream frees
+     * them at once.
      */
     private boolean deferSinkClose(CloseReason reason) {
         if (held == null) {
@@ -987,7 +988,7 @@ final class SseChannel {
             if (frames == null) {
                 return false;
             }
-            if (reason != CloseReason.COMPLETED && reason != CloseReason.FAILED) {
+            if (reason == CloseReason.CLIENT_GONE || reason == CloseReason.BACKPRESSURE || reason == CloseReason.IDLE_TIMEOUT) {
                 frames.clear();
             }
             sinkCloseDeferred = true;
