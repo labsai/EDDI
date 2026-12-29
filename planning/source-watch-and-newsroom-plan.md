@@ -1,11 +1,13 @@
 # Source Watch and the Newsroom Example
 
-> **Status: proposal, not approved.** Written 2026-12-28 against `main` at `519314bdbc9`. No code exists.
-> Claims about what EDDI does today come from reading the named files and docs; nothing was run. Re-check them
+> **Status: F1 to F4 are built** (2026-12-29); the changelog and the pages under `docs/` describe what exists.
+> Open: a separate `FEED` origin (D3), publication date and language on chunks (§7), and the newsroom example (§8).
+>
+> Written 2026-12-28 against `main` at `519314bdbc9`, before any code. Claims about what EDDI does today come from reading the named files and docs; nothing was run. Re-check them
 > before starting a phase. Items marked **(to verify)** are open.
 
 A newsroom that observes, selects, researches, writes, gets approval and publishes is the test case for this plan.
-EDDI already has most of the parts. This plan covers the four that are missing, and keeps everything that is only
+EDDI already has most of the parts. This plan covers the four that were missing, and keeps everything that is only
 about news out of the engine.
 
 | # | Feature | What it does | Useful beyond news | Detail here |

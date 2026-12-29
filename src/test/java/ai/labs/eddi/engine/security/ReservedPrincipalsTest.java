@@ -153,6 +153,7 @@ class ReservedPrincipalsTest {
             Map.entry("budget:", "source watch once-a-day notice key (WatchDelivery), not a principal"),
             Map.entry("deliveries:", "source watch once-a-day notice key (WatchDelivery), not a principal"),
             Map.entry("watch-poll:", "schedule name of a source watch poll (WatchPollSchedules), not a principal"),
+            Map.entry("evidence:", "handoff dedupe key of an evidence correction task (EvidenceService), not a principal"),
             Map.entry("hash:", "feed item key derived from a content hash (FeedReader), not a principal"),
             Map.entry("label:", "email processedAction value label:<name> (EmailProcessedAction), not a principal"),
             Map.entry("move:", "email processedAction value move:<folder> (EmailProcessedAction), not a principal"),

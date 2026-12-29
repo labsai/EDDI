@@ -1,0 +1,33 @@
+## ✨ feat(watch): source watch, evidence sheets, near-copy check and knowledge base filters (2026-12-29)
+
+**Repo:** EDDI (`feat/source-watch`)
+
+### What changed and why
+
+The four engine features of [`planning/source-watch-and-newsroom-plan.md`](../../planning/source-watch-and-newsroom-plan.md). None of them knows about news.
+
+- **Source watch** ([`docs/source-watch.md`](../source-watch.md)). A channel integration of type `watch` reads RSS, Atom and JSON feeds on a schedule and gives new (optionally changed) items to an agent, a group, or, with the new target type `BACKLOG`, to a standing team as one task per item. Every seen item is kept in a ledger on MongoDB and PostgreSQL, so an item is delivered at least once and normally once. The first read is a baseline. Item, delivery and cost limits apply per watch. Endpoints: preview, status, items, poll now, redeliver.
+- **Evidence sheets** ([`docs/evidence-sheets.md`](../evidence-sheets.md)). A group can keep claims with their sources beyond one discussion and share them with named groups. Changing a claim that others used files a correction task for them.
+- **Near-copy guardrail** (`near-copy`). Compares output, or the arguments of a tool call, with the sources of the same turn and flags long shared word runs.
+- **Metadata filters** ([`docs/rag.md`](../rag.md)). A knowledge base reference can restrict retrieval by source, title, URL, document id and ingestion date. The store applies the filter while searching.
+- **Shared parts.** `EventDispatcher` now starts turns and discussions for webhooks and watches. `HandoffResult` has a `reference`, and handoffs accept the source `watch:<integrationId>`.
+- **Manager and Platform Operator** cover the new settings and read the new state.
+
+### Design decisions
+
+- A watch files team tasks through `TeamHandoffService`, so the team's consent, intake mode and caps apply. `REVIEW` stays the default.
+- A knowledge base filter that cannot be built returns nothing. Only `onEmptyFilterValue: skipCondition` lets an empty value widen the search.
+- A site's text-and-data-mining reservation is shown, and does not block a watch.
+
+### Known limits
+
+- Turns and tasks that come from a feed carry **no origin taint**, the same as webhooks. [`docs/security.md`](../security.md) says how to set such agents up. A separate `FEED` origin touches about 45 files and is left for its own change.
+- The daily cost budget of a watch does not count group discussions, or work that continues after an approval.
+- A reached limit is only logged.
+- `ingestedAt` is when a chunk was embedded, not when the text was published. Language and publication date are not stored on chunks, and chunks written before this change have no date to filter on until they are ingested again.
+- An evidence claim's `retrievedAt` and `fetched` are not filled in yet.
+- Erasing a person's data deletes the evidence sheets that person created.
+
+### What's next
+
+The `FEED` origin, publication date and language on chunks, and the newsroom example (plan section 8).

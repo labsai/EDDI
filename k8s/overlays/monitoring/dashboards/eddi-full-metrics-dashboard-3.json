@@ -5296,14 +5296,14 @@
 ]
 }
 ,{
-"id":621
+"id":626
 ,"type":"row"
 ,"title":"Source watch"
 ,"collapsed":true
 ,"gridPos":{"h":1,"w":24,"x":0,"y":45}
 ,"panels":[
 {
-"id":622
+"id":627
 ,"type":"timeseries"
 ,"title":"Watch polls by outcome"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -5355,7 +5355,7 @@
 }
 }
 ,{
-"id":623
+"id":628
 ,"type":"timeseries"
 ,"title":"Watch poll duration (mean)"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -5407,7 +5407,7 @@
 }
 }
 ,{
-"id":624
+"id":629
 ,"type":"timeseries"
 ,"title":"Watch items and deliveries"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
@@ -5467,7 +5467,7 @@
 }
 }
 ,{
-"id":625
+"id":630
 ,"type":"timeseries"
 ,"title":"Waiting items and possible gaps"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
