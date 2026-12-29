@@ -18,6 +18,8 @@ import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import ai.labs.eddi.engine.health.model.HealthUsage;
 import ai.labs.eddi.engine.health.model.HealthUsagePoint;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
+import ai.labs.eddi.engine.health.report.HealthMessage;
+import ai.labs.eddi.engine.health.report.HealthMessageCode;
 import ai.labs.eddi.engine.health.report.HealthReports.AgentHealth;
 import ai.labs.eddi.engine.health.report.HealthReports.Check;
 import ai.labs.eddi.engine.health.report.HealthReports.EffectivenessSection;
@@ -540,6 +542,10 @@ class HealthReportServiceTest {
         HealthReports.Measure resolution = effectiveness.measures().get(0);
         assertEquals(1.0, resolution.value(), "the value so far is shown");
         assertEquals("Outcomes are still being evaluated (through 2026-10-20)", resolution.hint());
+        List<HealthMessage> pending = List
+                .of(HealthMessage.of(HealthMessageCode.OUTCOMES_PENDING_THROUGH, Map.of("through", "2026-10-20")));
+        assertEquals(pending, service.outcomesPendingHint(window).messages());
+        assertEquals(pending, resolution.hintMessages(), "the report measure keeps the messages");
 
         // A window that ended before the watermark is complete.
         assertEquals(null, service.outcomesPendingHint(new HealthPeriods.Window(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 18))));
@@ -556,7 +562,9 @@ class HealthReportServiceTest {
         when(never.watermark()).thenReturn(Optional.empty());
         HealthReportService fresh = new HealthReportService(turns, daily, dirty, markers, ratings, testRuns, deployments, HealthSettings.defaults(),
                 Clock.fixed(NOW, ZoneOffset.UTC)).withOutcomes(never);
-        assertEquals("Outcomes are still being evaluated", fresh.outcomesPendingHint(new HealthPeriods.Window(TODAY.minusDays(6), TODAY)).text());
+        HealthHint hint = fresh.outcomesPendingHint(new HealthPeriods.Window(TODAY.minusDays(6), TODAY));
+        assertEquals("Outcomes are still being evaluated", hint.text());
+        assertEquals(List.of(HealthMessage.of(HealthMessageCode.OUTCOMES_PENDING)), hint.messages());
     }
 
     @Test
@@ -565,8 +573,9 @@ class HealthReportServiceTest {
         IHealthOutcomeStore broken = mock(IHealthOutcomeStore.class);
         when(broken.watermark()).thenThrow(new IllegalStateException("store down"));
         service.withOutcomes(broken);
-        assertEquals(HealthReportService.OUTCOMES_PROGRESS_UNREADABLE,
-                service.outcomesPendingHint(new HealthPeriods.Window(TODAY.minusDays(6), TODAY)).text());
+        HealthHint hint = service.outcomesPendingHint(new HealthPeriods.Window(TODAY.minusDays(6), TODAY));
+        assertEquals(HealthReportService.OUTCOMES_PROGRESS_UNREADABLE, hint.text());
+        assertEquals(List.of(HealthMessage.of(HealthMessageCode.OUTCOMES_PROGRESS_UNREADABLE)), hint.messages());
     }
 
     @Test
