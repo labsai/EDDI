@@ -849,7 +849,7 @@
       "title": "Canaux",
       "description": "Slack, e-mail et les autres canaux se configurent sur la page Canaux, où chaque canal désigne l’agent qui répond.",
       "open": "Gérer les canaux",
-      "legacy": "Ce document d’agent contient encore des entrées de canal d’une ancienne version. Elles sont obsolètes : le serveur les convertit au démarrage en canaux sur la page Canaux. Vous ne pouvez que les supprimer ici.",
+      "legacy": "Ce document d’agent contient encore des entrées de canal à l’ancien format. Une entrée peut encore être utilisée : les messages Slack reçoivent leur réponse par elle lorsqu’aucun canal de la page Canaux n’a le même ID du canal. Avant de supprimer une entrée, vérifiez cette page et créez le canal s’il manque. Les entrées ne sont plus modifiables ici.",
       "type": "Type",
       "channelId": "ID du canal",
       "teamId": "ID de l’équipe d’agents",
@@ -859,7 +859,7 @@
       "hidden": "Valeur enregistrée (masquée)",
       "remove": "Supprimer",
       "removeTitle": "Supprimer cette ancienne entrée de canal ?",
-      "removeDesc": "Elle est retirée du document de l’agent à l’enregistrement."
+      "removeDesc": "Si aucun canal de la page Canaux n’a cet ID du canal, l’agent cesse d’y répondre. L’entrée est retirée du document de l’agent à l’enregistrement, et cela prend effet une fois l’agent déployé."
     },
     "links": {
       "approvals": "Ouvrir les approbations",

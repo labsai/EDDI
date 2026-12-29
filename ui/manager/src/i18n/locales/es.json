@@ -849,7 +849,7 @@
       "title": "Canales",
       "description": "Slack, correo y otros canales se configuran en la página Canales, donde cada canal apunta al agente que responde.",
       "open": "Gestionar canales",
-      "legacy": "Este documento del agente aún contiene entradas de canal de una versión anterior. Están obsoletas: el servidor las convierte al arrancar en canales de la página Canales. Aquí solo puede eliminarlas.",
+      "legacy": "Este documento del agente aún contiene entradas de canal en el formato antiguo. Una entrada puede seguir en uso: los mensajes de Slack se responden a través de ella cuando ningún canal de la página Canales tiene el mismo ID del canal. Antes de eliminar una entrada, compruebe esa página y cree el canal si falta. Aquí ya no se pueden editar las entradas.",
       "type": "Tipo",
       "channelId": "ID del canal",
       "teamId": "ID del equipo de agentes",
@@ -859,7 +859,7 @@
       "hidden": "Valor almacenado (oculto)",
       "remove": "Eliminar",
       "removeTitle": "¿Eliminar esta entrada de canal antigua?",
-      "removeDesc": "Se quita del documento del agente al guardar."
+      "removeDesc": "Si ningún canal de la página Canales tiene este ID del canal, el agente deja de responder allí. La entrada se quita del documento del agente al guardar y el cambio surte efecto cuando se despliega el agente."
     },
     "links": {
       "approvals": "Abrir Aprobaciones",

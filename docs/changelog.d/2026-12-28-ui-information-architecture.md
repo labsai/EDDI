@@ -22,12 +22,16 @@ end users building shortcuts that only an author can use.
   libraries), Unused resources (Orphans), Sync agents (Sync), Cluster (Coordinator), Backlog &
   schedule (a team's workspace). The command palette still finds the old names.
 - Breadcrumbs show the name of a team, workflow, resource, channel or connection, not its id.
-  Choosing another version of a workflow now changes the address too, so the name follows it.
+  Choosing another version of a workflow now changes the address too, so the name follows it. Saving
+  does the same, so a reload opens the version just saved.
 - The OpenAPI explorer and the documentation moved from the sidebar into the Help menu.
 
 **Agent page**: seven tabs (Overview, Behavior, Memory, Safety & approvals, Publishing, Quality,
 Advanced), each with its own address. Overview shows the prompt, model and tools with a direct link
 to edit them. The control for session forking, which has no effect yet, is gone; a stored value is kept.
+Channels can no longer be added or edited there: they are set up on the Channels page. Entries an agent
+still holds in the old format are shown and can be removed. The page says that such an entry may still be
+in use, because Slack is answered through it as long as no channel covers its channel ID.
 
 **LLM editor**: model, key, temperature, prompt and trigger come first; everything else sits in
 seven named groups that are closed until opened, name what is set, and open by themselves when a value is invalid.
