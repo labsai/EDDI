@@ -131,7 +131,7 @@ PATCH /hitl/samples/{id}
 `FLAGGED` needs a reason code from the agent's vocabulary (400 `UNKNOWN_REASON_CODE`); the reviewer is always the
 caller; a sample reviewed, expired or changed since it was read answers 409 `SAMPLE_ALREADY_REVIEWED`. There is no bulk
 verdict on purpose — approving many samples in one click is the rubber-stamping the queue exists to prevent. The
-**Manager → Approvals → Oversight** page is the review UI. Expired samples are shown, not hidden: a rising expiry share means the
+**Manager → Oversight** page is the review UI. Expired samples are shown, not hidden: a rising expiry share means the
 deployment's oversight capacity is short.
 
 ## Earned autonomy

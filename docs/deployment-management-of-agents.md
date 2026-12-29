@@ -737,7 +737,7 @@ document *and* its entire version history.
 Pass the **same** `includeDeleted` value you used for the scan, so the purge acts on the set you
 reviewed.
 
-In the Manager (**Unused resources** page) each listed resource links to its detail page so you can inspect it
+In the Manager (**Orphans** page) each listed resource links to its detail page so you can inspect it
 before purging, and **Purge All** opens a confirmation dialog that requires typing the number of
 orphans. A failed scan is shown as an error with the server's message (it never falls back to the
 empty "Scan your platform" state), and a refused purge shows the server's reason, such as the 409

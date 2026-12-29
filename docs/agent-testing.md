@@ -13,7 +13,7 @@ regexes are there too, as the secondary signal.
 
 > **Scope.** This page describes suites, runs, tool mocks, REST, MCP and the
 > Manager: suites are edited under **Resources → Test Suites**, and an agent's
-> detail page has a **Golden conversations** section (**Quality** tab) that starts a run, cancels
+> detail page has a **Golden conversations** section that starts a run, cancels
 > one in progress and shows its results. Generating a suite from a recorded
 > conversation, an LLM-as-judge expectation and a deployment gate are planned
 > follow-ups. Suites are not yet included in agent export ZIPs.

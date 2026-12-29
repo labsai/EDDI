@@ -42,8 +42,8 @@ building shortcuts in a folded "Build and manage" section for authors only, one 
 teams, and plainer wording. On a phone, the "Threads" tab is now "Team" and appears while a team is open.
 
 **Platform Operator**: names the pages as they are called now (revision note
-`2026-12-28-manager-page-names`). Documentation updated, above all the
-[tour of the Manager](../agent-manager-gui.md).
+`2026-12-28-manager-page-names`). The documentation follows in its
+own change (`docs/ui-information-architecture`).
 
 ### Design decisions
 

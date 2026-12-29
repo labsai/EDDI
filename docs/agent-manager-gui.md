@@ -15,7 +15,7 @@ One EDDI instance serves every UI from its own port (7070 by default):
 | `/manage` | The Manager — everything on the rest of this page |
 | `/workforce` | The Workforce workspace: a separate, simpler shell for running teams of agents (group conversations) |
 | `/chat` | The standalone Chat UI for end users |
-| `/q/swagger-ui` | The REST API explorer, linked from the Manager's Help menu |
+| `/q/swagger-ui` | The REST API explorer, linked from the Manager's sidebar |
 
 The Manager talks to the backend that served it; there is nothing to configure in the browser. A sidebar switch moves between the Manager and Workforce shells.
 
@@ -36,30 +36,30 @@ It listens on port 3000 (override with the `PORT` environment variable) and prox
 
 When OIDC is enabled on the backend (`QUARKUS_OIDC_TENANT_ENABLED=true`), the backend tells the Manager to sign in through Keycloak (`keycloak-js`, client `eddi-frontend`); the access token is refreshed before it expires. With authentication off, the Manager is open to anyone who can reach it. See [Security](security.md) for the Keycloak setup.
 
-The **backend** decides what each request may do; the Manager only stops offering what it would refuse, from one permission map (`ui/packages/app-kit/src/lib/roles.ts`, derived from the `@RolesAllowed` on the REST interfaces). When your token carries EDDI roles, the sidebar and the command palette hide the screens your roles cannot use, **typing the address of one shows a "not available for your role" page** that names your role and the role it needs, and buttons for actions only an administrator may take (for example creating or deleting a connection, or the agent setup wizard) are hidden or disabled. Logs, Cluster, Audit trail, Secrets, Quotas, Unused resources, Privacy and Branding need `eddi-admin` (the cluster console also admits `eddi-viewer`); the dashboard, agents, agent teams, workflows, resources, channels, intent routing, schedules, variables, Workspaces, Model prices, Connections, Feedback and Alerts need `eddi-admin` or `eddi-editor`; Approvals admits admin, editor, approver and user; User data needs `eddi-admin` or `eddi-user`. The guided agent setup needs `eddi-admin`: an editor sees the option disabled with the reason and creates the agent with Quick Create. The agent team wizard and the Workforce team wizard call the same admin-only endpoint for every member they create, so for an editor their "create new" option is disabled and members must be existing agents. An `eddi-user` is deliberately not offered Test chat or the Platform Operator in the Manager (both need the agent list, which is admin and editor only); Workforce is their chat. With authentication off, or when the token holds no EDDI role at all (roles mapped from another claim), every entry is shown and nothing is gated. The roles that matter most here:
+The **backend** decides what each request may do; the Manager only stops offering what it would refuse, from one permission map (`ui/packages/app-kit/src/lib/roles.ts`, derived from the `@RolesAllowed` on the REST interfaces). When your token carries EDDI roles, the sidebar and the command palette hide the screens your roles cannot use, **typing the address of one shows a "not available for your role" page** that names your role and the role it needs, and buttons for actions only an administrator may take (for example creating or deleting a connection, or the agent setup wizard) are hidden or disabled. Logs, Cluster, Audit Trail, Secrets, Quotas, Orphans, Privacy and Branding need `eddi-admin` (the cluster console also admits `eddi-viewer`); the dashboard, agents, workflows, groups, channels, resources, triggers, schedules, variables, Workspaces, Model Prices, Connections, Feedback and Alerts need `eddi-admin` or `eddi-editor`; Approvals admits admin, editor, approver and user; User Data needs `eddi-admin` or `eddi-user`. The guided agent setup needs `eddi-admin`: an editor sees the option disabled with the reason and creates the agent with Quick Create. The group wizard and the Workforce team wizard call the same admin-only endpoint for every member they create, so for an editor their "create new" option is disabled and members must be existing agents. An `eddi-user` is deliberately not offered Chat or the Platform Operator in the Manager (both need the agent list, which is admin and editor only); Workforce is their chat. With authentication off, or when the token holds no EDDI role at all (roles mapped from another claim), every entry is shown and nothing is gated. The roles that matter most here:
 
 | Role | Typical use in the Manager |
 | --- | --- |
-| `eddi-admin` | Everything, and required for the admin screens: secrets vault, connections, tenant quotas, GDPR, logs, audit trail, cluster, unused-resource cleanup, and the agent setup wizard / Platform Operator activation (both call the admin-only `/administration/agents/setup` endpoints) |
+| `eddi-admin` | Everything, and required for the admin screens: secrets vault, connections, tenant quotas, GDPR, logs, audit trail, coordinator, orphan cleanup, and the agent setup wizard / Platform Operator activation (both call the admin-only `/administration/agents/setup` endpoints) |
 | `eddi-editor` | Authoring agents, workflows and resources, picking stored API keys by name; global variables, schedules, import/export |
 | `eddi-approver` | Deciding human-in-the-loop approvals across all conversations |
 | `eddi-user` | Talking to agents and handling their own conversations and approvals |
-| `eddi-viewer` | One screen of its own in the Manager: the Cluster screen (the cluster console, read-only), which is where a viewer lands. Realm accounts also hold `eddi-user`, so a viewer additionally gets what a user gets (Approvals, User data, Workforce). The role is accepted by the MCP read tools and by only a few REST endpoints — among them its own conversations (read, rename, pin and delete, owner-checked) and the cluster status; the complete list is in [Security → Role Tiers](security.md#role-tiers) — not by the configuration stores, so every other screen shows a "not available for your role" page |
+| `eddi-viewer` | One screen of its own in the Manager: the Cluster screen (the cluster console, read-only), which is where a viewer lands. Realm accounts also hold `eddi-user`, so a viewer additionally gets what a user gets (Approvals, User Data, Workforce). The role is accepted by the MCP read tools and by only a few REST endpoints — among them its own conversations (read, rename, pin and delete, owner-checked) and the cluster status; the complete list is in [Security → Role Tiers](security.md#role-tiers) — not by the configuration stores, so every other screen shows a "not available for your role" page |
 
 There is no role hierarchy on the REST API: `eddi-admin` does not imply the others. See [Security](security.md) for the role model.
 
 ## Page layout
 
-- **Sidebar** — grouped into Home, Build, Connect, Monitor, Access & data and System; sections collapse (System starts collapsed), and the whole sidebar collapses to icons. Pages that belong together share one entry and appear as tabs above the page, for example Workflows and Resources under *Building blocks*. The Help menu at the bottom restarts the guided tours and links to the documentation site and the OpenAPI explorer.
+- **Sidebar** — grouped into Core, Build & Test, Monitor and Admin; sections collapse, and the whole sidebar collapses to icons. It also links to the OpenAPI explorer and to the documentation site, and holds a Help menu that restarts the guided tours.
 - **Top bar** — platform health indicator, workspace notifications, the Platform Operator drawer, language and theme (light, dark, system) switchers, and the user menu (with **Linked accounts** and logout when signed in).
-- **Command palette** — `Ctrl+K` / `Cmd+K` searches pages (by their former names too) and agents, and offers quick actions such as creating an agent or opening chat.
+- **Command palette** — `Ctrl+K` / `Cmd+K` searches pages and agents and offers quick actions such as creating an agent or opening chat.
 - **Languages** — English, German, French, Spanish, Arabic (right-to-left), Chinese, Thai, Japanese, Korean, Portuguese and Hindi.
 
-## Home
+## Core
 
 ### Dashboard (`/manage`)
 
-Platform health at a glance (backend, cluster connection, vault status), recent conversations, quick actions, and a discovery card for the Platform Operator until it is activated.
+Platform health at a glance (backend, coordinator connection, vault status), recent conversations, quick actions, and a discovery card for the Platform Operator until it is activated.
 
 ### Platform Operator (`/manage/operator`)
 
@@ -89,8 +89,6 @@ Activation checks that the deployment exposes every allow-listed endpoint, build
 
 The operator can be asked to create a first agent from a description, as an alternative to the wizard below. See [Workspaces](workspaces.md#the-platform-operator) for how it behaves when workspaces are enforced.
 
-## Build
-
 ### Agents (`/manage/agents`)
 
 Search, sort and switch between card and table views. From here you can:
@@ -99,103 +97,80 @@ Search, sort and switch between card and table views. From here you can:
 - **Import** an agent from a ZIP and **export** one to a ZIP — see [Import/Export an Agent](import-export-an-agent.md).
 - **Duplicate**, **delete**, and **share** an agent (sharing applies when [workspaces](workspaces.md) are enforced).
 
-### Capabilities (`/manage/capabilities`)
-
-The second tab of Agents: find agents by the skills they declare, with a highest-confidence or all-matches strategy. See [Capability Matching](capability-match-guide.md).
-
 ### Agent detail (`/manage/agentview/:id`)
 
-One agent's configuration: its workflows (add, remove, update to the latest version), version picker, deploy and undeploy per environment (`production` and `test`, with options to end active conversations or undeploy earlier versions), and a chat button for any environment it is live in.
-
-The settings are on seven tabs, and each tab has its own address (`?tab=…`):
-
-| Tab | What it holds |
-| --- | --- |
-| **Overview** | The prompt, model and tools at a glance with a link to edit them, the environments, and the workflows |
-| **Behavior** | How the agent takes its turns, self-continuation, and its limits |
-| **Memory** | What the agent remembers about its users, the rules for writing it, and checkpoints |
-| **Safety & approvals** | Human approval, approval oversight, and identity & signing |
-| **Publishing** | How people and other agents find it: the catalog, its appearance, A2A, capabilities and channels |
-| **Quality** | Feedback ratings, health, conversation review and golden conversations |
-| **Advanced** | Rarely needed settings and the raw configuration |
-
-The page opens at the agent's current version and shows nothing until it knows which version that is; if the version list cannot be read it shows an error with *Retry*, never an older version in its place. Shared with you at `VIEW`, the page is read-only: the sections still open, but there is no Save, no deploy or undeploy and no change to the workflow list, while Duplicate, Export and Chat stay available. See [Deployment Management](deployment-management-of-agents.md), [Human-in-the-Loop](hitl.md), [User Memory](user-memory.md) and [A2A Protocol](a2a-protocol.md).
+One agent's configuration: its workflows (add, remove, update to the latest version), version picker, deploy and undeploy per environment (`production` and `test`, with options to end active conversations or undeploy earlier versions), and a chat button for any environment it is live in. It also holds the agent-level settings — human-in-the-loop approval rules for tool calls, persistent user memory and Dream consolidation, memory write guardrails, session forking, A2A exposure and declared capabilities, message signing, channel connectors, and conversation review. The page opens at the agent's current version and shows nothing until it knows which version that is; if the version list cannot be read it shows an error with *Retry*, never an older version in its place. Shared with you at `VIEW`, the page is read-only: the sections still open, but there is no Save, no deploy or undeploy and no change to the workflow list, while Duplicate, Export and Chat stay available. See [Deployment Management](deployment-management-of-agents.md), [Human-in-the-Loop](hitl.md), [User Memory](user-memory.md) and [A2A Protocol](a2a-protocol.md).
 
 ### Agent Studio (`/manage/studio/:agentId`)
 
 A full-screen workspace for one agent: the pipeline drawn as a sequence of stages, an inline editor for the stage you click, and a chat panel with debugging next to it — so you can edit a step and test it without leaving the page.
 
-### Agent teams (`/manage/groups`)
-
-Agents that work together on a question. The API and the configuration files call a team a *group*.
-
-- **Team list** — search, create and delete teams.
-- **New agent team** (`/manage/groups/wizard`) — start from a template or from scratch, pick a discussion style, and fill each seat with an existing agent, a newly created one, or a nested team.
-- **Team templates** (`/manage/groups/templates`) — packaged, pre-tuned discussions such as an advisory board, a peer review panel, a risk assessment, independent estimates, a pro/con debate, a negotiation or a task force; you assign agents to the named roles.
-- **Team detail** (`/manage/groups/:id`) — the configuration, a live discussion view, and its history.
-- **Backlog & schedule** (`/manage/groups/:id/workspace`) — a team's persistent task backlog and recurring cadences (cron schedules with per-run task and cost limits), plus per-member reliability and cost statistics.
-
-See [Group Conversations](group-conversations.md).
-
-### Building blocks
-
-The parts agents are made of, as two tabs: Workflows and Resources.
-
 ### Workflows (`/manage/workflows`, `/manage/workflowview/:id`)
 
 A workflow is the ordered pipeline of extensions an agent runs. The workflow editor is a drag-and-drop pipeline builder: add extensions (rules, LLM, API calls, MCP calls, property setter, output, parser, knowledge bases), reorder them, and open each one's editor. See [Extensions](extensions.md) and [Architecture](architecture.md).
 
-### Resources (`/manage/resources`)
+### Groups (`/manage/groups`)
 
-Every reusable configuration document, by type: rules, API calls, output sets, dictionaries, LLM, property setter, MCP calls, knowledge bases (RAG), prompt snippets and parsers. Each type has a form editor and a raw JSON (Monaco) editor; every save creates a new version. See the per-extension guides linked from [Extensions](extensions.md), plus [RAG](rag.md) and [Prompt Snippets](prompt-snippets-guide.md).
+Multi-agent group conversations.
 
-### Test chat (`/manage/chat`)
+- **Group list** — search, create and delete groups.
+- **Group Setup Wizard** (`/manage/groups/wizard`) — start from a template or from scratch, pick a discussion style, and fill each seat with an existing agent, a newly created one, or a nested group.
+- **Group Templates** (`/manage/groups/templates`) — packaged, pre-tuned discussions such as an advisory board, a peer review panel, a risk assessment, independent estimates, a pro/con debate, a negotiation or a task force; you assign agents to the named roles.
+- **Group detail** (`/manage/groups/:id`) — the configuration, a live discussion view, and its history.
+- **Standing Team Workspace** (`/manage/groups/:id/workspace`) — a group's persistent task backlog and recurring cadences (cron schedules with per-run task and cost limits), plus per-member reliability and cost statistics.
 
-Test-chat with any deployed agent: streamed responses with a live tool-activity view, file attachments, a secret-input mode for values that should not be stored in plain text, undo and redo of the last step, retry of a failed step, and conversation history. See [Attachments](attachments-guide.md).
-
-## Connect
+See [Group Conversations](group-conversations.md).
 
 ### Channels (`/manage/channels`)
 
 Channel integrations that connect agents (or a group) to Slack: bot token and signing secret (preferably as vault references), the channel ID, a default target and keyword-routed targets. See [Slack Integration](slack-integration.md).
 
-### Connections, intent routing and schedules
+### Capabilities (`/manage/capabilities`)
 
-- **Connections** (`/manage/connections`) — named outbound credentials (static keys, HTTP Basic, OAuth service accounts, per-user OAuth) that agents reference as `${connection:name}`. Managing them needs `eddi-admin`; every signed-in user can link their own accounts under **Linked accounts** (`/manage/linked-accounts`, in the user menu). See [Connections](connections.md).
-- **Intent routing** (`/manage/triggers`) — map an intent to one or more agent deployments for managed, automatically routed conversations. See [Managed Agents](managed-agents.md).
-- **Schedules** (`/manage/schedules`) — cron and heartbeat schedules that trigger agents, their fire history, and failed or dead-lettered fires. See [Scheduling](scheduling.md).
+Find agents by the skills they declare, with a highest-confidence or all-matches strategy. See [Capability Matching](capability-match-guide.md).
+
+## Build and test
+
+### Resources (`/manage/resources`)
+
+Every reusable configuration document, by type: rules, API calls, output sets, dictionaries, LLM, property setter, MCP calls, knowledge bases (RAG), prompt snippets and parsers. Each type has a form editor and a raw JSON (Monaco) editor; every save creates a new version. See the per-extension guides linked from [Extensions](extensions.md), plus [RAG](rag.md) and [Prompt Snippets](prompt-snippets-guide.md).
+
+### Chat (`/manage/chat`)
+
+Test-chat with any deployed agent: streamed responses with a live tool-activity view, file attachments, a secret-input mode for values that should not be stored in plain text, undo and redo of the last step, retry of a failed step, and conversation history. See [Attachments](attachments-guide.md).
+
+### Triggers (`/manage/triggers`)
+
+Map an intent to one or more agent deployments for managed, automatically routed conversations. See [Managed Agents](managed-agents.md).
 
 ## Monitor
 
+- **Logs** (`/manage/logs`) — a live server log stream and a searchable history, filterable by level, agent, conversation and instance. See [Log Administration](log-administration.md).
 - **Conversations** (`/manage/conversations`) — filter by agent, version and state, open a conversation's detail view (transcript, attachments, and any pending approval), and soft- or permanently delete. See [Conversations](conversations.md).
-- **Active conversations** (`/manage/conversations/monitoring`) — the second tab of Conversations: the in-flight conversations of one agent version; end a selection safely (paused conversations have their approvals cancelled) or purge ended conversations older than N days.
+- **Active Conversations** (`/manage/conversations/monitoring`) — the in-flight conversations of one agent version; end a selection safely (paused conversations have their approvals cancelled) or purge ended conversations older than N days.
+- **Coordinator** (`/manage/coordinator`) — conversation-processing statistics and the dead-letter queue, with replay, discard and purge. See [Coordinator Admin](coordinator-admin.md).
 - **Approvals** (`/manage/approvals`) — the human-in-the-loop inbox for paused conversations and paused group phases: inspect what each pending tool call would do (arguments redacted), approve or reject per call, amend arguments, or cancel. Admins and approvers see every pending approval; other users see their own conversations'. The sidebar shows the pending count. See [Human-in-the-Loop](hitl.md).
-- **Oversight** (`/manage/oversight`) — the second tab of Approvals: how approvals turn out, what ran without approval, and which tool categories have earned less friction. See [HITL Oversight](hitl-oversight.md).
-- **Agent health** (`/manage/health`) — which agents are getting worse, and why. See [Agent Health](agent-health.md).
+- **Oversight** (`/manage/oversight`) — how approvals turn out, what ran without approval, and which tool categories have earned less friction. See [HITL Oversight](hitl-oversight.md).
 - **Feedback** (`/manage/feedback`) — the ratings people gave your agents' conversations, and the ones still waiting for a look. See [Conversation Ratings](conversation-ratings.md).
 - **Alerts** (`/manage/alerts`) — rules that raise an alert on low ratings or failed turns, delivered to this inbox, Slack or a webhook. See [Alerts](alerts.md).
+- **Audit Trail** (`/manage/audit`) — the audit ledger by conversation or by agent: each pipeline task with its inputs, outputs, LLM details, tool calls, cost and timing, and its integrity verification. Administrators also see whether [signed checkpoints](audit-ledger.md#checkpoints) are on, the newest one, and whether publishing them works. See [Audit Ledger](audit-ledger.md).
 
-## Access & data
+## Admin
 
 - **Workspaces** (`/manage/workspaces`) — your spaces and the secrets and variables each one keeps; for an admin, whether workspaces are enforced, the token claim that carries teams, and where new work lands. Workspaces are off unless `eddi.workspaces.enabled=true`. See [Workspaces](workspaces.md).
 - **Secrets** (`/manage/secrets`) — the encrypted vault per tenant: store, rotate and delete secrets, which agents reference as `${vault:key}`. Values can be written but are never shown again. See [Secrets Vault](secrets-vault.md).
+- **Connections** (`/manage/connections`) — named outbound credentials (static keys, HTTP Basic, OAuth service accounts, per-user OAuth) that agents reference as `${connection:name}`. Managing them needs `eddi-admin`; every signed-in user can link their own accounts under **Linked accounts** (`/manage/linked-accounts`, in the user menu). See [Connections](connections.md).
 - **Variables** (`/manage/variables`) — deployment-wide global variables, used as `{vars.key}` in prompts or `${vars:key}` in configs, with an option to include each in agent exports. Not for sensitive values. See [Global Variables](global-variables.md).
-- **Shared documents** (`/manage/team-libraries`) — the document libraries of your teams, and for an administrator each team's limits. See [Document Handover](document-handover.md).
-- **User data** (`/manage/userdata`) — under *User data & privacy*: per-user persistent memories, long-term properties and managed-conversation bindings, in tabs. See [User Memory](user-memory.md) and [Properties](properties.md).
-- **Privacy** (`/manage/gdpr`) — the second tab of *User data & privacy*, for one user ID: export all stored data (Art. 15/20), erase it (Art. 17) with a per-category result, and restrict or resume processing (Art. 18). The page says explicitly when an export or an erasure is incomplete. See [GDPR Compliance](gdpr-compliance.md).
-
-## System
-
-- **Cluster** (`/manage/coordinator`) — conversation-processing statistics and the dead-letter queue, with replay, discard and purge. See [Coordinator Admin](coordinator-admin.md).
-- **Logs** (`/manage/logs`) — a live server log stream and a searchable history, filterable by level, agent, conversation and instance. See [Log Administration](log-administration.md).
-- **Audit trail** (`/manage/audit`) — the audit ledger by conversation or by agent: each pipeline task with its inputs, outputs, LLM details, tool calls, cost and timing, and its integrity verification. Administrators also see whether [signed checkpoints](audit-ledger.md#checkpoints) are on, the newest one, and whether publishing them works. See [Audit Ledger](audit-ledger.md).
-- **Quotas** (`/manage/quotas`) — under *Usage & costs*: per-tenant rate limits, conversation caps and monthly cost budgets, live usage, and counter reset. See [Tenant Quotas](tenant-quotas.md).
-- **Model prices** (`/manage/model-prices`) — the second tab of *Usage & costs*: the deployment-wide price table every model call is charged at when its config names no price, and what happens to a call nobody priced. See [Model Pricing](model-pricing.md).
-- **Sync agents** (`/manage/sync`) — connect to another EDDI instance, match its agents to local ones, preview the changes and sync. Synced changes are saved as new versions and are not deployed automatically. See [Agent Sync](agent-sync-guide.md).
-- **Unused resources** (`/manage/orphans`) — scan for extension configs no workflow or agent references, then purge them. Purging is blocked unless the last scan completed.
+- **Quotas** (`/manage/quotas`) — per-tenant rate limits, conversation caps and monthly cost budgets, live usage, and counter reset. See [Tenant Quotas](tenant-quotas.md).
+- **Model Prices** (`/manage/model-prices`) — the deployment-wide price table every model call is charged at when its config names no price, and what happens to a call nobody priced. See [Model Pricing](model-pricing.md).
+- **Schedules** (`/manage/schedules`) — cron and heartbeat schedules that trigger agents, their fire history, and failed or dead-lettered fires. See [Scheduling](scheduling.md).
+- **User Data** (`/manage/userdata`) — per-user persistent memories, long-term properties and managed-conversation bindings, in tabs. See [User Memory](user-memory.md) and [Properties](properties.md).
+- **Orphans** (`/manage/orphans`) — scan for extension configs no workflow or agent references, then purge them. Purging is blocked unless the last scan completed.
+- **Sync** (`/manage/sync`) — connect to another EDDI instance, match its agents to local ones, preview the changes and sync. Synced changes are saved as new versions and are not deployed automatically. See [Agent Sync](agent-sync-guide.md).
+- **Privacy** (`/manage/gdpr`) — for one user ID: export all stored data (Art. 15/20), erase it (Art. 17) with a per-category result, and restrict or resume processing (Art. 18). The page says explicitly when an export or an erasure is incomplete. See [GDPR Compliance](gdpr-compliance.md).
 - **Branding** (`/manage/branding`) — run the Manager, Workforce and Chat UI under your own name, logo and colours. `eddi-admin` only. See [White-Labeling](white-labeling.md).
 - **Updates** (`/manage/updates`) — checks GitHub, from your browser and only when you ask (or on every page load if you opt in), whether a newer EDDI release exists, and shows how to update. A brand can hide this page.
 
 ## Workforce (`/workforce`)
 
-The Workforce shell is aimed at people who run agent teams rather than configure them: a home page with their agents and teams, a wizard to assemble a new team (`/workforce/new`), a board per team with each member's thread, the team's settings and history, a chat page, and an analytics view. Teams are groups underneath, so everything in [Group Conversations](group-conversations.md) applies.
+The Workforce shell is aimed at people who run agent teams rather than configure them: a dashboard of teams, a wizard to assemble a new team (`/workforce/new`), a board per team with each member's thread, the team's settings and history, a chat page, and an analytics view. Teams are groups underneath, so everything in [Group Conversations](group-conversations.md) applies.

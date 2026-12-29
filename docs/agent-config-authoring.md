@@ -429,7 +429,7 @@ generated one.
 | `enabled` | `false` | Ask a model for the title after the first exchange |
 | `llmProvider`, `llmModel` | — | Required when enabled; a small model is plenty |
 | `parameters` | `{}` | Credentials and endpoint. A background call has no task to inherit them from (as for Dream), so set them here — as vault references |
-| `inputPricePer1M`, `outputPricePer1M` | catalog price | Prices for the cost charge; absent takes the Model prices catalog's |
+| `inputPricePer1M`, `outputPricePer1M` | catalog price | Prices for the cost charge; absent takes the Model Prices catalog's |
 | `maxLength` | `60` | 10–200 characters; a longer answer is cut |
 | `instructions` | standard wording | Replaces the instruction to the model, ≤ 2000 characters |
 

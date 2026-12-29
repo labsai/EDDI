@@ -332,7 +332,7 @@ None of these changes behaviour until configured; each has its own page.
 
 | Feature | Switch | Read |
 | --- | --- | --- |
-| White-label branding | System → Branding in the Manager | [white-labeling](white-labeling.md) |
+| White-label branding | Admin → Branding in the Manager | [white-labeling](white-labeling.md) |
 | `toolQuotas` — per-subject, per-window tool-call caps | `toolQuotas` on the LLM task | [langchain](langchain.md) |
 | Tool-call guardrails | `toolCallGuardrails` | [langchain](langchain.md) |
 | Edit-on-approve and decision audit v2 | `hitlConfig.review` | [hitl](hitl.md) |

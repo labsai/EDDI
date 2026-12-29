@@ -9,7 +9,7 @@ its own. This page explains where the line is and how a loosening change reaches
 
 - **Stricter applies, looser waits.** A write that can only make spending stricter is applied at once, with the
   MCP caller as actor. A write with *any* loosening part writes nothing: it is stored as a **pending change** that an
-  `eddi-admin` approves or rejects in the Manager (*Model prices* or *Quotas*, **Pending changes**).
+  `eddi-admin` approves or rejects in the Manager (*Model Prices* or *Quotas*, **Pending changes**).
 - **The approver is the actor.** Approving applies exactly the proposed document, under the approver's name; an
   approval by anyone who is not an `eddi-admin` applies nothing, and neither does one by the principal that proposed
   the change (with authentication — see [Four eyes](#four-eyes)).
@@ -97,7 +97,7 @@ good). Storage: MongoDB `spendcontrolchanges`, PostgreSQL `spend_control_changes
 
 ## Approving
 
-In the Manager, **Model prices** and **Quotas** each show a *Pending changes* panel: who proposed what, why, every
+In the Manager, **Model Prices** and **Quotas** each show a *Pending changes* panel: who proposed what, why, every
 change and — highlighted — the parts that loosen spending, with **Approve** and **Reject**. Only `eddi-admin` sees
 and decides them. On **Quotas**, Approve is disabled while the quota form has unsaved edits: the form saves every
 limit at once, so saving it after an approval would put back the limits read before it.

@@ -183,7 +183,7 @@ Both entry points end in one method, `TeamHandoffService.file`. Beans implementi
 
 ## Reviewing the inbox
 
-Manager: the team's **Backlog & schedule** page shows an **Intake** section above the backlog, with Accept (optionally edited) and Decline, and a "from" badge on handed-off backlog rows.
+Manager: the group workspace page shows an **Intake** section above the backlog, with Accept (optionally edited) and Decline, and a "from" badge on handed-off backlog rows.
 
 REST (`/groupstore/groups/{groupId}/workspace`, roles `eddi-admin` / `eddi-editor`, access on the *group*):
 

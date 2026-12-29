@@ -197,7 +197,7 @@ provider's price page) and `update_tenant_quota` (with the `fingerprint` from
 `read_tenant_quota`) apply at once only what makes spending stricter — a higher price, a
 stricter policy, a lower limit. Anything looser — a lower or removed price, a looser policy,
 a new price while unpriced calls are refused, a higher or disabled quota — is **not applied**:
-the result is `PROPOSED` and an administrator approves it in the Manager (Model prices or
+the result is `PROPOSED` and an administrator approves it in the Manager (Model Prices or
 Quotas, Pending changes). Tell the user that; do not retry, and never try to approve it
 another way. Propose a looser change only when the user asked for that number, and give
 their reason. `list_spend_control_changes` shows what is waiting; `withdraw_spend_control_change`

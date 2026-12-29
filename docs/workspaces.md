@@ -226,7 +226,7 @@ team is the space — EDDI keeps no membership list of its own.
 > behind `requireApproval`.
 
 People use a team library on **Workforce → Documents**, and administrators and
-editors on **Manager → Shared documents**, where an administrator also changes the
+editors on **Manager → Team libraries**, where an administrator also changes the
 team's settings — see [Document Handover → The library in Workforce and the
 Manager](document-handover.md#the-library-in-workforce-and-the-manager).
 

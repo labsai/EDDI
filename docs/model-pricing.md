@@ -15,7 +15,7 @@ how to see spend that has no price, and how to refuse it.
 - **One price resolution** prices every call: the config's own prices first, then its
   optional `pricing` object, then the deployment's **price catalog**, then fallbacks.
 - **The catalog** is one document per deployment, edited in the Manager under
-  *Model prices* (or `PUT /administration/model-prices`). It starts **empty**: an
+  *Model Prices* (or `PUT /administration/model-prices`). It starts **empty**: an
   empty catalog prices exactly as EDDI did before it existed.
 - **Unpriced calls are visible** — deployment warnings, a per-step `audit:pricing`
   record, the `eddi.llm.calls.unpriced` metric and an *Unpriced models seen* panel.
@@ -244,7 +244,7 @@ catalog is still used.
 - **Metrics** — `eddi.llm.calls.unpriced{provider, model, site}`,
   `eddi.llm.cost.usd{provider, model, source}`, `eddi.llm.tokens{type=cache_read|cache_write|reasoning}`
   and `eddi.llm.pricing.refused{site, reason}`; see [Metrics](metrics.md).
-- **Manager** — *Model prices → Unpriced models seen*: provider, model, site, count
+- **Manager** — *Model Prices → Unpriced models seen*: provider, model, site, count
   and last seen on the node that served the page since it started (at most 200
   rows), with an *Add price* shortcut.
 
