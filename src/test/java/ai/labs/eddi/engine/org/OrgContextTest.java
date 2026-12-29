@@ -12,6 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -61,6 +65,41 @@ class OrgContextTest {
 
             assertEquals(2, recorder.fallbacks.size());
             assertTrue(recorder.fallbacks.get(0).startsWith(OrgContextTest.class.getName() + "$SingleMode#"), recorder.fallbacks.get(0));
+        }
+
+        @Test
+        void theFallbackIsLoggedBelowWarnBecauseNothingIsWrongInSingleMode() {
+            OrgContext.configure(OrgMode.SINGLE, OrgContextObserver.NONE);
+            List<LogRecord> records = new ArrayList<>();
+            Handler handler = new Handler() {
+                @Override
+                public void publish(LogRecord record) {
+                    records.add(record);
+                }
+
+                @Override
+                public void flush() {
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+            // logging.properties turns ai.labs.eddi OFF for plain unit tests: open it.
+            Logger julLogger = Logger.getLogger(OrgContext.class.getName());
+            Level previous = julLogger.getLevel();
+            julLogger.setLevel(Level.ALL);
+            julLogger.addHandler(handler);
+            try {
+                OrgContext.require();
+            } finally {
+                julLogger.removeHandler(handler);
+                julLogger.setLevel(previous);
+            }
+
+            assertFalse(records.isEmpty(), "nothing was captured — the logger was not open");
+            assertTrue(records.stream().allMatch(r -> r.getLevel().intValue() < Level.WARNING.intValue()),
+                    records.stream().map(r -> r.getLevel().getName()).toList().toString());
         }
 
         @Test

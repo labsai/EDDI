@@ -94,6 +94,15 @@ public class DatabaseLogs implements IDatabaseLogs {
 
         try {
             logsCollection.insertMany(documents);
+        } catch (IllegalStateException e) {
+            if (!String.valueOf(e.getMessage()).contains("state should be: open")) {
+                log.errorv("Failed to batch-insert {0} log entries: {1}", entries.size(), e.getMessage());
+                return;
+            }
+            // The driver's answer once its client is closed, which happens only while the
+            // instance stops. The entries are on the console log already. Below WARN, so
+            // this line is not queued for the database itself.
+            log.infov("Not persisting {0} log entries: the database client is already closed", entries.size());
         } catch (Exception e) {
             log.errorv("Failed to batch-insert {0} log entries: {1}", entries.size(), e.getMessage());
         }

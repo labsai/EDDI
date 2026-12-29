@@ -1164,6 +1164,18 @@ public class MongoScheduleStore implements IScheduleStore {
         }
     }
 
+    @Override
+    public void releaseClaim(String scheduleId, String expectedFireId, Instant nextRetryAt) throws IResourceStore.ResourceStoreException {
+        try {
+            long nowMs = epochMillis(Instant.now());
+            Bson update = combine(set(FIRE_STATUS, FireStatus.FAILED.name()), set(NEXT_RETRY_AT, epochMillis(nextRetryAt)), set(CLAIMED_BY, null),
+                    set(CLAIMED_AT, null), set(UPDATED_AT, nowMs));
+            scheduleCollection.updateOne(claimedBy(scheduleId, expectedFireId), update);
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to release claim: " + scheduleId, e);
+        }
+    }
+
     /**
      * Note what is NOT written here: no {@code failCount} (neither reset nor
      * incremented), no {@code lastFired}, no {@code nextRetryAt}. A skipped turn

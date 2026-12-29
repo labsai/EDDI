@@ -1535,6 +1535,25 @@ public class PostgresScheduleStore implements IScheduleStore {
     }
 
     @Override
+    public void releaseClaim(String scheduleId, String expectedFireId, Instant nextRetryAt) throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        long nowMs = Instant.now().toEpochMilli();
+        String sql = """
+                UPDATE eddi_schedules SET fire_status='FAILED', next_retry_at=?,
+                    claimed_by=NULL, claimed_at=NULL, updated_at=?
+                WHERE id=?""" + fenceOn(expectedFireId);
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, nextRetryAt.toEpochMilli());
+            ps.setLong(2, nowMs);
+            ps.setString(3, scheduleId);
+            bindFence(ps, 4, expectedFireId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to release claim: " + scheduleId, e);
+        }
+    }
+
+    @Override
     public void markDeadLettered(String scheduleId, String expectedFireId) throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = Instant.now().toEpochMilli();

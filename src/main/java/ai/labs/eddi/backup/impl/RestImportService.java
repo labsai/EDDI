@@ -58,6 +58,9 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.engine.schedule.IRestScheduleStore;
+import ai.labs.eddi.configs.deployment.IDeploymentStore;
+import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
@@ -239,6 +242,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useSigningAudit(AdminActionRecorder recorder) {
         this.signingAudit = recorder;
+    }
+
+    private IDeploymentStore deploymentStore;
+
+    /** Absent in plain unit tests: imported schedules then stay as written. */
+    @Inject
+    void useDeploymentStore(IDeploymentStore store) {
+        this.deploymentStore = store;
     }
 
     @Inject
@@ -3554,6 +3565,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 String createdId = schedule.getId();
                 if (createdId != null) {
                     transaction.recordCompensation(() -> deleteScheduleQuietly(createdId));
+                    disableUntilDeployed(schedule, createdId, agentId, isMerge);
                 }
             }
             // After the write. Schedule names are not unique, so the archive file and
@@ -3645,6 +3657,63 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         throw new WebApplicationException("Could not restore the schedule from '"
                 + scheduleFilePath.getFileName() + "': "
                 + (entity != null ? entity : "the schedule store answered " + status), status);
+    }
+
+    /**
+     * Switches a schedule this import created off while its agent is not deployed
+     * where it fires, as an undeploy does ({@code agent-undeployed}), so that the
+     * next successful deploy switches it on. Left on, every fire failed until the
+     * schedule dead-lettered. A schedule imported disabled is left alone, and so is
+     * one of an already deployed agent (a merge). Best effort: a failure leaves the
+     * schedule enabled.
+     */
+    private void disableUntilDeployed(ScheduleConfiguration schedule, String scheduleId, String agentId, boolean isMerge) {
+        if (deploymentStore == null || !schedule.isEnabled()) {
+            return;
+        }
+        Deployment.Environment environment = ScheduleConfiguration.resolveEnvironment(schedule.getEnvironment());
+        try {
+            // A new agent has never been deployed; only a merge can meet a deployed one.
+            if (isMerge && isDeployed(agentId, environment)) {
+                return;
+            }
+            scheduleStore.setScheduleEnabled(scheduleId, false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+            if (enabledByAnOverlappingDeploy(scheduleId, agentId, environment)) {
+                return;
+            }
+            LOGGER.infof("Imported schedule %s stays disabled until agent %s is deployed", LogSanitizer.sanitize(scheduleId),
+                    LogSanitizer.sanitize(agentId));
+        } catch (Exception e) {
+            LOGGER.warnf("Could not match imported schedule %s to the deployment of agent %s: %s", LogSanitizer.sanitize(scheduleId),
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * A deploy that ran while the schedule was being switched off saw it still on
+     * and passed it by, so the deployment records are read again after that write.
+     * The switch back on is conditional on the reason written here: a schedule a
+     * user has switched off since keeps their choice. An undeploy passes a disabled
+     * schedule by too, so one that lands in between is checked for afterwards.
+     *
+     * @return whether the schedule was left switched on
+     */
+    private boolean enabledByAnOverlappingDeploy(String scheduleId, String agentId, Deployment.Environment environment)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        if (!isDeployed(agentId, environment)
+                || !scheduleStore.transitionDisabledSchedule(scheduleId, ScheduleConfiguration.DISABLED_BY_UNDEPLOY, null)) {
+            return false;
+        }
+        if (isDeployed(agentId, environment) || !scheduleStore.readSchedule(scheduleId).isEnabled()) {
+            return true;
+        }
+        scheduleStore.setScheduleEnabled(scheduleId, false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+        return false;
+    }
+
+    private boolean isDeployed(String agentId, Deployment.Environment environment) throws IResourceStore.ResourceStoreException {
+        return deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed).stream()
+                .anyMatch(info -> agentId.equals(info.getAgentId()) && info.getEnvironment() == environment);
     }
 
     /**
