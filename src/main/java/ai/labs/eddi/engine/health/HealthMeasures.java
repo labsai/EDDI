@@ -782,7 +782,7 @@ public final class HealthMeasures {
         }
         long coverage = Math.round(o.coverage() * 100);
         long required = Math.round(o.minCoverage() * 100);
-        return HealthHint.of(HealthMessageCode.LOW_OUTCOME_COVERAGE, Map.of("coverage", coverage / 100.0, "required", required / 100.0),
+        return HealthHint.of(HealthMessageCode.LOW_OUTCOME_COVERAGE, Map.of("coverage", o.coverage(), "required", o.minCoverage()),
                 String.format(Locale.ROOT, HINT_LOW_COVERAGE, coverage, required));
     }
 

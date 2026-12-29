@@ -167,6 +167,22 @@ class HealthReasonCodesTest {
     }
 
     @Test
+    @DisplayName("params are raw: only the English rounds the coverage and the silence share")
+    void rawRatios() {
+        OutcomeStats outcomes = new OutcomeStats(1000, 1000, 5000, 1000, 200, 0, 0, 0, 0, 0, 0, 0, 0, 506, 0.495, null);
+        Measure m = HealthMeasures.pointOf("escalationRate", new PeriodData(Totals.EMPTY, null, null, 7.0, outcomes));
+        assertEquals(String.format(HealthMeasures.HINT_LOW_COVERAGE, 49, 50), m.hint());
+        assertEquals(Map.of("coverage", 0.494, "required", 0.495), m.hintMessages().get(0).params());
+
+        Measure resolution = new Measure("resolutionRate", "Resolution", "SCORED", true, "ratio", 0.8, 1000, null, null, null, false, "GREEN",
+                null, List.of(new BreakdownEntry("confirmed", "Confirmed", 0.364, 364), new BreakdownEntry("silence", "Silence", 0.636, 636)),
+                null);
+        Reason r = HealthStatusRules.silenceReason(Map.of(HealthDefaults.EFFECTIVENESS, new Section(false, List.of(resolution))), null);
+        assertEquals("Resolution rests mostly on silence: 64 % of resolved sessions are assumed because people went quiet", r.text());
+        assertEquals(Map.of("share", 0.636), r.params());
+    }
+
+    @Test
     @DisplayName("business measures carry codes for their hints too")
     void business() {
         Measure none = HealthBusinessMeasures.measure("order.placed", null, List.of(), null, 1.0, null);

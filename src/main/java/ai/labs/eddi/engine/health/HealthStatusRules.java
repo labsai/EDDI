@@ -230,7 +230,7 @@ public final class HealthStatusRules {
         long share = Math.round(100.0 * silence / total);
         return new Reason("resolutionRate", INFO,
                 "Resolution rests mostly on silence: " + share + " % of resolved sessions are assumed because people went quiet", null,
-                HealthMessageCode.RESOLUTION_MOSTLY_SILENCE.name(), Map.of("share", share / 100.0));
+                HealthMessageCode.RESOLUTION_MOSTLY_SILENCE.name(), Map.of("share", (double) silence / total));
     }
 
     private static Reason notEnoughData(List<Measure> counted) {
