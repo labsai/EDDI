@@ -332,10 +332,10 @@ Everything here is off until an agent configures it.
 
 - **Chapter by chapter:** an agent sees how a PDF is structured and reads one part at a time.
 - **Tables, figures and rendered pages:** passed on with the part they belong to.
-- **Search:** a word search inside a document, with no embedding model, or a search by meaning once you set up a document index.
+- **Search:** a word search inside a document, with no embedding model. With a document index, conversation documents can also be searched by meaning; library documents cannot yet.
 - **Handing on:** exactly one part goes to another agent, or a file goes to the whole discussion.
 - **Personal library:** a verified user's saved documents outlive the conversation, with a retention period and GDPR erasure.
-- **Team libraries:** with workspaces on, documents a whole team can use. An agent adds one only after the person confirms.
+- **Team libraries:** with workspaces on, documents a whole team can use. The built-in tool for adding one asks the person first ([details](docs/document-handover.md#team-libraries-in-a-conversation)).
 
 ### ⏰ Scheduling
 
