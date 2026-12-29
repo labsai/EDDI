@@ -110,36 +110,52 @@ public final class ServiceJudgeValidation {
      * {@code lessonConfig.consolidation.parameters}, which took any value before
      * these rules existed: a plaintext credential, and a {@code ${connection:...}}
      * reference, which the model registry refuses for model parameters at call time
-     * (the judge's rule, {@link #parameterProblems}). A value identical to the one
-     * {@code stored} holds under the same key is carried over, not new, and is let
-     * through: refusing it would make every stored group that has one unsavable.
-     * Only an administrator can send a literal back unchanged (anyone else reads
-     * the marker in its place, which {@code RedactionMarkerGuard} refuses). The
-     * value is never part of a message.
+     * (the judge's rule, {@link #parameterProblems}). What the version being
+     * replaced already had is carried over and let through: refusing it would make
+     * every stored group that has one unsavable.
+     * <p>
+     * Whether it had it is decided on the redacted form of both versions, so the
+     * answer follows from the request and from what a redacted read shows. A
+     * plaintext credential counts as one whatever its value; a
+     * {@code ${connection:...}} reference is carried over only where the redacted
+     * form shows it. A value carrying the redaction marker is never carried over.
+     * The value is never part of a message.
      *
-     * @param stored
-     *            the same map in the version being replaced, or an empty map for a
-     *            create
+     * @param parameters
+     *            the map as sent
+     * @param redacted
+     *            the same map in the redacted form of the document sent
+     * @param storedRedacted
+     *            the same map in the redacted form of the version being replaced,
+     *            or an empty map for a create
      */
-    public static List<String> newModelParameterProblems(String path, Map<String, String> parameters, Map<String, String> stored) {
+    public static List<String> newModelParameterProblems(String path, Map<String, String> parameters, Map<String, String> redacted,
+                                                         Map<String, String> storedRedacted) {
         List<String> problems = new ArrayList<>();
         if (parameters == null || parameters.isEmpty()) {
             return problems;
         }
-        Map<String, String> before = stored == null ? Map.of() : stored;
         for (String key : plaintextCredentialKeys(parameters)) {
-            String value = parameters.get(key);
-            if (value == null || !value.equals(before.get(key))) {
+            if (!isCarriedOver(key, parameters, redacted, storedRedacted)) {
                 problems.add(plaintextProblem(path, key));
             }
         }
         parameters.forEach((key, value) -> {
-            if (value != null && value.contains(CONNECTION_REFERENCE) && !value.equals(before.get(key))) {
+            if (value != null && value.contains(CONNECTION_REFERENCE) && !(isCarriedOver(key, parameters, redacted, storedRedacted)
+                    && redacted.get(key).contains(CONNECTION_REFERENCE))) {
                 problems.add(path + "." + key + " uses a ${connection:...} reference, which model parameters do not accept — "
                         + "use ${vault:...} or ${vars:...}");
             }
         });
         return problems;
+    }
+
+    private static boolean isCarriedOver(String key, Map<String, String> parameters, Map<String, String> redacted,
+                                         Map<String, String> storedRedacted) {
+        String value = parameters.get(key);
+        String shown = redacted.get(key);
+        return value != null && !value.contains(ConfigSecretRedactor.MARKER_PREFIX) && shown != null
+                && shown.equals(storedRedacted.get(key));
     }
 
     /**

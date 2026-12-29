@@ -27,6 +27,7 @@ import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.utils.LogSanitizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -230,28 +231,29 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
      * {@code lessonConfig.consolidation.parameters} is refused, as a SERVICE
      * judge's is: a group config must not become a plaintext key store, editors
      * read a redacted copy of it, and the model registry refuses connection
-     * references for model parameters. A value the version being replaced already
-     * holds under the same key is carried over and kept, so a group stored before
-     * this rule still saves. The stored version is read only when there is
-     * something to judge; one that cannot be read counts as holding none (fail
-     * closed).
+     * references for model parameters. What the version being replaced already had
+     * is carried over, so a group stored before this rule still saves; both
+     * versions are compared as a redacted read shows them. The whole group is
+     * redacted rather than this map alone, because some rules go by the full path.
+     * The stored version is read only when there is something to judge; one that
+     * cannot be read counts as holding none (fail closed).
      */
     void validateConsolidationCredentials(String id, Integer version, AgentGroupConfiguration config) {
         Map<String, String> parameters = consolidationParameters(config);
-        if (parameters.isEmpty() || ServiceJudgeValidation.newModelParameterProblems("", parameters, Map.of()).isEmpty()) {
+        if (parameters.isEmpty() || ServiceJudgeValidation.newModelParameterProblems("", parameters, Map.of(), Map.of()).isEmpty()) {
             return;
         }
         Map<String, String> stored = Map.of();
         if (id != null && version != null) {
             try {
-                stored = consolidationParameters(read(id, version));
+                stored = redactedConsolidationParameters(read(id, version));
             } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException | RuntimeException e) {
                 LOGGER.debugf("Could not read group %s v%s to compare its consolidation parameters: %s", LogSanitizer.sanitize(id),
                         version, LogSanitizer.sanitize(e.getMessage()));
             }
         }
         List<String> problems = ServiceJudgeValidation.newModelParameterProblems("lessonConfig.consolidation.parameters", parameters,
-                stored);
+                redactedConsolidationParameters(config), stored);
         if (!problems.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", problems));
         }
@@ -270,6 +272,10 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         if (!problems.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", problems));
         }
+    }
+
+    private static Map<String, String> redactedConsolidationParameters(AgentGroupConfiguration config) {
+        return consolidationParameters(ConfigSecretRedactor.redact(config, AgentGroupConfiguration.class));
     }
 
     private static Map<String, String> consolidationParameters(AgentGroupConfiguration config) {
