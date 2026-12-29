@@ -1,3 +1,4 @@
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { useState, useCallback, useMemo, useEffect } from "react";
 import { RowActions } from "@eddi/app-kit/components/ui/row-actions";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
@@ -439,12 +440,13 @@ export function SecretsPage() {
     );
   }, [resetConfirm, tenantId, resetTenantMut, t]);
 
-  const formatDate = (iso: string | null) => {
+  /** The table shows the day; the time is in the cell's tooltip. */
+  const formatDate = (iso: string | null, withTime = false) => {
     if (!iso) return "—";
     try {
       return new Intl.DateTimeFormat(undefined, {
         dateStyle: "medium",
-        timeStyle: "short",
+        ...(withTime ? { timeStyle: "short" as const } : {}),
       }).format(new Date(iso));
     } catch {
       return iso;
@@ -544,10 +546,10 @@ export function SecretsPage() {
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">
-              {t(
+              {isolateReferences(t(
                 "secrets.scopeExplanation",
                 "Secrets are scoped per tenant. Reference them in configs with ${vault:keyName}. Each secret names the agents that may use it (Allowed Agents) and the hosts it may be sent to; under the default enforcement mode an agent not on its list is refused it.",
-              )}
+              ))}
             </p>
           </div>
         </div>
@@ -596,43 +598,43 @@ export function SecretsPage() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-start">
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     {t("secrets.keyName", "Key Name")}
                   </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       <FileText className="h-3.5 w-3.5" />
                       {t("secrets.descriptionCol", "Description")}
                     </span>
                   </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     {t("secrets.reference", "Reference")}
                   </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       <Clock className="h-3.5 w-3.5" />
                       {t("secrets.created", "Created")}
                     </span>
                   </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       <RefreshCw className="h-3.5 w-3.5" />
                       {t("secrets.lastRotated", "Last Rotated")}
                     </span>
                   </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       <Hash className="h-3.5 w-3.5" />
                       {t("secrets.checksum", "Checksum")}
                     </span>
                   </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       <Bot className="h-3.5 w-3.5" />
                       {t("secrets.allowedAgents", "Allowed Agents")}
                     </span>
                   </th>
-                  <th className="sm:sticky sm:end-0 bg-card px-4 py-3 text-end font-semibold text-foreground">
+                  <th className="sm:sticky sm:end-0 bg-card px-3 py-3 text-end font-semibold text-foreground">
                     {t("secrets.actions", "Actions")}
                   </th>
                 </tr>
@@ -643,7 +645,7 @@ export function SecretsPage() {
                     key={`${s.tenantId}-${s.keyName}`}
                     className="transition-colors hover:bg-muted/50"
                   >
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       <span className="inline-flex items-center gap-2">
                         <KeyRound className="h-4 w-4 text-primary" />
                         <span className="font-medium text-foreground">
@@ -651,12 +653,12 @@ export function SecretsPage() {
                         </span>
                       </span>
                     </td>
-                    <td className="max-w-48 px-4 py-3 text-muted-foreground">
+                    <td className="max-w-32 px-3 py-3 text-muted-foreground">
                       <span className="line-clamp-1">
                         {s.description || "—"}
                       </span>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       <button
                         onClick={() => copyRef(s.keyName)}
                         className="inline-flex items-center gap-1.5 rounded-md bg-muted/50 px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
@@ -664,23 +666,29 @@ export function SecretsPage() {
                         data-testid={`copy-ref-${s.keyName}`}
                       >
                         <Copy className="h-3 w-3" />
-                        {refString(s.keyName)}
+                        <span dir="ltr">{refString(s.keyName)}</span>
                       </button>
                     </td>
-                    <td className="px-4 py-3 text-muted-foreground">
+                    <td
+                      className="whitespace-nowrap px-3 py-3 text-muted-foreground"
+                      title={s.createdAt ? formatDate(s.createdAt, true) : undefined}
+                    >
                       {formatDate(s.createdAt)}
                     </td>
-                    <td className="px-4 py-3 text-muted-foreground">
+                    <td
+                      className="whitespace-nowrap px-3 py-3 text-muted-foreground"
+                      title={s.lastRotatedAt ? formatDate(s.lastRotatedAt, true) : undefined}
+                    >
                       {formatDate(s.lastRotatedAt)}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       <span className="font-mono text-xs text-muted-foreground">
                         {s.checksum
                           ? s.checksum.substring(0, 12) + "…"
                           : "—"}
                       </span>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       {/* The grant is editable in place: clicking what it says
                           now is how you change it. A grant that is only readable
                           is what pushed operators towards ["*"] for everything. */}
@@ -766,32 +774,30 @@ export function SecretsPage() {
                         </div>
                       )}
                     </td>
-                    <td className="sm:sticky sm:end-0 bg-card px-4 py-3 text-end w-px whitespace-nowrap">
+                    <td className="sm:sticky sm:end-0 bg-card px-3 py-3 text-end w-px whitespace-nowrap">
                       <RowActions className="flex-nowrap">
                         <button
                           type="button"
                           onClick={() => setGrantTarget(s)}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
+                          className="inline-flex items-center justify-center rounded-lg p-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
                           data-testid={`edit-grant-action-${s.keyName}`}
                           title={t("secrets.access", "Access")}
                           aria-label={t("secrets.editGrantKey", { key: s.keyName, defaultValue: `Edit access for ${s.keyName}` })}
                         >
                           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                          {t("secrets.access", "Access")}
                         </button>
                         <button
                           onClick={() => openRotate(s)}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-warn-600 dark:text-warn-400 transition-colors hover:bg-warn-500/10"
+                          className="inline-flex items-center justify-center rounded-lg p-1.5 text-xs font-medium text-warn-600 dark:text-warn-400 transition-colors hover:bg-warn-500/10"
                           data-testid={`rotate-${s.keyName}`}
                           title={t("secrets.rotate", "Rotate")}
                           aria-label={t("secrets.rotateKey", { key: s.keyName, defaultValue: `Rotate ${s.keyName}` })}
                         >
                           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                          {t("secrets.rotate", "Rotate")}
                         </button>
                         <button
                           onClick={() => setDeleteTarget(s)}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+                          className="inline-flex items-center justify-center rounded-lg p-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
                           data-testid={`delete-${s.keyName}`}
                           title={t("common.delete", "Delete")}
                           aria-label={t("secrets.deleteKey", {
@@ -803,7 +809,6 @@ export function SecretsPage() {
                             className="h-3.5 w-3.5"
                             aria-hidden="true"
                           />
-                          {t("common.delete", "Delete")}
                         </button>
                       </RowActions>
                     </td>

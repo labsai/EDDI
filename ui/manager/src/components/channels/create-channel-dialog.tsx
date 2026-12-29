@@ -1,4 +1,5 @@
 import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { useState, useCallback } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -221,7 +222,7 @@ export function CreateChannelDialog({
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-foreground" htmlFor="create-webhook-signing-field">{t("channels.signingSecret", "Signing Secret")}</label>
                 <SecretKeyPicker id="create-webhook-signing-field" referenceOnly usage="signing" testId="create-webhook-signing-secret" value={signingSecret} onChange={setSigningSecret} placeholder="${vault:webhook-signing-secret}" />
-                <p className="text-xs text-muted-foreground">{t("webhook.signingSecretHint", "Required. The shared HMAC secret, stored in the secrets vault and referenced as ${vault:…}.")}</p>
+                <p className="text-xs text-muted-foreground">{isolateReferences(t("webhook.signingSecretHint", "Required. The shared HMAC secret, stored in the secrets vault and referenced as ${vault:…}."))}</p>
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-foreground" htmlFor="create-webhook-scheme">{t("webhook.signatureScheme", "Signature scheme")}</label>

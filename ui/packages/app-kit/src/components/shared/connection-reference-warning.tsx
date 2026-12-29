@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { AlertTriangle } from "lucide-react";
 import {
   containsConnectionReference,
@@ -76,7 +77,7 @@ export function ConnectionReferenceWarning({
       data-testid={testId}
     >
       <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
-      <span>{message}</span>
+      <span>{isolateReferences(message)}</span>
     </p>
   );
 }

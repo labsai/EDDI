@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useId } from "react";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -634,10 +635,10 @@ export function ChannelDetailPage() {
     const literal = plaintextSecretFields(draft.platformConfig);
     if (literal.length > 0) {
       toast.error(
-        t("channelDetail.plaintextSecret", {
+        isolateReferences(t("channelDetail.plaintextSecret", {
           fields: literal.join(", "),
           defaultValue: `Store ${literal.join(", ")} in the secrets vault and reference it as \${vault:…} — plaintext credentials are not saved.`,
-        }),
+        })),
       );
       return;
     }
