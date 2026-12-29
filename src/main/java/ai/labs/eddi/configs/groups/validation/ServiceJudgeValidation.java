@@ -116,10 +116,11 @@ public final class ServiceJudgeValidation {
      * <p>
      * Whether it had it is decided on the redacted form of both versions, so the
      * answer follows from the request and from what a redacted read shows. A
-     * plaintext credential counts as one whatever its value; a
+     * plaintext credential counts as one whatever its value; a value with a
      * {@code ${connection:...}} reference is carried over only where the redacted
-     * form shows it. A value carrying the redaction marker is never carried over.
-     * The value is never part of a message.
+     * form shows all of it, so one that also holds a credential is refused. A value
+     * carrying the redaction marker is never carried over. The value is never part
+     * of a message.
      *
      * @param parameters
      *            the map as sent
@@ -142,7 +143,7 @@ public final class ServiceJudgeValidation {
         }
         parameters.forEach((key, value) -> {
             if (value != null && value.contains(CONNECTION_REFERENCE) && !(isCarriedOver(key, parameters, redacted, storedRedacted)
-                    && redacted.get(key).contains(CONNECTION_REFERENCE))) {
+                    && value.equals(redacted.get(key)))) {
                 problems.add(path + "." + key + " uses a ${connection:...} reference, which model parameters do not accept — "
                         + "use ${vault:...} or ${vars:...}");
             }

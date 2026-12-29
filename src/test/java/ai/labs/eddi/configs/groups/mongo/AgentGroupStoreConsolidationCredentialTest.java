@@ -133,6 +133,28 @@ class AgentGroupStoreConsolidationCredentialTest {
     }
 
     @Test
+    @DisplayName("a URL holding a password and a ${connection:...} is refused whatever the stored version holds")
+    void urlWithPasswordAndConnectionReferenceRefused() throws Exception {
+        String url = "https://user:%s@llm.example/v1?route=${connection:crm}";
+        for (String storedPassword : List.of("first-password", "second-password")) {
+            doReturn(withParameters(Map.of("baseUrl", url.formatted(storedPassword)))).when(store).read(ID, 1);
+            var e = assertThrows(IllegalArgumentException.class, () -> store.validateConsolidationCredentials(ID, 1,
+                    withParameters(Map.of("baseUrl", url.formatted("first-password")))));
+            assertTrue(e.getMessage().contains("lessonConfig.consolidation.parameters.baseUrl"), e.getMessage());
+            assertFalse(e.getMessage().contains("first-password"), e.getMessage());
+        }
+    }
+
+    @Test
+    @DisplayName("a stored URL with a ${connection:...} and no credential is carried over")
+    void urlWithConnectionReferenceCarriedOver() throws Exception {
+        String url = "https://llm.example/v1?route=${connection:crm}";
+        doReturn(withParameters(Map.of("baseUrl", url))).when(store).read(ID, 1);
+
+        assertDoesNotThrow(() -> store.validateConsolidationCredentials(ID, 1, withParameters(Map.of("baseUrl", url))));
+    }
+
+    @Test
     @DisplayName("the redaction marker is not carried over in place of a stored literal")
     void redactionMarkerRefused() throws Exception {
         doReturn(withParameters(Map.of("apiKey", LITERAL))).when(store).read(ID, 1);

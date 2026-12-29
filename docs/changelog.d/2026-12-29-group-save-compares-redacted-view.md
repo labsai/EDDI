@@ -7,7 +7,7 @@ Saving a group checks `lessonConfig.consolidation.parameters` for new plaintext 
 ### What changed
 
 - **Carry-over** (`AgentGroupStore`, `ServiceJudgeValidation`): a parameter is carried over when the redacted read shows the same thing under its key in the sent and in the stored version. A plaintext credential counts as one whatever its value, so where one is already stored, a save may keep it or replace it with another.
-- **Still refused:** a plaintext credential under a key that holds none in the stored version or holds a reference there, any plaintext credential on create, and a `${connection:…}` reference that the redacted read does not show unchanged. That includes a value mixing plaintext and such a reference, which model parameters never accept.
+- **Still refused:** a plaintext credential under a key that holds none in the stored version or holds a reference there, any plaintext credential on create, and a value with a `${connection:…}` reference that the redacted read does not show whole and unchanged. That includes a value mixing a credential and such a reference, such as a URL with a password, which model parameters never accept.
 - **Redaction marker:** a value that carries the marker is never treated as carried over. The REST and MCP saves refuse such a document before this check, as before.
 
 ### Design decisions
