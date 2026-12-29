@@ -1423,7 +1423,10 @@ export const useOperatorChatStore = create<OperatorChatStore>((set, get) => ({
           const isBlank = !bubble?.content.trim() && s.events.length === 0;
           return {
             ...s,
-            error: i18n.t("conversation.send.connectionLost"),
+            error: i18n.t(
+              "conversation.send.connectionLost",
+              "Connection lost — the response may be incomplete.",
+            ),
             messages: isBlank ? s.messages.filter((m) => m.id !== agentId) : s.messages,
           };
         });
