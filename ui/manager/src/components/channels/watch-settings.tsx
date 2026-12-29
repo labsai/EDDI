@@ -253,7 +253,7 @@ export function WatchSettingsFields({
             </select>
           </div>
           {/* Per item, `maxItems` only limits what a first run with LATEST delivers. */}
-          {(mode !== "PER_ITEM" || firstRun === "LATEST") && (
+          {(mode !== "PER_ITEM" || firstRun === "LATEST" || delivery?.maxItems != null) && (
             <NumberField
               label={mode === "PER_ITEM" ? t("sourceWatch.maxItemsFirstRun", "Newest items delivered on the first run") : t("sourceWatch.maxItems", "Items per digest")}
               testId="watch-max-items"

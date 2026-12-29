@@ -892,7 +892,8 @@ const BODY_ALERTS = `Alerts (rules that tell people when something needs them):
   with a constant: \`path\` is properties.<name>, output.json.<a.b.c> or
   actions; \`op\` is exists, eq, neq, in, gt, gte, lt, lte or contains; no
   expressions; it carries the runtime value only with \`includeValue\` AND
-  conversation review on) or HEALTH (\`healthTriggers\`, docs "HEALTH alerts").
+  conversation review on), HEALTH (\`healthTriggers\`, docs "HEALTH alerts") or
+  WATCH (a source watch, no agent).
   Every alert lands in the Manager's Alerts inbox; a rule can also deliver to
   a Slack channel (through a Slack channel integration) and to an HMAC-signed
   https webhook (plain http is refused on save; a \`\${vault:…}\` URL resolving

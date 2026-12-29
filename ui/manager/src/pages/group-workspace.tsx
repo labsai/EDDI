@@ -14,6 +14,7 @@ import { HandoffInbox } from "@/components/groups/handoff-inbox";
 import { HandoffOriginBadge } from "@/components/groups/handoff-origin-badge";
 import { OriginBadge } from "@eddi/conversation/team";
 import { useEnrichedChannelDescriptors } from "@/hooks/use-channels";
+import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { cn, formatUsd } from "@eddi/app-kit/lib/utils";
 import { TeamBudgetCard } from "@eddi/app-kit/components/workforce/team-budget-card";
@@ -163,9 +164,10 @@ export function GroupWorkspacePage() {
   const { nameOf: agentName } = useAgentNames();
   // A task a source watch filed names the watch by its integration id: read the watches' names only then.
   const fromWatch = [...(workspace?.handoffs?.inbox ?? []).map((item) => item.origin), ...Object.values(workspace?.handoffs?.origins ?? {})].some(
-    (origin) => origin.sourceKind === "WATCH",
+    (origin) => origin?.sourceKind === "WATCH",
   );
-  const watches = useEnrichedChannelDescriptors(100, 0, "", fromWatch);
+  const { canAuthor } = useWorkforceAccess();
+  const watches = useEnrichedChannelDescriptors(100, 0, "", fromWatch && canAuthor);
   const nameOf = (id: string) => watches.data?.find((channel) => channel.id === id)?.name || agentName(id);
 
   const [subject, setSubject] = useState("");

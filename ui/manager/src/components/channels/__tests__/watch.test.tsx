@@ -83,6 +83,7 @@ describe("watch status", () => {
     renderWithProviders(<WatchStatusPanel integrationId="ch-watch" canEdit dirty={false} />);
     const panel = await screen.findByTestId("watch-status");
     expect(screen.getByTestId("watch-deliveries")).toHaveTextContent("4 of 100");
+    expect(screen.getByRole("progressbar", { name: "Starts today" })).toHaveAttribute("aria-valuenow", "4");
     expect(screen.getByTestId("watch-pending")).toHaveTextContent("2");
     const police = within(panel).getByTestId("watch-status-source-police");
     expect(police).toHaveTextContent("410");
