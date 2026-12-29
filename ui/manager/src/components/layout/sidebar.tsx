@@ -143,7 +143,25 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
   // ── Collapsible section state (persisted in localStorage) ──
   const [collapsedSections, setCollapsedSections] = useState(readCollapsedSections);
 
+  // The section a click has just opened, until it has been scrolled into view.
+  // Only a click sets it: loading the page or following a route moves nothing.
+  const openedSection = useRef<string | null>(null);
+
+  useEffect(() => {
+    const id = openedSection.current;
+    if (!id) return;
+    openedSection.current = null;
+    // A section at the bottom opens below the fold, where the click would seem
+    // to have done nothing. The wrapper holds the heading and the entries.
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    document.getElementById(`sidebar-section-${id}`)?.parentElement?.scrollIntoView?.({
+      block: "nearest",
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+  }, [collapsedSections]);
+
   const toggleSection = useCallback((id: string) => {
+    openedSection.current = collapsedSections.has(id) ? id : null;
     setCollapsedSections((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -151,7 +169,7 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
       writeCollapsedSections(next);
       return next;
     });
-  }, []);
+  }, [collapsedSections]);
 
   return (
     <aside

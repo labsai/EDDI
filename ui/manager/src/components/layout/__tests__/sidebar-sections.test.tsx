@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { screen, fireEvent } from "@testing-library/react";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { Sidebar } from "@/components/layout/sidebar";
@@ -122,5 +122,42 @@ describe("Sidebar — collapsible sections", () => {
     expect(screen.getByText("User data & privacy")).toBeInTheDocument();
     expect(screen.queryByText("Memories")).not.toBeInTheDocument();
     expect(screen.queryByText("User Conversations")).not.toBeInTheDocument();
+  });
+
+  describe("bringing an opened section into view", () => {
+    // jsdom has no scrollIntoView, so it is added for these cases only.
+    const scrollIntoView = vi.fn();
+    const matchMedia = window.matchMedia;
+    beforeEach(() => {
+      scrollIntoView.mockClear();
+      Element.prototype.scrollIntoView = scrollIntoView;
+    });
+    afterEach(() => {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+      window.matchMedia = matchMedia;
+    });
+
+    it("scrolls the section the click opened, and nothing on load or close", () => {
+      render();
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      fireEvent.click(header("system"));
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", behavior: "smooth" });
+      expect(scrollIntoView.mock.contexts[0]).toBe(header("system").parentElement);
+
+      fireEvent.click(header("system"));
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not animate for someone who asked for reduced motion", () => {
+      window.matchMedia = (query: string) =>
+        ({ ...matchMedia(query), matches: query === "(prefers-reduced-motion: reduce)" }) as MediaQueryList;
+      render();
+
+      fireEvent.click(header("system"));
+
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", behavior: "auto" });
+    });
   });
 });
