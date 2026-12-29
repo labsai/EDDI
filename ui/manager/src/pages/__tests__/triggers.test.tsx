@@ -55,7 +55,7 @@ describe("TriggersPage", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("trigger-dialog")).toBeInTheDocument();
-      expect(screen.getByText("Create Trigger")).toBeInTheDocument();
+      expect(screen.getByText("Create Route")).toBeInTheDocument();
     });
   });
 
@@ -155,7 +155,7 @@ describe("TriggersPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("No triggers configured yet")).toBeInTheDocument();
+      expect(screen.getByText("No intent routes configured yet")).toBeInTheDocument();
     });
   });
 
@@ -212,7 +212,7 @@ describe("TriggersPage", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("trigger-dialog")).toBeInTheDocument();
-      expect(screen.getByText("Edit Trigger")).toBeInTheDocument();
+      expect(screen.getByText("Edit Route")).toBeInTheDocument();
     });
   });
 
@@ -249,7 +249,7 @@ describe("TriggersPage", () => {
     await user.click(deleteBtn);
 
     await waitFor(() => {
-      expect(screen.getByText("Delete Trigger")).toBeInTheDocument();
+      expect(screen.getByText("Delete Route")).toBeInTheDocument();
     });
   });
 
@@ -264,7 +264,7 @@ describe("TriggersPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("No triggers configured yet")).toBeInTheDocument();
+      expect(screen.getByText("No intent routes configured yet")).toBeInTheDocument();
     });
 
     expect(screen.queryByTestId("trigger-search")).not.toBeInTheDocument();

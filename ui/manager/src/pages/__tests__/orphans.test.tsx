@@ -31,7 +31,7 @@ describe("OrphansPage", () => {
     expect(screen.getByText("Unused resources")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Find and clean up resources not referenced by any agent or package."
+        "Find and clean up resources not referenced by any agent or workflow."
       )
     ).toBeInTheDocument();
   });

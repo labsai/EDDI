@@ -3897,19 +3897,19 @@
     "environment": "Environnement",
     "title": "Routage des intentions",
     "subtitle": "Associer des intentions aux déploiements d’agents pour le routage automatique",
-    "create": "Nouveau déclencheur",
-    "createTitle": "Créer un déclencheur",
-    "editTitle": "Modifier le déclencheur",
+    "create": "Nouvelle route",
+    "createTitle": "Créer une route",
+    "editTitle": "Modifier la route",
     "intent": "Intention",
     "deployments": "Déploiements d’agents",
     "addDeployment": "Ajouter un agent",
     "intentPlaceholder": "p. ex. booking_request",
-    "empty": "Aucun déclencheur configuré",
-    "created": "Déclencheur créé",
-    "updated": "Déclencheur mis à jour",
-    "deleted": "Déclencheur supprimé",
-    "deleteTitle": "Supprimer le déclencheur",
-    "deleteDesc": "Supprimer définitivement le déclencheur pour l’intention « {{intent}} » ?",
+    "empty": "Aucune route d’intention configurée",
+    "created": "Route créée",
+    "updated": "Route mise à jour",
+    "deleted": "Route supprimée",
+    "deleteTitle": "Supprimer la route",
+    "deleteDesc": "Supprimer définitivement la route pour l’intention « {{intent}} » ?",
     "searchPlaceholder": "Filtrer par intention ou ID d’agent…",
     "needIntent": "Saisissez une intention pour enregistrer.",
     "needAgent": "Choisissez au moins un agent pour enregistrer."
@@ -4539,7 +4539,7 @@
     "overview": {
       "noStatus": "Statut pas encore disponible",
       "affected": "Touché par un incident de plateforme",
-      "title": "Santé des agents",
+      "title": "État des agents",
       "sort": "Tri",
       "statusFilter": "Statut",
       "incidentTitle": "Un incident de plateforme a touché plusieurs agents",
@@ -4825,7 +4825,7 @@
       "AWAITING_HUMAN": "En attente d'un humain"
     },
     "health": {
-      "title": "Santé des agents",
+      "title": "État des agents",
       "window": "7 derniers jours",
       "all": "Tous les agents",
       "error": "La santé des agents n'a pas pu être chargée.",
@@ -4997,7 +4997,7 @@
     "advancedHint": "Les champs vides viennent du catalogue des prix des modèles. Un prix de cache vide facture les jetons mis en cache au prix d’entrée ; le seuil de long contexte est celui du catalogue."
   },
   "orphans": {
-    "description": "Rechercher et nettoyer les ressources non référencées par un agent ou un package.",
+    "description": "Rechercher et nettoyer les ressources non référencées par un agent ou un workflow.",
     "includeDeleted": "Inclure les suppressions logiques",
     "lastScanned": "Dernière analyse",
     "noOrphans": "Aucune ressource inutilisée trouvée",
@@ -6409,7 +6409,7 @@
     },
     "action": {
       "resyncTitle": "Resynchroniser tous les caches du cluster ?",
-      "resyncText": "Chaque nœud vide ses caches invalidables (secrets, variables, connexions, déploiements, déclencheurs, états de conversation) et les recharge depuis la base de données. Aucune donnée ne change ; attendez-vous à un bref pic de lectures en base. À utiliser lorsqu’un nœud sert une configuration obsolète.",
+      "resyncText": "Chaque nœud vide ses caches invalidables (secrets, variables, connexions, déploiements, routes d’intention, états de conversation) et les recharge depuis la base de données. Aucune donnée ne change ; attendez-vous à un bref pic de lectures en base. À utiliser lorsqu’un nœud sert une configuration obsolète.",
       "resync": "Resynchroniser les caches",
       "reconcileTitle": "Réconcilier les déploiements maintenant ?",
       "reconcileText": "Chaque nœud lance immédiatement son balayage de déploiement au lieu de sous 10 secondes : il déploie ce que la base de données indique comme déployé et retire ce qu’elle n’indique plus. Même travail que le balayage périodique, donc sans risque à répéter.",
@@ -7540,7 +7540,7 @@
       "lte": "est au plus",
       "contains": "contient"
     },
-    "sourceHealthShort": "Santé des agents",
+    "sourceHealthShort": "État des agents",
     "sourceHealth": "La santé d'un agent se dégrade",
     "healthTrigger": {
       "STATUS_CHANGE": "Son statut se dégrade",

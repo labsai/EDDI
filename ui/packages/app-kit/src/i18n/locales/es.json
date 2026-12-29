@@ -1549,7 +1549,7 @@
     },
     "errors": {
       "unavailable": "La biblioteca de documentos no está disponible para usted. Necesita una cuenta con sesión iniciada.",
-      "teamUnavailable": "Los documentos de {{team}} no están disponibles. Puede que las bibliotecas de equipo estén desactivadas aquí o que ya no esté en este equipo.",
+      "teamUnavailable": "Los documentos de {{team}} no están disponibles. Puede que los documentos compartidos estén desactivados aquí o que ya no esté en este equipo.",
       "notFound": "Este documento ya no existe o ya no puede verlo.",
       "notContributor": "No fue posible: solo puede hacerlo quien añadió el documento o un administrador, o el documento ya no existe.",
       "moveNotFound": "No fue posible: solo puede mover documentos que añadió y solo a un equipo en el que esté.",

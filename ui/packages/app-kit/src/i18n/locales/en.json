@@ -1540,7 +1540,7 @@
     },
     "errors": {
       "unavailable": "The document library is not available to you. It needs a signed-in account.",
-      "teamUnavailable": "The documents of {{team}} are not available. Team libraries may be turned off here, or you are no longer in this team.",
+      "teamUnavailable": "The documents of {{team}} are not available. Shared documents may be off here, or you are no longer in this team.",
       "notFound": "This document is no longer there, or you may no longer see it.",
       "notContributor": "That was not possible: only the person who added the document or an administrator may do this, or the document is gone.",
       "moveNotFound": "That was not possible: you may only move documents you added, and only into a team you are in.",

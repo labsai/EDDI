@@ -1540,7 +1540,7 @@
     },
     "errors": {
       "unavailable": "Die Dokumentbibliothek steht Ihnen nicht zur Verfügung. Sie braucht ein angemeldetes Konto.",
-      "teamUnavailable": "Die Dokumente von {{team}} sind nicht verfügbar. Vielleicht sind Teambibliotheken hier ausgeschaltet oder Sie sind nicht mehr in diesem Team.",
+      "teamUnavailable": "Die Dokumente von {{team}} sind nicht verfügbar. Vielleicht sind gemeinsame Dokumente hier ausgeschaltet oder Sie sind nicht mehr in diesem Team.",
       "notFound": "Dieses Dokument gibt es nicht mehr oder Sie dürfen es nicht mehr sehen.",
       "notContributor": "Das ging nicht: Nur wer das Dokument hinzugefügt hat oder ein Administrator darf das, oder das Dokument gibt es nicht mehr.",
       "moveNotFound": "Das ging nicht: Sie können nur Dokumente verschieben, die Sie hinzugefügt haben, und nur in ein Team, in dem Sie sind.",

@@ -1549,7 +1549,7 @@
     },
     "errors": {
       "unavailable": "La bibliothèque de documents ne vous est pas accessible. Il faut un compte connecté.",
-      "teamUnavailable": "Les documents de {{team}} ne sont pas accessibles. Les bibliothèques d'équipe sont peut-être désactivées ici, ou vous n'êtes plus dans cette équipe.",
+      "teamUnavailable": "Les documents de {{team}} ne sont pas accessibles. Les documents partagés sont peut-être désactivés ici, ou vous n'êtes plus dans cette équipe.",
       "notFound": "Ce document n'existe plus, ou vous n'y avez plus accès.",
       "notContributor": "Impossible : seule la personne qui a ajouté le document ou un administrateur peut le faire, ou le document n'existe plus.",
       "moveNotFound": "Impossible : vous ne pouvez déplacer que les documents que vous avez ajoutés, et seulement vers une équipe dont vous faites partie.",

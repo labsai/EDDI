@@ -171,7 +171,7 @@ export function OrphansPage() {
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
               "orphans.description",
-              "Find and clean up resources not referenced by any agent or package."
+              "Find and clean up resources not referenced by any agent or workflow."
             )}
           </p>
         </div>

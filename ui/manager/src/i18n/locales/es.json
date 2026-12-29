@@ -3897,19 +3897,19 @@
     "environment": "Entorno",
     "title": "Enrutamiento de intenciones",
     "subtitle": "Asociar intenciones a despliegues de agentes para enrutamiento automático",
-    "create": "Nuevo disparador",
-    "createTitle": "Crear disparador",
-    "editTitle": "Editar disparador",
+    "create": "Nueva ruta",
+    "createTitle": "Crear ruta",
+    "editTitle": "Editar ruta",
     "intent": "Intención",
     "deployments": "Despliegues de agentes",
     "addDeployment": "Añadir agente",
     "intentPlaceholder": "p. ej. booking_request",
-    "empty": "Aún no hay disparadores configurados",
-    "created": "Disparador creado",
-    "updated": "Disparador actualizado",
-    "deleted": "Disparador eliminado",
-    "deleteTitle": "Eliminar disparador",
-    "deleteDesc": "¿Eliminar permanentemente el disparador para la intención «{{intent}}»?",
+    "empty": "Aún no hay rutas de intenciones configuradas",
+    "created": "Ruta creada",
+    "updated": "Ruta actualizada",
+    "deleted": "Ruta eliminada",
+    "deleteTitle": "Eliminar ruta",
+    "deleteDesc": "¿Eliminar permanentemente la ruta para la intención «{{intent}}»?",
     "searchPlaceholder": "Filtrar por intención o ID de agente…",
     "needIntent": "Introduzca una intención para guardar.",
     "needAgent": "Elija al menos un agente para guardar."
@@ -4539,7 +4539,7 @@
     "overview": {
       "noStatus": "Estado aún no disponible",
       "affected": "Afectado por un incidente de la plataforma",
-      "title": "Salud de los agentes",
+      "title": "Estado de los agentes",
       "sort": "Orden",
       "statusFilter": "Estado",
       "incidentTitle": "Un incidente de la plataforma afectó a varios agentes",
@@ -4825,7 +4825,7 @@
       "AWAITING_HUMAN": "Esperando a una persona"
     },
     "health": {
-      "title": "Salud de los agentes",
+      "title": "Estado de los agentes",
       "window": "últimos 7 días",
       "all": "Todos los agentes",
       "error": "No se pudo cargar la salud de los agentes.",
@@ -4997,7 +4997,7 @@
     "advancedHint": "Los campos en blanco provienen del catálogo de precios de modelos. Un precio de caché en blanco cobra los tokens en caché al precio de entrada; el umbral de contexto largo es el del catálogo."
   },
   "orphans": {
-    "description": "Encuentre y limpie los recursos no referenciados por ningún agente o paquete.",
+    "description": "Encuentre y limpie los recursos no referenciados por ningún agente o flujo de trabajo.",
     "includeDeleted": "Incluir eliminados temporalmente",
     "lastScanned": "Último escaneo",
     "noOrphans": "No se encontraron recursos sin usar",
@@ -6409,7 +6409,7 @@
     },
     "action": {
       "resyncTitle": "¿Resincronizar todas las cachés del clúster?",
-      "resyncText": "Cada nodo vacía sus cachés invalidables (secretos, variables, conexiones, despliegues, triggers, estados de conversación) y las recarga desde la base de datos. No cambia ningún dato; cabe esperar un breve pico de lecturas en la base de datos. Úselo cuando un nodo sirva configuración obsoleta.",
+      "resyncText": "Cada nodo vacía sus cachés invalidables (secretos, variables, conexiones, despliegues, rutas de intenciones, estados de conversación) y las recarga desde la base de datos. No cambia ningún dato; cabe esperar un breve pico de lecturas en la base de datos. Úselo cuando un nodo sirva configuración obsoleta.",
       "resync": "Resincronizar cachés",
       "reconcileTitle": "¿Reconciliar los despliegues ahora?",
       "reconcileText": "Cada nodo ejecuta su barrido de despliegues de inmediato en lugar de en los próximos 10 segundos: despliega lo que la base de datos indica como desplegado y retira lo que ya no indica. Es el mismo trabajo que el barrido periódico, así que repetirlo es inofensivo.",
@@ -7540,7 +7540,7 @@
       "lte": "es como máximo",
       "contains": "contiene"
     },
-    "sourceHealthShort": "Salud de agentes",
+    "sourceHealthShort": "Estado de los agentes",
     "sourceHealth": "La salud de un agente empeora",
     "healthTrigger": {
       "STATUS_CHANGE": "Su estado empeora",
