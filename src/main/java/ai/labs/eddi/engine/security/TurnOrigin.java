@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
+import ai.labs.eddi.integrations.watch.WatchDelivery;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
 import io.quarkus.arc.InstanceHandle;
@@ -20,17 +21,27 @@ import java.util.function.Supplier;
 
 /**
  * The origin taint of a conversation: {@link #EMAIL} when its root turn came
- * from a mail, or from a conversation a mail started (email plan v3 §5.3).
+ * from a mail, {@link #FEED} when it came from a source watch (an RSS or Atom
+ * feed), or from a conversation either of those started (email plan v3 §5.3).
  * <p>
- * A turn a mail started must never widen who can make EDDI act, nor decide its
- * own approvals; {@link EscalationGuard} refuses those operations for a tainted
- * turn. The taint is:
+ * The authors of both are strangers. A tainted turn must never widen who can
+ * make EDDI act, change configuration unapproved, nor decide its own approvals;
+ * {@link EscalationGuard} refuses those operations for <em>any</em> taint
+ * ({@link #isTainted}). What exists to protect the sender of a mail and whoever
+ * a reply or send-out reaches — the email approval gate, reply review, send-out
+ * grants — is for {@link #EMAIL} only ({@link #isEmail}).
+ * <p>
+ * {@link #EMAIL} is the stronger of the two: it has every restriction of
+ * {@link #FEED} and more, so {@link #combine combining} them gives it, and a
+ * write never lowers a stored {@link #EMAIL} to {@link #FEED}
+ * ({@link #sticky}). The taint is:
  * <ul>
- * <li><b>set</b> where the turn is submitted — the email channel puts
- * {@link #CONTEXT_KEY} into the context of the conversation start and of every
- * turn, a group stores it on the discussion and hands it to its members, a
- * schedule a tainted turn creates or changes carries it in its metadata, and
- * every HTTP request a tainted turn sends ({@code httpcalls},
+ * <li><b>set</b> where the turn is submitted — the email channel and a source
+ * watch put {@link #CONTEXT_KEY} into the context of the conversation start and
+ * of every turn, a task a watch files in a team's backlog carries it into the
+ * run that works it, a group stores it on the discussion and hands it to its
+ * members, a schedule a tainted turn creates or changes carries it in its
+ * metadata, and every HTTP request a tainted turn sends ({@code httpcalls},
  * {@code OutboundHttp}, MCP, A2A, the internal loopback) carries it as
  * {@link #HEADER};</li>
  * <li><b>read back</b> from an inbound request: a REST or MCP request carrying
@@ -55,6 +66,9 @@ public final class TurnOrigin {
     /** A mail started the conversation, or one that led to it. */
     public static final String EMAIL = "email";
 
+    /** A source watch (a feed) started the conversation, or one that led to it. */
+    public static final String FEED = "feed";
+
     /** The context key carrying the taint into a conversation start or a turn. */
     public static final String CONTEXT_KEY = "turnOrigin";
 
@@ -62,10 +76,11 @@ public final class TurnOrigin {
      * The request header every outbound request of a tainted turn carries the taint
      * in — httpcalls, {@code OutboundHttp}, MCP, A2A, the internal loopback — to
      * EDDI's own API and to third-party APIs alike. It tells a third party no more
-     * than "an email drove this request", which is a deliberate departure from
-     * {@code AgentCallMarker}, sent only to this deployment: EDDI reached under a
-     * host name the self-check does not recognise would otherwise start an
-     * untainted conversation. A relay that drops the header sheds the taint.
+     * than "an email (or a feed) drove this request", which is a deliberate
+     * departure from {@code AgentCallMarker}, sent only to this deployment: EDDI
+     * reached under a host name the self-check does not recognise would otherwise
+     * start an untainted conversation. A relay that drops the header sheds the
+     * taint.
      */
     public static final String HEADER = "X-Eddi-Turn-Origin";
 
@@ -110,8 +125,8 @@ public final class TurnOrigin {
      * The taint of the work running on this thread, or {@code null}: the bound
      * principal's ({@link #of}), one bound by {@link #callWith}, or the one the
      * inbound REST or MCP request served on this thread carries in {@link #HEADER}
-     * ({@link #fromRequest()}). A turn whose user id is an email identity counts as
-     * tainted even when its conversation predates the stored taint.
+     * ({@link #fromRequest()}). A turn whose user id is an email or watch identity
+     * counts as tainted even when its conversation carries no stored taint.
      */
     public static String current() {
         return combine(combine(of(PRINCIPALS.current()), BOUND.get()), fromRequest());
@@ -139,19 +154,18 @@ public final class TurnOrigin {
     }
 
     /**
-     * {@link #EMAIL} when any of the header values names it, otherwise
-     * {@code null}: a repeated, empty or unknown value never clears a known one.
+     * The strongest taint any of the header values names, otherwise {@code null}: a
+     * repeated, empty or unknown value never clears a known one.
      */
     public static String fromHeaderValues(List<String> values) {
         if (values == null) {
             return null;
         }
+        String strongest = null;
         for (String value : values) {
-            if (normalise(value) != null) {
-                return EMAIL;
-            }
+            strongest = combine(strongest, normalise(value));
         }
-        return null;
+        return strongest;
     }
 
     /**
@@ -315,35 +329,58 @@ public final class TurnOrigin {
         }
     }
 
-    /** Whether the turn running on this thread is tainted by a mail. */
+    /**
+     * Whether the turn running on this thread is tainted by a mail. Only for what
+     * is about mail itself; a restriction on a stranger's text is
+     * {@link #currentIsTainted()}.
+     */
     public static boolean currentIsEmail() {
-        return EMAIL.equals(current());
+        return isEmail(current());
+    }
+
+    /** Whether the turn running on this thread carries any origin taint. */
+    public static boolean currentIsTainted() {
+        return isTainted(current());
+    }
+
+    /** Whether {@code origin} is a known taint, {@link #EMAIL} or {@link #FEED}. */
+    public static boolean isTainted(String origin) {
+        return isEmail(origin) || FEED.equals(origin);
+    }
+
+    /** Whether {@code origin} is the mail taint. */
+    public static boolean isEmail(String origin) {
+        return EMAIL.equals(origin);
     }
 
     /**
      * The taint of a conversation, for what it writes to persistent memory and what
      * it may read back: the origin stored on it ({@code storedOrigin}), the taint
      * of the work on this thread ({@link #current()}; a conversation start runs
-     * before its origin is stored), or {@link #EMAIL} for an email user id. Call it
-     * on the turn's own thread.
+     * before its origin is stored), and the one its user id stands for. Call it on
+     * the turn's own thread.
      */
     public static String ofConversation(String storedOrigin, String userId) {
-        String origin = combine(normalise(storedOrigin), current());
-        return origin != null ? origin : EmailUserIdentity.originatesFromEmail(userId) ? EMAIL : null;
+        return combine(combine(normalise(storedOrigin), current()), fromUserId(userId));
     }
 
     /**
-     * The taint {@code principal} carries: its origin, or {@link #EMAIL} for an
-     * email user id (a conversation stored before the taint was recorded).
+     * The taint {@code principal} carries: its origin, combined with the one its
+     * user id stands for (a conversation stored before the taint was recorded).
      */
     public static String of(ResolutionPrincipal principal) {
         if (principal == null) {
             return null;
         }
-        if (principal.origin() != null) {
-            return principal.origin();
+        return sticky(principal.origin(), fromUserId(principal.userId()));
+    }
+
+    /** {@link #EMAIL} for an email identity, {@link #FEED} for a watch's. */
+    private static String fromUserId(String userId) {
+        if (EmailUserIdentity.originatesFromEmail(userId)) {
+            return EMAIL;
         }
-        return EmailUserIdentity.originatesFromEmail(principal.userId()) ? EMAIL : null;
+        return userId != null && userId.startsWith(WatchDelivery.USER_PREFIX) ? FEED : null;
     }
 
     /** The taint a context map carries in {@link #CONTEXT_KEY}, or {@code null}. */
@@ -369,38 +406,66 @@ public final class TurnOrigin {
      * is not a known origin.
      */
     public static String normalise(String value) {
-        return value != null && EMAIL.equalsIgnoreCase(value.trim()) ? EMAIL : null;
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (EMAIL.equalsIgnoreCase(trimmed)) {
+            return EMAIL;
+        }
+        return FEED.equalsIgnoreCase(trimmed) ? FEED : null;
     }
 
-    /** The stronger of two taints: {@link #EMAIL} when either is. */
+    /**
+     * The stronger of two taints: {@link #EMAIL} when either is, else {@link #FEED}
+     * when either is, else {@code null}.
+     */
     public static String combine(String first, String second) {
-        return EMAIL.equals(first) || EMAIL.equals(second) ? EMAIL : null;
+        if (isEmail(first) || isEmail(second)) {
+            return EMAIL;
+        }
+        return FEED.equals(first) || FEED.equals(second) ? FEED : null;
+    }
+
+    /**
+     * What a stored origin becomes when {@code added} is written over it: never
+     * cleared, never lowered from {@link #EMAIL} to {@link #FEED}. A value neither
+     * knows is kept as it is.
+     */
+    public static String sticky(String stored, String added) {
+        String combined = combine(stored, added);
+        if (combined != null) {
+            return combined;
+        }
+        return added != null ? added : stored;
     }
 
     /**
      * {@code metadata} (a schedule's) with {@link #CONTEXT_KEY} set to
      * {@code origin}, as a new mutable map; the argument itself when {@code origin}
-     * is {@code null}, so a taint already there is never removed.
+     * is {@code null}. A taint already there is never removed nor lowered
+     * ({@link #sticky}).
      */
     public static Map<String, Object> stampMetadata(Map<String, Object> metadata, String origin) {
         if (origin == null) {
             return metadata;
         }
         Map<String, Object> stamped = metadata == null ? new LinkedHashMap<>() : new LinkedHashMap<>(metadata);
-        stamped.put(CONTEXT_KEY, origin);
+        stamped.put(CONTEXT_KEY, sticky(fromMetadata(metadata), origin));
         return stamped;
     }
 
     /**
      * {@code context} with {@link #CONTEXT_KEY} set to {@code origin}, as a new
-     * mutable map; the argument itself when {@code origin} is {@code null}.
+     * mutable map; the argument itself when {@code origin} is {@code null}. A
+     * stronger taint already there is kept ({@link #sticky}).
      */
     public static Map<String, Context> withOrigin(Map<String, Context> context, String origin) {
         if (origin == null) {
             return context;
         }
         Map<String, Context> tainted = context == null ? new LinkedHashMap<>() : new LinkedHashMap<>(context);
-        tainted.put(CONTEXT_KEY, new Context(Context.ContextType.string, origin));
+        tainted.put(CONTEXT_KEY, new Context(Context.ContextType.string, sticky(fromContext(context), origin)));
         return tainted;
     }
 }

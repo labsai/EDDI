@@ -621,9 +621,9 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
-     * The origin taint of this conversation ({@code TurnOrigin#EMAIL}), or
-     * {@code null}: set when a mail, or a conversation a mail started, started or
-     * continued it, and never cleared. Persisted, like
+     * The origin taint of this conversation ({@code TurnOrigin}: {@code email} or
+     * {@code feed}), or {@code null}: set when a mail, or a conversation a mail
+     * started, started or continued it, and never cleared. Persisted, like
      * {@link #getResolutionProvenance()}, because the turns it restricts — a HITL
      * resume, a self-continuation, a scheduled check-back — run long after the
      * mail, on threads that know nothing about it.

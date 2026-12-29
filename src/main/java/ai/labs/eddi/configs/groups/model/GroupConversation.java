@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
@@ -330,10 +331,10 @@ public class GroupConversation {
      */
     private boolean delegated;
     /**
-     * The origin taint ({@code TurnOrigin#EMAIL}) of the discussion, or
-     * {@code null}: a mail, or a turn a mail started, started it. Every member
-     * conversation and nested discussion it starts inherits it (email plan v3
-     * §5.3). An old document reads as untainted.
+     * The origin taint ({@code TurnOrigin}: {@code email} or {@code feed}) of the
+     * discussion, or {@code null}: a mail or a feed, or a turn one of them started,
+     * started it. Every member conversation and nested discussion it starts
+     * inherits it (email plan v3 §5.3). An old document reads as untainted.
      */
     private String origin;
     /**
@@ -2000,14 +2001,13 @@ public class GroupConversation {
     }
 
     /**
-     * Sets the taint once: a set value is never cleared nor replaced (like
-     * {@code ConversationMemory#setOrigin}), so a caller that passes {@code null} —
-     * an untainted follow-up, a stale copy — cannot untaint the discussion.
+     * Adds the taint: a set value is never cleared, and {@code feed} never replaces
+     * {@code email} (like {@code ConversationMemory#setOrigin}), so a caller that
+     * passes {@code null} — an untainted follow-up, a stale copy — cannot untaint
+     * the discussion.
      */
     public void setOrigin(String origin) {
-        if (this.origin == null) {
-            this.origin = origin;
-        }
+        this.origin = TurnOrigin.sticky(this.origin, origin);
     }
 
     public Map<String, Object> getEmailApprovalGate() {

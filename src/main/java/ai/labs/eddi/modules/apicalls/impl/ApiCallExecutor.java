@@ -2043,7 +2043,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // way into memory rather than failing the whole turn.
         request.setTimeout(resolveTimeout(call), TimeUnit.MILLISECONDS);
         request.setMaxResponseSize(resolveTransportResponseSize(call));
-        if (ssrfProtectionEnabled || TurnOrigin.currentIsEmail() && EscalationGuard.isWrite(method.name())) {
+        if (ssrfProtectionEnabled || TurnOrigin.currentIsTainted() && EscalationGuard.isWrite(method.name())) {
             // A tainted turn's writes are not followed through a redirect either: a 307
             // keeps the method and the body, and the hop could name a guarded endpoint
             // the check above never saw.

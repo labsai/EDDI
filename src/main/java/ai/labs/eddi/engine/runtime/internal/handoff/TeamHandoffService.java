@@ -641,6 +641,15 @@ public class TeamHandoffService {
         return IntakeMode.REVIEW;
     }
 
+    /**
+     * The origin taint a handoff is filed under: the filing turn's, and for a
+     * source watch's filing, which runs no turn, the feed's.
+     */
+    private static String originTaintOf(HandoffRequest request) {
+        return TurnOrigin.combine(TurnOrigin.current(),
+                request.sourceKind() == WorkspaceHandoffs.SourceKind.WATCH ? TurnOrigin.FEED : null);
+    }
+
     private HandoffOrigin originFor(HandoffRequest request, String handoffId, String dedupeKey, Intake intake, Instant now,
                                     List<HandoffDocument> documents) {
         List<String> lineage = new ArrayList<>(request.lineage());
@@ -651,7 +660,7 @@ public class TeamHandoffService {
         }
         return new HandoffOrigin(handoffId, request.sourceKind(), request.sourceId(), request.sourceVersion(), request.sourceConversationId(),
                 request.sourceMemberAgentId(), request.trigger(), request.decisionRef(), request.artifactId(), request.reference(),
-                request.hop() + 1, lineage, dedupeKey, now, intake, null, TurnOrigin.current(), documents);
+                request.hop() + 1, lineage, dedupeKey, now, intake, null, originTaintOf(request), documents);
     }
 
     // ----------------------------------------------------------------- helpers

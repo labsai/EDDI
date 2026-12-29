@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffResult;
 import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
@@ -198,9 +199,9 @@ public class WatchDelivery {
             String input = dispatcher.renderInput(settings.inputTemplate(), event, fallback, e -> LOGGER
                     .warnf("Watch %s: inputTemplate could not be rendered, using the default: %s", sanitize(id), sanitize(e.getMessage())));
             outcome = group
-                    ? dispatcher.startGroupDiscussion(target.getTargetId(), input, userId)
+                    ? dispatcher.startGroupDiscussion(target.getTargetId(), input, userId, TurnOrigin.FEED)
                     : dispatcher.startAgentTurn(new AgentTurn(target.getTargetId(), userId, input, event,
-                            new Origin("watch", INTEGRATION_CONTEXT_KEY, id), null, callback(id, notRun, recorded, requeue)));
+                            new Origin("watch", INTEGRATION_CONTEXT_KEY, id, TurnOrigin.FEED), null, callback(id, notRun, recorded, requeue)));
         } catch (RuntimeException e) {
             outcome = new Outcome(null, null, Refusal.UNEXPECTED, e);
         }

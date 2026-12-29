@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
@@ -146,8 +147,16 @@ public class EventDispatcher {
      *            key of the context entry that names the integration
      * @param integrationId
      *            value of that context entry
+     * @param turnOrigin
+     *            the origin taint ({@link TurnOrigin}) of the turns started, or
+     *            {@code null} for none
      */
-    public record Origin(String kind, String contextKey, String integrationId) {
+    public record Origin(String kind, String contextKey, String integrationId, String turnOrigin) {
+
+        /** An integration whose turns carry no origin taint. */
+        public Origin(String kind, String contextKey, String integrationId) {
+            this(kind, contextKey, integrationId, null);
+        }
     }
 
     /**
@@ -208,8 +217,17 @@ public class EventDispatcher {
      * map: the question is all its members see of the event.
      */
     public Outcome startGroupDiscussion(String groupId, String question, String userId) {
+        return startGroupDiscussion(groupId, question, userId, null);
+    }
+
+    /**
+     * As {@link #startGroupDiscussion(String, String, String)}, with the origin
+     * taint ({@link TurnOrigin}) the discussion and its members carry.
+     */
+    public Outcome startGroupDiscussion(String groupId, String question, String userId, String turnOrigin) {
         try {
-            var groupConversation = groupConversationService.startAndDiscussAsync(groupId, question, userId, null);
+            var groupConversation = TurnOrigin.callWith(turnOrigin,
+                    () -> groupConversationService.startAndDiscussAsync(groupId, question, userId, null));
             return new Outcome(null, groupConversation.getId(), null, null);
         } catch (Exception e) {
             return new Outcome(null, null, classify(e), e);
@@ -346,7 +364,8 @@ public class EventDispatcher {
 
     private String startConversation(AgentTurn turn) throws Exception {
         Origin origin = turn.origin();
-        Map<String, Context> context = Map.of(origin.contextKey(), new Context(Context.ContextType.string, origin.integrationId()));
+        Map<String, Context> context = TurnOrigin.withOrigin(
+                Map.of(origin.contextKey(), new Context(Context.ContextType.string, origin.integrationId())), origin.turnOrigin());
         return conversationService.startConversation(Deployment.Environment.production, turn.agentId(), turn.userId(), context)
                 .conversationId();
     }
@@ -356,7 +375,7 @@ public class EventDispatcher {
         Map<String, Context> context = new LinkedHashMap<>();
         context.put(EVENT_CONTEXT_KEY, new Context(Context.ContextType.object, turn.event()));
         context.put(origin.contextKey(), new Context(Context.ContextType.string, origin.integrationId()));
-        var inputData = new InputData(turn.input(), context);
+        var inputData = new InputData(turn.input(), TurnOrigin.withOrigin(context, origin.turnOrigin()));
         TurnCallback callback = turn.callback();
         conversationService.say(conversationId, false, true, Collections.emptyList(), inputData, false,
                 new IConversationService.ConversationResponseHandler() {

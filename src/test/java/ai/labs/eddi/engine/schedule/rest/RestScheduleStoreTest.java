@@ -29,6 +29,7 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -110,6 +111,23 @@ class RestScheduleStoreTest {
     }
 
     // --- Create ---
+
+    @Test
+    void create_fromAFeedTurn_isFeedTainted_andCarriesNoMailGate() throws Exception {
+        when(scheduleStore.createSchedule(any())).thenReturn("feed-id");
+        var schedule = new ScheduleConfiguration();
+        schedule.setAgentId("agent-1");
+        schedule.setCronExpression("0 9 * * *");
+        schedule.setMessage("Check back");
+        schedule.setName("From a feed");
+
+        Response response = TurnOrigin.callWith(TurnOrigin.FEED, () -> rest.createSchedule(schedule));
+
+        assertEquals(201, response.getStatus());
+        Map<String, Object> metadata = ((ScheduleConfiguration) response.getEntity()).getMetadata();
+        assertEquals(TurnOrigin.FEED, TurnOrigin.fromMetadata(metadata));
+        assertFalse(metadata.containsKey(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
 
     @Test
     void create_cronSchedule_setsDefaults() throws Exception {
@@ -2933,6 +2951,11 @@ class RestScheduleStoreTest {
 
         assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(written), "an edit must not launder the fire past the escalation guard");
         assertEquals("edited", written.get("note"), "the edit itself still applies");
+    }
+
+    @Test
+    void update_ofAFeedBookedCheckBack_keepsTheFeedOrigin() throws Exception {
+        assertEquals(TurnOrigin.FEED, TurnOrigin.fromMetadata(updateCheckBack(TurnOrigin.FEED, new HashMap<>())));
     }
 
     @Test

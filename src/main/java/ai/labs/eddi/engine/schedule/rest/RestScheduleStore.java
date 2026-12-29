@@ -535,7 +535,7 @@ public class RestScheduleStore implements IRestScheduleStore {
             // import over an existing id): it is gated exactly as the same body created
             // anew would be.
             boolean newlyOrStillTaintedByThisEdit = TurnOrigin.current() != null
-                    || TurnOrigin.fromMetadata(stored != null ? stored.getMetadata() : null) == null;
+                    || !TurnOrigin.isEmail(TurnOrigin.fromMetadata(stored != null ? stored.getMetadata() : null));
             schedule.setMetadata(
                     EmailApprovalGate.gateEditedSchedule(schedule.getMetadata(), newlyOrStillTaintedByThisEdit, requestEmailGate()));
 
@@ -979,10 +979,14 @@ public class RestScheduleStore implements IRestScheduleStore {
             return;
         }
         ScheduleConfiguration stored = scheduleStore.readSchedule(scheduleId);
-        if (stored == null || origin.equals(TurnOrigin.fromMetadata(stored.getMetadata()))) {
+        if (stored == null) {
             return;
         }
-        scheduleStore.setTurnOrigin(scheduleId, origin);
+        String known = TurnOrigin.fromMetadata(stored.getMetadata());
+        String raised = TurnOrigin.combine(known, origin);
+        if (!raised.equals(known)) {
+            scheduleStore.setTurnOrigin(scheduleId, raised);
+        }
     }
 
     /**

@@ -643,10 +643,14 @@ Tool *arguments* are governed at the tool-execution layer, tool *results* by the
 
 A [source watch](source-watch.md#what-feed-text-is-not-protected-by) hands text written by a
 feed's publisher to an agent or, as a task, to a team. EDDI marks it as untrusted in the text
-it writes into a backlog task, but **the turns carry no origin taint**, unlike turns from an
-inbound e-mail: the same as for an inbound webhook. Keep tools with side effects away from
-the agent a watch starts, keep `REVIEW` intake for backlog targets, and keep approval gates on
-the receiving team's tools.
+it writes into a backlog task, and the work carries the **origin taint** `feed`: turns,
+discussions, backlog tasks and the runs that work them. A tainted turn can never change channel
+integrations or decide approvals, and changes agent configuration only when a person approved
+that call — the same rules as for a turn that began with an inbound e-mail
+([email-integration.md](email-integration.md#a-mail-cannot-change-its-own-rules)). The e-mail
+approval gate and reply review are for mail only, so keep tools with side effects away from the
+agent a watch starts, keep `REVIEW` intake for backlog targets, and keep approval gates on the
+receiving team's tools. Inbound webhook turns carry no taint.
 
 ### Egress needs an approval the designer cannot switch off
 

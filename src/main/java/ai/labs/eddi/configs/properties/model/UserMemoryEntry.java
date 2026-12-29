@@ -59,7 +59,7 @@ import java.util.Objects;
  *            live entries. Never null
  * @param origin
  *            the origin taint of the write that produced the value
- *            ({@code TurnOrigin#EMAIL}: a conversation or discussion a mail
+ *            ({@code TurnOrigin}: a conversation or discussion a mail or a feed
  *            started), {@code null} for an untainted one and for an entry
  *            stored before origins were recorded. Every value write sets it: a
  *            conversation, tool or MCP write to its writer's taint, so such an

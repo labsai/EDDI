@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
@@ -33,6 +34,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
@@ -142,6 +144,22 @@ class EventDispatcherTest {
             assertEquals(Context.ContextType.object, input.getValue().getContext().get("event").getType());
             assertEquals(EVENT, input.getValue().getContext().get("event").getValue());
             assertEquals("i1", input.getValue().getContext().get("watchIntegration").getValue());
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        void taintedOriginRidesOnTheStartAndTheTurn() throws Exception {
+            var tainted = new AgentTurn(AGENT_ID, USER, "hello", EVENT,
+                    new EventDispatcher.Origin("watch", "watchIntegration", "i1", TurnOrigin.FEED), null, turn(null).callback());
+
+            assertTrue(dispatcher.startAgentTurn(tainted).accepted());
+
+            ArgumentCaptor<Map<String, Context>> start = ArgumentCaptor.forClass(Map.class);
+            verify(conversationService).startConversation(eq(Deployment.Environment.production), eq(AGENT_ID), eq(USER), start.capture());
+            assertEquals(TurnOrigin.FEED, TurnOrigin.fromContext(start.getValue()));
+            ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+            verify(conversationService).say(eq(CONV_1), any(), any(), any(), input.capture(), eq(false), any());
+            assertEquals(TurnOrigin.FEED, TurnOrigin.fromContext(input.getValue().getContext()));
         }
 
         @Test
@@ -297,6 +315,22 @@ class EventDispatcherTest {
             assertTrue(outcome.accepted());
             assertEquals(CONV_2, outcome.groupConversationId());
             assertNull(outcome.conversationId());
+        }
+
+        @Test
+        void taintIsBoundWhileTheDiscussionIsCreated() throws Exception {
+            var bound = new ArrayList<String>();
+            when(groupService.startAndDiscussAsync(eq(GROUP_ID), eq("why?"), eq(USER), isNull())).thenAnswer(invocation -> {
+                bound.add(TurnOrigin.current());
+                var gc = new GroupConversation();
+                gc.setId(CONV_2);
+                return gc;
+            });
+
+            assertTrue(dispatcher.startGroupDiscussion(GROUP_ID, "why?", USER, TurnOrigin.FEED).accepted());
+            assertTrue(dispatcher.startGroupDiscussion(GROUP_ID, "why?", USER).accepted());
+
+            assertEquals(Arrays.asList(TurnOrigin.FEED, null), bound, "webhooks stay untainted, and the binding ends with the call");
         }
 
         @Test

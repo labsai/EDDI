@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.memory.model.ConversationProperties;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.TurnOrigin;
 
 import java.time.Instant;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -581,9 +582,7 @@ public class ConversationMemory implements IConversationMemory {
 
     @Override
     public void setOrigin(String origin) {
-        if (origin != null) {
-            this.origin = origin;
-        }
+        this.origin = TurnOrigin.sticky(this.origin, origin);
     }
 
     @Override

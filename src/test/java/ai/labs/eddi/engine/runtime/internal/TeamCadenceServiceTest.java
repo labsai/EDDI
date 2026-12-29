@@ -239,6 +239,26 @@ class TeamCadenceServiceTest {
     }
 
     @Test
+    @DisplayName("a run that works a task a source watch filed is a feed-tainted discussion, without a mail gate")
+    void fire_feedTask_taintsTheDiscussion() throws Exception {
+        workspace(cadence(1, null), new TaskItem("From a feed", "", 1).taintedBy(TurnOrigin.FEED));
+        startedGc();
+        var bound = new ArrayList<String>();
+        var gate = new ArrayList<Map<String, Object>>();
+        when(groupConversationService.prepareCadenceDiscussion(eq(GROUP_ID), anyString(), anyString(), anyList(), any(), any()))
+                .thenAnswer(inv -> {
+                    bound.add(TurnOrigin.current());
+                    gate.add(EmailApprovalGate.discussionGate());
+                    return prepared;
+                });
+
+        assertTrue(service.processScheduledFire("sched-1", metadata()).isSuccess());
+
+        assertEquals(List.of(TurnOrigin.FEED), bound);
+        assertNull(gate.getFirst());
+    }
+
+    @Test
     @DisplayName("a fire pulls the top-priority executable tasks, starts the discussion, and claims the workspace")
     void fire_pullsByPriority_startsAndClaims() throws Exception {
         var workspace = workspace(cadence(2, 3.50),

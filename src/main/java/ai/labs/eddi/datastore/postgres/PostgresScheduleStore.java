@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -489,15 +490,15 @@ public class PostgresScheduleStore implements IScheduleStore {
                     heartbeat_interval_seconds=?, conversation_strategy=?, max_cost_per_fire=?,
                     next_fire=CASE WHEN fire_status IN ('CLAIMED', 'FAILED', 'DEAD_LETTERED') THEN next_fire ELSE ? END,
                     metadata=CASE WHEN metadata->'emailApprovalGate' IS NOT NULL
-                        THEN COALESCE(CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'
-                            THEN COALESCE(?::jsonb, '{}'::jsonb) || '{"turnOrigin":"email"}'::jsonb ELSE ?::jsonb END, '{}'::jsonb)
+                        THEN COALESCE(CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*(email|feed)[\\x01-\\x20]*$'
+                            THEN COALESCE(?::jsonb, '{}'::jsonb) || jsonb_build_object('turnOrigin', %1$s) ELSE ?::jsonb END, '{}'::jsonb)
                             || jsonb_build_object('emailApprovalGate', metadata->'emailApprovalGate')
-                        ELSE CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'
-                            THEN COALESCE(?::jsonb, '{}'::jsonb) || '{"turnOrigin":"email"}'::jsonb ELSE ?::jsonb END END,
+                        ELSE CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*(email|feed)[\\x01-\\x20]*$'
+                            THEN COALESCE(?::jsonb, '{}'::jsonb) || jsonb_build_object('turnOrigin', %1$s) ELSE ?::jsonb END END,
                     updated_at=?,
                     message=?, one_time_at=?, time_zone=?, environment=?, agent_version=?, allow_self_scheduling=?
                 WHERE id=?
-                """;
+                """.formatted(stickyOrigin(TurnOrigin.fromMetadata(schedule.getMetadata())));
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, schedule.getName());
             ps.setString(2, schedule.getAgentId());
@@ -568,10 +569,10 @@ public class PostgresScheduleStore implements IScheduleStore {
         String sql = """
                 UPDATE eddi_schedules SET
                     metadata=(CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-                        || jsonb_build_object('turnOrigin', ?::text),
+                        || jsonb_build_object('turnOrigin', %s),
                     updated_at=?
                 WHERE id=?
-                """;
+                """.formatted(raisedOrigin(origin));
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, origin);
             ps.setLong(2, Instant.now().toEpochMilli());
@@ -682,7 +683,27 @@ public class PostgresScheduleStore implements IScheduleStore {
         return turnOrigin == null
                 ? ""
                 : ", metadata=(CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)"
-                        + " || jsonb_build_object('turnOrigin', ?::text)";
+                        + " || jsonb_build_object('turnOrigin', " + raisedOrigin(turnOrigin) + ")";
+    }
+
+    /** SQL that is true when the stored origin is the mail taint. */
+    private static final String STORED_ORIGIN_IS_EMAIL = "metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'";
+
+    /**
+     * The SQL for the {@code turnOrigin} a write of {@code origin} stores, with one
+     * bind parameter only where the caller already binds the origin: a stored
+     * {@link TurnOrigin#EMAIL} is never lowered.
+     */
+    private static String raisedOrigin(String origin) {
+        return TurnOrigin.isEmail(origin) ? "?::text" : "CASE WHEN " + STORED_ORIGIN_IS_EMAIL + " THEN 'email' ELSE ?::text END";
+    }
+
+    /**
+     * The SQL for the {@code turnOrigin} an edit keeps on a tainted row: the
+     * stronger of the stored one and {@code incoming}, the edit's own.
+     */
+    private static String stickyOrigin(String incoming) {
+        return TurnOrigin.isEmail(incoming) ? "'email'::text" : "CASE WHEN " + STORED_ORIGIN_IS_EMAIL + " THEN 'email' ELSE 'feed' END";
     }
 
     /**

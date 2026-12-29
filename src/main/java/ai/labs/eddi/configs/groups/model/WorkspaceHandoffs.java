@@ -135,10 +135,11 @@ public class WorkspaceHandoffs {
      * @param reviewedAt
      *            when a human decided, for REVIEW items
      * @param turnOrigin
-     *            the origin taint ({@code TurnOrigin#EMAIL}) of the turn that filed
-     *            the handoff, or {@code null}. A human accepting a REVIEW item does
-     *            not clear it: the task it becomes carries it on (email plan v3
-     *            §5.3). An old document reads as untainted.
+     *            the origin taint ({@code TurnOrigin}: {@code email} or
+     *            {@code feed}) of the turn that filed the handoff, or {@code null}.
+     *            A human accepting a REVIEW item does not clear it: the task it
+     *            becomes carries it on (email plan v3 §5.3). An old document reads
+     *            as untainted.
      * @param documents
      *            the team library documents that went with the handoff (WP-7.4), by
      *            their owner-qualified names; never a storage reference, and never

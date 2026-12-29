@@ -493,7 +493,7 @@ class MemberTurnExecutorTest {
      */
     @Test
     void executeAgentTurn_taintedDiscussion_taintsEveryMemberTurn() throws Exception {
-        for (String origin : new String[]{TurnOrigin.EMAIL, null}) {
+        for (String origin : new String[]{TurnOrigin.EMAIL, TurnOrigin.FEED, null}) {
             var conversationService = Mockito.mock(IConversationService.class);
             var agentFactory = Mockito.mock(IAgentFactory.class);
             when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
@@ -638,7 +638,7 @@ class MemberTurnExecutorTest {
 
     @Test
     void executeAgentTurn_taintedDiscussion_taintsTheMemberConversation() throws Exception {
-        for (String origin : new String[]{TurnOrigin.EMAIL, null}) {
+        for (String origin : new String[]{TurnOrigin.EMAIL, TurnOrigin.FEED, null}) {
             var conversationService = Mockito.mock(IConversationService.class);
             var agentFactory = Mockito.mock(IAgentFactory.class);
             when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));

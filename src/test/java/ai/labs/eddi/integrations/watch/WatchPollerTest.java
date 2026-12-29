@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.EventDispatcher;
 import ai.labs.eddi.integrations.channels.EventDispatcher.AgentTurn;
@@ -427,7 +428,7 @@ class WatchPollerTest {
     @DisplayName("a group target gets the items as its question")
     void group() throws Exception {
         target.setType(ChannelTarget.TargetType.GROUP);
-        when(dispatcher.startGroupDiscussion(anyString(), anyString(), anyString()))
+        when(dispatcher.startGroupDiscussion(anyString(), anyString(), anyString(), eq(TurnOrigin.FEED)))
                 .thenReturn(new Outcome(null, "gc-1", null, null));
         baselined();
         feed(item("a"));
@@ -435,7 +436,7 @@ class WatchPollerTest {
         poll();
 
         var question = ArgumentCaptor.forClass(String.class);
-        verify(dispatcher).startGroupDiscussion(eq("agent-1"), question.capture(), eq("watch:watch-1"));
+        verify(dispatcher).startGroupDiscussion(eq("agent-1"), question.capture(), eq("watch:watch-1"), eq(TurnOrigin.FEED));
         assertEquals("New items from Wire:\n- [Source] Title a https://example.org/a", question.getValue());
         assertEquals("gc-1", row("a").groupConversationId());
     }

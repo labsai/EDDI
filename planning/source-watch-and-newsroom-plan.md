@@ -1,7 +1,7 @@
 # Source Watch and the Newsroom Example
 
 > **Status: F1 to F4 are built** (2026-12-29); the changelog and the pages under `docs/` describe what exists.
-> Open: a separate `FEED` origin (D3), publication date and language on chunks (§7), and the newsroom example (§8).
+> Open: publication date and language on chunks (§7), and the newsroom example (§8).
 >
 > Written 2026-12-28 against `main` at `519314bdbc9`, before any code. Claims about what EDDI does today come from reading the named files and docs; nothing was run. Re-check them
 > before starting a phase. Items marked **(to verify)** are open.
@@ -306,11 +306,9 @@ does the same. A discussion has no such hook there, so its cost must be booked w
 - `BACKLOG` defaults to `REVIEW`, so a person sees the text before a team works on it.
 - The documentation must say plainly that an agent started by a watch should have only the tools it needs, with
   approval on anything that writes.
-- **Origin taint is an open decision (D3).** Mail-started turns carry `TurnOrigin.EMAIL`, which stops them from widening
-  access or approving themselves. Webhook turns carry none. Reusing `EMAIL` is a poor fit: it brings mail-specific rules
-  with it, such as the email approval gate, and a task filed by a tainted turn taints the whole cadence run that works on
-  it. A separate `FEED` origin could apply only the `EscalationGuard` rules, but about twenty classes refer to the
-  email origin directly, so this is real work.
+- **Origin taint (D3, decided).** Work a watch starts carries `TurnOrigin.FEED`, with the `EscalationGuard` rules that
+  any taint brings and none of the mail-only rules (email approval gate, reply review, send-out grants). `EMAIL` wins
+  where both meet.
 
 **Access.** Saving a watch needs the same roles as other channel integrations and USE access to each agent or group
 target. For `BACKLOG`, the team's `accept` list is the consent. As with webhooks, USE is checked on save and not again at
@@ -554,7 +552,7 @@ standing in for evidence sheets.
 | --- | --- | --- |
 | D1 | Is source watch a channel type or part of knowledge-base ingestion? | **Channel type** (§4.1). It works without a knowledge base and reuses targets, access checks and polling |
 | D2 | May a watch file tasks directly into a team's backlog? | **Yes, through the handoff service**, with the team's consent and `REVIEW` as default |
-| D3 | Do turns started by a feed carry an origin taint? | **Yes, a separate `FEED` origin** with the `EscalationGuard` rules only. If that proves too large, ship phase 1 like webhooks, without a taint, and document it |
+| D3 | Do turns started by a feed carry an origin taint? | **Yes, a separate `FEED` origin** with the `EscalationGuard` rules only. Built |
 | D4 | Does a TDM reservation block a source? | **No, show it.** Whether a reservation applies depends on use and contract, which EDDI cannot know. Offer a deployment switch to block |
 | D5 | What is the second language? | The one with an available, competent editor |
 | D6 | Where does the newsroom example live? | Configurations and guide here; the Astro site in its own repository |
