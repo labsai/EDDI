@@ -42,6 +42,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Applies an RFC 6902 JSON Patch to a stored configuration document and hands
@@ -206,7 +207,7 @@ public class ConfigJsonPatcher {
             requireStillRedacted(result, type, shifted, skipped);
         }
         if (!restored.isEmpty()) {
-            requireDestinationsUnchanged(current, result, mask, restored);
+            requireDestinationsUnchanged(current, result, type, skipped, mask, restored);
         }
         return result;
     }
@@ -234,9 +235,10 @@ public class ConfigJsonPatcher {
      * at a different depth, or under an ancestor of a different kind, cannot be
      * paired and is refused (fail closed).
      */
-    private <T> void requireDestinationsUnchanged(T current, T result, CredentialMask mask, List<CredentialMask.Restored> restored) {
+    private <T> void requireDestinationsUnchanged(T current, T result, Class<T> type, Set<String> readSkippedPaths, CredentialMask mask,
+                                                  List<CredentialMask.Restored> restored) {
         JsonNode before = mapper.valueToTree(current);
-        JsonNode after = mapper.valueToTree(result);
+        JsonNode after = withoutCredentialsOfThePatch(result, type, readSkippedPaths, restored);
         List<String> changed = new ArrayList<>();
         for (CredentialMask.Restored occurrence : restored) {
             CredentialMask.Hidden hidden = mask.hidden().get(occurrence.token());
@@ -252,6 +254,46 @@ public class ConfigJsonPatcher {
             throw badRequest("The patch changes where a stored credential is sent: " + String.join(", ", changed)
                     + ". Credentials are redacted for you, so you cannot point one at another endpoint, provider or host. "
                     + "Replace or remove the credential in the same patch, or ask an eddi-admin to make this change.");
+        }
+    }
+
+    /**
+     * The patched document as its destinations are compared: a text the patch wrote
+     * with a plaintext credential in it is taken as
+     * {@link CredentialDestinations#comparedWithoutCredential} gives it, so the
+     * answer does not depend on the credential. The ones put back from the stored
+     * document stay.
+     */
+    private <T> JsonNode withoutCredentialsOfThePatch(T result, Class<T> type, Set<String> readSkippedPaths,
+                                                      List<CredentialMask.Restored> restored) {
+        JsonNode plain = mapper.valueToTree(result);
+        JsonNode redacted = mapper.valueToTree(ConfigSecretRedactor.redact(result, type, readSkippedPaths));
+        Set<String> kept = restored.stream().map(CredentialMask.Restored::pointer).collect(Collectors.toSet());
+        replaceCredentials(plain, redacted, "", kept);
+        return plain;
+    }
+
+    private static void replaceCredentials(JsonNode plain, JsonNode redacted, String pointer, Set<String> kept) {
+        if (plain instanceof ObjectNode object) {
+            for (Map.Entry<String, JsonNode> field : object.properties()) {
+                String childPointer = pointer + "/" + CredentialMask.escape(field.getKey());
+                JsonNode shown = redacted.path(field.getKey());
+                if (!field.getValue().isTextual()) {
+                    replaceCredentials(field.getValue(), shown, childPointer, kept);
+                } else if (!field.getValue().equals(shown) && !kept.contains(childPointer)) {
+                    field.setValue(TextNode.valueOf(CredentialDestinations.comparedWithoutCredential(field.getValue().asText())));
+                }
+            }
+        } else if (plain instanceof ArrayNode array) {
+            for (int i = 0; i < array.size(); i++) {
+                String childPointer = pointer + "/" + i;
+                JsonNode shown = redacted.path(i);
+                if (!array.get(i).isTextual()) {
+                    replaceCredentials(array.get(i), shown, childPointer, kept);
+                } else if (!array.get(i).equals(shown) && !kept.contains(childPointer)) {
+                    array.set(i, TextNode.valueOf(CredentialDestinations.comparedWithoutCredential(array.get(i).asText())));
+                }
+            }
         }
     }
 

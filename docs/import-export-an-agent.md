@@ -416,7 +416,7 @@ raw JSON of each side. The `sourceId` values are what `selectedResources` expect
 
 - `CREATE` — No matching local resource found; will be created
 - `UPDATE` — Matching local resource found; will be updated
-- `SKIP` — Resource is unchanged; will be skipped
+- `SKIP` — Resource is unchanged; will be skipped. A resource for which the archive brings a plaintext credential of its own is always written
 - `CONFLICT` — The target's copy was changed on this instance since the last sync (or import) wrote it, and the source changed it too. Written only when named explicitly in `selectedResources`
 - `REMOVE` — The target has it and the source no longer does (a workflow step, or a whole workflow). Sync and upgrade previews can emit it; see the [Agent Sync Guide](agent-sync-guide.md)
 

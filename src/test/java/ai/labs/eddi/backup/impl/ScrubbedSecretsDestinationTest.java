@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -293,5 +294,59 @@ class ScrubbedSecretsDestinationTest {
         String merged = ScrubbedSecrets.restore(source, target, jsonSerialization);
 
         assertFalse(merged.contains("live-step-key"), merged);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"typed-credential", "another-credential"})
+    @DisplayName("an anonymous element is recognised by what a redacted read shows of it")
+    void plaintextCredentialDoesNotDecideThePairing(String stored) throws Exception {
+        String target = """
+                {"servers":[{"label":"a","apiKey":"%s","password":"stored-password"}]}""".formatted(stored);
+        String source = """
+                {"servers":[{"label":"a","apiKey":"typed-credential","password":"${vault:REDACTED}"}]}""";
+
+        assertEquals("{\"servers\":[{\"label\":\"a\",\"apiKey\":\"typed-credential\",\"password\":\"stored-password\"}]}",
+                ScrubbedSecrets.restore(source, target, jsonSerialization));
+        String edited = source.replace("\"a\"", "\"b\"");
+        assertEquals(edited, ScrubbedSecrets.restore(edited, target, jsonSerialization));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"typed-credential", "another-credential"})
+    @DisplayName("a credential does not identify an element")
+    void plaintextCredentialIsNoIdentity(String stored) throws Exception {
+        String target = """
+                {"queryParams":[{"key":"%s","token":"stored-token"},{"key":"other","token":"x"}]}""".formatted(stored);
+        String source = """
+                {"queryParams":[{"key":"typed-credential","token":"${vault:REDACTED}"}]}""";
+
+        assertEquals(source, ScrubbedSecrets.restore(source, target, jsonSerialization));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"typed-credential", "another-credential"})
+    @DisplayName("a connection string that brings its own password counts as a changed destination")
+    void connectionStringWithACredential(String stored) throws Exception {
+        String target = """
+                {"url":"jdbc:postgresql://app:%s@db.example.com/x","apiKey":"stored-key"}""".formatted(stored);
+        String source = """
+                {"url":"jdbc:postgresql://app:typed-credential@db.example.com/x","apiKey":"${vault:REDACTED}"}""";
+
+        assertEquals(source, ScrubbedSecrets.restore(source, target, jsonSerialization));
+
+        String exported = source.replace("typed-credential", "${vault:REDACTED}");
+        assertEquals(target, ScrubbedSecrets.restore(exported, target, jsonSerialization), "an export keeps both");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"typed-credential", "another-credential"})
+    @DisplayName("the password in a URL whose host can be read is not part of the destination")
+    void urlWithACredential(String stored) throws Exception {
+        String target = """
+                {"url":"https://app:%s@api.example.com/x","apiKey":"stored-key"}""".formatted(stored);
+        String source = """
+                {"url":"https://app:typed-credential@api.example.com/x","apiKey":"${vault:REDACTED}"}""";
+
+        assertTrue(ScrubbedSecrets.restore(source, target, jsonSerialization).contains("stored-key"));
     }
 }

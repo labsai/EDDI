@@ -10,7 +10,9 @@ import ai.labs.eddi.backup.IResourceSource.ExtensionSourceData;
 import ai.labs.eddi.backup.IResourceSource.SnippetSourceData;
 import ai.labs.eddi.backup.IResourceSource.WorkflowSourceData;
 import ai.labs.eddi.backup.model.ImportPreview;
+import ai.labs.eddi.backup.model.ImportPreview.DiffAction;
 import ai.labs.eddi.backup.model.ImportPreview.ResourceDiff;
+import ai.labs.eddi.backup.model.UpgradeResult;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -31,6 +33,7 @@ import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -50,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -175,7 +179,99 @@ class EditorUpgradeKeepsTargetCredentialTest {
         verify(workflowStore, never()).readWorkflow(anyString(), anyInt());
     }
 
+    @Test
+    @DisplayName("a source that brings a plaintext credential previews and upgrades the same way whatever is stored")
+    void plaintextCredentialInTheSource() throws Exception {
+        List<String> outcomes = new ArrayList<>();
+        for (String stored : List.of("typed-credential", "another-credential")) {
+            setUp();
+            when(llmStore.read(TARGET_LLM_ID, 1)).thenReturn(llm(stored, "gpt-4"));
+            doReturn(withApiKey(workflow(), stored)).when(workflowStore).readUnredacted(TARGET_WF_ID, 1);
+            doReturn(agent(stored)).when(agentStore).readAgent(TARGET_AGENT_ID, 1);
+            doReturn(Response.ok().build()).when(agentStore).updateAgent(anyString(), anyInt(), any(), anyBoolean());
+            doReturn(Response.ok().build()).when(workflowStore).updateWorkflow(anyString(), anyInt(), any());
+            var source = source("typed-credential", llm("typed-credential", "gpt-4"));
+
+            ImportPreview preview = PreviewRedaction.forNonAdmin(matcher.buildPreview(source, TARGET_AGENT_ID, true));
+            assertTrue(preview.resources().stream().allMatch(diff -> diff.action() == DiffAction.UPDATE), preview.toString());
+            var result = upgrade(source);
+
+            verify(llmStore).update(eq(TARGET_LLM_ID), eq(1), any());
+            verify(workflowStore).updateWorkflow(eq(TARGET_WF_ID), eq(1), any());
+            verify(agentStore).updateAgent(eq(TARGET_AGENT_ID), eq(1), any(), anyBoolean());
+            outcomes.add(preview + "\n" + result);
+        }
+        assertEquals(outcomes.get(0), outcomes.get(1));
+    }
+
+    @Test
+    @DisplayName("workflow and agent alone: the write does not depend on the stored credential either")
+    void plaintextCredentialInWorkflowAndAgentOnly() throws Exception {
+        for (String stored : List.of("typed-credential", "another-credential")) {
+            setUp();
+            when(llmStore.read(TARGET_LLM_ID, 1)).thenReturn(llm(stored, "gpt-4"));
+            doReturn(withApiKey(workflow(), stored)).when(workflowStore).readUnredacted(TARGET_WF_ID, 1);
+            doReturn(agent(stored)).when(agentStore).readAgent(TARGET_AGENT_ID, 1);
+            doReturn(Response.ok().build()).when(agentStore).updateAgent(anyString(), anyInt(), any(), anyBoolean());
+            doReturn(Response.ok().build()).when(workflowStore).updateWorkflow(anyString(), anyInt(), any());
+
+            upgrade(source("typed-credential", llm("${vault:REDACTED}", "gpt-4")));
+
+            verify(llmStore, never()).update(anyString(), anyInt(), any());
+            verify(workflowStore).updateWorkflow(eq(TARGET_WF_ID), eq(1), any());
+            verify(agentStore).updateAgent(eq(TARGET_AGENT_ID), eq(1), any(), anyBoolean());
+        }
+    }
+
+    @Test
+    @DisplayName("an unchanged export is still recognised")
+    void unchangedExportIsSkipped() throws Exception {
+        doReturn(agent(PLAINTEXT)).when(agentStore).readAgent(TARGET_AGENT_ID, 1);
+
+        ImportPreview preview = matcher.buildPreview(source("${vault:REDACTED}", llm("${vault:REDACTED}", "gpt-4")), TARGET_AGENT_ID, true);
+
+        assertTrue(preview.resources().stream().allMatch(diff -> diff.action() == DiffAction.SKIP), preview.toString());
+    }
+
     // ==================== Fixtures ====================
+
+    @SuppressWarnings("unchecked")
+    private UpgradeResult upgrade(IResourceSource source) {
+        var executor = new UpgradeExecutor(agentStore, workflowStore, snippetStore, json, matcher, descriptorStore, mock(BackupMetrics.class),
+                mock(ResourceAccessGuard.class));
+        try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+            CDI<Object> cdi = mock(CDI.class);
+            cdiMock.when(CDI::current).thenReturn(cdi);
+            Instance<IRestLlmStore> instance = mock(Instance.class);
+            when(cdi.select(IRestLlmStore.class)).thenReturn(instance);
+            when(instance.get()).thenReturn(restLlmStore);
+            return executor.executeUpgrade(source, TARGET_AGENT_ID, null, null);
+        }
+    }
+
+    private static AgentConfiguration agent(String apiKey) {
+        var agent = new AgentConfiguration();
+        agent.setWorkflows(new ArrayList<>(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + TARGET_WF_ID + "?version=1"))));
+        var dream = new AgentConfiguration.DreamConfig();
+        dream.setParameters(new HashMap<>(Map.of("apiKey", apiKey)));
+        var memory = new AgentConfiguration.UserMemoryConfig();
+        memory.setDream(dream);
+        agent.setUserMemoryConfig(memory);
+        return agent;
+    }
+
+    private static WorkflowConfiguration withApiKey(WorkflowConfiguration config, String apiKey) {
+        config.getWorkflowSteps().getFirst().getConfig().put("apiKey", apiKey);
+        return config;
+    }
+
+    /** One credential in the agent and the workflow, another in the LLM config. */
+    private static IResourceSource source(String apiKey, LlmConfiguration llm) throws Exception {
+        var sourceWorkflow = withApiKey(workflow(), apiKey);
+        String key = WorkflowExtensions.scan(sourceWorkflow).getFirst().key();
+        return source(agent(apiKey), sourceWorkflow,
+                Map.of(key, new ExtensionSourceData("src-llm", "GPT Config", "langchain", "eddi://ai.labs.llm", MAPPER.writeValueAsString(llm))));
+    }
 
     private static LlmConfiguration llm(String apiKey, String model) {
         var task = new LlmConfiguration.Task();
@@ -208,9 +304,14 @@ class EditorUpgradeKeepsTargetCredentialTest {
         String key = WorkflowExtensions.scan(sourceWorkflow).getFirst().key();
         var extension = new ExtensionSourceData("src-llm", "GPT Config", "langchain", "eddi://ai.labs.llm",
                 MAPPER.writeValueAsString(llm("${vault:REDACTED}", "gpt-5")));
-        var wf = new WorkflowSourceData("src-wf", "Workflow", 0, sourceWorkflow, Map.of(key, extension));
         var agent = new AgentConfiguration();
         agent.setWorkflows(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + TARGET_WF_ID + "?version=1")));
+        return source(agent, sourceWorkflow, Map.of(key, extension));
+    }
+
+    private static IResourceSource source(AgentConfiguration agent, WorkflowConfiguration sourceWorkflow,
+                                          Map<String, ExtensionSourceData> extensions) {
+        var wf = new WorkflowSourceData("src-wf", "Workflow", 0, sourceWorkflow, extensions);
         return new IResourceSource() {
             @Override
             public AgentSourceData readAgent() {

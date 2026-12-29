@@ -5,6 +5,7 @@
 package ai.labs.eddi.backup.impl;
 
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.CredentialDestinations;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 
@@ -113,13 +114,13 @@ final class ScrubbedSecrets {
             throws Exception {
         Object sourceTree = jsonSerialization.deserialize(sourceJson);
         Object targetTree = jsonSerialization.deserialize(targetJson);
-        return jsonSerialization.serialize(merge(sourceTree, targetTree, false));
+        return jsonSerialization.serialize(merge(Readable.of(sourceTree), Readable.of(targetTree), false));
     }
 
     /** As {@link #restore}, for one map of a workflow step; null stays null. */
     @SuppressWarnings("unchecked")
     static Map<String, Object> restoreMap(Map<String, Object> source, Map<String, Object> target) {
-        return (Map<String, Object>) merge(source, target, false);
+        return (Map<String, Object>) merge(Readable.of(source), Readable.of(target), false);
     }
 
     /**
@@ -130,7 +131,9 @@ final class ScrubbedSecrets {
      *            an enclosing object of the source sends its requests somewhere
      *            other than the target's — see {@link #changesDestination}
      */
-    private static Object merge(Object sourceNode, Object targetNode, boolean destinationChanged) {
+    private static Object merge(Readable source, Readable target, boolean destinationChanged) {
+        Object sourceNode = source.stored();
+        Object targetNode = target.stored();
         if (sourceNode instanceof String text) {
             if (isTargetBound(text) && targetNode instanceof String targetText && keepsTarget(text, targetText)
                     && (!destinationChanged || isVaultReference(targetText))) {
@@ -140,29 +143,28 @@ final class ScrubbedSecrets {
         }
         if (sourceNode instanceof Map<?, ?> sourceMap) {
             Map<?, ?> targetMap = targetNode instanceof Map<?, ?> map ? map : Map.of();
-            boolean changed = destinationChanged || changesDestination(sourceMap, targetMap);
+            boolean changed = destinationChanged || changesDestination(source.destinations(), targetMap);
             // An LLM task's cascade steps inherit its parameters, so the task's and the
             // steps' credentials are judged on the model calls they really reach.
-            boolean modelsChanged = changed || changesInheritedDestination(sourceMap, targetMap);
+            boolean modelsChanged = changed || changesInheritedDestination(source.destinations(), targetMap);
             Map<String, Object> merged = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : sourceMap.entrySet()) {
                 String key = String.valueOf(entry.getKey());
                 boolean subtreeChanged = "parameters".equals(key) || "modelCascade".equals(key) ? modelsChanged : changed;
-                merged.put(key, merge(entry.getValue(), targetMap.get(key), subtreeChanged));
+                merged.put(key, merge(source.field(key), target.field(key), subtreeChanged));
             }
             return merged;
         }
         if (sourceNode instanceof List<?> sourceList) {
-            List<?> targetList = targetNode instanceof List<?> list ? list : List.of();
             List<Object> merged = new ArrayList<>(sourceList.size());
-            Map<String, Map<Object, Object>> targetIndex = new HashMap<>();
+            Map<String, Map<Object, Readable>> targetIndex = new HashMap<>();
             for (int i = 0; i < sourceList.size(); i++) {
-                Object sourceElement = sourceList.get(i);
+                Readable sourceElement = source.element(i);
                 // An element with nothing scrubbed in it needs no counterpart at all,
                 // so it never risks being paired with the wrong one.
-                Object counterpart = containsTargetBound(sourceElement)
-                        ? counterpartOf(sourceElement, i, sourceList, targetList, targetIndex)
-                        : null;
+                Readable counterpart = containsTargetBound(sourceElement.stored())
+                        ? counterpartOf(sourceElement, i, sourceList.size(), target, targetIndex)
+                        : Readable.NOTHING;
                 merged.add(merge(sourceElement, counterpart, destinationChanged));
             }
             return merged;
@@ -274,33 +276,30 @@ final class ScrubbedSecrets {
      * replace. That is what makes them demonstrably the same entry.</li>
      * </ul>
      */
-    private static Object counterpartOf(Object sourceElement, int index, List<?> sourceList, List<?> targetList,
-                                        Map<String, Map<Object, Object>> targetIndex) {
+    private static Readable counterpartOf(Readable sourceElement, int index, int sourceSize, Readable targetList,
+                                          Map<String, Map<Object, Readable>> targetIndex) {
         String identityField = identityFieldOf(sourceElement);
         if (identityField != null) {
-            Object identity = ((Map<?, ?>) sourceElement).get(identityField);
+            Object identity = ((Map<?, ?>) sourceElement.stored()).get(identityField);
             // Indexed once per list and field: scanning the whole target list for every
             // scrubbed source element made a long array quadratic.
-            Object match = targetIndex.computeIfAbsent(identityField, field -> indexBy(field, targetList)).get(identity);
-            return match == AMBIGUOUS ? null : match;
+            return targetIndex.computeIfAbsent(identityField, field -> indexBy(field, targetList)).getOrDefault(identity, Readable.NOTHING);
         }
 
-        if (sourceList.size() != targetList.size() || index >= targetList.size()) {
-            return null;
+        if (sourceSize != targetList.size()) {
+            return Readable.NOTHING;
         }
-        Object targetElement = targetList.get(index);
-        return equalApartFromPlaceholders(sourceElement, targetElement) ? targetElement : null;
+        Readable targetElement = targetList.element(index);
+        return equalApartFromPlaceholders(sourceElement, targetElement) ? targetElement : Readable.NOTHING;
     }
 
-    /** Marks an identity two target elements share, which binds neither. */
-    private static final Object AMBIGUOUS = new Object();
-
-    private static Map<Object, Object> indexBy(String identityField, List<?> targetList) {
-        Map<Object, Object> index = new HashMap<>();
-        for (Object candidate : targetList) {
-            if (candidate instanceof Map<?, ?> candidateMap && candidateMap.containsKey(identityField)) {
-                Object identity = candidateMap.get(identityField);
-                index.merge(identity, candidate, (first, second) -> AMBIGUOUS);
+    /** An identity two target elements share binds neither. */
+    private static Map<Object, Readable> indexBy(String identityField, Readable targetList) {
+        Map<Object, Readable> index = new HashMap<>();
+        for (int i = 0; i < targetList.size(); i++) {
+            Readable candidate = targetList.element(i);
+            if (candidate.stored() instanceof Map<?, ?> candidateMap && candidateMap.containsKey(identityField)) {
+                index.merge(candidateMap.get(identityField), candidate, (first, second) -> Readable.NOTHING);
             }
         }
         return index;
@@ -309,15 +308,15 @@ final class ScrubbedSecrets {
     /**
      * The name of the field that identifies this element, or {@code null} when it
      * carries none. Only scalar values count — an object or array under
-     * {@code name} is not a natural key.
+     * {@code name} is not a natural key — and only a value the caller can read.
      */
-    private static String identityFieldOf(Object node) {
-        if (!(node instanceof Map<?, ?> map)) {
+    private static String identityFieldOf(Readable node) {
+        if (!(node.stored() instanceof Map<?, ?> map)) {
             return null;
         }
         for (String field : IDENTITY_FIELDS) {
             Object value = map.get(field);
-            if (value != null && !(value instanceof Map) && !(value instanceof List)) {
+            if (value != null && !(value instanceof Map) && !(value instanceof List) && !node.field(field).isHidden()) {
                 return field;
             }
         }
@@ -329,35 +328,115 @@ final class ScrubbedSecrets {
      * that is, whether the target is what the source looked like before the export
      * redacted it.
      */
-    static boolean equalApartFromPlaceholders(Object sourceNode, Object targetNode) {
-        if (sourceNode instanceof String text) {
-            return isTargetBound(text) || text.equals(targetNode);
+    static boolean equalApartFromPlaceholders(Readable source, Readable target) {
+        if (source.stored() instanceof String text) {
+            return isTargetBound(text) || source.shown().equals(target.shown());
         }
-        if (sourceNode instanceof Map<?, ?> sourceMap) {
-            if (!(targetNode instanceof Map<?, ?> targetMap) || sourceMap.size() != targetMap.size()) {
+        if (source.stored() instanceof Map<?, ?> sourceMap) {
+            if (!(target.stored() instanceof Map<?, ?> targetMap) || sourceMap.size() != targetMap.size()) {
                 return false;
             }
-            for (Map.Entry<?, ?> entry : sourceMap.entrySet()) {
-                String key = String.valueOf(entry.getKey());
-                if (!targetMap.containsKey(key)
-                        || !equalApartFromPlaceholders(entry.getValue(), targetMap.get(key))) {
+            for (Object field : sourceMap.keySet()) {
+                String key = String.valueOf(field);
+                if (!targetMap.containsKey(key) || !equalApartFromPlaceholders(source.field(key), target.field(key))) {
                     return false;
                 }
             }
             return true;
         }
-        if (sourceNode instanceof List<?> sourceList) {
-            if (!(targetNode instanceof List<?> targetList) || sourceList.size() != targetList.size()) {
+        if (source.stored() instanceof List<?> sourceList) {
+            if (!(target.stored() instanceof List<?>) || sourceList.size() != target.size()) {
                 return false;
             }
             for (int i = 0; i < sourceList.size(); i++) {
-                if (!equalApartFromPlaceholders(sourceList.get(i), targetList.get(i))) {
+                if (!equalApartFromPlaceholders(source.element(i), target.element(i))) {
                     return false;
                 }
             }
             return true;
         }
-        return Objects.equals(sourceNode, targetNode);
+        return Objects.equals(source.stored(), target.stored());
+    }
+
+    /**
+     * A parsed document, or a part of one, next to the same part as a redacted read
+     * shows it ({@link ConfigSecretRedactor}).
+     * <p>
+     * Which parts of two documents belong together is decided on what is shown, so
+     * the outcome depends only on what a caller who may not read credentials knows
+     * already: two plaintext credentials at the same place count as the same text.
+     *
+     * @param stored
+     *            the content itself; what is written is taken from here
+     * @param shown
+     *            the content with every plaintext credential redacted
+     * @param compared
+     *            the content for the comparison of destinations, see
+     *            {@link CredentialDestinations#comparedWithoutCredential}
+     */
+    record Readable(Object stored, Object shown, Object compared) {
+
+        static final Readable NOTHING = new Readable(null, null, null);
+
+        /**
+         * Built once for a whole document: whether a text is a credential depends on
+         * the fields around it.
+         */
+        static Readable of(Object content) {
+            Object shown = ConfigSecretRedactor.redact(content, Object.class);
+            return new Readable(content, shown, comparedForm(content, shown));
+        }
+
+        Readable field(String key) {
+            return new Readable(fieldOf(stored, key), fieldOf(shown, key), fieldOf(compared, key));
+        }
+
+        Readable element(int index) {
+            return new Readable(elementOf(stored, index), elementOf(shown, index), elementOf(compared, index));
+        }
+
+        /** The number of elements of a list; 0 for anything else. */
+        int size() {
+            return stored instanceof List<?> list ? list.size() : 0;
+        }
+
+        /** The fields as their destinations are compared. */
+        Map<?, ?> destinations() {
+            return compared instanceof Map<?, ?> map ? map : Map.of();
+        }
+
+        /** Whether this is a text that holds a plaintext credential. */
+        boolean isHidden() {
+            return stored instanceof String && !stored.equals(shown);
+        }
+
+        private static Object fieldOf(Object node, String key) {
+            return node instanceof Map<?, ?> map ? map.get(key) : null;
+        }
+
+        private static Object elementOf(Object node, int index) {
+            return node instanceof List<?> list && index < list.size() ? list.get(index) : null;
+        }
+
+        private static Object comparedForm(Object stored, Object shown) {
+            if (stored instanceof String text) {
+                // One that yields to the target's value goes where the target's does.
+                return text.equals(shown) || isTargetBound(text) ? text : CredentialDestinations.comparedWithoutCredential(text);
+            }
+            if (stored instanceof Map<?, ?> map) {
+                Map<String, Object> copy = new LinkedHashMap<>();
+                map.forEach((key, value) -> copy.put(String.valueOf(key), comparedForm(value, fieldOf(shown, String.valueOf(key)))));
+                return copy;
+            }
+            if (stored instanceof List<?> list) {
+                List<Object> copy = new ArrayList<>(list.size());
+                for (int i = 0; i < list.size(); i++) {
+                    copy.add(comparedForm(list.get(i), elementOf(shown, i)));
+                }
+                return copy;
+            }
+            return stored;
+        }
     }
 
     /**
