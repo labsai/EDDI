@@ -1016,8 +1016,8 @@ public class RestGroupConversation implements IRestGroupConversation {
             return;
         }
         requireResumeUseAccess(groupId);
-        admitted(channel);
         setDecidedByFromIdentity(request);
+        admitted(channel);
         try {
             // Deciding a pause and reading the resumed discussion are separate rights
             // (as on the agent resume: "a reply is a read"). An approver-only caller
@@ -1559,10 +1559,13 @@ public class RestGroupConversation implements IRestGroupConversation {
     }
 
     /**
-     * The stream's caller passed its checks: from here on the silence is kept
+     * The stream's caller passed its checks: this request thread writes the
+     * response head, before the discussion's thread can
+     * ({@link SseChannel#openResponse()}), and from here on the silence is kept
      * alive.
      */
     private static void admitted(SseChannel channel) {
+        channel.openResponse();
         channel.startKeepAlive();
     }
 

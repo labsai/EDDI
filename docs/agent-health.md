@@ -1098,7 +1098,7 @@ floor keeps a statistically significant but tiny change of a busy agent from
 raising a flag. The status describes the selection asked for — a `version=` or
 `origin=` filter judges that slice.
 
-A **reason** is `{measureId, severity, text, markerId}`, at most five, ordered by
+A **reason** is `{measureId, severity, text, markerId, code, params}`, at most five, ordered by
 severity (`RED`, `AMBER`, `INFO`), critical measures first, then by the size of
 the change for the worse:
 
@@ -1115,9 +1115,47 @@ the change for the worse:
 - `INFO` "Not enough data: …" with `NOT_ENOUGH_DATA`, from the first critical
   measure's hint.
 
-Texts are English and short, for display as they are. No weighted 0–100 index
-is computed: the contract has none, and a single number across different kinds
-of agents is what the plan rejected as a headline.
+Texts are English and short, for display as they are. A client that shows another
+language translates by [`code`](#codes-for-translation) instead. No weighted
+0–100 index is computed: the contract has none, and a single number across
+different kinds of agents is what the plan rejected as a headline.
+
+### Codes for translation
+
+Every reason carries a `code` and `params` beside its `text`. Every measure and
+portfolio row with a `hint` carries `hintMessages`, a list of `{code, params}`
+with one entry per sentence of the hint, in the order of the text (for example a
+withheld rate, then "still being evaluated", then an override). The Manager
+translates these; if it does not know a code, or a parameter is missing, it shows
+the English `text` or `hint`, so an older or newer server still says something.
+Codes and parameter names are part of the contract: new ones are added, existing
+ones are not renamed or reused.
+
+Parameters are raw data, never formatted text: ratios are 0–1, days are
+`YYYY-MM-DD` (UTC), and `value`, `target` and `delta` are in the measure's `unit`.
+
+| Reason `code` | `params` |
+| --- | --- |
+| `MEASURE_BAND` | `label`, `unit`, `value` |
+| `MEASURE_TARGET` | `label`, `unit`, `value`, `target`, `higherIsBetter` |
+| `MEASURE_CHANGE_SINCE` | `label`, `unit`, `value`, `delta`, `sinceVersion` or `sinceLabel`, `sinceDay` (absent when the marker's time cannot be read) |
+| `MEASURE_CHANGE_PREVIOUS` | `label`, `unit`, `value`, `delta` |
+| `RESOLUTION_MOSTLY_SILENCE` | `share` |
+| `NOT_ENOUGH_DATA` | `hints`: the `hintMessages` of the measure that says why; absent when none does |
+
+`label` is the server's English measure name; the Apdex label also names its
+threshold T.
+
+| Hint `code` | `params` |
+| --- | --- |
+| `FEW_SAMPLES` | `minimum`, `sample` (`turns`, `timedTurns`, `sessions`, `engagedSessions`, `resolvedSessions`, `conversationRatings`, `ratedReplies`, `users`) |
+| `LOW_OUTCOME_COVERAGE` | `coverage`, `required` |
+| `OUTCOMES_PENDING_THROUGH` | `through` |
+| `IGNORED_IN_STATUS` | `until`, `reason` (the administrator's own note, not translated) |
+| `NO_DATA`, `NO_TURNS_IN_WINDOW`, `NO_CLOSED_SESSIONS`, `OUTCOMES_UNAVAILABLE`, `OUTCOMES_PENDING`, `OUTCOMES_PROGRESS_UNREADABLE`, `RATINGS_UNAVAILABLE`, `MIXED_APDEX_THRESHOLDS`, `APDEX_THRESHOLD_CHANGED`, `USAGE_UNAVAILABLE`, `NOT_ROLLED_UP`, `BUSINESS_NO_EVENTS`, `BUSINESS_EVENTS_UNAVAILABLE`, `BUSINESS_EVENTS_RETENTION` | none |
+
+Owner report links carry no hints, so no `hintMessages` either; their reasons
+keep `code` and `params`.
 
 ## Health profiles and presets
 

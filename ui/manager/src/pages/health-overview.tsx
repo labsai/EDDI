@@ -8,6 +8,7 @@ import { Button, EmptyState, ErrorState, Skeleton, cn } from "@/components/healt
 import { BandBadge, StatusBadge, StatusIcon } from "@/components/health/band-badge";
 import { PeriodToggle } from "@/components/health/period-toggle";
 import { STATUS_ORDER, countByStatus, statusAccent } from "@/components/health/portfolio-summary";
+import { hintText, reasonText } from "@/components/health/messages";
 import { formatDelta, formatMeasureValue, formatShortDate, formatSignedPercent, measureLabel, selectClass, STATUS_META } from "@/components/health/format";
 
 const SORTS: PortfolioSort[] = ["attention", "name", "traffic"];
@@ -45,15 +46,15 @@ function Row({ item }: { item: PortfolioItem }) {
         <span className="ms-auto whitespace-nowrap text-xs text-muted-foreground tabular-nums" data-testid="health-row-sessions">
           {item.sessions === null || item.sessions === undefined ? (
             // Uncounted is not zero: the period reaches past the turn-row retention.
-            <span title={item.hint ?? undefined} data-testid="health-row-sessions-unknown">—</span>
+            <span title={hintText(t, item.hint, item.hintMessages) ?? undefined} data-testid="health-row-sessions-unknown">—</span>
           ) : (
             t("health.count.sessions", { count: item.sessions, defaultValue: "{{count}} sessions" })
           )}
           {item.sessionsDelta !== null && item.sessionsDelta !== undefined && <span> ({formatSignedPercent(item.sessionsDelta)})</span>}
         </span>
       </div>
-      {item.hint && <p className="mt-1 text-xs text-muted-foreground" data-testid="health-row-hint">{item.hint}</p>}
-      {item.topReason && <p className="mt-1.5 text-sm text-foreground" data-testid="health-row-reason">{item.topReason.text}</p>}
+      {item.hint && <p className="mt-1 text-xs text-muted-foreground" data-testid="health-row-hint" dir="auto">{hintText(t, item.hint, item.hintMessages)}</p>}
+      {item.topReason && <p className="mt-1.5 text-sm text-foreground" data-testid="health-row-reason" dir="auto">{reasonText(t, item.topReason)}</p>}
       {item.keyMeasures.length > 0 && (
         // Columns follow the content area, not the viewport: beside the sidebar at 820 px three would truncate every label.
         <ul className="mt-3 grid gap-2 @3xl/main:grid-cols-3">
@@ -71,7 +72,7 @@ function Row({ item }: { item: PortfolioItem }) {
                   <span className="text-muted-foreground tabular-nums">{formatDelta(m.delta, m.unit, t("health.unit.pp", "pp"))}</span>
                 )}
               </div>
-              {m.hint && <p className="mt-0.5 text-muted-foreground" data-testid="health-row-measure-hint">{m.hint}</p>}
+              {m.hint && <p className="mt-0.5 text-muted-foreground" data-testid="health-row-measure-hint" dir="auto">{hintText(t, m.hint, m.hintMessages)}</p>}
             </li>
           ))}
         </ul>

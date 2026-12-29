@@ -512,8 +512,9 @@ saves its workflow and agent again and redeploys — a save without changes is e
 document itself: the agent cascade and MCP `apply_agent_changes` keep the old mark), but **check
 what the agent and its workflows run first**: re-saving vouches for every call in them, including
 one an editor added to forward data, and an editor's chain re-saved unread leaks again. For the
-**Platform Operator**, upgrade it from the Manager, which re-provisions it as the administrator (the
-Manager offers the upgrade, because this release raises the operator revision). The same holds for a
+**Platform Operator**, upgrade it from the Manager, which re-provisions it as the administrator; see
+[the next section](#an-operator-set-up-by-65-or-earlier-must-be-upgraded-before-you-can-chat-with-it)
+for one set up by 6.5 or earlier. The same holds for a
 **group**: its member turns carry the chatting user's credentials only when an administrator saved
 the group after the upgrade **and every agent it seats**, in its current and each deployed version.
 Until then they run with the credentials withheld, which stops more than `${caller:token}` calls:
@@ -533,6 +534,25 @@ mark — so the upgrade date is not a boundary. An ordinary save always records 
 never covers an edit of a workflow or an agent. It leaves any chain an editor did assemble before the
 upgrade exploitable. See
 [Who may assemble around it](httpcalls.md#who-may-assemble-around-it).
+
+### An operator set up by 6.5 or earlier must be upgraded before you can chat with it
+
+Since 6.6 the Manager marks the Platform Operator it sets up, and opens a chat only with an operator that
+carries the mark. One set up by 6.5 or earlier has none, so its chat, its history, **Delete operator** and
+the connection checks are off until it is replaced. What you see depends on the release you run:
+
+- **6.6.0 to 6.7.1** say the operator *could not be verified* and offer no upgrade. Use **Reconfigure** on
+  the operator page: it creates a new operator with your settings. It leaves the old agent deployed, so
+  delete that one from the Agents list afterwards. If the operator's model key is restricted to
+  certain agents, the Manager asks to add the new one.
+- **Later releases** recognise such an operator and offer **Upgrade** on the operator page, which keeps the
+  settings, hands the model key's grant to the new agent and removes the old one.
+
+An old operator is recognised by its name, its verified approval gate and tools that call this EDDI at the
+address EDDI reports for itself (`eddi.self.base-url`, or loopback) or at the one you opened the Manager on. If
+its *platform base URL* was set by hand to some other address, it stays *could not be verified*: set
+`eddi.self.base-url` to that address, or use **Reconfigure** and delete the old agent as above.
+
 ### Helm chart 3.0.0: TLS on an authenticated Ingress, SSRF protection on by default
 
 Chart 3.0.0 is a major version because an unchanged values file can break in three ways: the first two

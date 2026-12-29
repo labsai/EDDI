@@ -182,8 +182,16 @@ export function healthFor(agentId: string): AgentHealth {
       const h = baseHealth(agentId, "Order Bot");
       h.status = "NEEDS_ATTENTION";
       h.reasons = [
-        { measureId: "resolutionRate", severity: "RED", text: "Resolution 41 % (−12 pp since v8 on 3 Nov)", markerId: "m-123" },
-        { measureId: "agentFailureRate", severity: "AMBER", text: "Agent-caused failures 1.2 % (+0.8 pp)", markerId: null },
+        {
+          measureId: "resolutionRate", severity: "RED", text: "Resolution 41 % (−12 pp since v8 on 3 Nov)", markerId: "m-123",
+          code: "MEASURE_CHANGE_SINCE",
+          params: { label: "Resolution", unit: "ratio", value: 0.41, delta: -0.12, sinceVersion: 8, sinceDay: "2026-11-03" },
+        },
+        {
+          measureId: "agentFailureRate", severity: "AMBER", text: "Agent-caused failures 1.2 % (+0.8 pp vs. the previous period)", markerId: null,
+          code: "MEASURE_CHANGE_PREVIOUS",
+          params: { label: "Agent-caused failures", unit: "ratio", value: 0.012, delta: 0.008 },
+        },
       ];
       h.sections.reliability = reliability({
         agentFailureRate: { value: 0.012, delta: 0.008, baseline: 0.004, significant: true, band: "AMBER", interval: { low: 0.009, high: 0.016 } },
@@ -211,7 +219,12 @@ export function healthFor(agentId: string): AgentHealth {
       const h = baseHealth(agentId, "Brand New Agent");
       // H4: the status that says why the measures are grey.
       h.status = "NOT_ENOUGH_DATA";
-      const grey = (m: Measure): Measure => ({ ...m, value: null, n: 4, band: "GREY", interval: null, delta: null, baseline: null, significant: false, hint: "Fewer than 30 engaged sessions" });
+      const hintMessages = [{ code: "FEW_SAMPLES", params: { minimum: 30, sample: "engagedSessions" } }];
+      h.reasons = [{
+        measureId: "resolutionRate", severity: "INFO", text: "Not enough data: fewer than 30 engaged sessions in this period", markerId: null,
+        code: "NOT_ENOUGH_DATA", params: { hints: hintMessages },
+      }];
+      const grey = (m: Measure): Measure => ({ ...m, value: null, n: 4, band: "GREY", interval: null, delta: null, baseline: null, significant: false, hint: "Fewer than 30 engaged sessions in this period", hintMessages });
       for (const id of ["reliability", "effectiveness", "efficiency"] as const) {
         h.sections[id] = { ...h.sections[id]!, coverage: id === "effectiveness" ? null : undefined, measures: h.sections[id]!.measures.map(grey) };
       }
@@ -240,8 +253,9 @@ export function healthFor(agentId: string): AgentHealth {
     case HEALTH_AGENTS.evaluating: {
       const h = baseHealth(agentId, "Catching Up");
       const hint = "Outcomes are still being evaluated (through 2026-11-02)";
+      const hintMessages = [{ code: "OUTCOMES_PENDING_THROUGH", params: { through: "2026-11-02" } }];
       const eff = h.sections.effectiveness!;
-      eff.measures = eff.measures.map((m) => ({ ...m, hint }));
+      eff.measures = eff.measures.map((m) => ({ ...m, hint, hintMessages }));
       return h;
     }
     case HEALTH_AGENTS.preH4: {
@@ -253,7 +267,11 @@ export function healthFor(agentId: string): AgentHealth {
     case HEALTH_AGENTS.silence: {
       const h = baseHealth(agentId, "Quiet Resolver");
       h.status = "WATCH";
-      h.reasons = [{ measureId: "resolutionRate", severity: "AMBER", text: "Resolution rate is mostly assumed from silence", markerId: null }];
+      h.reasons = [{
+        measureId: "resolutionRate", severity: "AMBER", markerId: null,
+        text: "Resolution rests mostly on silence: 64 % of resolved sessions are assumed because people went quiet",
+        code: "RESOLUTION_MOSTLY_SILENCE", params: { share: 0.64 },
+      }];
       h.sections.effectiveness = effectiveness({
         resolutionRate: {
           value: 0.7, band: "AMBER", interval: { low: 0.67, high: 0.73 },
@@ -427,9 +445,10 @@ function h4Portfolio(): Portfolio {
       item(HEALTH_AGENTS.evaluating, "Long Window", {
         sessions: null,
         sessionsDelta: null,
-        hint: "Sessions cannot be counted beyond the 90-day turn retention.",
+        hint: "Older than the turn-row retention: people and sessions are not counted",
+        hintMessages: [{ code: "USAGE_UNAVAILABLE", params: {} }],
         keyMeasures: [
-          measure({ id: "costPerSession", label: "Cost per session", unit: "usd", value: null, n: 0, band: "GREY", hint: "Sessions cannot be counted for this period" }),
+          measure({ id: "costPerSession", label: "Cost per session", unit: "usd", value: null, n: 0, band: "GREY", hint: "Older than the turn-row retention: people and sessions are not counted", hintMessages: [{ code: "USAGE_UNAVAILABLE", params: {} }] }),
         ],
       }),
     ],

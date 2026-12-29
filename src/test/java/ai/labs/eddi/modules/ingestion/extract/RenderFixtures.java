@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer.Cut;
 import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer.Rendered;
 import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer.Request;
@@ -44,9 +46,11 @@ import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer.Result;
 import ai.labs.eddi.modules.ingestion.extract.document.RenderTime;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 
 /**
  * PDFs for the page-render tests: a vector chart, a ruled table, a scanned
@@ -304,6 +308,27 @@ public final class RenderFixtures {
     }
 
     /**
+     * The real renderer, with a thread of its own, on a clock that stands still but
+     * for the images it draws: each takes {@code perImage}. How many pages of
+     * {@link #scans} fit into a limit then does not depend on the machine.
+     *
+     * @param perImage
+     *            minutes rather than seconds: limits then are minutes too, which
+     *            the executor, on the real clock, never reaches
+     */
+    public static PdfStructureExtractor drawingOneImageIn(Duration perImage) throws IOException {
+        Instant start = Instant.now();
+        AtomicInteger drawn = new AtomicInteger();
+        ImageNormalizer normalizer = spy(new ImageNormalizer());
+        doAnswer(call -> {
+            drawn.incrementAndGet();
+            return call.callRealMethod();
+        }).when(normalizer).check(any(), any(), anyLong(), anyInt());
+        return new PdfStructureExtractor(new ImageNormalizer(),
+                new PdfPageRenderer(new RenderExecutor(1, 1), normalizer, () -> start.plus(perImage.multipliedBy(drawn.get()))));
+    }
+
+    /**
      * {@code pages} pages, each with a line of text and a small ruled table, for
      * the caps.
      */
@@ -374,40 +399,6 @@ public final class RenderFixtures {
                     for (int i = 0; i < fanOut; i++) {
                         content.drawForm(a);
                     }
-                }
-            }
-        });
-    }
-
-    /**
-     * One page per entry, drawn by an annotation the text read never runs: it
-     * strokes a dear curve that many times, so a page's drawing time grows with its
-     * number; a negative number never ends.
-     */
-    public static byte[] slowPages(int... strokes) {
-        return build(document -> {
-            PDFormXObject c = form(document, "q [0.5 0.5] 0 d 2 w 0 0 m 200 0 200 200 0 200 c S Q\n", null, null);
-            PDFormXObject b = form(document, repeat("/C Do\n", 1000), "C", c);
-            PDFormXObject a = form(document, repeat("/C Do\n", 1000), "C", b);
-            for (int i = 0; i < strokes.length; i++) {
-                var page = new PDPage(PDRectangle.LETTER);
-                document.addPage(page);
-                var appearance = new PDAppearanceStream(document);
-                appearance.setBBox(new PDRectangle(0, 0, 200, 200));
-                var resources = new PDResources();
-                resources.put(COSName.getPDFName("C"), strokes[i] < 0 ? a : c);
-                appearance.setResources(resources);
-                try (var out = appearance.getContentStream().createOutputStream(COSName.FLATE_DECODE)) {
-                    out.write(repeat("/C Do\n", strokes[i] < 0 ? 1000 : strokes[i]).getBytes(StandardCharsets.US_ASCII));
-                }
-                var square = new PDAnnotationSquare();
-                square.setRectangle(new PDRectangle(72, 72, 200, 200));
-                var dictionary = new PDAppearanceDictionary();
-                dictionary.setNormalAppearance(appearance);
-                square.setAppearance(dictionary);
-                page.setAnnotations(List.of(square));
-                try (var content = new PDPageContentStream(document, page)) {
-                    text(content, 72, 720, 12, "Page " + (i + 1) + ".");
                 }
             }
         });

@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -67,10 +67,14 @@ class DocumentStructureServiceRenderTest {
     private DocumentStructureService service;
 
     private void open(byte[] pdf) throws Exception {
+        open(pdf, new PdfStructureExtractor());
+    }
+
+    private void open(byte[] pdf, PdfStructureExtractor extractor) throws Exception {
         store = spy(new InMemoryAttachmentStore().put(PDF, "report.pdf", "application/pdf", pdf, OWNER));
         settings = spy(DocumentSettings.of(Map.of(), DocumentBounds.none()));
         meters = new SimpleMeterRegistry();
-        service = new DocumentStructureService(store, new PdfStructureExtractor(), settings, meters);
+        service = new DocumentStructureService(store, extractor, settings, meters);
     }
 
     private UnitBlocks read(String pages, EffectiveDocumentsConfig.Images images, EffectiveDocumentsConfig.Tables tables) {
@@ -153,10 +157,6 @@ class DocumentStructureServiceRenderTest {
         assertEquals(2, imageBlocks(read("1-3", null, TABLES)).size());
     }
 
-    private UnitBlocks readIn(Duration share) {
-        return readIn("1-1", share);
-    }
-
     private UnitBlocks readIn(String pages, Duration share) {
         return service.blocks(new AttachmentSelector(PDF, pages, null, null), OWNER, SplitConfig.defaults(),
                 images(PageRender.ALWAYS, 72), null, NO_TABLES, ExtractionLimits.defaults(),
@@ -181,61 +181,48 @@ class DocumentStructureServiceRenderTest {
     }
 
     /**
-     * Opens eight pages that take equally long to draw, at least 400 ms.
-     *
-     * @return time for about three and a half of them, on the machine running this
+     * Time for three pages of {@link #openEightSteadyPages} and half of a fourth.
      */
-    private Duration openEightSteadyPages() throws Exception {
-        int strokes = 50;
-        long page = 0;
-        while (page < Duration.ofMillis(400).toNanos()) {
-            strokes *= 2;
-            page = Long.MAX_VALUE;
-            for (int i = 0; i < 2; i++) {
-                open(RenderFixtures.slowPages(strokes));
-                assertFalse(disabled());
-                long started = System.nanoTime();
-                assertEquals(1, imageBlocks(readIn(null)).size());
-                page = Math.min(page, System.nanoTime() - started);
-            }
-        }
-        int[] all = new int[8];
-        Arrays.fill(all, strokes);
-        open(RenderFixtures.slowPages(all));
+    private static final Duration THREE_AND_A_HALF_PAGES = Duration.ofMinutes(35);
+
+    /** Opens eight pages that each take ten minutes to draw, on a played clock. */
+    private void openEightSteadyPages() throws Exception {
+        open(RenderFixtures.scans(8), RenderFixtures.drawingOneImageIn(Duration.ofMinutes(10)));
         assertFalse(disabled());
-        return Duration.ofNanos(page * 7 / 2);
     }
 
-    /** Reads all eight pages until they are drawn; each read must bring some. */
-    private int readsUntilDrawn(Duration share) {
-        int drawn = 0;
-        int reads = 0;
-        while (drawn < 8) {
+    /**
+     * Reads all eight pages until they are drawn; each read must bring some.
+     *
+     * @return how many were drawn after each read
+     */
+    private List<Integer> readUntilDrawn(Duration share) {
+        List<Integer> drawn = new ArrayList<>(List.of(0));
+        while (drawn.getLast() < 8) {
             UnitBlocks blocks = readIn("1-8", share);
-            reads++;
             int now = imageBlocks(blocks).size();
-            assertTrue(now > drawn, "read " + reads + ": " + blocks.blocks());
-            assertFalse(disabled(), "read " + reads);
-            drawn = now;
+            assertTrue(now > drawn.getLast(), "after " + drawn + ": " + blocks.blocks());
+            assertFalse(disabled(), "after " + drawn);
+            drawn.add(now);
         }
-        return reads;
+        return drawn;
     }
 
     @Test
     @DisplayName("a long scan whose pages are quick is drawn over several reads: the page cut last never disables rendering")
     void healthyPagesOverSeveralReads() throws Exception {
-        Duration limit = openEightSteadyPages();
-        doReturn(limit).when(settings).renderDeadline();
-        assertTrue(readsUntilDrawn(null) > 1, "nothing was cut");
+        openEightSteadyPages();
+        doReturn(THREE_AND_A_HALF_PAGES).when(settings).renderDeadline();
+        assertEquals(List.of(0, 3, 6, 8), readUntilDrawn(null));
         assertEquals(0, count(DocumentStructureService.METER_REFUSED, "reason", "RENDER_TIMEOUT"));
     }
 
     @Test
     @DisplayName("turns that each bring pages go on to the last one: none of them counts as a try without result")
     void healthyPagesOverSeveralTurns() throws Exception {
-        Duration share = openEightSteadyPages();
-        doReturn(share.multipliedBy(4)).when(settings).renderDeadline();
-        assertTrue(readsUntilDrawn(share) > 1, "nothing was cut");
+        openEightSteadyPages();
+        doReturn(THREE_AND_A_HALF_PAGES.multipliedBy(4)).when(settings).renderDeadline();
+        assertEquals(List.of(0, 3, 6, 8), readUntilDrawn(THREE_AND_A_HALF_PAGES));
         assertEquals(0, cutByTurns());
     }
 
@@ -268,12 +255,13 @@ class DocumentStructureServiceRenderTest {
     @Test
     @DisplayName("a page that is too slow is noted in the manifest: a warning, then placeholders, on every node")
     void timeoutDisables() throws Exception {
-        open(RenderFixtures.loopingForms(1000, true));
-        doReturn(Duration.ofSeconds(2)).when(settings).renderDeadline();
+        Duration limit = Duration.ofMinutes(9);
+        open(RenderFixtures.scans(1), RenderFixtures.drawingOneImageIn(Duration.ofMinutes(10)));
+        doReturn(limit).when(settings).renderDeadline();
         UnitBlocks first = read("1-1", images(PageRender.ALWAYS, 72), NO_TABLES);
         assertTrue(imageBlocks(first).isEmpty());
         assertEquals(1, count(DocumentStructureService.METER_REFUSED, "reason", "RENDER_TIMEOUT"));
-        assertEquals(List.of(RenderVerdicts.slowPage(1, Duration.ofSeconds(2))), warnings());
+        assertEquals(List.of(RenderVerdicts.slowPage(1, limit)), warnings());
 
         // a fresh service reads the stored manifest; nothing is rendered again
         var fresh = new DocumentStructureService(store, new PdfStructureExtractor(), settings, meters);

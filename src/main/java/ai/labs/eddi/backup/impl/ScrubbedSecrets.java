@@ -5,6 +5,7 @@
 package ai.labs.eddi.backup.impl;
 
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.CredentialDestinations;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
 /**
  * Puts a target's own secret values back into source content that the export's
@@ -111,15 +113,34 @@ final class ScrubbedSecrets {
      */
     static String restore(String sourceJson, String targetJson, IJsonSerialization jsonSerialization)
             throws Exception {
-        Object sourceTree = jsonSerialization.deserialize(sourceJson);
-        Object targetTree = jsonSerialization.deserialize(targetJson);
-        return jsonSerialization.serialize(merge(sourceTree, targetTree, false));
+        return restore(sourceJson, targetJson, jsonSerialization, ScrubbedSecrets::isTargetBound);
     }
 
-    /** As {@link #restore}, for one map of a workflow step; null stays null. */
+    /**
+     * As {@link #restore}, but only a scrubbed placeholder yields to the target's
+     * value: a vault reference of the source stays, and counts as any other text
+     * where a destination is compared.
+     */
+    static String restorePlaceholders(String sourceJson, String targetJson, IJsonSerialization jsonSerialization) throws Exception {
+        return restore(sourceJson, targetJson, jsonSerialization, ScrubbedSecrets::carriesPlaceholder);
+    }
+
+    private static String restore(String sourceJson, String targetJson, IJsonSerialization jsonSerialization, Predicate<String> bound)
+            throws Exception {
+        Object sourceTree = jsonSerialization.deserialize(sourceJson);
+        Object targetTree = jsonSerialization.deserialize(targetJson);
+        return jsonSerialization.serialize(merge(sourceTree, targetTree, false, bound));
+    }
+
+    /**
+     * As {@link #restore}, for one map of a workflow step; null stays null.
+     *
+     * @param bound
+     *            which source texts yield to the target's value
+     */
     @SuppressWarnings("unchecked")
-    static Map<String, Object> restoreMap(Map<String, Object> source, Map<String, Object> target) {
-        return (Map<String, Object>) merge(source, target, false);
+    static Map<String, Object> restoreMap(Map<String, Object> source, Map<String, Object> target, Predicate<String> bound) {
+        return (Map<String, Object>) merge(source, target, false, bound);
     }
 
     /**
@@ -129,10 +150,12 @@ final class ScrubbedSecrets {
      * @param destinationChanged
      *            an enclosing object of the source sends its requests somewhere
      *            other than the target's — see {@link #changesDestination}
+     * @param bound
+     *            which source texts yield to the target's value
      */
-    private static Object merge(Object sourceNode, Object targetNode, boolean destinationChanged) {
+    private static Object merge(Object sourceNode, Object targetNode, boolean destinationChanged, Predicate<String> bound) {
         if (sourceNode instanceof String text) {
-            if (isTargetBound(text) && targetNode instanceof String targetText && keepsTarget(text, targetText)
+            if (bound.test(text) && targetNode instanceof String targetText && keepsTarget(text, targetText)
                     && (!destinationChanged || isVaultReference(targetText))) {
                 return targetText;
             }
@@ -140,15 +163,15 @@ final class ScrubbedSecrets {
         }
         if (sourceNode instanceof Map<?, ?> sourceMap) {
             Map<?, ?> targetMap = targetNode instanceof Map<?, ?> map ? map : Map.of();
-            boolean changed = destinationChanged || changesDestination(sourceMap, targetMap);
+            boolean changed = destinationChanged || changesDestination(sourceMap, targetMap, bound);
             // An LLM task's cascade steps inherit its parameters, so the task's and the
             // steps' credentials are judged on the model calls they really reach.
-            boolean modelsChanged = changed || changesInheritedDestination(sourceMap, targetMap);
+            boolean modelsChanged = changed || changesInheritedDestination(sourceMap, targetMap, bound);
             Map<String, Object> merged = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : sourceMap.entrySet()) {
                 String key = String.valueOf(entry.getKey());
                 boolean subtreeChanged = "parameters".equals(key) || "modelCascade".equals(key) ? modelsChanged : changed;
-                merged.put(key, merge(entry.getValue(), targetMap.get(key), subtreeChanged));
+                merged.put(key, merge(entry.getValue(), targetMap.get(key), subtreeChanged, bound));
             }
             return merged;
         }
@@ -160,10 +183,10 @@ final class ScrubbedSecrets {
                 Object sourceElement = sourceList.get(i);
                 // An element with nothing scrubbed in it needs no counterpart at all,
                 // so it never risks being paired with the wrong one.
-                Object counterpart = containsTargetBound(sourceElement)
-                        ? counterpartOf(sourceElement, i, sourceList, targetList, targetIndex)
+                Object counterpart = containsBound(sourceElement, bound)
+                        ? counterpartOf(sourceElement, i, sourceList, targetList, targetIndex, bound)
                         : null;
-                merged.add(merge(sourceElement, counterpart, destinationChanged));
+                merged.add(merge(sourceElement, counterpart, destinationChanged, bound));
             }
             return merged;
         }
@@ -197,7 +220,7 @@ final class ScrubbedSecrets {
      * both sides: skipping it let a numeric host past the comparison and become a
      * different server's address once the config was decoded.
      */
-    static boolean changesDestination(Map<?, ?> sourceMap, Map<?, ?> targetMap) {
+    private static boolean changesDestination(Map<?, ?> sourceMap, Map<?, ?> targetMap, Predicate<String> bound) {
         // A changed provider type, port or useTls counts too: an upgrade that kept
         // the apiKey placeholder and changed type had the target's key restored and
         // sent to the other vendor's default endpoint. The rule is shared with the
@@ -210,7 +233,7 @@ final class ScrubbedSecrets {
         // through as a "bound" baseUrl the target never had, and the target's apiKey
         // was restored beside it.
         return CredentialDestinations.changesDestination(sourceMap, targetMap,
-                (source, target) -> isTargetBound(source) && keepsTarget(source, target));
+                (source, target) -> bound.test(source) && keepsTarget(source, target));
     }
 
     /**
@@ -224,11 +247,11 @@ final class ScrubbedSecrets {
      * a changed task {@code baseUrl} reached a step's restored credential through
      * inheritance. Either way the whole task keeps its placeholders.
      */
-    static boolean changesInheritedDestination(Map<?, ?> sourceTask, Map<?, ?> targetTask) {
+    private static boolean changesInheritedDestination(Map<?, ?> sourceTask, Map<?, ?> targetTask, Predicate<String> bound) {
         if (!(sourceTask.get("modelCascade") instanceof Map) && !(targetTask.get("modelCascade") instanceof Map)) {
             return false;
         }
-        BiPredicate<String, String> replacedByTarget = (source, target) -> isTargetBound(source) && keepsTarget(source, target);
+        BiPredicate<String, String> replacedByTarget = (source, target) -> bound.test(source) && keepsTarget(source, target);
         Map<?, ?> sourceParameters = sourceTask.get("parameters") instanceof Map<?, ?> map ? map : Map.of();
         Map<?, ?> targetParameters = targetTask.get("parameters") instanceof Map<?, ?> map ? map : Map.of();
         if (CredentialDestinations.changesDestination(sourceParameters, targetParameters, replacedByTarget)) {
@@ -236,17 +259,23 @@ final class ScrubbedSecrets {
         }
         Set<String> boundKeys = new HashSet<>();
         sourceParameters.forEach((key, value) -> {
-            if (value instanceof String text && isTargetBound(text)) {
+            if (value instanceof String text && bound.test(text)) {
                 boundKeys.add(String.valueOf(key));
             }
         });
         return CredentialDestinations.changedCascadeDestination(sourceTask, targetTask, boundKeys, replacedByTarget) != null;
     }
 
+    /**
+     * Whether the text is made of references alone, apart from scheme words such as
+     * {@code Bearer}. One that holds a literal beside a vault reference
+     * ({@code ${vault:user}:password}) is hidden like any literal and must not
+     * follow a changed destination either.
+     */
     private static boolean isVaultReference(String text) {
         for (String prefix : VAULT_REFERENCE_PREFIXES) {
-            if (text.trim().startsWith(prefix)) {
-                return true;
+            if (text.contains(prefix)) {
+                return !ConfigSecretRedactor.isLiteral(text);
             }
         }
         return false;
@@ -275,7 +304,7 @@ final class ScrubbedSecrets {
      * </ul>
      */
     private static Object counterpartOf(Object sourceElement, int index, List<?> sourceList, List<?> targetList,
-                                        Map<String, Map<Object, Object>> targetIndex) {
+                                        Map<String, Map<Object, Object>> targetIndex, Predicate<String> bound) {
         String identityField = identityFieldOf(sourceElement);
         if (identityField != null) {
             Object identity = ((Map<?, ?>) sourceElement).get(identityField);
@@ -289,7 +318,7 @@ final class ScrubbedSecrets {
             return null;
         }
         Object targetElement = targetList.get(index);
-        return equalApartFromPlaceholders(sourceElement, targetElement) ? targetElement : null;
+        return equalApartFrom(sourceElement, targetElement, bound) ? targetElement : null;
     }
 
     /** Marks an identity two target elements share, which binds neither. */
@@ -328,10 +357,13 @@ final class ScrubbedSecrets {
      * Whether the two nodes agree everywhere the source is not a scrubbed value —
      * that is, whether the target is what the source looked like before the export
      * redacted it.
+     *
+     * @param bound
+     *            which source texts count as replaced
      */
-    static boolean equalApartFromPlaceholders(Object sourceNode, Object targetNode) {
+    static boolean equalApartFrom(Object sourceNode, Object targetNode, Predicate<String> bound) {
         if (sourceNode instanceof String text) {
-            return isTargetBound(text) || text.equals(targetNode);
+            return bound.test(text) || text.equals(targetNode);
         }
         if (sourceNode instanceof Map<?, ?> sourceMap) {
             if (!(targetNode instanceof Map<?, ?> targetMap) || sourceMap.size() != targetMap.size()) {
@@ -340,7 +372,7 @@ final class ScrubbedSecrets {
             for (Map.Entry<?, ?> entry : sourceMap.entrySet()) {
                 String key = String.valueOf(entry.getKey());
                 if (!targetMap.containsKey(key)
-                        || !equalApartFromPlaceholders(entry.getValue(), targetMap.get(key))) {
+                        || !equalApartFrom(entry.getValue(), targetMap.get(key), bound)) {
                     return false;
                 }
             }
@@ -351,7 +383,7 @@ final class ScrubbedSecrets {
                 return false;
             }
             for (int i = 0; i < sourceList.size(); i++) {
-                if (!equalApartFromPlaceholders(sourceList.get(i), targetList.get(i))) {
+                if (!equalApartFrom(sourceList.get(i), targetList.get(i), bound)) {
                     return false;
                 }
             }
@@ -371,14 +403,14 @@ final class ScrubbedSecrets {
         return sourceText.contains(PLACEHOLDER) || !targetText.isBlank() && !targetText.contains(PLACEHOLDER);
     }
 
-    /** Whether anything anywhere below this parsed node is target-bound. */
-    static boolean containsTargetBound(Object node) {
+    /** Whether any text anywhere below this parsed node passes the given test. */
+    static boolean containsBound(Object node, Predicate<String> bound) {
         if (node instanceof String text) {
-            return isTargetBound(text);
+            return bound.test(text);
         }
         if (node instanceof Map<?, ?> map) {
             for (Object value : map.values()) {
-                if (containsTargetBound(value)) {
+                if (containsBound(value, bound)) {
                     return true;
                 }
             }
@@ -386,7 +418,7 @@ final class ScrubbedSecrets {
         }
         if (node instanceof List<?> list) {
             for (Object element : list) {
-                if (containsTargetBound(element)) {
+                if (containsBound(element, bound)) {
                     return true;
                 }
             }

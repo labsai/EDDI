@@ -15,6 +15,7 @@ import {
   isUntestable,
   measureLabel,
 } from "./format";
+import { hintText } from "./messages";
 import { ResolutionSplit } from "./resolution-split";
 import { Sparkline } from "./sparkline";
 
@@ -81,6 +82,7 @@ export interface MeasureCardProps {
 export function MeasureCard({ measure, points, markers, actions, onResolutionDrill }: MeasureCardProps) {
   const { t } = useTranslation();
   const label = measureLabel(t, measure);
+  const hint = hintText(t, measure.hint, measure.hintMessages);
   const interval = formatInterval(measure.interval, measure.unit);
   // "No data" is muted; an informational figure (sessions, users) has data and is not.
   const noValue = measure.value === null || measure.value === undefined;
@@ -118,9 +120,9 @@ export function MeasureCard({ measure, points, markers, actions, onResolutionDri
       </div>
 
       {/* A hint can accompany a value too: "Outcomes are still being evaluated" keeps the figure. */}
-      {measure.hint && (
-        <p className="text-xs text-muted-foreground" data-testid="health-hint">
-          {measure.hint}
+      {hint && (
+        <p className="text-xs text-muted-foreground" data-testid="health-hint" dir="auto">
+          {hint}
         </p>
       )}
       <Delta measure={measure} />

@@ -33,6 +33,34 @@ describe("assessOperatorTrust", () => {
     expect(t.reasons).toEqual(["marker"]);
   });
 
+  describe("an operator from before the marker", () => {
+    const unmarked = { marker: { status: "success", value: false } } as const;
+
+    it("stays untrusted, but is reported as upgradeable", () => {
+      expect(assessOperatorTrust(inputs({ ...unmarked, preMarker: ok }))).toEqual({
+        state: "untrusted",
+        reasons: ["marker"],
+        preMarker: true,
+      });
+    });
+
+    it("is checking until that is known", () => {
+      expect(assessOperatorTrust(inputs({ ...unmarked, preMarker: pending })).state).toBe("checking");
+    });
+
+    it.each([
+      ["not recognised", { ...unmarked, preMarker: { status: "success", value: false } }],
+      ["the check errored", { ...unmarked, preMarker: { status: "error", error: new Error("x") } }],
+      ["the gate failed", { ...unmarked, preMarker: ok, gate: { status: "success", value: { verified: false } } }],
+      ["the gate is unanswered", { ...unmarked, preMarker: ok, gate: pending }],
+      ["the marker is unreadable", { marker: { status: "error", error: new Error("x") }, preMarker: ok }],
+    ] as [string, Partial<TrustInputs>][])("is not upgradeable when %s", (_name, over) => {
+      const t = assessOperatorTrust(inputs(over));
+      expect(t.state).toBe("untrusted");
+      expect(t.preMarker).toBeUndefined();
+    });
+  });
+
   it("does not trust an agent whose gate failed, and carries the verifier's reason", () => {
     const t = assessOperatorTrust(
       inputs({ gate: { status: "success", value: { verified: false, reason: "hitlConfig is absent" } } }),
