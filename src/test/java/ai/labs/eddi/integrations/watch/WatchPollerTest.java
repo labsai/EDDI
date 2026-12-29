@@ -33,6 +33,16 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import ai.labs.eddi.configs.groups.IGroupConversationStore;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationState;
+import java.time.LocalDate;
+import java.util.Date;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -110,6 +120,10 @@ class WatchPollerTest {
     private final WatchIntegrationDirectory directory = mock(WatchIntegrationDirectory.class);
     private final WatchPollScheduler scheduler = mock(WatchPollScheduler.class);
 
+    private final IConversationMemoryStore conversationStore = mock(IConversationMemoryStore.class);
+    private final IGroupConversationStore groupStore = mock(IGroupConversationStore.class);
+    private WatchCostSettlement costs;
+
     private final ChannelTarget target = new ChannelTarget();
     private WatchPoller poller;
     private int conversations;
@@ -117,7 +131,9 @@ class WatchPollerTest {
     @BeforeEach
     void setUp() {
         var metrics = new WatchMetrics(new SimpleMeterRegistry(), ledger);
-        var delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics, mock(TeamHandoffService.class));
+        costs = new WatchCostSettlement(stateStore, conversationStore, groupStore);
+        costs.clock = clock;
+        var delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics, mock(TeamHandoffService.class), costs);
         delivery.clock = clock;
         poller = new WatchPoller(directory, stateStore, ledger, fetcher, delivery, scheduler, metrics, Duration.ofMinutes(2),
                 Duration.ofDays(90));
@@ -561,8 +577,105 @@ class WatchPollerTest {
         poll();
 
         assertEquals(1, turns().size());
-        assertEquals(6.0, stateStore.readUsage(ID).orElseThrow().spentUsd());
+        assertEquals(6.0, stateStore.spentOn(ID, clock.now.atZone(ZoneOffset.UTC).toLocalDate()));
         assertEquals(1, ledger.countPending(ID));
+    }
+
+    private LocalDate today() {
+        return clock.now.atZone(ZoneOffset.UTC).toLocalDate();
+    }
+
+    private void storedConversation(String id, double cost, ConversationState state) throws Exception {
+        var step = new ConversationStepSnapshot();
+        var workflow = new WorkflowRunSnapshot();
+        workflow.getLifecycleTasks().add(new ResultSnapshot("audit:cost", cost, null, new Date(), null, true));
+        step.getWorkflows().add(workflow);
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.getConversationSteps().add(step);
+        snapshot.setConversationState(state);
+        when(conversationStore.loadConversationMemorySnapshot(id)).thenReturn(snapshot);
+    }
+
+    private void storedDiscussion(String id, double cost, GroupConversation.GroupConversationState state) throws Exception {
+        var conversation = new GroupConversation();
+        conversation.setTotalCost(cost);
+        conversation.setState(state);
+        when(groupStore.read(id)).thenReturn(conversation);
+    }
+
+    @Test
+    @DisplayName("what a conversation spends after an approval is counted on the day it is noticed, and only once")
+    void costAfterApproval() throws Exception {
+        baselined();
+        feed(item("a"));
+        poll();
+        storedConversation("conv-1", 1.0, ConversationState.AWAITING_HUMAN);
+        poll();
+        poll();
+        assertEquals(1.0, stateStore.spentOn(ID, today()), 1e-9);
+
+        clock.now = clock.now.plus(Duration.ofDays(1));
+        storedConversation("conv-1", 3.5, ConversationState.READY);
+        poll();
+        clock.now = clock.now.plus(Duration.ofMinutes(20));
+        poll();
+
+        assertEquals(2.5, stateStore.spentOn(ID, today()), 1e-9);
+        assertTrue(stateStore.openCosts(ID, 10).isEmpty(), "finished and read twice");
+    }
+
+    @Test
+    @DisplayName("a group discussion's cost counts against the budget and stops further starts")
+    void groupCostCounts() throws Exception {
+        target.setType(ChannelTarget.TargetType.GROUP);
+        when(dispatcher.startGroupDiscussion(anyString(), anyString(), anyString()))
+                .thenReturn(new Outcome(null, "talk-1", null, null));
+        settings(settings(null, null, null, new WatchSettings.DeliveryOptions("PER_ITEM", null),
+                new WatchSettings.Limits(null, null, 5.0)));
+        baselined();
+        feed(item("a"));
+        poll();
+        storedDiscussion("talk-1", 6.0, GroupConversation.GroupConversationState.IN_PROGRESS);
+        feed(item("a"), item("b"));
+
+        poll();
+
+        verify(dispatcher, times(1)).startGroupDiscussion(anyString(), anyString(), anyString());
+        assertEquals(6.0, stateStore.spentOn(ID, today()), 1e-9);
+        assertEquals(1, ledger.countPending(ID));
+    }
+
+    @Test
+    @DisplayName("a turn's own report and the stored cost count the same money once")
+    void callbackAndStoreAgree() throws Exception {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationCost(2.0);
+        when(dispatcher.startAgentTurn(any())).thenAnswer(a -> {
+            AgentTurn turn = a.getArgument(0);
+            turn.callback().onCompleted("conv-x", snapshot);
+            return new Outcome("conv-x", null, null, null);
+        });
+        baselined();
+        feed(item("a"));
+        poll();
+        storedConversation("conv-x", 2.0, ConversationState.READY);
+        poll();
+
+        assertEquals(2.0, stateStore.spentOn(ID, today()), 1e-9);
+    }
+
+    @Test
+    @DisplayName("work is not followed for more than seven days")
+    void costsAreBounded() throws Exception {
+        baselined();
+        feed(item("a"));
+        poll();
+        storedConversation("conv-1", 1.0, ConversationState.AWAITING_HUMAN);
+        clock.now = clock.now.plus(Duration.ofDays(8));
+
+        poll();
+
+        assertTrue(stateStore.openCosts(ID, 10).isEmpty());
     }
 
     @Test

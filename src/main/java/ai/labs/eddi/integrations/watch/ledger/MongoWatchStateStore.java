@@ -8,12 +8,11 @@ import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
-import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.ReplaceOptions;
-import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.Sorts;
+import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -31,7 +30,7 @@ import java.util.Optional;
 /**
  * MongoDB implementation of {@link IWatchStateStore}: collections
  * {@code watch_source_state}, {@code watch_usage} ({@code _id} the integration
- * id) and {@code watch_notices} ({@code _id}
+ * id), {@code watch_costs} and {@code watch_notices} ({@code _id}
  * {@code <integrationId>|<noticeKey>}).
  */
 @ApplicationScoped
@@ -41,18 +40,24 @@ public class MongoWatchStateStore implements IWatchStateStore {
     static final String SOURCES = "watch_source_state";
     static final String USAGE = "watch_usage";
     static final String NOTICES = "watch_notices";
+    static final String COSTS = "watch_costs";
 
     private static final int DUPLICATE_KEY_ERROR_CODE = 11000;
 
     private final MongoCollection<Document> sources;
     private final MongoCollection<Document> usage;
     private final MongoCollection<Document> notices;
+    private final MongoCollection<Document> costs;
 
     @Inject
     public MongoWatchStateStore(MongoDatabase database) {
         this.sources = database.getCollection(SOURCES);
         this.usage = database.getCollection(USAGE);
         this.notices = database.getCollection(NOTICES);
+        this.costs = database.getCollection(COSTS);
+        costs.createIndex(Indexes.ascending("integrationId", "refId"), new IndexOptions().name("idx_watch_costs_ref").unique(true));
+        costs.createIndex(Indexes.ascending("integrationId", "closed", "checkedAt"), new IndexOptions().name("idx_watch_costs_open"));
+        costs.createIndex(Indexes.ascending("startedAt"), new IndexOptions().name("idx_watch_costs_started"));
         sources.createIndex(Indexes.ascending("integrationId", "sourceId"), new IndexOptions().name("idx_watch_source_state").unique(true));
         notices.createIndex(Indexes.ascending("integrationId"), new IndexOptions().name("idx_watch_notices_integration"));
     }
@@ -93,26 +98,19 @@ public class MongoWatchStateStore implements IWatchStateStore {
         if (document == null || document.getString("budgetDay") == null) {
             return Optional.empty();
         }
-        return Optional.of(new DailyUsage(LocalDate.parse(document.getString("budgetDay")), number(document.get("spentUsd")),
-                (int) number(document.get("deliveries"))));
+        return Optional.of(new DailyUsage(LocalDate.parse(document.getString("budgetDay")), (int) number(document.get("deliveries"))));
     }
 
-    @Override
-    public double addSpend(String integrationId, LocalDate day, double amountUsd) {
-        // One pipeline update, so the day roll-over and the addition are one atomic
-        // document write. Every expression reads the document as it was before.
+    /** Creates the usage row, or resets it when {@code day} is newer. */
+    private void rollOver(String integrationId, LocalDate day) {
+        // One pipeline update, so the roll-over is one atomic document write. Every
+        // expression reads the document as it was before.
         String dayText = day.toString();
         Document newer = new Document("$gt", List.of(dayText, new Document("$ifNull", List.of("$budgetDay", ""))));
-        Document same = new Document("$eq", List.of("$budgetDay", dayText));
-        Document added = new Document("$add", List.of(new Document("$ifNull", List.of("$spentUsd", 0.0)), amountUsd));
         List<Bson> pipeline = List.of(new Document("$set",
-                new Document("budgetDay", new Document("$cond", List.of(newer, dayText, "$budgetDay")))
-                        .append("spentUsd",
-                                new Document("$cond", List.of(newer, amountUsd, new Document("$cond", List.of(same, added, "$spentUsd")))))
-                        .append("deliveries", new Document("$cond", List.of(newer, 0, new Document("$ifNull", List.of("$deliveries", 0)))))));
-        Document after = usage.findOneAndUpdate(Filters.eq("_id", integrationId), pipeline,
-                new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
-        return after == null ? amountUsd : number(after.get("spentUsd"));
+                new Document("budgetDay", new Document("$cond", List.of(newer, dayText, "$budgetDay"))).append("deliveries",
+                        new Document("$cond", List.of(newer, 0, new Document("$ifNull", List.of("$deliveries", 0)))))));
+        usage.updateOne(Filters.eq("_id", integrationId), pipeline, new UpdateOptions().upsert(true));
     }
 
     @Override
@@ -120,7 +118,7 @@ public class MongoWatchStateStore implements IWatchStateStore {
         if (dailyCap <= 0) {
             return false;
         }
-        addSpend(integrationId, day, 0.0); // creates the row and rolls the day over
+        rollOver(integrationId, day);
         var result = usage.updateOne(
                 Filters.and(Filters.eq("_id", integrationId), Filters.eq("budgetDay", day.toString()), Filters.lt("deliveries", dailyCap)),
                 Updates.inc("deliveries", 1));
@@ -131,6 +129,69 @@ public class MongoWatchStateStore implements IWatchStateStore {
     public void releaseDelivery(String integrationId, LocalDate day) {
         usage.updateOne(Filters.and(Filters.eq("_id", integrationId), Filters.eq("budgetDay", day.toString()), Filters.gt("deliveries", 0)),
                 Updates.inc("deliveries", -1));
+    }
+
+    @Override
+    public void trackCost(String integrationId, String refId, CostKind kind, Instant startedAt) {
+        costs.updateOne(cost(integrationId, refId),
+                Updates.combine(Updates.setOnInsert("kind", kind.name()), Updates.setOnInsert("startedAt", date(WatchText.millis(startedAt))),
+                        Updates.setOnInsert("countedUsd", 0.0), Updates.setOnInsert("day", null), Updates.setOnInsert("dayUsd", 0.0),
+                        Updates.setOnInsert("checkedAt", null), Updates.setOnInsert("closed", false)),
+                new UpdateOptions().upsert(true));
+    }
+
+    @Override
+    public Optional<TrackedCost> readCost(String integrationId, String refId) {
+        return Optional.ofNullable(costs.find(cost(integrationId, refId)).first()).map(MongoWatchStateStore::toCost);
+    }
+
+    @Override
+    public List<TrackedCost> openCosts(String integrationId, int limit) {
+        List<TrackedCost> result = new ArrayList<>();
+        // A missing or null checkedAt sorts before every date.
+        for (Document document : costs.find(Filters.and(Filters.eq("integrationId", integrationId), Filters.eq("closed", false)))
+                .sort(Sorts.ascending("checkedAt", "refId")).limit(limit)) {
+            result.add(toCost(document));
+        }
+        return result;
+    }
+
+    @Override
+    public boolean bookCost(String integrationId, String refId, double countedUsd, double totalUsd, LocalDate day) {
+        String dayText = day.toString();
+        double delta = totalUsd - countedUsd;
+        Document newer = new Document("$gt", List.of(dayText, new Document("$ifNull", List.of("$day", ""))));
+        List<Bson> pipeline = List.of(new Document("$set",
+                new Document("countedUsd", totalUsd).append("day", new Document("$cond", List.of(newer, dayText, "$day"))).append("dayUsd",
+                        new Document("$cond", List.of(newer, delta, new Document("$add", List.of("$dayUsd", delta)))))));
+        return costs.updateOne(Filters.and(cost(integrationId, refId), Filters.eq("countedUsd", countedUsd)), pipeline)
+                .getModifiedCount() == 1;
+    }
+
+    @Override
+    public void markCostChecked(String integrationId, String refId, Instant now, boolean closed) {
+        costs.updateOne(cost(integrationId, refId),
+                Updates.combine(Updates.set("checkedAt", date(WatchText.millis(now))), Updates.set("closed", closed)));
+    }
+
+    @Override
+    public double spentOn(String integrationId, LocalDate day) {
+        double total = 0.0;
+        for (Document document : costs.find(Filters.and(Filters.eq("integrationId", integrationId), Filters.eq("day", day.toString())))) {
+            total += number(document.get("dayUsd"));
+        }
+        return total;
+    }
+
+    @Override
+    public void deleteClosedCosts(String integrationId, LocalDate today) {
+        costs.deleteMany(Filters.and(Filters.eq("integrationId", integrationId), Filters.eq("closed", true),
+                Filters.or(Filters.eq("day", null), Filters.lt("day", today.toString()))));
+    }
+
+    @Override
+    public void purgeCosts(Instant startedBefore) {
+        costs.deleteMany(Filters.lt("startedAt", date(startedBefore)));
     }
 
     @Override
@@ -152,10 +213,22 @@ public class MongoWatchStateStore implements IWatchStateStore {
         sources.deleteMany(Filters.eq("integrationId", integrationId));
         usage.deleteOne(Filters.eq("_id", integrationId));
         notices.deleteMany(Filters.eq("integrationId", integrationId));
+        costs.deleteMany(Filters.eq("integrationId", integrationId));
     }
 
     private static Bson source(String integrationId, String sourceId) {
         return Filters.and(Filters.eq("integrationId", integrationId), Filters.eq("sourceId", sourceId));
+    }
+
+    private static Bson cost(String integrationId, String refId) {
+        return Filters.and(Filters.eq("integrationId", integrationId), Filters.eq("refId", refId));
+    }
+
+    private static TrackedCost toCost(Document document) {
+        String day = document.getString("day");
+        return new TrackedCost(document.getString("integrationId"), document.getString("refId"), CostKind.valueOf(document.getString("kind")),
+                instant(document.getDate("startedAt")), number(document.get("countedUsd")), day == null ? null : LocalDate.parse(day),
+                number(document.get("dayUsd")), instant(document.getDate("checkedAt")), Boolean.TRUE.equals(document.getBoolean("closed")));
     }
 
     private static SourceState toState(Document document) {

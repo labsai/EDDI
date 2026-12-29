@@ -133,7 +133,7 @@ class WatchBacklogDeliveryTest {
 
     private void deliver(TeamHandoffService handoffs, WatchSettings.Limits limits) {
         var delivery = new WatchDelivery(ledger, stateStore, dispatcher, router,
-                new WatchMetrics(new SimpleMeterRegistry(), ledger), handoffs);
+                new WatchMetrics(new SimpleMeterRegistry(), ledger), handoffs, mock(WatchCostSettlement.class));
         delivery.clock = clock;
         delivery.deliver(integration(limits), Map.of(), clock.instant().plus(Duration.ofMinutes(2)));
     }

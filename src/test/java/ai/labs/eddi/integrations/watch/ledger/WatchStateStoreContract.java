@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.integrations.watch.ledger;
 
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.CostKind;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.DailyUsage;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.SourceState;
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.TrackedCost;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -63,26 +65,70 @@ interface WatchStateStoreContract {
     }
 
     @Test
-    @DisplayName("spend and deliveries reset together when the day changes, and an older day changes nothing")
+    @DisplayName("deliveries reset when the day changes, and an older day changes nothing")
     default void dayRollOver() {
         assertTrue(store().readUsage("int-1").isEmpty());
-        assertEquals(1.5, store().addSpend("int-1", DAY, 1.5), 1e-9);
-        assertEquals(2.0, store().addSpend("int-1", DAY, 0.5), 1e-9);
         assertTrue(store().tryReserveDelivery("int-1", DAY, 10));
-        assertEquals(new DailyUsage(DAY, 2.0, 1), store().readUsage("int-1").orElseThrow());
+        assertEquals(new DailyUsage(DAY, 1), store().readUsage("int-1").orElseThrow());
 
         LocalDate next = DAY.plusDays(1);
         assertTrue(store().tryReserveDelivery("int-1", next, 10));
-        assertEquals(new DailyUsage(next, 0.0, 1), store().readUsage("int-1").orElseThrow());
+        assertEquals(new DailyUsage(next, 1), store().readUsage("int-1").orElseThrow());
 
-        // Late bookings of yesterday leave today alone.
-        store().addSpend("int-1", DAY, 7.0);
+        // A node whose clock lags leaves today alone.
         store().releaseDelivery("int-1", DAY);
         assertFalse(store().tryReserveDelivery("int-1", DAY, 10));
-        assertEquals(new DailyUsage(next, 0.0, 1), store().readUsage("int-1").orElseThrow());
+        assertEquals(new DailyUsage(next, 1), store().readUsage("int-1").orElseThrow());
+    }
 
-        assertEquals(0.25, store().addSpend("int-1", next.plusDays(1), 0.25), 1e-9);
-        assertEquals(new DailyUsage(next.plusDays(1), 0.25, 0), store().readUsage("int-1").orElseThrow());
+    @Test
+    @DisplayName("a cost is booked once, as the difference, to the day it is noticed on")
+    default void costsAreBookedOnce() {
+        store().trackCost("int-1", "conv", CostKind.AGENT, NOW);
+        store().trackCost("int-1", "talk", CostKind.GROUP, NOW);
+        assertTrue(store().bookCost("int-1", "conv", 0.0, 0.3, DAY));
+        assertFalse(store().bookCost("int-1", "conv", 0.0, 0.3, DAY), "somebody else counted it already");
+        store().trackCost("int-1", "conv", CostKind.AGENT, NOW.plusSeconds(60));
+        assertTrue(store().bookCost("int-1", "talk", 0.0, 1.0, DAY));
+        assertEquals(1.3, store().spentOn("int-1", DAY), 1e-9);
+        assertEquals(0.3, store().readCost("int-1", "conv").orElseThrow().countedUsd(), 1e-9);
+        assertEquals(CostKind.GROUP, store().readCost("int-1", "talk").orElseThrow().kind());
+
+        LocalDate next = DAY.plusDays(1);
+        assertTrue(store().bookCost("int-1", "conv", 0.3, 0.8, next));
+        assertEquals(0.5, store().spentOn("int-1", next), 1e-9);
+        assertEquals(1.0, store().spentOn("int-1", DAY), 1e-9);
+        // A lagging clock cannot move a row back to an earlier day.
+        assertTrue(store().bookCost("int-1", "conv", 0.8, 0.9, DAY));
+        assertEquals(0.6, store().spentOn("int-1", next), 1e-9);
+        assertFalse(store().bookCost("int-1", "missing", 0.0, 1.0, DAY));
+        assertEquals(0.0, store().spentOn("int-2", DAY), 1e-9);
+    }
+
+    @Test
+    @DisplayName("open rows come never-read first; closed rows go once they hold nothing of today")
+    default void openAndClosedCosts() {
+        store().trackCost("int-1", "a", CostKind.AGENT, NOW);
+        store().trackCost("int-1", "b", CostKind.AGENT, NOW);
+        store().trackCost("int-1", "c", CostKind.AGENT, NOW);
+        store().markCostChecked("int-1", "a", NOW.plusSeconds(20), false);
+        store().markCostChecked("int-1", "b", NOW.plusSeconds(10), false);
+        assertEquals(List.of("c", "b", "a"), store().openCosts("int-1", 10).stream().map(TrackedCost::refId).toList());
+        assertEquals(List.of("c"), store().openCosts("int-1", 1).stream().map(TrackedCost::refId).toList());
+
+        store().bookCost("int-1", "a", 0.0, 1.0, DAY);
+        store().markCostChecked("int-1", "a", NOW, true);
+        store().markCostChecked("int-1", "b", NOW, true);
+        store().deleteClosedCosts("int-1", DAY);
+        assertTrue(store().readCost("int-1", "a").isPresent(), "today's spend still needs it");
+        assertTrue(store().readCost("int-1", "b").isEmpty());
+        store().deleteClosedCosts("int-1", DAY.plusDays(1));
+        assertTrue(store().readCost("int-1", "a").isEmpty());
+
+        store().purgeCosts(NOW.minusSeconds(1));
+        assertTrue(store().readCost("int-1", "c").isPresent());
+        store().purgeCosts(NOW.plusSeconds(1));
+        assertTrue(store().readCost("int-1", "c").isEmpty());
     }
 
     @Test
@@ -103,17 +149,18 @@ interface WatchStateStoreContract {
     }
 
     @Test
-    @DisplayName("two nodes reserving at once never exceed the cap and lose no spend")
+    @DisplayName("two nodes at once never exceed the cap and book a cost once")
     default void concurrentUsage() throws Exception {
         IWatchStateStore first = store();
         IWatchStateStore second = otherStore();
+        first.trackCost("int-race", "conv", CostKind.AGENT, NOW);
         ExecutorService pool = Executors.newFixedThreadPool(8);
         try {
             List<Callable<Boolean>> calls = new ArrayList<>();
             for (int i = 0; i < 40; i++) {
                 IWatchStateStore node = i % 2 == 0 ? first : second;
                 calls.add(() -> {
-                    node.addSpend("int-race", DAY, 1.0);
+                    node.bookCost("int-race", "conv", 0.0, 2.0, DAY);
                     return node.tryReserveDelivery("int-race", DAY, 25);
                 });
             }
@@ -125,7 +172,8 @@ interface WatchStateStoreContract {
         } finally {
             pool.shutdownNow();
         }
-        assertEquals(new DailyUsage(DAY, 40.0, 25), first.readUsage("int-race").orElseThrow());
+        assertEquals(new DailyUsage(DAY, 25), first.readUsage("int-race").orElseThrow());
+        assertEquals(2.0, first.spentOn("int-race", DAY), 1e-9);
     }
 
     @Test
@@ -150,13 +198,18 @@ interface WatchStateStoreContract {
         assertTrue(store().claimNotice("int-2", "2026-12-28:cap", NOW));
         store().saveSource(SourceState.initial("int-1", "a", "https://example.org/a"));
         store().saveSource(SourceState.initial("int-2", "a", "https://example.org/a"));
-        store().addSpend("int-1", DAY, 1.0);
-        store().addSpend("int-2", DAY, 1.0);
+        for (String id : List.of("int-1", "int-2")) {
+            store().tryReserveDelivery(id, DAY, 5);
+            store().trackCost(id, "conv", CostKind.AGENT, NOW);
+            store().bookCost(id, "conv", 0.0, 1.0, DAY);
+        }
 
         store().delete("int-1");
 
         assertTrue(store().listSources("int-1").isEmpty());
         assertTrue(store().readUsage("int-1").isEmpty());
+        assertTrue(store().readCost("int-1", "conv").isEmpty());
+        assertEquals(1.0, store().spentOn("int-2", DAY), 1e-9);
         assertTrue(store().claimNotice("int-1", "2026-12-28:cap", NOW));
         assertEquals(1, store().listSources("int-2").size());
         assertTrue(store().readUsage("int-2").isPresent());

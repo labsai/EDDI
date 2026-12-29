@@ -12,8 +12,8 @@ Three things to know first:
   the tools it needs, and keep approvals on tools that change something.
 - **Delivery is at least once.** After a crash an item can be delivered again, under the
   same delivery id. Make actions that must not repeat check that id.
-- **Group costs are not counted.** `dailyCostBudgetUsd` adds up agent turns only. For a
-  group target, limit the number of deliveries instead.
+- **A cost budget is checked before a start, not during it.** `dailyCostBudgetUsd` stops
+  further starts; work already running can exceed it. See [costs](#costs).
 
 ## A sample
 
@@ -61,7 +61,7 @@ cannot be edited or forged through the schedule API.
 | `limits.maxDeliveriesPerDay` | 100 (1–1000) | Starts per UTC day. Waiting items stay until the next day |
 | `limits.maxAttempts` | 5 (1–20) | Attempts before a delivery that keeps failing is given up |
 | `limits.maxWaitingItems` | 1000 (50–5000) | Items waiting for delivery per watch; the oldest beyond it are marked failed as `backlog_overflow` |
-| `limits.dailyCostBudgetUsd` | none | Stops further starts once the day's agent turns cost this much. A turn is counted when it finishes, so a budget can be exceeded by the turns already running |
+| `limits.dailyCostBudgetUsd` | none | Stops further starts once the day's [counted costs](#costs) reach this |
 | `inputTemplate` | a list of titles and links | A template for the input of the turn or discussion; the items, with their summaries, are at `{event.data.items}` |
 
 Deployment settings:
@@ -202,8 +202,8 @@ USE access on the group.
 - **`inputTemplate`** does not apply to a backlog target, whose task text EDDI writes. It is refused
   on save when every target is a backlog; with other targets it applies to them only.
 - **Limits.** `maxDeliveriesPerDay` counts filed tasks. The team's handoff caps, inbox and backlog
-  limits and [team budget](team-budgets.md) apply too. `dailyCostBudgetUsd` sees only agent turns,
-  so limit the team's spending with its budget.
+  limits and [team budget](team-budgets.md) apply too. A filed task is worked and paid by the team,
+  so `dailyCostBudgetUsd` does not count it: limit the team's spending with its budget.
 
 What the filing answer does to an item:
 
@@ -214,6 +214,31 @@ What the filing answer does to an item:
 | refused by a screening policy, such as a spent team budget | stays waiting, asked again after an hour, no attempt counted |
 | team missing or not accepting the watch, declined by a person, invalid | failed, with the reason in `lastError` |
 | concurrent change of the workspace | retried with a growing pause, given up after `limits.maxAttempts` attempts |
+
+## Costs
+
+`limits.dailyCostBudgetUsd` counts what the watch's agent conversations and group
+discussions cost, including what they spend later, for example after a person approved a
+tool call. The figures are EDDI's own: the conversation's recorded model and tool cost
+(delegated turns included) and the group conversation's `totalCost`.
+
+Each start is remembered, and the difference between its stored cost and what was already
+counted is added to **the UTC day on which it is noticed**: when a turn finishes, at the
+start of every poll, and every `eddi.watch.sweep-interval`. So an approval given the next
+morning counts against that day. Once the work is over an hour old it is read at most
+every 15 minutes. It is followed until it ends (a conversation that is only waiting for
+another turn: for 24 hours) and never longer than 7 days.
+
+Not counted:
+
+- tasks filed in a team's backlog — the team pays them (see [team budgets](team-budgets.md));
+- anything a conversation does not record as its own cost, such as background summaries
+  or embeddings, and a group member turn that ended without its cost reaching the group's
+  total;
+- the spending of work whose watch was deleted, and of a start that could not be recorded
+  (a crash right after it; the item is then delivered again).
+
+The tenant quota and a team's budget apply to the same work independently.
 
 ## Failures
 

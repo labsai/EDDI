@@ -24,7 +24,7 @@ import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.Delivery;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.DeliveryResult;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.WatchItem;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore;
-import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.DailyUsage;
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.CostKind;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.SourceState;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -88,18 +88,20 @@ public class WatchDelivery {
     private final ChannelTargetRouter router;
     private final WatchMetrics metrics;
     private final TeamHandoffService handoffs;
+    private final WatchCostSettlement costs;
 
     Clock clock = Clock.systemUTC();
 
     @Inject
     public WatchDelivery(IWatchItemLedger ledger, IWatchStateStore stateStore, EventDispatcher dispatcher, ChannelTargetRouter router,
-            WatchMetrics metrics, TeamHandoffService handoffs) {
+            WatchMetrics metrics, TeamHandoffService handoffs, WatchCostSettlement costs) {
         this.ledger = ledger;
         this.stateStore = stateStore;
         this.dispatcher = dispatcher;
         this.router = router;
         this.metrics = metrics;
         this.handoffs = handoffs;
+        this.costs = costs;
     }
 
     /**
@@ -117,6 +119,8 @@ public class WatchDelivery {
         if (recovered > 0) {
             LOGGER.warnf("Watch %s: %d item(s) were claimed and never recorded; they are delivered again", sanitize(id), recovered);
         }
+        // What work started earlier has cost since, before the budget is looked at.
+        costs.settle(id);
         int remaining = settings.maxItemsPerPoll();
         boolean perItem = perItem(integration);
         boolean first = true;
@@ -206,6 +210,8 @@ public class WatchDelivery {
         boolean interrupted = Thread.interrupted();
         try {
             if (outcome.accepted() && !notRun.get()) {
+                costs.track(id, group ? outcome.groupConversationId() : outcome.conversationId(),
+                        group ? CostKind.GROUP : CostKind.AGENT);
                 ledger.complete(id, delivery.claimToken(),
                         new DeliveryResult(outcome.conversationId(), outcome.groupConversationId(), null), clock.instant());
                 recorded.set(true);
@@ -346,20 +352,20 @@ public class WatchDelivery {
     }
 
     /**
-     * Books the turn's cost when it completes, like the email channel does. Called
-     * on the thread that finishes the turn, possibly before the start returns.
+     * Books the turn's cost as soon as it completes. Called on the thread that
+     * finishes the turn, possibly before the start returns.
      */
     private EventDispatcher.TurnCallback callback(String id, AtomicBoolean notRun, AtomicBoolean recorded, Runnable requeue) {
         return new EventDispatcher.TurnCallback() {
             @Override
             public void onCompleted(String conversationId, SimpleConversationMemorySnapshot snapshot) {
-                bookCost(id, snapshot);
+                costs.observe(id, conversationId, cost(snapshot));
             }
 
             @Override
             public void onNotStored(String conversationId, SimpleConversationMemorySnapshot snapshot) {
                 // The turn ran, so it is not run again.
-                bookCost(id, snapshot);
+                costs.observe(id, conversationId, cost(snapshot));
                 LOGGER.warnf("Watch %s: the turn of conversation %s ran but was not stored", sanitize(id), sanitize(conversationId));
             }
 
@@ -386,17 +392,8 @@ public class WatchDelivery {
         }
     }
 
-    private void bookCost(String integrationId, SimpleConversationMemorySnapshot snapshot) {
-        // A new conversation per delivery, so its whole cost is this turn's.
-        Double cost = snapshot == null ? null : snapshot.getConversationCost();
-        if (cost == null || !Double.isFinite(cost) || cost <= 0) {
-            return;
-        }
-        try {
-            stateStore.addSpend(integrationId, day(clock.instant()), cost);
-        } catch (RuntimeException e) {
-            LOGGER.warnf("Watch %s: the cost of a turn could not be recorded: %s", sanitize(integrationId), sanitize(e.getMessage()));
-        }
+    private static Double cost(SimpleConversationMemorySnapshot snapshot) {
+        return snapshot == null ? null : snapshot.getConversationCost();
     }
 
     private boolean budgetExhausted(String integrationId, WatchSettings settings, LocalDate day) {
@@ -405,8 +402,7 @@ public class WatchDelivery {
             return false;
         }
         try {
-            Optional<DailyUsage> usage = stateStore.readUsage(integrationId);
-            return usage.isPresent() && day.equals(usage.get().day()) && usage.get().spentUsd() >= budget;
+            return stateStore.spentOn(integrationId, day) >= budget;
         } catch (RuntimeException e) {
             // An unreadable budget counts as spent: items wait rather than run uncapped.
             return true;

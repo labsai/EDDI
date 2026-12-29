@@ -12,7 +12,8 @@ import java.util.Optional;
 /**
  * Polling state of the source watches, next to the {@link IWatchItemLedger}:
  * one row per integration and source (validators, back-off, last listing), one
- * row per integration with the UTC day's spend and delivery count, and a set of
+ * row per integration with the UTC day's delivery count, one row per started
+ * conversation or group discussion with the cost counted for it, and a set of
  * one-off notice keys. MongoDB and PostgreSQL twins, selected by
  * {@code eddi.datastore.type}. No user id is stored.
  * <p>
@@ -20,10 +21,14 @@ import java.util.Optional;
  * which the schedule claim makes one node at a time. The day counters are
  * changed by any node and every change is atomic.
  * <p>
- * <b>Day roll-over.</b> {@link #addSpend} and {@link #tryReserveDelivery} start
- * a new day by resetting <em>both</em> the spend and the delivery count. A call
- * for a day <em>older</em> than the stored one (a late booking, a node whose
- * clock lags) changes nothing, so it cannot wipe the newer day's counters.
+ * <b>Day roll-over.</b> {@link #tryReserveDelivery} starts a new day by
+ * resetting the delivery count. A call for a day <em>older</em> than the stored
+ * one (a node whose clock lags) changes nothing.
+ * <p>
+ * <b>Costs.</b> The spend of a day is the sum, over the cost rows, of what was
+ * booked to each on that day. Booking is one conditional write of one row
+ * ({@link #bookCost}), so a crash or a second node can neither lose nor repeat
+ * it.
  */
 public interface IWatchStateStore {
 
@@ -82,8 +87,41 @@ public interface IWatchStateStore {
         }
     }
 
-    /** What an integration used on {@code day} (UTC). */
-    record DailyUsage(LocalDate day, double spentUsd, int deliveries) {
+    /** The delivery slots an integration took on {@code day} (UTC). */
+    record DailyUsage(LocalDate day, int deliveries) {
+    }
+
+    /** What a cost row belongs to. */
+    enum CostKind {
+        /** An agent conversation. */
+        AGENT,
+        /** A group discussion. */
+        GROUP
+    }
+
+    /**
+     * The cost counted so far for one conversation or group discussion a watch
+     * started.
+     *
+     * @param refId
+     *            the conversation or group conversation id
+     * @param countedUsd
+     *            the stored cost that has been booked to some day
+     * @param day
+     *            the last day something was booked, or null
+     * @param dayUsd
+     *            what was booked on {@code day}
+     * @param checkedAt
+     *            the last time the stored cost was read, or null
+     * @param closed
+     *            no longer read
+     */
+    record TrackedCost(String integrationId, String refId, CostKind kind, Instant startedAt, double countedUsd, LocalDate day, double dayUsd,
+            Instant checkedAt, boolean closed) {
+        public TrackedCost {
+            startedAt = WatchText.millis(startedAt);
+            checkedAt = WatchText.millis(checkedAt);
+        }
     }
 
     Optional<SourceState> readSource(String integrationId, String sourceId);
@@ -100,12 +138,39 @@ public interface IWatchStateStore {
     /** The counters of the latest day booked, whatever today is. */
     Optional<DailyUsage> readUsage(String integrationId);
 
+    /** Starts a cost row; does nothing when it exists. */
+    void trackCost(String integrationId, String refId, CostKind kind, Instant startedAt);
+
+    Optional<TrackedCost> readCost(String integrationId, String refId);
+
     /**
-     * Adds {@code amountUsd} to the spend of {@code day}, atomically.
-     *
-     * @return the stored day's spend after the call
+     * The rows still being read, those never read first, then the longest not read.
      */
-    double addSpend(String integrationId, LocalDate day, double amountUsd);
+    List<TrackedCost> openCosts(String integrationId, int limit);
+
+    /**
+     * Raises the counted cost from {@code countedUsd} to {@code totalUsd} and books
+     * the difference to {@code day}, or to the row's day when that is later.
+     *
+     * @return false, changing nothing, when the row no longer counts
+     *         {@code countedUsd} or does not exist
+     */
+    boolean bookCost(String integrationId, String refId, double countedUsd, double totalUsd, LocalDate day);
+
+    /** Records that the row's cost was read, and whether it is read again. */
+    void markCostChecked(String integrationId, String refId, Instant now, boolean closed);
+
+    /** What was booked on {@code day} over all rows of the integration. */
+    double spentOn(String integrationId, LocalDate day);
+
+    /** Removes closed rows that hold nothing of {@code today} or later. */
+    void deleteClosedCosts(String integrationId, LocalDate today);
+
+    /**
+     * Removes, for every integration, rows started before {@code startedBefore}: a
+     * bound for rows nothing settles any more.
+     */
+    void purgeCosts(Instant startedBefore);
 
     /**
      * Takes one of {@code dailyCap} delivery slots of {@code day}, atomically

@@ -69,12 +69,13 @@ public class WatchOperations {
                     state.possibleGapAt(), state.tdmReservation()));
         }
         LocalDate today = clock.instant().atZone(ZoneOffset.UTC).toLocalDate();
-        DailyUsage usage = stateStore.readUsage(integrationId).filter(u -> today.equals(u.day())).orElse(new DailyUsage(today, 0, 0));
+        DailyUsage usage = stateStore.readUsage(integrationId).filter(u -> today.equals(u.day())).orElse(new DailyUsage(today, 0));
         Optional<ScheduleConfiguration> schedule = schedule(integrationId);
         boolean cron = settings.usesCron();
         return new Status(integrationId, cron ? null : settings.effectivePollSeconds(), schedule.map(ScheduleConfiguration::getNextFire).orElse(null),
                 schedule.map(ScheduleConfiguration::getLastFired).orElse(null), ledger.countPending(integrationId),
-                new Usage(today.toString(), usage.deliveries(), settings.maxDeliveriesPerDay(), usage.spentUsd(), settings.dailyCostBudgetUsd()),
+                new Usage(today.toString(), usage.deliveries(), settings.maxDeliveriesPerDay(), stateStore.spentOn(integrationId, today),
+                        settings.dailyCostBudgetUsd()),
                 sources, settings.effectiveLimits(), cron ? settings.cron().strip() : null,
                 cron ? timeZone(settings) : null);
     }

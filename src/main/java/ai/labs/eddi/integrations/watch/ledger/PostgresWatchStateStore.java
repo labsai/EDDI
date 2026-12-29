@@ -26,8 +26,8 @@ import java.util.Optional;
 
 /**
  * PostgreSQL implementation of {@link IWatchStateStore}: tables
- * {@code watch_source_state}, {@code watch_usage} and {@code watch_notices},
- * created on first use.
+ * {@code watch_source_state}, {@code watch_usage}, {@code watch_costs} and
+ * {@code watch_notices}, created on first use.
  */
 @ApplicationScoped
 @DefaultBean
@@ -38,6 +38,7 @@ public class PostgresWatchStateStore implements IWatchStateStore {
     static final String SOURCES = "watch_source_state";
     static final String USAGE = "watch_usage";
     static final String NOTICES = "watch_notices";
+    static final String COSTS = "watch_costs";
 
     private static final String[] SCHEMA = {"""
             CREATE TABLE IF NOT EXISTS watch_source_state (
@@ -61,7 +62,6 @@ public class PostgresWatchStateStore implements IWatchStateStore {
             CREATE TABLE IF NOT EXISTS watch_usage (
                 integration_id VARCHAR(255) PRIMARY KEY,
                 budget_day VARCHAR(10) NOT NULL,
-                spent_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
                 deliveries INTEGER NOT NULL DEFAULT 0
             )
             """, """
@@ -71,7 +71,21 @@ public class PostgresWatchStateStore implements IWatchStateStore {
                 created_at TIMESTAMPTZ NOT NULL,
                 PRIMARY KEY (integration_id, notice_key)
             )
-            """};
+            """, """
+            CREATE TABLE IF NOT EXISTS watch_costs (
+                integration_id VARCHAR(255) NOT NULL,
+                ref_id VARCHAR(255) NOT NULL,
+                kind VARCHAR(8) NOT NULL,
+                started_at TIMESTAMPTZ NOT NULL,
+                counted_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                spend_day VARCHAR(10),
+                day_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                checked_at TIMESTAMPTZ,
+                closed BOOLEAN NOT NULL DEFAULT FALSE,
+                PRIMARY KEY (integration_id, ref_id)
+            )
+            """, "CREATE INDEX IF NOT EXISTS idx_watch_costs_open ON watch_costs (integration_id, closed, checked_at)",
+            "CREATE INDEX IF NOT EXISTS idx_watch_costs_started ON watch_costs (started_at)"};
 
     private static final String COLUMNS = "integration_id, source_id, source_url, etag, last_modified, baselined_at, last_listed_at, "
             + "last_polled_at, failures, backoff_until, last_error, stopped, possible_gap_at, tdm_reservation";
@@ -170,12 +184,12 @@ public class PostgresWatchStateStore implements IWatchStateStore {
 
     @Override
     public Optional<DailyUsage> readUsage(String integrationId) {
-        String sql = "SELECT budget_day, spent_usd, deliveries FROM " + USAGE + " WHERE integration_id = ?";
+        String sql = "SELECT budget_day, deliveries FROM " + USAGE + " WHERE integration_id = ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, integrationId);
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next()
-                        ? Optional.of(new DailyUsage(LocalDate.parse(rows.getString(1)), rows.getDouble(2), rows.getInt(3)))
+                        ? Optional.of(new DailyUsage(LocalDate.parse(rows.getString(1)), rows.getInt(2)))
                         : Optional.empty();
             }
         } catch (SQLException e) {
@@ -184,33 +198,12 @@ public class PostgresWatchStateStore implements IWatchStateStore {
     }
 
     @Override
-    public double addSpend(String integrationId, LocalDate day, double amountUsd) {
-        String sql = "INSERT INTO " + USAGE + " AS u (integration_id, budget_day, spent_usd, deliveries) VALUES (?, ?, ?, 0) "
-                + "ON CONFLICT (integration_id) DO UPDATE SET "
-                + "budget_day = CASE WHEN u.budget_day < EXCLUDED.budget_day THEN EXCLUDED.budget_day ELSE u.budget_day END, "
-                + "spent_usd = CASE WHEN u.budget_day < EXCLUDED.budget_day THEN EXCLUDED.spent_usd "
-                + "WHEN u.budget_day = EXCLUDED.budget_day THEN u.spent_usd + EXCLUDED.spent_usd ELSE u.spent_usd END, "
-                + "deliveries = CASE WHEN u.budget_day < EXCLUDED.budget_day THEN 0 ELSE u.deliveries END RETURNING spent_usd";
-        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, integrationId);
-            statement.setString(2, day.toString());
-            statement.setDouble(3, amountUsd);
-            try (ResultSet rows = statement.executeQuery()) {
-                return rows.next() ? rows.getDouble(1) : amountUsd;
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to record watch spend", e);
-        }
-    }
-
-    @Override
     public boolean tryReserveDelivery(String integrationId, LocalDate day, int dailyCap) {
         if (dailyCap <= 0) {
             return false;
         }
-        String sql = "INSERT INTO " + USAGE + " AS u (integration_id, budget_day, spent_usd, deliveries) VALUES (?, ?, 0, 1) "
+        String sql = "INSERT INTO " + USAGE + " AS u (integration_id, budget_day, deliveries) VALUES (?, ?, 1) "
                 + "ON CONFLICT (integration_id) DO UPDATE SET budget_day = EXCLUDED.budget_day, "
-                + "spent_usd = CASE WHEN u.budget_day = EXCLUDED.budget_day THEN u.spent_usd ELSE 0 END, "
                 + "deliveries = CASE WHEN u.budget_day = EXCLUDED.budget_day THEN u.deliveries + 1 ELSE 1 END "
                 + "WHERE u.budget_day < EXCLUDED.budget_day OR (u.budget_day = EXCLUDED.budget_day AND u.deliveries < ?) RETURNING deliveries";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -230,6 +223,130 @@ public class PostgresWatchStateStore implements IWatchStateStore {
         update("Failed to give back a watch delivery",
                 "UPDATE " + USAGE + " SET deliveries = deliveries - 1 WHERE integration_id = ? AND budget_day = ? AND deliveries > 0",
                 integrationId, day.toString());
+    }
+
+    private static final String COST_COLUMNS = "integration_id, ref_id, kind, started_at, counted_usd, spend_day, day_usd, checked_at, closed";
+
+    @Override
+    public void trackCost(String integrationId, String refId, CostKind kind, Instant startedAt) {
+        try (Connection connection = connection();
+                PreparedStatement statement = connection.prepareStatement(
+                        "INSERT INTO " + COSTS + " (integration_id, ref_id, kind, started_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")) {
+            statement.setString(1, integrationId);
+            statement.setString(2, refId);
+            statement.setString(3, kind.name());
+            statement.setTimestamp(4, timestamp(WatchText.millis(startedAt)));
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to track a watch cost", e);
+        }
+    }
+
+    @Override
+    public Optional<TrackedCost> readCost(String integrationId, String refId) {
+        String sql = "SELECT " + COST_COLUMNS + " FROM " + COSTS + " WHERE integration_id = ? AND ref_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setString(2, refId);
+            return costs(statement).stream().findFirst();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read a watch cost", e);
+        }
+    }
+
+    @Override
+    public List<TrackedCost> openCosts(String integrationId, int limit) {
+        String sql = "SELECT " + COST_COLUMNS + " FROM " + COSTS + " WHERE integration_id = ? AND closed = FALSE "
+                + "ORDER BY checked_at ASC NULLS FIRST, ref_id COLLATE \"C\" LIMIT ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setInt(2, limit);
+            return costs(statement);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to list watch costs", e);
+        }
+    }
+
+    private static List<TrackedCost> costs(PreparedStatement statement) throws SQLException {
+        List<TrackedCost> result = new ArrayList<>();
+        try (ResultSet rows = statement.executeQuery()) {
+            while (rows.next()) {
+                String day = rows.getString("spend_day");
+                result.add(new TrackedCost(rows.getString("integration_id"), rows.getString("ref_id"), CostKind.valueOf(rows.getString("kind")),
+                        instant(rows.getTimestamp("started_at")), rows.getDouble("counted_usd"), day == null ? null : LocalDate.parse(day),
+                        rows.getDouble("day_usd"), instant(rows.getTimestamp("checked_at")), rows.getBoolean("closed")));
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public boolean bookCost(String integrationId, String refId, double countedUsd, double totalUsd, LocalDate day) {
+        String sql = "UPDATE " + COSTS + " SET counted_usd = ?, "
+                + "day_usd = CASE WHEN spend_day IS NULL OR spend_day < ? THEN ? ELSE day_usd + ? END, "
+                + "spend_day = CASE WHEN spend_day IS NULL OR spend_day < ? THEN ? ELSE spend_day END "
+                + "WHERE integration_id = ? AND ref_id = ? AND counted_usd = ?";
+        double delta = totalUsd - countedUsd;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setDouble(1, totalUsd);
+            statement.setString(2, day.toString());
+            statement.setDouble(3, delta);
+            statement.setDouble(4, delta);
+            statement.setString(5, day.toString());
+            statement.setString(6, day.toString());
+            statement.setString(7, integrationId);
+            statement.setString(8, refId);
+            statement.setDouble(9, countedUsd);
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to book a watch cost", e);
+        }
+    }
+
+    @Override
+    public void markCostChecked(String integrationId, String refId, Instant now, boolean closed) {
+        String sql = "UPDATE " + COSTS + " SET checked_at = ?, closed = ? WHERE integration_id = ? AND ref_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setTimestamp(1, timestamp(WatchText.millis(now)));
+            statement.setBoolean(2, closed);
+            statement.setString(3, integrationId);
+            statement.setString(4, refId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to mark a watch cost", e);
+        }
+    }
+
+    @Override
+    public double spentOn(String integrationId, LocalDate day) {
+        String sql = "SELECT COALESCE(SUM(day_usd), 0) FROM " + COSTS + " WHERE integration_id = ? AND spend_day = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setString(2, day.toString());
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? rows.getDouble(1) : 0.0;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the watch spend", e);
+        }
+    }
+
+    @Override
+    public void deleteClosedCosts(String integrationId, LocalDate today) {
+        update("Failed to delete closed watch costs",
+                "DELETE FROM " + COSTS + " WHERE integration_id = ? AND closed = TRUE AND (spend_day IS NULL OR spend_day < ?)",
+                integrationId, today.toString());
+    }
+
+    @Override
+    public void purgeCosts(Instant startedBefore) {
+        try (Connection connection = connection();
+                PreparedStatement statement = connection.prepareStatement("DELETE FROM " + COSTS + " WHERE started_at < ?")) {
+            statement.setTimestamp(1, timestamp(startedBefore));
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to purge watch costs", e);
+        }
     }
 
     @Override
@@ -253,7 +370,7 @@ public class PostgresWatchStateStore implements IWatchStateStore {
 
     @Override
     public void delete(String integrationId) {
-        for (String table : new String[]{SOURCES, USAGE, NOTICES}) {
+        for (String table : new String[]{SOURCES, USAGE, NOTICES, COSTS}) {
             update("Failed to delete the watch state", "DELETE FROM " + table + " WHERE integration_id = ?", integrationId);
         }
     }

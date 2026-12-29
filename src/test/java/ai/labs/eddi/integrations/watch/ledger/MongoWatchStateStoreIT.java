@@ -30,7 +30,8 @@ class MongoWatchStateStoreIT extends MongoTestBase implements WatchStateStoreCon
 
     @Override
     public void clear() {
-        for (String collection : new String[]{MongoWatchStateStore.SOURCES, MongoWatchStateStore.USAGE, MongoWatchStateStore.NOTICES}) {
+        for (String collection : new String[]{MongoWatchStateStore.SOURCES, MongoWatchStateStore.USAGE, MongoWatchStateStore.NOTICES,
+                MongoWatchStateStore.COSTS}) {
             getDatabase().getCollection(collection).deleteMany(new Document());
         }
     }
