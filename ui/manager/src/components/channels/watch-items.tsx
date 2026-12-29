@@ -144,7 +144,7 @@ export function WatchItemsPanel({
         open={confirming !== null}
         onOpenChange={(open) => !open && setConfirming(null)}
         title={t("sourceWatch.redeliverTitle", "Deliver this item again?")}
-        description={t("sourceWatch.redeliverDesc", "The next poll starts a turn or discussion for it again. Actions that must not repeat should check the delivery ID. A filtered or baseline item no longer has its summary.")}
+        description={t("sourceWatch.redeliverDesc", "The next poll delivers it again, as a turn, a discussion or a team task. A team does not file the same item and content twice. Actions that must not repeat should check the delivery ID. A filtered or baseline item no longer has its summary.")}
         onConfirm={confirmRedeliver}
         confirmLabel={t("sourceWatch.redeliver", "Redeliver")}
         cancelLabel={t("common.cancel")}

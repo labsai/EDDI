@@ -202,7 +202,7 @@ export function WatchSettingsFields({
   return (
     <div className="space-y-5" data-testid="watch-settings">
       <p className="text-xs text-muted-foreground">
-        {t("sourceWatch.intro", "EDDI reads these feeds on a schedule and starts a turn or a discussion for what is new. Feed text is untrusted: give the target only the tools it needs.")}
+        {t("sourceWatch.intro", "EDDI reads these feeds on a schedule and, for what is new, starts a turn or a discussion, or files a task for a team. Feed text is untrusted: give whoever works on it only the tools they need.")}
       </p>
       <WatchSourcesFields watch={watch} onChange={onChange} />
 
@@ -260,7 +260,7 @@ export function WatchSettingsFields({
           </div>
           <NumberField label={t("sourceWatch.maxItems", "Items per digest")} testId="watch-max-items" value={delivery?.maxItems} placeholder={String(WATCH_DEFAULTS.maxItems)} onChange={(maxItems) => setBlock("delivery", { maxItems })} />
           <NumberField label={t("sourceWatch.maxItemsPerPoll", "Items per poll")} testId="watch-max-items-per-poll" value={limits?.maxItemsPerPoll} placeholder={String(WATCH_DEFAULTS.maxItemsPerPoll)} onChange={(maxItemsPerPoll) => setBlock("limits", { maxItemsPerPoll })} />
-          <NumberField label={t("sourceWatch.maxDeliveries", "Starts per day (UTC)")} testId="watch-max-deliveries" value={limits?.maxDeliveriesPerDay} placeholder={String(WATCH_DEFAULTS.maxDeliveriesPerDay)} onChange={(maxDeliveriesPerDay) => setBlock("limits", { maxDeliveriesPerDay })} />
+          <NumberField label={t("sourceWatch.maxDeliveries", "Starts or team tasks per day (UTC)")} testId="watch-max-deliveries" value={limits?.maxDeliveriesPerDay} placeholder={String(WATCH_DEFAULTS.maxDeliveriesPerDay)} onChange={(maxDeliveriesPerDay) => setBlock("limits", { maxDeliveriesPerDay })} />
           <NumberField
             label={t("sourceWatch.budget", "Daily cost budget (USD)")}
             testId="watch-budget"
