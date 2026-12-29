@@ -21,7 +21,7 @@ import { ErrorState } from "@/components/shared/error-state";
 import { RefetchErrorNotice } from "@/components/shared/refetch-error-notice";
 import {
   Cable, Save, Trash2, ArrowLeft, Plus, X, Copy, Check,
-  Bot, Users, ChevronDown, ChevronUp, Hash,
+  Bot, Users, ListTodo, ChevronDown, ChevronUp, Hash,
   ExternalLink, Star, AlertTriangle, ShieldCheck, Inbox,
 } from "lucide-react";
 import { Button } from "@eddi/ui";
@@ -39,6 +39,12 @@ import { useSpaces } from "@/hooks/use-spaces";
 import { useHasRole } from "@eddi/app-kit/hooks/use-auth";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
 import { webhookDeliveryProblems, webhookDeliveryProblemText } from "@/lib/webhook-channel";
+import { WatchSettingsFields } from "@/components/channels/watch-settings";
+import { WatchStatusPanel } from "@/components/channels/watch-status";
+import { WatchItemsPanel } from "@/components/channels/watch-items";
+import { WatchBacklogAccept } from "@/components/channels/watch-backlog-accept";
+import { backlogProblems, newWatchSettings, watchProblems } from "@/lib/watch-channel";
+import { watchProblemText } from "@/lib/watch-problem-text";
 import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules } from "@/components/channels/email-settings";
 import { EmailMailLog } from "@/components/channels/email-mail-log";
 import { MailControlTab } from "@/components/channels/mail-control/mail-control-tab";
@@ -95,7 +101,7 @@ function keysFor(shown: ChannelTarget[], keys: string[], next: ChannelTarget[]):
 }
 
 function TargetCard({
-  target, index, isDefault, onUpdate, onRemove, onSetDefault, eventTriggers = false, mailTriggers = false,
+  target, index, isDefault, onUpdate, onRemove, onSetDefault, eventTriggers = false, mailTriggers = false, feedTriggers = false,
 }: {
   target: ChannelTarget; index: number; isDefault: boolean;
   onUpdate: (t: ChannelTarget) => void; onRemove: () => void; onSetDefault: () => void;
@@ -103,6 +109,8 @@ function TargetCard({
   eventTriggers?: boolean;
   /** Email integrations route by the recipient's plus-tag or a word of the subject. */
   mailTriggers?: boolean;
+  /** Source watches route like webhooks, by the event type of a delivery. */
+  feedTriggers?: boolean;
 }) {
   const { t } = useTranslation();
   const uid = useId();
@@ -139,7 +147,7 @@ function TargetCard({
         aria-controls={`${uid}-target-content`}
       >
         <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${target.type === "GROUP" ? "bg-secondary text-secondary-foreground ring-1 ring-border" : "bg-primary/10 text-primary"}`}>
-          {target.type === "GROUP" ? <Users className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
+          {target.type === "BACKLOG" ? <ListTodo className="h-4 w-4" /> : target.type === "GROUP" ? <Users className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
         </div>
         <div className="flex-1 min-w-0">
           <span className="font-medium text-sm truncate">{target.name || t("channelDetail.targetFallback", { number: index + 1, defaultValue: "Target {{number}}" })}</span>
@@ -163,23 +171,29 @@ function TargetCard({
               <label htmlFor={`${uid}-type`} className="text-xs font-medium">{t("channelDetail.targetType", "Type")}</label>
               <select
                 id={`${uid}-type`}
+                data-testid={`target-type-${index}`}
                 className="flex h-8 w-full rounded-lg border border-border bg-background px-2 text-sm"
                 value={target.type}
                 onChange={(e) => {
                   // The id space is per-type: an agent id is not a group id, so
                   // carrying one across the switch leaves the target pointing at
                   // something that does not exist under the new type.
-                  const type = e.target.value as "AGENT" | "GROUP";
-                  const switched = { ...target, type, targetId: type === target.type ? target.targetId : "" };
+                  const type = e.target.value;
+                  // GROUP and BACKLOG both name a group, so the id survives that switch.
+                  const isGroupId = (v: string) => v === "GROUP" || v === "BACKLOG";
+                  const keepId = type === target.type || (isGroupId(type) && isGroupId(target.type));
+                  const switched = { ...target, type, targetId: keepId ? target.targetId : "" };
                   // A GROUP target cannot carry the email approval gate (the backend
                   // refuses it); an agent target of an email integration starts on actions.
-                  onUpdate(type === "GROUP"
+                  onUpdate(type === "GROUP" || type === "BACKLOG"
                     ? withoutEmailApproval(switched)
                     : mailTriggers && type !== target.type ? { ...switched, approvalPolicy: DEFAULT_EMAIL_APPROVAL_POLICY } : switched);
                 }}
               >
                 <option value="AGENT">{t("channelDetail.typeAgent", "Agent")}</option>
                 <option value="GROUP">{t("channelDetail.typeGroup", "Group")}</option>
+                {(feedTriggers || target.type === "BACKLOG") && <option value="BACKLOG">{t("channelDetail.typeBacklog", "Team backlog")}</option>}
+                {!["AGENT", "GROUP", "BACKLOG"].includes(target.type) && <option value={target.type}>{target.type}</option>}
               </select>
             </div>
           </div>
@@ -189,36 +203,40 @@ function TargetCard({
               className="text-xs font-medium"
               htmlFor={`target-id-${index}`}
             >
-              {target.type === "GROUP"
+              {target.type === "GROUP" || target.type === "BACKLOG"
                 ? t("channelDetail.groupId", "Group ID")
-                : t("channelDetail.agentId", "Agent ID")}
+                : target.type === "AGENT"
+                  ? t("channelDetail.agentId", "Agent ID")
+                  : t("channelDetail.targetId", "Target ID")}
             </label>
             {/* Both id spaces are UUIDs the user has no way to know by heart,
                 and nothing validated what was typed — a channel could route to
                 an id that does not exist and only fail at message time. The
                 same pickers the wizards use resolve them by name. */}
-            {target.type === "GROUP" ? (
+            {target.type === "GROUP" || target.type === "BACKLOG" ? (
               <GroupTargetPicker
                 id={`target-id-${index}`}
                 testId={`target-id-${index}`}
                 value={target.targetId}
                 onChange={(targetId) => onUpdate({ ...target, targetId })}
               />
-            ) : (
+            ) : target.type === "AGENT" ? (
               <AgentPicker
                 id={`target-id-${index}`}
                 value={target.targetId}
                 onChange={(targetId) => onUpdate({ ...target, targetId })}
               />
+            ) : (
+              <Input id={`target-id-${index}`} data-testid={`target-id-${index}`} className="h-8 text-sm font-mono" value={target.targetId ?? ""} onChange={(e) => onUpdate({ ...target, targetId: e.target.value })} />
             )}
           </div>
 
           <div className="space-y-1">
-            <label htmlFor={`${uid}-trigger`} className="text-xs font-medium">{mailTriggers ? t("emailChannel.triggerLabel", "Plus-tags or subject words") : eventTriggers ? t("webhook.triggerLabel", "Event types") : t("channelDetail.triggerKeywords", "Trigger Keywords")}</label>
-            <p className="text-xs text-muted-foreground" data-testid={`target-trigger-hint-${index}`}>{mailTriggers ? t("emailChannel.triggerHint", "Mail sent to invoices+urgent@… matches the trigger urgent; so does a subject containing the word. No match goes to the default target.") : eventTriggers ? t("webhook.triggerHint", 'Event types routed to this target — exact, or a prefix ending in "*" (e.g. com.github.*)') : t("channelDetail.triggerHint", 'Users type "keyword: message" to route to this target')}</p>
+            <label htmlFor={`${uid}-trigger`} className="text-xs font-medium">{mailTriggers ? t("emailChannel.triggerLabel", "Plus-tags or subject words") : feedTriggers ? t("sourceWatch.triggerLabel", "Event types") : eventTriggers ? t("webhook.triggerLabel", "Event types") : t("channelDetail.triggerKeywords", "Trigger Keywords")}</label>
+            <p className="text-xs text-muted-foreground" data-testid={`target-trigger-hint-${index}`}>{mailTriggers ? t("emailChannel.triggerHint", "Mail sent to invoices+urgent@… matches the trigger urgent; so does a subject containing the word. No match goes to the default target.") : feedTriggers ? t("sourceWatch.triggerHint", "Deliveries are routed by type, such as ai.labs.eddi.watch.items or ai.labs.eddi.watch.item.* (prefix). No match goes to the default target.") : eventTriggers ? t("webhook.triggerHint", 'Event types routed to this target — exact, or a prefix ending in "*" (e.g. com.github.*)') : t("channelDetail.triggerHint", 'Users type "keyword: message" to route to this target')}</p>
             <div className="flex gap-1.5 flex-wrap">
               {target.triggers.map((tr) => (
-                <Badge key={tr} variant="secondary" className="text-xs gap-1 font-mono">{tr}{eventTriggers || mailTriggers ? "" : ":"}<button aria-label={t("common.removeItem", { item: tr, defaultValue: "Remove {{item}}" })} onClick={() => onUpdate({ ...target, triggers: target.triggers.filter((x) => x !== tr) })} className="hover:text-destructive"><X className="h-3 w-3" /></button></Badge>
+                <Badge key={tr} variant="secondary" className="text-xs gap-1 font-mono">{tr}{eventTriggers || mailTriggers || feedTriggers ? "" : ":"}<button aria-label={t("common.removeItem", { item: tr, defaultValue: "Remove {{item}}" })} onClick={() => onUpdate({ ...target, triggers: target.triggers.filter((x) => x !== tr) })} className="hover:text-destructive"><X className="h-3 w-3" /></button></Badge>
               ))}
             </div>
             <div className="flex gap-1">
@@ -315,6 +333,17 @@ function GroupTargetPicker({
       ))}
     </select>
   );
+}
+
+/**
+ * Where a discussion started by a watch opens: only when the integration has
+ * exactly one group target, because an item does not name its group.
+ */
+function groupDiscussionHref(targets: ChannelTarget[]): ((conversation: string) => string) | null {
+  const groups = targets.filter((t) => t.type === "GROUP" && t.targetId);
+  if (groups.length !== 1) return null;
+  const groupId = encodeURIComponent(groups[0]!.targetId);
+  return (conversation) => `/manage/groups/${groupId}?conversation=${encodeURIComponent(conversation)}`;
 }
 
 /* ─── Main Page ───────────────────────────────────────────────── */
@@ -604,6 +633,7 @@ export function ChannelDetailPage() {
         : latestConfig.data?.channelType;
   const savedIsEmail = currentType?.toLowerCase() === "email";
   const isTeams = draftType === "teams";
+  const isWatch = draftType === "watch";
   const webhookUrl = isWebhook && id
     ? webhookEndpointUrl(window.location.origin, id)
     : isTeams
@@ -636,6 +666,17 @@ export function ChannelDetailPage() {
           defaultValue: `Store ${literal.join(", ")} in the secrets vault and reference it as \${vault:…} — plaintext credentials are not saved.`,
         }),
       );
+      return;
+    }
+    if (!isWatch && draft.targets.some((target) => target.type === "BACKLOG")) {
+      toast.error(t("sourceWatch.backlogOnlyWatch", "A team backlog target works for source watches only."));
+      return;
+    }
+    const watchProblem = isWatch
+      ? [...watchProblems(draft.watch ?? {}), ...backlogProblems(draft.watch ?? {}, draft.targets)][0]
+      : undefined;
+    if (watchProblem) {
+      toast.error(watchProblemText(t, watchProblem));
       return;
     }
     const deliveryProblem = isWebhook ? webhookDeliveryProblems(draft.platformConfig)[0] : undefined;
@@ -835,7 +876,8 @@ export function ChannelDetailPage() {
       </div>
     );
   }
-  const savedType = baseline ? (JSON.parse(baseline) as ChannelIntegrationConfiguration).channelType?.toLowerCase() : undefined;
+  const savedConfig = baseline ? (JSON.parse(baseline) as ChannelIntegrationConfiguration) : undefined;
+  const savedType = savedConfig?.channelType?.toLowerCase();
   // Only a saved email integration has the Mail control tab: its sections read
   // and write the stored integration.
   const showTabs = isEmail && shown?.config.channelType?.toLowerCase() === "email" && !!id;
@@ -1040,6 +1082,8 @@ export function ChannelDetailPage() {
                 channelType,
                 platformConfig: platformConfigForType(channelType, draft.channelType, draft.platformConfig),
                 emailControl: channelType === "email" ? draft.emailControl : undefined,
+                // The backend refuses a watch block on any other type.
+                watch: channelType === "watch" ? (draft.watch ?? newWatchSettings()) : undefined,
                 ...(channelType !== "email" && draft.targets ? { targets: draft.targets.map(withoutEmailApproval) } : {}),
               });
             }}>
@@ -1094,7 +1138,14 @@ export function ChannelDetailPage() {
             onChange={(emailControl) => setDraft((prev) => (prev ? { ...prev, emailControl } : prev))}
           />
         )}
-        {isEmail ? null : isWebhook ? (
+        {isEmail ? null : isWatch ? (
+          <WatchSettingsFields
+            targets={draft.targets}
+            key={id}
+            watch={draft.watch ?? {}}
+            onChange={(watch) => setDraft((prev) => (prev ? { ...prev, watch } : prev))}
+          />
+        ) : isWebhook ? (
           <WebhookPlatformFields draft={draft} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : isDiscord ? (
           <DiscordPlatformFields platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
@@ -1209,7 +1260,28 @@ export function ChannelDetailPage() {
       )}
 
       {/* Webhook URL */}
-      {!isEmail && !isDiscord && (
+      {/* The saved watch: state and item history. */}
+      {isWatch && savedType === "watch" && id && (
+        <>
+          <WatchBacklogAccept integrationId={id} targets={savedConfig?.targets ?? []} />
+          <section className="rounded-xl border border-border/50 p-5 space-y-3" data-testid="watch-status-section">
+            <h2 className="text-sm font-semibold">{t("sourceWatch.statusTitle", "Status")}</h2>
+            <WatchStatusPanel integrationId={id} canEdit={mailAccess.canEdit} dirty={isDirty} />
+          </section>
+          <section className="rounded-xl border border-border/50 p-5 space-y-3" data-testid="watch-items-section">
+            <h2 className="text-sm font-semibold">{t("sourceWatch.itemsTitle", "Items")}</h2>
+            <WatchItemsPanel
+              key={id}
+              integrationId={id}
+              canEdit={mailAccess.canEdit}
+              sources={(savedConfig?.watch?.sources ?? []).map((s) => ({ id: s.id, label: s.label || s.id }))}
+              groupHref={groupDiscussionHref(savedConfig?.targets ?? [])}
+            />
+          </section>
+        </>
+      )}
+
+      {!isEmail && !isDiscord && !isWatch && (
       <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3">
         <h2 className="text-sm font-semibold flex items-center gap-2"><ExternalLink className="h-4 w-4 text-primary" />{t("channelDetail.webhookUrl", "Webhook URL")}</h2>
         <p className="text-xs text-muted-foreground">{isWebhook ? t("webhook.endpointHint", "Send signed events to this URL with POST.") : isTeams ? t("teamsChannel.endpointHint", "Paste this URL into the Azure Bot's Configuration → Messaging endpoint field. Every Teams integration shares it.") : t("channelDetail.webhookHint", "Paste this URL into your Slack App's Event Subscriptions → Request URL field.")}</p>
@@ -1293,7 +1365,7 @@ export function ChannelDetailPage() {
         <div className="space-y-3">
           {draft.targets.map((target, i) => (
             <TargetCard key={targetKeys[i] ?? `index-${i}`} target={target} index={i} isDefault={draft.defaultTargetName === target.name}
-              onUpdate={(t) => updateTarget(i, t)} onRemove={() => removeTarget(i)} onSetDefault={() => { if (target.name) setDefaultTarget(target.name); }} eventTriggers={isWebhook} mailTriggers={isEmail} />
+              onUpdate={(t) => updateTarget(i, t)} onRemove={() => removeTarget(i)} onSetDefault={() => { if (target.name) setDefaultTarget(target.name); }} eventTriggers={isWebhook} mailTriggers={isEmail} feedTriggers={isWatch} />
           ))}
         </div>
       </section>

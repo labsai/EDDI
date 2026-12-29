@@ -692,6 +692,21 @@ export interface KnowledgeBaseReference {
   maxResults?: number;
   minScore?: number;
   contextTemplate?: string;
+  /** All must hold (AND). Applied while the vector store searches. */
+  filters?: RetrievalFilterCondition[];
+  /** `noResults` (default) or `skipCondition`, which widens the search. */
+  onEmptyFilterValue?: string;
+}
+
+/** Exactly one operator per condition (backend `KnowledgeBaseFilters`). */
+export interface RetrievalFilterCondition {
+  key?: string;
+  equals?: string;
+  oneOf?: string[];
+  since?: string;
+  after?: string;
+  before?: string;
+  maxAgeDays?: number;
 }
 
 export interface LlmConfig {

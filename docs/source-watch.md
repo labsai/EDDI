@@ -202,4 +202,8 @@ What the filing answer does to an item:
 | `POST /channelstore/channels/{id}/watch/poll` | edit | Poll now, at most once a minute |
 | `POST /channelstore/channels/{id}/watch/items/{itemKey}/redeliver?sourceId=…` | edit | Queue an item again. A filtered or baseline item has no summary any more |
 
+In the Manager, a watch is created and edited on the **Channels** page. A saved
+watch's page shows its status with **Poll now**, and its items with state, last
+error and redelivery; the settings form has a preview.
+
 Metrics are listed in [metrics.md](metrics.md#source-watch-metrics).

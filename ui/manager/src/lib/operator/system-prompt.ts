@@ -673,6 +673,9 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   base is refused (400).
 - An embedding provider is refused if given an endpoint parameter it cannot
   honour (e.g. \`baseUrl\` on \`bedrock\`): docs/rag.md, "Embedding Providers".
+- \`knowledgeBases[].filters\` returns nothing: a chunk lacking the key is never
+  returned, date filters need a re-ingest, and \`ingestedAt\` is not the
+  publication date: docs/rag.md, "Metadata filters".
 - Documentation: the \`rag\` page (images: \`settings.media\` there).`;
 
 /**
@@ -972,8 +975,8 @@ const BODY_TEAM_HANDOFF = `Cross-team handoff (one team or agent files work into
   \`teamHandoff.targets[]\` (each with alias, groupId and description; plus maxPerTurn and
   maxPerConversation) or a group's \`handoffConfig.targets\`; the model calls the
   tool \`team:handoff_to_team\` with an alias, never an id. The target lists the
-  source in \`handoffConfig.accept.from\` as \`agent:<id>\` or \`group:<id>\` —
-  exact ids, no wildcards — with a mode: REVIEW (the default) or AUTO.
+  source in \`handoffConfig.accept.from\` as \`agent:<id>\`, \`group:<id>\` or \`watch:<id>\`
+  (a source watch) — exact ids, no wildcards — with a mode: REVIEW (the default) or AUTO.
 - REVIEW items wait in the receiving team's intake inbox, which no cadence pulls
   from, until a person with EDIT on the group accepts (optionally editing
   subject, description or priority) or declines. AUTO lands on the backlog at
@@ -1928,7 +1931,7 @@ your tool schemas do not cover it, not as a routine first step:
   returnDetailed=true. It never runs for an ENDED or AWAITING_HUMAN
   conversation, and the sweep never revives one; ending or cancelling it
   withdraws the next turn, recovered or not. Docs "long-jobs".
-- Channel integrations: channelType "slack", "webhook", "email", "teams" or "discord" (docs "discord"). A webhook
+- Channel integrations: channelType "slack", "webhook", "email", "teams", "discord" (docs "discord") or "watch". A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
   /integrations/webhook/<integrationId>. Its platformConfig.signingSecret must
@@ -1945,6 +1948,21 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
+- Source watch (channelType "watch", docs "source-watch"): polls RSS/Atom feeds
+  and starts an agent or group, or files team backlog tasks (not_accepted: the
+  team must accept watch:<id>, docs "team-handoff"). Nothing arrives: read
+  /channelstore/channels/<id>/watch/status (a source stopped by HTTP 410,
+  backing off, or daily delivery/cost limit reached). Items are feed text, which
+  you do not read: the admin sees each one's state and last error on the
+  Channels page (BASELINE = present at the first read, FILTERED = terms or age,
+  FAILED has a last error). Delivery is at least once. Preview, "Poll now",
+  redelivery and settings are on that page too.
+- Evidence sheets (group evidenceConfig, docs "evidence-sheets"): claims with
+  named sources the engine does not verify. "Another team cannot read a sheet":
+  the owner's sharedWith and the reader's readFrom must both list the other.
+  No tools assembled: allowEvidenceTools off, or the member agent lacks built-in
+  tools (whitelist key "evidence"). You do not read sheets (they quote outside
+  text): the admin sees them on the team's page.
 - Teams channel (channelType "teams", Azure Bot endpoint POST
   /integrations/teams/messages, users "teams:<tenantId>:<aadObjectId>"): when
   nothing answers, the log WARNs that the tenant is not in allowedTenantIds or
@@ -2040,6 +2058,7 @@ nothing smaller does.
 - HTTP tools: "httpcalls" · MCP: "mcp-server"
 - approvals/HITL: "hitl" · secrets & vault: "secrets-vault" · schedules: "scheduling" · long jobs / self-continuation: "long-jobs"
 - inbound webhooks / CloudEvents triggers: "webhook-triggers"
+- RSS/Atom source watch: "source-watch" · claims and sources: "evidence-sheets"
 - email channel (IMAP trigger mode, SMTP conversation mode, suppressions): "email-integration"
 - Microsoft Teams channel (Azure Bot, app package, tenant checks): "teams-integration"
 - groups: "group-conversations" · deployment: "deployment-management-of-agents"

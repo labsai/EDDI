@@ -282,6 +282,12 @@ describe("tool-scopes", () => {
       expect(WRITE_ENDPOINTS).not.toContain("PUT /channelstore/channels/{id}/email-send-out");
       // The whole document, read by an admin, holds any plaintext credential as stored.
       expect(READ_ENDPOINTS).not.toContain("GET /channelstore/channels/{id}");
+      // Source watch: the status only. Items and evidence sheets carry text from
+      // outside publishers, which must not reach an agent holding admin tools.
+      expect(READ_ENDPOINTS).toContain("GET /channelstore/channels/{id}/watch/status");
+      const granted = [...READ_ENDPOINTS, ...WRITE_ENDPOINTS];
+      expect(granted.filter((e) => /watch\/(items|preview|poll)|redeliver/.test(e))).toEqual([]);
+      expect(granted.filter((e) => /\/evidence(\/|$)/.test(e))).toEqual([]);
     });
 
     it("never creates or revokes an owner report link, and never deletes a health profile", () => {

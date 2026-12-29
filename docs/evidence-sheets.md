@@ -131,5 +131,6 @@ sheets as `group.evidence` (5 sheets, 50 claims each).
 
 ## Not there yet
 
-Nothing sets a sheet to `CLOSED` (a closed sheet refuses every write), and the
-web UIs show no evidence sheets.
+Nothing sets a sheet to `CLOSED` (a closed sheet refuses every write). The
+Manager shows a team's sheets read-only on the team's workspace page; setting a
+claim's status and deleting a sheet are done through the requests above.

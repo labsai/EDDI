@@ -19,8 +19,8 @@ export const HANDOFF_MAX_INBOX_CEILING = 100;
 export const HANDOFF_MAX_TOP_N = 10;
 /** `[a-z0-9-]{1,40}` — what the model sees in the tool's `team` enum. */
 export const HANDOFF_ALIAS_PATTERN = /^[a-z0-9-]{1,40}$/;
-/** `agent:<id>` or `group:<id>`, an exact id — wildcards are refused. */
-export const HANDOFF_SOURCE_PATTERN = /^(agent|group):\S+$/;
+/** `agent:<id>`, `group:<id>` or `watch:<id>`, an exact id — wildcards are refused. */
+export const HANDOFF_SOURCE_PATTERN = /^(agent|group|watch):\S+$/;
 
 export type IntakeMode = "AUTO" | "REVIEW";
 export type DecisionKind = "VERDICT" | "VOTE" | "AGREEMENT" | "AWARD";
@@ -70,13 +70,15 @@ export interface GroupHandoffConfig {
   accept?: AcceptPolicy | null;
 }
 
-export type HandoffTrigger = "TOOL" | "DECISION";
+/** `CORRECTION`: a claim of an evidence sheet that this team used was corrected. */
+export type HandoffTrigger = "TOOL" | "DECISION" | "CORRECTION" | "WATCH";
 export type HandoffIntake = "AUTO" | "PENDING" | "APPROVED" | "APPROVED_EDITED";
 
 /** Where a handed-off task came from (backend `WorkspaceHandoffs.HandoffOrigin`). */
 export interface HandoffOrigin {
   handoffId: string;
-  sourceKind: "AGENT" | "GROUP";
+  /** `WATCH`: a source watch filing a feed item; `sourceId` is its integration id. */
+  sourceKind: "AGENT" | "GROUP" | "WATCH";
   sourceId: string;
   sourceVersion?: number | null;
   sourceConversationId?: string | null;
