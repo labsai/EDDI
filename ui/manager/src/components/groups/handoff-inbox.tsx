@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Inbox, Check, X, Pencil } from "lucide-react";
+import { Inbox, Check, X, Pencil, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@eddi/ui";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
@@ -118,11 +118,7 @@ export function HandoffInbox({ groupId, items, nameOf, readOnly }: HandoffInboxP
                 <span className="flex-1 text-xs font-medium text-foreground">{item.subject}</span>
                 <span className="text-[10px] text-muted-foreground">P{item.priority}</span>
               </div>
-              {item.description && (
-                <p className="mt-1 whitespace-pre-wrap text-[10px] text-muted-foreground line-clamp-4">
-                  {item.description}
-                </p>
-              )}
+              {item.description && <HandoffDescription text={item.description} id={item.handoffId} />}
               <p className="mt-1 text-[10px] text-muted-foreground" data-testid={`handoff-from-${item.handoffId}`}>
                 {t("teamHandoff.from", "From {{kind}} {{source}}", {
                   kind:
@@ -253,6 +249,34 @@ export function HandoffInbox({ groupId, items, nameOf, readOnly }: HandoffInboxP
         <p className="mt-2 text-xs text-destructive" data-testid="handoff-error">
           {error}
         </p>
+      )}
+    </div>
+  );
+}
+
+/** The first lines of a handoff's text. The rest (a feed item's link and summary) opens on demand: it is what the decision is made on. */
+function HandoffDescription({ text, id }: { text: string; id: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const long = text.split("\n").length > 4 || text.length > 300;
+  return (
+    <div className="mt-1 text-[10px] text-muted-foreground">
+      <p className={`whitespace-pre-wrap break-words ${long && !open ? "line-clamp-4" : ""}`} data-testid={`handoff-description-${id}`}>
+        {text}
+      </p>
+      {long && (
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="mt-0.5 h-auto gap-1 px-0 py-0 text-xs [&_svg]:h-3 [&_svg]:w-3"
+          data-testid={`handoff-more-${id}`}
+        >
+          {open ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+          {open ? t("common.showLess", "Show less") : t("common.showMore", "Show more")}
+        </Button>
       )}
     </div>
   );

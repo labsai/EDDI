@@ -169,6 +169,14 @@ export function AlertEventsTable({ events, selected, onSelectedChange }: AlertEv
                         </Link>
                       </Button>
                     )}
+                    {event.match?.watchId && (
+                      <Button asChild size="sm" variant="ghost">
+                        <Link to={`/manage/channels/${encodeURIComponent(event.match.watchId)}`} data-testid={`alert-open-watch-${event.id}`}>
+                          <ExternalLink className="h-4 w-4" />
+                          <span className="sr-only">{t("alerts.openWatch", "Open source watch")}</span>
+                        </Link>
+                      </Button>
+                    )}
                     {failed && (
                       <Button size="sm" variant="outline" onClick={() => void doRetry(event)} disabled={retry.isPending} data-testid={`alert-retry-${event.id}`}>
                         <RefreshCw className="h-4 w-4" />

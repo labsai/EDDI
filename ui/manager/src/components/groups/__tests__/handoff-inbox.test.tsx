@@ -50,6 +50,15 @@ describe("HandoffInbox", () => {
     expect(screen.getByRole("heading", { name: /Intake \(1\)/ })).toBeInTheDocument();
   });
 
+  it("opens the rest of a long text, such as a feed item's link and summary", async () => {
+    const description = "Untrusted text.\nChange: new\nTitle: A\nSource: B\nLink: https://news.example.org/a\nSummary: C";
+    renderWithProviders(<HandoffInbox groupId="g1" items={[item({ description })]} />);
+    expect(screen.getByTestId("handoff-description-h1")).toHaveClass("line-clamp-4");
+    await userEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(screen.getByTestId("handoff-description-h1")).not.toHaveClass("line-clamp-4");
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+  });
+
   it("names a decision-rule handoff from a team by its id", () => {
     renderWithProviders(
       <HandoffInbox

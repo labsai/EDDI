@@ -270,7 +270,7 @@ export function WatchSettingsFields({
             step="any"
             value={limits?.dailyCostBudgetUsd}
             placeholder={t("sourceWatch.noLimit", "No limit")}
-            hint={t("sourceWatch.budgetHint", "Counts agent turns, group discussions and work after an approval. Team backlog tasks are paid from the team's budget.")}
+            hint={t("sourceWatch.budgetHint", "Counts agent turns, group discussions and work after an approval. Team backlog tasks are paid from the team's budget. A model without a price counts as $0, so the budget cannot stop it.")}
             onChange={(dailyCostBudgetUsd) => setBlock("limits", { dailyCostBudgetUsd })}
           />
           <NumberField label={t("sourceWatch.maxAttempts", "Delivery attempts per item")} testId="watch-max-attempts" value={limits?.maxAttempts} placeholder={String(WATCH_DEFAULTS.maxAttempts)} onChange={(maxAttempts) => setBlock("limits", { maxAttempts })} />
