@@ -111,7 +111,7 @@ class OrgHandOffGuardTest {
             "RestA2AEndpoint", "RestAgentEngineStreaming", "RestAgentHealth", "RestAlertEvents", "RestApprovalAnalytics",
             "RestAttachmentUpload", "RestClusterAdmin", "RestConversationRatingAdmin", "RestCoordinatorAdmin",
             "RestDocumentLibrary", "RestLogAdmin", "RestRagIngestion", "RestTeamsWebhook", "RestUserEvents", "RetryConfiguration",
-            "SampledAuditRecorder", "ServiceConvergenceJudge", "SseChannel", "SseStreams", "SseUserEventSink",
+            "SampledAuditRecorder", "ServiceConvergenceJudge", "SseChannel", "SseResponseHead", "SseStreams", "SseUserEventSink",
             "StreamingLegacyChatExecutor", "TeamsActivityHandler", "TeamsSigningKeys",
             "ToolLoopRunner", "TurnIdempotencyService",
             "UnrestrictedSecretsCheck", "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
