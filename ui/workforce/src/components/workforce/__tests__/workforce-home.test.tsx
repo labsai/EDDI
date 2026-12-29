@@ -124,8 +124,8 @@ describe("Workforce Home", () => {
     const team = MOCK_CATALOG_GROUPS[0];
     await screen.findByTestId(`home-team-option-${team.groupId}`);
     const groups = [...picker.querySelectorAll("optgroup")].map((g) => g.label);
-    expect(groups).toEqual(["Agents", "Teams"]);
-    expect(screen.getByLabelText("Agent or team")).toBe(picker);
+    expect(groups).toEqual(["Agents", "Agent teams"]);
+    expect(screen.getByLabelText("Agent or agent team")).toBe(picker);
 
     fireEvent.change(picker, { target: { value: `team:${team.groupId}` } });
     const input = screen.getByTestId("home-composer-input");

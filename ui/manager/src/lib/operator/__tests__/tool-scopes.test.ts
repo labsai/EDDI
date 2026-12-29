@@ -72,7 +72,7 @@ describe("tool-scopes", () => {
 
     it("never reaches the branding API, in either scope (white-label plan R9)", () => {
       // A brand change is seen by every user at once and is one click on the
-      // Admin → Branding page; the prompt sends the admin there instead. This
+      // System → Branding page; the prompt sends the admin there instead. This
       // covers the reads too — the theme ZIP included — and the public assets.
       for (const scope of ["read_only", "read_write"] as const) {
         const granted = endpointsForScope(scope).filter((e) => /\/branding(\/|$)/.test(e));

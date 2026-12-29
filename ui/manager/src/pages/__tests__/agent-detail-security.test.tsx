@@ -12,6 +12,7 @@ import { AgentDetailPage } from "@/pages/agent-detail";
 import { http, HttpResponse } from "msw";
 import { AuthContext, GUEST_CONTEXT, type AuthContextValue } from "@eddi/app-kit/components/auth/auth-context";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { openTab } from "./open-tab";
 
 /** The page's draft setter; a section only ever reports an edit through it. */
 const onChange = vi.fn();
@@ -48,14 +49,14 @@ describe("SecurityIdentitySection — Flag UX", () => {
   it("renders the section header", async () => {
     renderSection();
     await waitFor(() => {
-      expect(screen.getByText(/Security & Identity/i)).toBeInTheDocument();
+      expect(screen.getByText(/Identity & signing/i)).toBeInTheDocument();
     });
   });
 
   it("renders the two flags the backend has", async () => {
     const user = userEvent.setup();
     renderSection();
-    await user.click(screen.getByText(/Security & Identity/i));
+    await user.click(screen.getByText(/Identity & signing/i));
 
     await waitFor(() => {
       expect(screen.getByTestId("security-flag-signInterAgentMessages")).toBeInTheDocument();
@@ -67,7 +68,7 @@ describe("SecurityIdentitySection — Flag UX", () => {
   it("does NOT show the warning when no flags are enabled", async () => {
     const user = userEvent.setup();
     renderSection();
-    await user.click(screen.getByText(/Security & Identity/i));
+    await user.click(screen.getByText(/Identity & signing/i));
 
     await waitFor(() => {
       expect(screen.getByTestId("security-toggles")).toBeInTheDocument();
@@ -108,7 +109,7 @@ describe("SecurityIdentitySection — Flag UX", () => {
 
     const user = userEvent.setup();
     renderSection();
-    await user.click(screen.getByText(/Security & Identity/i));
+    await user.click(screen.getByText(/Identity & signing/i));
 
     await waitFor(() => {
       expect(screen.getByTestId("security-flag-signInterAgentMessages")).toBeInTheDocument();
@@ -125,7 +126,7 @@ describe("SecurityIdentitySection — Flag UX", () => {
   it("renders identity fields when expanded", async () => {
     const user = userEvent.setup();
     renderSection();
-    await user.click(screen.getByText(/Security & Identity/i));
+    await user.click(screen.getByText(/Identity & signing/i));
 
     await waitFor(() => {
       expect(screen.getByTestId("identity-section")).toBeInTheDocument();
@@ -151,6 +152,7 @@ describe("AgentDetailPage — Generate signing key", () => {
     );
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
+    await openTab("safety");
 
     const button = await screen.findByTestId("generate-signing-key");
     await waitFor(() => expect(button).toBeEnabled());
@@ -188,6 +190,7 @@ describe("AgentDetailPage — Generate signing key", () => {
       </MemoryRouter>,
     );
     const user = userEvent.setup();
+    await openTab("safety");
 
     const revoke = await screen.findByTestId("revoke-signing-key-1");
     await waitFor(() => expect(revoke).toBeEnabled());
@@ -238,6 +241,7 @@ describe("AgentDetailPage — Generate signing key", () => {
       </MemoryRouter>,
     );
     const user = userEvent.setup();
+    await openTab("safety");
 
     const button = await screen.findByTestId("generate-signing-key");
     await waitFor(() => expect(button).toBeEnabled());
@@ -271,6 +275,7 @@ describe("AgentDetailPage — Generate signing key", () => {
     );
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
+    await openTab("safety");
 
     const button = await screen.findByTestId("generate-signing-key");
     await waitFor(() => expect(button).toBeEnabled());
@@ -299,6 +304,7 @@ describe("AgentDetailPage — Generate signing key", () => {
     );
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
+    await openTab("safety");
 
     const revoke = await screen.findByTestId("revoke-signing-key-1");
     await waitFor(() => expect(revoke).toBeEnabled());
@@ -332,6 +338,7 @@ describe("AgentDetailPage — signing-key buttons for a known non-admin", () => 
       </AuthContext.Provider>,
       "/manage/agentview/:id",
     );
+    await openTab("safety");
 
     // The identity, with its key, is on screen ...
     expect(await screen.findByTestId("identity-section")).toBeInTheDocument();
@@ -349,6 +356,7 @@ describe("AgentDetailPage — signing-key buttons for a known non-admin", () => 
       </AuthContext.Provider>,
       "/manage/agentview/:id",
     );
+    await openTab("safety");
 
     expect(await screen.findByTestId("generate-signing-key")).toBeInTheDocument();
     expect(screen.getByTestId("revoke-signing-key-1")).toBeInTheDocument();

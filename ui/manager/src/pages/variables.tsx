@@ -182,8 +182,8 @@ export function VariablesPage() {
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-foreground">
-            {t("variables.title", "Global Variables")}
+          <h1 className="text-2xl font-bold text-foreground" data-testid="variables-title">
+            {t("variables.title", "Variables")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
@@ -217,7 +217,7 @@ export function VariablesPage() {
           <p className="text-xs text-muted-foreground">
             {t(
               "variables.infoLine2",
-              "Changes take effect within 2 minutes (cache TTL). For sensitive values, use the Secrets Vault instead.",
+              "Changes take effect within 2 minutes (cache TTL). For sensitive values, use Secrets instead.",
             )}
           </p>
         </div>
@@ -514,7 +514,7 @@ export function VariablesPage() {
                   <Info className="h-3 w-3 shrink-0" />
                   {t(
                     "variables.valueWarning",
-                    "Values are visible in UI and logs. Use the Secrets Vault for sensitive data.",
+                    "Values are visible in UI and logs. Use Secrets for sensitive data.",
                   )}
                 </p>
               </div>

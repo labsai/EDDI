@@ -173,7 +173,7 @@ export function GdprPage() {
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-500/10">
             <ShieldUser className="h-5 w-5 text-red-500" />
           </div>
-          {t("gdpr.title", "Privacy & Compliance")}
+          {t("gdpr.title", "Privacy")}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {t(
@@ -572,7 +572,7 @@ export function GdprPage() {
               value={result.checkpointsDeleted}
             />
             <ResultCard
-              label={t("gdpr.groupConversationsDeleted", "Group Conversations Deleted")}
+              label={t("gdpr.groupConversationsDeleted", "Team discussions deleted")}
               value={result.groupConversationsDeleted}
             />
             <ResultCard

@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.security;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.modules.llm.impl.CascadeCredentialPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.JlamaModelDirectory;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -71,7 +72,9 @@ import java.util.stream.Collectors;
  * passes: an editor may change the prompt of an administrator's Bedrock agent,
  * but not point it at another model, region or profile, and not add one. For a
  * restricted provider "exactly" means the provider together with every
- * parameter that selects the model, its location or its credentials.
+ * parameter that selects the model, its location or its credentials, as a
+ * redacted read shows them: one plaintext credential may take the place of
+ * another.
  * <p>
  * <b>A text scan of the document tree</b>, deliberately, like
  * {@link CallerTokenAuthorPolicy}: a provider is named in an LLM task, a
@@ -218,6 +221,10 @@ public class LlmProviderAuthorPolicy {
      * non-administrator may not author and {@code stored} — the version it
      * replaces, or null for a new resource — did not already carry exactly that
      * setting.
+     * <p>
+     * Both are judged as a redacted read shows them: a plaintext credential counts
+     * as one whatever its value, so the answer depends only on what the caller can
+     * read. A changed reference is still a change.
      *
      * @param kind
      *            what is being stored, for the message
@@ -228,11 +235,11 @@ public class LlmProviderAuthorPolicy {
         if (!authorizationEnabled || candidate == null || callerIsAdmin()) {
             return;
         }
-        Facts wanted = facts(candidate);
+        Facts wanted = facts(candidate, true);
         if (wanted.isEmpty()) {
             return;
         }
-        Facts allowed = stored == null ? new Facts() : facts(stored);
+        Facts allowed = stored == null ? new Facts() : facts(stored, true);
         if (wanted.ambiguous || allowed.ambiguous) {
             // An element id that occurs twice no longer names one element: nothing is
             // carried over by it, so a privileged setting needs an administrator.
@@ -321,10 +328,14 @@ public class LlmProviderAuthorPolicy {
     }
 
     Facts facts(Object document) {
+        return facts(document, false);
+    }
+
+    private Facts facts(Object document, boolean redacted) {
         JsonNode tree;
         try {
             String json = document instanceof String text ? text : jsonSerialization.serialize(document);
-            tree = TREE_MAPPER.readTree(json);
+            tree = TREE_MAPPER.readTree(redacted ? ConfigSecretRedactor.redactJson(json, Set.of()) : json);
         } catch (Exception e) {
             // Not inspectable means not provably harmless.
             Facts unknown = new Facts();

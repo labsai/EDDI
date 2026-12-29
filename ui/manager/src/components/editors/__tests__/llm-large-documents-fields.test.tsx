@@ -261,6 +261,11 @@ describe("LlmEditor — a stored large block", () => {
     const before = JSON.stringify(stored, null, 2);
     const onChange = vi.fn();
     renderWithProviders(<LlmEditor data={structuredClone(stored)} onChange={onChange} />);
+    fireEvent.click(screen.getByTestId("llm-group-context-toggle"));
+    for (const id of ["documents-toggle", "documents-advanced-toggle"]) {
+      const toggle = screen.getByTestId(id);
+      if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+    }
     await screen.findByRole("option", { name: ID_B });
     expect(screen.getByTestId("documents-summary-images")).toHaveValue("KEY");
     expect(screen.getByTestId("documents-large-on-ready")).toHaveValue("CONTINUE");

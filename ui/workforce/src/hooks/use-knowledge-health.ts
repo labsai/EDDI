@@ -13,7 +13,7 @@ export interface KnowledgeHealthData {
   activeRate: number;
   /** Number of agents NOT active in last 30 days */
   dormantCount: number;
-  /** Total number of task forces (groups) */
+  /** Total number of agent teams (groups) */
   taskForceCount: number;
   /** Overall health status based on active rate */
   healthStatus: HealthStatus;
@@ -37,10 +37,10 @@ function deriveHealthStatus(activeRate: number): HealthStatus {
  * Computes Knowledge Health metrics from existing API data.
  *
  * - **Workforce Size**: count of deployed agents
- * - **Active Rate**: % of agents that are members of a task force
+ * - **Active Rate**: % of agents that are members of an agent team
  *   with recent activity (lastModifiedOn within 30 days)
- * - **Dormant Count**: agents NOT appearing in any recently-active task force
- * - **Task Force Count**: total groups
+ * - **Dormant Count**: agents NOT appearing in any recently-active agent team
+ * - **Team Count**: total groups
  * - **Health Status**: green (≥70%), yellow (40–69%), red (<40%)
  */
 export function useKnowledgeHealth(): KnowledgeHealthData {
@@ -76,7 +76,7 @@ export function useKnowledgeHealth(): KnowledgeHealthData {
       };
     }
 
-    // Find agents that appear in task forces with recent activity
+    // Find agents that appear in agent teams with recent activity
     const now = Date.now();
     const activeAgentIds = new Set<string>();
 

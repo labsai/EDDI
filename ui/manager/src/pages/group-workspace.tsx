@@ -287,7 +287,7 @@ export function GroupWorkspacePage() {
   if (isError || !workspace) {
     return (
       <div className="space-y-4">
-        <BackLink to={`/manage/groups/${groupId}${versionQuery}`} label={t("groupWorkspace.backToGroup", "Back to group")} />
+        <BackLink to={`/manage/groups/${groupId}${versionQuery}`} label={t("groupWorkspace.backToGroup", "Back to team")} />
         <ErrorState error={error} message={t("common.error")} onRetry={() => refetch()} retryLabel={t("common.retry")} />
       </div>
     );
@@ -300,15 +300,15 @@ export function GroupWorkspacePage() {
   return (
     <div className="space-y-6">
       <div className="space-y-2">
-        <BackLink to={`/manage/groups/${groupId}${versionQuery}`} label={groupConfig?.name || t("groupWorkspace.backToGroup", "Back to group")} />
+        <BackLink to={`/manage/groups/${groupId}${versionQuery}`} label={groupConfig?.name || t("groupWorkspace.backToGroup", "Back to team")} />
         <h1 className="flex items-center gap-2 text-3xl font-bold text-foreground">
           <SquareKanban className="h-8 w-8 text-primary" />
-          {t("groupWorkspace.title", "Standing Team Workspace")}
+          {t("groupWorkspace.title", "Backlog & schedule")}
         </h1>
         <p className="text-muted-foreground">
           {t(
             "groupWorkspace.subtitle",
-            "A persistent backlog and recurring cadences this group runs unattended, on a schedule.",
+            "A persistent backlog and recurring cadences this team runs unattended, on a schedule.",
           )}
         </p>
       </div>
@@ -765,7 +765,7 @@ export function GroupWorkspacePage() {
                 step="0.01"
                 value={maxCostPerRun}
                 onChange={(e) => setMaxCostPerRun(e.target.value)}
-                placeholder={t("groupWorkspace.maxCostPlaceholder", "group default")}
+                placeholder={t("groupWorkspace.maxCostPlaceholder", "team default")}
                 className={inputCls}
                 data-testid="workspace-max-cost"
               />

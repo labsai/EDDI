@@ -409,7 +409,7 @@ export function GroupMemberSharingSection({
       <p className="text-[10px] text-muted-foreground">
         {t(
           "groups.attachmentConfig.hint",
-          "Offers members the shareWithGroup tool, which hands a file of their own conversation to the discussion. Each member agent must also allow handing files to delegates in its Documents section. A file is refused while the group has a HUMAN member who is not its owner.",
+          "Offers members the shareWithGroup tool, which hands a file of their own conversation to the discussion. Each member agent must also allow handing files to delegates in its Documents section. A file is refused while the team has a HUMAN member who is not its owner.",
         )}
       </p>
       {enabled && (

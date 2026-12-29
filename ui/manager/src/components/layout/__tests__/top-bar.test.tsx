@@ -503,8 +503,9 @@ describe("TopBar", () => {
       <TopBar onMenuClick={() => {}} sidebarVisible={false} />,
       { initialRoute: "/manage/groups/wizard" },
     );
-    expect(screen.getByText("Group Setup Wizard")).toBeInTheDocument();
-    expect(screen.queryByText("Agent Wizard")).not.toBeInTheDocument();
+    expect(screen.getByTestId("breadcrumb-current")).toHaveTextContent(/^New agent team$/);
+    expect(screen.queryByText("New agent")).not.toBeInTheDocument();
+    expect(screen.getByTestId("breadcrumb-current")).not.toHaveTextContent(/^New agent$/);
   });
 
   it("user menu trigger has aria-expanded attribute", async () => {
@@ -586,10 +587,10 @@ describe("TopBar", () => {
   // ── Breadcrumb label map coverage ──────────────────────────────────
   it("maps known route segments to labels", () => {
     const routes = [
-      { route: "/manage/chat", label: "Chat" },
+      { route: "/manage/chat", label: "Test chat" },
       { route: "/manage/logs", label: "Logs" },
       { route: "/manage/secrets", label: "Secrets" },
-      { route: "/manage/groups", label: "Groups" },
+      { route: "/manage/groups", label: "Agent teams" },
       { route: "/manage/gdpr", label: "Privacy" },
     ];
 
@@ -598,7 +599,7 @@ describe("TopBar", () => {
         <TopBar onMenuClick={() => {}} sidebarVisible={false} />,
         { initialRoute: route }
       );
-      expect(screen.getByText(label)).toBeInTheDocument();
+      expect(screen.getByTestId("breadcrumb-current")).toHaveTextContent(new RegExp(`^${label}$`));
       unmount();
     }
   });
@@ -610,6 +611,15 @@ describe("TopBar", () => {
     );
 
     // workflowview maps to nav.packages via labelMap
-    expect(screen.getByText("Workflows")).toBeInTheDocument();
+    expect(screen.getByTestId("breadcrumb-current")).toHaveTextContent(/^Workflows$/);
+  });
+
+  it("gives the current page's name as a tooltip, since a phone truncates it", () => {
+    renderWithProviders(<TopBar onMenuClick={() => {}} sidebarVisible={false} />, {
+      initialRoute: "/manage/capabilities",
+    });
+
+    const current = screen.getByTestId("breadcrumb-current");
+    expect(current).toHaveAttribute("title", current.textContent);
   });
 });

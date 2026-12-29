@@ -233,7 +233,7 @@ export function notReplayableLabel(t: TFunction, code: string | null): string {
     case "INPUT_NOT_CAPTURED":
       return t("cluster.notReplayable.notCaptured", "Not replayable: input capture is switched off (eddi.coordinator.dead-letter.capture-input=false).");
     case "NOT_A_TURN":
-      return t("cluster.notReplayable.notATurn", "Not replayable: this was not a user turn (a HITL resume or a group member's turn).");
+      return t("cluster.notReplayable.notATurn", "Not replayable: this was not a user turn (a HITL resume or a team member's turn).");
     default:
       return t("cluster.notReplayable.unknown", "Not replayable.");
   }

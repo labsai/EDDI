@@ -65,7 +65,8 @@ test.describe("Workforce for an eddi-user", () => {
     await expect(page.getByTestId("workforce-operator-link")).toHaveCount(0);
     await expect(page.getByText(/Platform Operator/i)).toHaveCount(0);
 
-    // No building: no "assemble" button, no Insights.
+    // No building: no new-team button, no author section, no Insights.
+    await expect(page.getByTestId("home-author-section")).toHaveCount(0);
     await expect(page.locator('a[href="/workforce/new"]')).toHaveCount(0);
     await expect(page.locator('a[href="/workforce/analytics"]')).toHaveCount(0);
   });

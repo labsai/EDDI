@@ -53,7 +53,7 @@
   "nav": {
     "modeManager": "Manager",
     "modeWorkforce": "Workforce",
-    "switchMode": "Switch workspace"
+    "switchMode": "Switch app"
   },
   "pages": {
     "chat": {
@@ -212,14 +212,14 @@
     "attachHint": "Attach files — or paste or drop them here",
     "mention": {
       "listLabel": "Hand over to",
-      "team": "Team",
+      "team": "Agent team",
       "agent": "Agent",
-      "handOffToTeam": "Hand over to the team {{name}}",
+      "handOffToTeam": "Hand over to the agent team {{name}}",
       "handOffToAgent": "Hand over to {{name}}",
       "remove": "Don't hand over",
       "count": "Suggestions: {{n}}. Use the arrow keys, Enter to choose.",
       "placeholder": "Your question for {{name}}…",
-      "hint": "Message — type @ to hand over to another agent or team"
+      "hint": "Message — type @ to hand over to another agent or agent team"
     }
   },
   "commandPalette": {
@@ -626,7 +626,7 @@
     },
     "attachmentConfig": {
       "title": "Members may share files",
-      "hint": "Offers members the shareWithGroup tool, which hands a file of their own conversation to the discussion. Each member agent must also allow handing files to delegates in its Documents section. A file is refused while the group has a HUMAN member who is not its owner.",
+      "hint": "Offers members the shareWithGroup tool, which hands a file of their own conversation to the discussion. Each member agent must also allow handing files to delegates in its Documents section. A file is refused while the team has a HUMAN member who is not its owner.",
       "max": "Max files per discussion",
       "maxHint": "(default {{n}}; the deployment's bound applies)",
       "summary": "max {{n}} files/discussion"
@@ -706,7 +706,7 @@
     "dynamicMaxPerTask": "✓ (max {{count}}/task)",
     "lifecyclePolicy": "Lifecycle",
     "allowedProviders": "Providers",
-    "memberTypeGroup": "Group",
+    "memberTypeGroup": "Agent team",
     "moderatorBadge": "⭐ Mod",
     "state": {
       "CREATED": "Created",
@@ -772,12 +772,12 @@
       "TASK_ONLY": "task only",
       "TASK_WITH_DEPS": "task + deps"
     },
-    "deleteGroupOnly": "Delete Group Only",
-    "deleteGroupOnlySuccess": "Group deleted (agents kept)",
-    "deleteGroupOnlyWarning": "This will delete the group. All member agents will be kept.",
-    "deleteGroupAndAgents": "Delete Group + All Agents",
-    "deleteWithMembersSuccess": "Group and all member agents deleted",
-    "deleteWithMembersWarning": "This will delete the group and all {{count}} member agents.",
+    "deleteGroupOnly": "Delete team only",
+    "deleteGroupOnlySuccess": "Team deleted (agents kept)",
+    "deleteGroupOnlyWarning": "This will delete the team. All member agents will be kept.",
+    "deleteGroupAndAgents": "Delete team and all its agents",
+    "deleteWithMembersSuccess": "Team and all member agents deleted",
+    "deleteWithMembersWarning": "This will delete the team and all {{count}} member agents.",
     "hitlSection": "Human Approval",
     "hitlApprovalPoints": "Approval at",
     "hitlOnTaskRejection": "On rejection",
@@ -809,7 +809,7 @@
     "agentFiledTasks": "Agent-filed tasks",
     "agentFiledCaps": "Caps",
     "agentFiledCapsValue": "{{perDiscussion}} / discussion · {{perTurn}} / turn",
-    "moderatorlessWarning": "Restricted to a moderator this group does not have: {{phases}}. The first member by speaking order will stand in.",
+    "moderatorlessWarning": "Restricted to a moderator this team does not have: {{phases}}. The first member by speaking order will stand in.",
     "roleCoverageWarning": "No member carries the role \"{{role}}\" — every member will speak in {{phases}} instead.",
     "delegationDepth": "Max Depth",
     "delegationTimeout": "Delegate Timeout",
@@ -820,7 +820,7 @@
     "abstentionShort": "abstain",
     "convergenceShort": "converge ≥{{threshold}}",
     "phasesSaved": "Phase settings saved",
-    "phasesNoneToEdit": "This group defines no phases. Choose a discussion style, or add phases to the config, before tuning per-phase behaviour.",
+    "phasesNoneToEdit": "This team defines no phases. Choose a discussion style, or add phases to the config, before tuning per-phase behaviour.",
     "phaseRepeats": "×{{repeats}}",
     "allowAbstention": "Allow abstention",
     "allowAbstentionHelp": "A member may decline to add anything new this round instead of restating itself.",
@@ -932,11 +932,11 @@
     "retroDefaultHint": "A retro phase still writes lessons, with the default caps ({{perRun}} per run, {{stored}} stored). To stop it, remove the RETRO phase.",
     "voteOptionsTooFew": "An explicit ballot needs at least two options.",
     "saveProblem": {
-      "title": "This group cannot be created yet:",
+      "title": "This team cannot be created yet:",
       "debateRoles": "A debate needs at least one member with the role PRO and one with the role CON.",
-      "devilAdvocateRole": "A Devil's Advocate group needs a member with the role DEVIL_ADVOCATE.",
-      "humanInTaskForce": "Human members cannot join a task-force group (planning, execution and verification phases).",
-      "humanWithPeerPhases": "Human members cannot join a group whose phases address each peer in turn, such as peer review.",
+      "devilAdvocateRole": "A Devil's Advocate team needs a member with the role DEVIL_ADVOCATE.",
+      "humanInTaskForce": "Human members cannot join a Task Force team (planning, execution and verification phases).",
+      "humanWithPeerPhases": "Human members cannot join a team whose phases address each peer in turn, such as peer review.",
       "memberUnassigned_one": "{{count}} member has no agent assigned.",
       "memberUnassigned_other": "{{count}} members have no agent assigned.",
       "humanNeedsName_one": "{{count}} human member needs a display name.",
@@ -945,10 +945,10 @@
       "humanNeedsId_other": "{{count}} human members need the person's user id.",
       "duplicateMember": "{{ids}} is listed more than once. A member holds one seat: two seats would share one member conversation and see each other's answers. Use a second agent for a second seat."
     },
-    "deletePermanentlyHint": "Cannot be undone: the group and its standing workspace (backlog, cadences and their schedules) are removed for good. Without this the group is only marked deleted and stays recoverable until purged.",
-    "deletePermanentlyWithMembersHint": "Cannot be undone: the group, its workspace and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.",
-    "deleteMembersFailedAfterGroup": "The group was deleted, but these member agents could not be: {{ids}}. Delete them from the Agents page.",
-    "deleteMembersFailedGroupKept": "The group was kept: these member agents could not be deleted: {{ids}}. Try again to finish.",
+    "deletePermanentlyHint": "Cannot be undone: the team, its backlog, cadences and their schedules are removed for good. Without this the team is only marked deleted and stays recoverable until purged.",
+    "deletePermanentlyWithMembersHint": "Cannot be undone: the team, its backlog and schedules and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.",
+    "deleteMembersFailedAfterGroup": "The team was deleted, but these member agents could not be: {{ids}}. Delete them from the Agents page.",
+    "deleteMembersFailedGroupKept": "The team was kept: these member agents could not be deleted: {{ids}}. Try again to finish.",
     "finishEditingFirst": "Save or cancel the section you are editing first",
     "editBasics": "Edit name, members and settings",
     "hitlApprovalCompletesBacklogTask": "Approval counts as done for the backlog",
@@ -959,7 +959,7 @@
     "hitlMaxEditChars": "Longest edited text (characters)",
     "hitlMaxEditCharsHelp": "From 1 to {{max}}. Empty means {{value}}.",
     "hitlPhaseCategories": "Approval category per phase",
-    "hitlPhaseCategoriesHelp": "The name decisions are recorded under in the audit trail, so that several groups can share one. Empty records them under this group and phase.",
+    "hitlPhaseCategoriesHelp": "The name decisions are recorded under in the audit trail, so that several teams can share one. Empty records them under this team and phase.",
     "hitlPhaseCategoryInvalid": "Use lower-case letters, digits and . _ : / -, starting with a letter or digit, at most 128 characters.",
     "endConversationsTitle": "End active conversations?",
     "endConversationsDesc": "These member agents are deployed and have active conversations, so they were not deleted. Deleting them ends those conversations; conversations waiting for a human approval are left alone. This cannot be undone.",
@@ -970,8 +970,8 @@
     "reloadPage": "Reload page",
     "deleteMembersConversationsLeftOpen": "These member agents were deleted, but some of their conversations could not be ended: {{names}}. End them with the API: for each agent id, list them with GET /conversationstore/conversations/active/{id} and send that list to POST /conversationstore/conversations/end. Leave out entries in state AWAITING_HUMAN to keep them waiting for approval.",
     "deleteMembersKeptOpenConversations": "These member agents were kept because they have active conversations: {{names}}.",
-    "deleteGroupDeletedState": "The group was deleted.",
-    "deleteGroupKeptState": "The group was kept.",
+    "deleteGroupDeletedState": "The team was deleted.",
+    "deleteGroupKeptState": "The team was kept.",
     "inputDisabledNoAnswer": "Discussion ended without an answer",
     "stateNoAnswer": "No answer",
     "stateRoundFailed": "Round failed"
@@ -1072,7 +1072,7 @@
     "slackNotifyEmpty": "Name a Slack integration, or switch this off to use the deployment default (if one is set).",
     "slackNotifyPipe": "The name contains '|', which approval buttons cannot carry — rename the integration.",
     "slackNotifyTooLong": "At most {{max}} characters.",
-    "slackNotifyEnableGroup": "Use a specific Slack integration for this group's approval cards",
+    "slackNotifyEnableGroup": "Use a specific Slack integration for this team's approval cards",
     "slackNotifyEnableAgent": "Use a specific Slack integration for this agent's approval cards",
     "slackNotifyIntegration": "Slack integration name",
     "slackNotifyPlaceholder": "ops-slack",
@@ -1146,33 +1146,33 @@
       "avatarLabel": "{{name}} avatar"
     },
     "wizard": {
-      "addAdvisor": "Add Advisor",
-      "advisorName": "Advisor name",
-      "agentRequired": "Pick the existing agent this advisor should use.",
+      "addAdvisor": "Add member",
+      "advisorName": "Member name",
+      "agentRequired": "Pick the existing agent this member should use.",
       "alreadyCreated": "Created",
       "alreadyCreatedNote": "Already created in a previous attempt — it will be reused as is, so its prompt and LLM settings can no longer be changed here.",
       "apiKey": "API Key",
       "apiKeyRequired": "{{provider}} needs an API key. Add one here or in the LLM defaults above.",
-      "boardDescPlaceholder": "Briefly describe the purpose of this advisory board…",
+      "boardDescPlaceholder": "Briefly describe the purpose of this agent team…",
       "boardDescription": "Description (optional)",
-      "boardName": "Workforce name",
-      "boardNamePlaceholder": "e.g. Product Strategy Board",
-      "boardNameRequired": "Give this workforce a name.",
+      "boardName": "Team name",
+      "boardNamePlaceholder": "e.g. Product Strategy Team",
+      "boardNameRequired": "Give this team a name.",
       "collapse": "Collapse",
-      "createNew": "Create new advisor",
+      "createNew": "Create new agent",
       "expand": "Expand",
-      "llmDefaults": "LLM for new advisors",
-      "llmDefaultsDesc": "Used by every advisor created here unless the advisor sets its own below.",
-      "llmDefaultsKeyRequired": "Add a key here to cover every advisor that does not set its own.",
+      "llmDefaults": "LLM for new members",
+      "llmDefaultsDesc": "Used by every member created here unless the member sets its own below.",
+      "llmDefaultsKeyRequired": "Add a key here to cover every member that does not set its own.",
       "model": "Model",
       "modelPlaceholder": "e.g. claude-sonnet-5-5",
-      "nameRequired": "Give this advisor a name.",
+      "nameRequired": "Give this member a name.",
       "personality": "Personality & expertise",
       "personalityHint": "Required — sent to the agent as its system prompt.",
-      "personalityPlaceholder": "Describe this advisor's expertise, perspective, and communication style…",
-      "promptRequired": "A system prompt is required. Describe this advisor's expertise and how it should answer.",
+      "personalityPlaceholder": "Describe this member's expertise, perspective, and communication style…",
+      "promptRequired": "A system prompt is required. Describe this member's expertise and how it should answer.",
       "provider": "LLM Provider",
-      "removeAdvisor": "Remove advisor",
+      "removeAdvisor": "Remove member",
       "role": "Role",
       "selectAgent": "Select agent",
       "selectProvider": "Select provider…",
@@ -1180,12 +1180,12 @@
       "starterPromptBare": "You are a member of this team. Give clear, well-reasoned, actionable input, name the risks and trade-offs you see, and keep your contribution focused.",
       "starterPromptNoRole": "You are {{name}}, a member of this team. Give clear, well-reasoned, actionable input, name the risks and trade-offs you see, and keep your contribution focused.",
       "starterPromptRoleOnly": "You are the {{role}} voice on this team. Speak from that perspective: give clear, well-reasoned, actionable input, name the risks and trade-offs you see, and keep your contribution focused on what you know best.",
-      "useDefault": "Workforce default ({{value}})",
-      "useDefaultKey": "Workforce default key",
+      "useDefault": "Team default ({{value}})",
+      "useDefaultKey": "Team default key",
       "useExisting": "Use existing agent",
       "useStarterPrompt": "Insert a starter prompt",
-      "yourAdvisors": "Your Advisors",
-      "createNeedsAdmin": "Creating a new advisor needs an administrator. Use an existing agent instead."
+      "yourAdvisors": "Members",
+      "createNeedsAdmin": "Creating a new agent needs an administrator. Use an existing agent instead."
     }
   },
   "connections": {
@@ -1283,7 +1283,7 @@
     "description": "There is nothing at this address. It may have moved, or the link may be mistyped.",
     "backToDashboard": "Back to Dashboard",
     "backToWorkforce": "Back to Workforce",
-    "chooseWorkspace": "Choose a workspace"
+    "chooseWorkspace": "Choose where to start"
   },
   "actionTags": {
     "remove": "Remove {{action}}",
@@ -1329,7 +1329,7 @@
   },
   "teamHandoff": {
     "config": {
-      "accept": "Sources this group accepts work from",
+      "accept": "Sources this team accepts work from",
       "acceptHint": "Accepting agent:X trusts everyone who can edit that agent; accepting watch:X also trusts whoever writes its feeds. Exact ids only; wildcards are refused.",
       "addRule": "Add rule",
       "addSource": "Add source",
@@ -1337,7 +1337,7 @@
       "aliasPlaceholder": "alias",
       "descriptionPlaceholder": "when to hand off to this team (shown to the model)",
       "descriptionTemplate": "Description, e.g. {decision.outcome}",
-      "groupIdPlaceholder": "target group id",
+      "groupIdPlaceholder": "target team id",
       "hint": "Hand work to other teams, and choose who may hand work to this one. Both teams must name each other; accepted work waits for review unless you set AUTO.",
       "maxInbox": "Pending reviews held",
       "mode": "How it lands",
@@ -1350,7 +1350,7 @@
       "perDay": "per day",
       "problemAlias": "Team {{n}}: the alias must be 1-40 characters of a-z, 0-9 or '-'.",
       "problemAliasTwice": "Team {{n}}: the alias '{{alias}}' is used twice.",
-      "problemGroupId": "Team {{n}}: enter the id of the group it hands off to.",
+      "problemGroupId": "Team {{n}}: enter the id of the team it hands off to.",
       "problemRole": "Name the role that may hand off.",
       "problemRuleSubject": "Decision rule {{n}}: the subject is required.",
       "problemRuleTarget": "Decision rule {{n}}: pick one of the teams listed above.",
@@ -1365,7 +1365,7 @@
       "rules": "File a handoff when a discussion decides",
       "sourcePlaceholder": "agent:<id>, group:<id> or watch:<id>",
       "subjectTemplate": "Subject, e.g. Research account: {decision.winner}",
-      "targets": "Teams this group can hand off to",
+      "targets": "Teams this team can hand off to",
       "teamPerDay": "Team-wide per day",
       "title": "Cross-team handoff",
       "topN": "Hand off the top N voted options (VOTE, 1-10; empty = the winner only)"
@@ -1377,7 +1377,7 @@
   "catalogListing": {
     "label": "Listed in the catalog",
     "agentDescription": "Offer this agent to end users in Workforce. Only people who may use it see it, and only once it is deployed. With workspaces on, published and internal agents are listed anyway.",
-    "groupDescription": "Offer this team to end users in Workforce. Only people who may use it see it. With workspaces on, published and internal teams are listed anyway.",
+    "groupDescription": "Offer this agent team to end users in Workforce. Only people who may use it see it. With workspaces on, published and internal teams are listed anyway.",
     "listedToast": "Listed in the catalog",
     "unlistedToast": "Removed from the catalog"
   },
@@ -1390,7 +1390,7 @@
     "timeout": "Timeout (ISO-8601)",
     "onTimeout": "On timeout",
     "onTimeoutAbort": "Cancel the discussion",
-    "deciderRequired": "Name a decider — the group does not have exactly one HUMAN member to default to.",
+    "deciderRequired": "Name a decider — the team does not have exactly one HUMAN member to default to.",
     "note": "A tie pauses the discussion until the decider picks one option. Only the decider or an admin can answer."
   },
   "teamBudget": {
@@ -1540,7 +1540,7 @@
     },
     "errors": {
       "unavailable": "The document library is not available to you. It needs a signed-in account.",
-      "teamUnavailable": "The documents of {{team}} are not available. Team libraries may be turned off here, or you are no longer in this team.",
+      "teamUnavailable": "The documents of {{team}} are not available. Shared documents may be off here, or you are no longer in this team.",
       "notFound": "This document is no longer there, or you may no longer see it.",
       "notContributor": "That was not possible: only the person who added the document or an administrator may do this, or the document is gone.",
       "moveNotFound": "That was not possible: you may only move documents you added, and only into a team you are in.",

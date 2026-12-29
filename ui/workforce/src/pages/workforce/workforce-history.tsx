@@ -390,7 +390,7 @@ function WorkforceHistory() {
         >
           <Link to={`/workforce/${boardId}`}>
             <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
-            {t("Workforce.history.backToBoard", "Back to Task Force")}
+            {t("Workforce.history.backToBoard", "Back to team")}
           </Link>
         </Button>
         <div className="flex-1" />

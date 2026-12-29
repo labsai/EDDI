@@ -183,7 +183,7 @@ export function GroupsPage() {
         toast.error(
           t(
             "groups.deleteMembersConfigFailed",
-            "Could not read the group's members, so nothing was deleted. Try again.",
+            "Could not read the team's members, so nothing was deleted. Try again.",
           ),
         );
         return;
@@ -198,7 +198,7 @@ export function GroupsPage() {
         toast.success(
           t(
             "groups.deleteWithMembersSuccess",
-            "Group and all member agents deleted",
+            "Team and all member agents deleted",
           ),
         );
       deleteWithMembersMutation.mutate(
@@ -232,7 +232,7 @@ export function GroupsPage() {
 
     deleteMutation.mutate({ ...deleteTarget, permanent: deletePermanently }, {
       onSuccess: () => {
-        toast.success(t("groups.deleteGroupOnlySuccess", "Group deleted (agents kept)"));
+        toast.success(t("groups.deleteGroupOnlySuccess", "Team deleted (agents kept)"));
         closeDeleteDialog();
       },
       onError: (err) => toast.error(getErrorMessage(err)),
@@ -243,7 +243,7 @@ export function GroupsPage() {
     duplicateMutation.mutate(
       { id, version },
       {
-        onSuccess: () => toast.success(t("groups.duplicateSuccess", "Group duplicated")),
+        onSuccess: () => toast.success(t("groups.duplicateSuccess", "Team duplicated")),
         onError: () => toast.error(t("common.error")),
       }
     );
@@ -261,10 +261,10 @@ export function GroupsPage() {
         <div>
           <h1 className="flex items-center gap-2 text-3xl font-bold text-foreground">
             <Users className="h-8 w-8 text-primary" />
-            {t("pages.groups.title", "Groups")}
+            {t("pages.groups.title", "Agent teams")}
           </h1>
           <p className="mt-1 text-muted-foreground">
-            {t("pages.groups.subtitle", "Multi-agent discussion groups for structured debate and collaboration.")}
+            {t("pages.groups.subtitle", "Agent teams that discuss and collaborate in structured debates")}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -278,7 +278,7 @@ export function GroupsPage() {
           </Button>
           <Button onClick={() => setCreateOpen(true)} data-testid="create-group-btn">
             <Plus className="h-4 w-4" />
-            {t("createOrWizard.newGroup", "New Group")}
+            {t("createOrWizard.newGroup", "New agent team")}
           </Button>
         </div>
       </div>
@@ -323,9 +323,9 @@ export function GroupsPage() {
       {!isLoading && !isError && groupedGroups.length === 0 && (
         <EmptyState
           icon={Users}
-          title={search ? t("common.noResults") : t("groups.empty", "No groups yet")}
-          description={!search ? t("groups.emptyDescription", "Groups let multiple agents collaborate on structured discussions.") : undefined}
-          actionLabel={!search ? t("groups.createGroup", "Create Group") : undefined}
+          title={search ? t("common.noResults") : t("groups.empty", "No agent teams yet")}
+          description={!search ? t("groups.emptyDescription", "In an agent team, several agents work through structured discussions.") : undefined}
+          actionLabel={!search ? t("groups.createGroup", "New agent team") : undefined}
           onAction={!search ? () => setCreateOpen(true) : undefined}
         />
       )}
@@ -335,7 +335,7 @@ export function GroupsPage() {
         <>
           {/* Results count */}
           <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            {t("groups.count", { count: groupedGroups.length, defaultValue: "{{count}} groups" })}
+            {t("groups.count", { count: groupedGroups.length, defaultValue: "{{count}} teams" })}
           </p>
 
           {view === "card" ? (
@@ -439,7 +439,7 @@ export function GroupsPage() {
                           className="text-sm font-medium text-foreground hover:text-primary transition-colors"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          {group.name || t("groups.unnamed", "Unnamed Group")}
+                          {group.name || t("groups.unnamed", "Unnamed team")}
                           <ExternalLink className="ms-1 inline h-3 w-3 opacity-40" />
                         </Link>
                       </td>
@@ -547,10 +547,10 @@ export function GroupsPage() {
         onOpenChange={(open) => {
           if (!open) closeDeleteDialog();
         }}
-        title={t("groups.confirmDelete", "Delete this group?")}
+        title={t("groups.confirmDelete", "Delete this team?")}
         description={t(
           "groups.confirmDeleteDesc",
-          "The group is marked deleted and disappears from this list.",
+          "The team is marked deleted and disappears from this list.",
         )}
         confirmLabel={
           deletePermanently ? t("common.deletePermanently", "Delete permanently") : t("common.delete")
@@ -574,7 +574,7 @@ export function GroupsPage() {
           <span>
             {t(
               "groups.confirmDeleteMembers",
-              "Also delete this group's member agents. Left behind, they belong to nothing and show up under Orphans.",
+              "Also delete this team's member agents. Left behind, they belong to nothing and show up under Unused resources.",
             )}
           </span>
         </label>
@@ -584,8 +584,8 @@ export function GroupsPage() {
           onChange={setDeletePermanently}
           consequence={
             deleteMembers
-              ? t("groups.deletePermanentlyWithMembersHint", "Cannot be undone: the group, its workspace and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.")
-              : t("groups.deletePermanentlyHint", "Cannot be undone: the group and its standing workspace (backlog, cadences and their schedules) are removed for good. Without this the group is only marked deleted and stays recoverable until purged.")
+              ? t("groups.deletePermanentlyWithMembersHint", "Cannot be undone: the team, its backlog and schedules and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.")
+              : t("groups.deletePermanentlyHint", "Cannot be undone: the team, its backlog, cadences and their schedules are removed for good. Without this the team is only marked deleted and stays recoverable until purged.")
           }
         />
       </AlertDialog>

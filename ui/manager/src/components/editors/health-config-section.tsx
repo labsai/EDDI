@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { HeartPulse, Plus } from "lucide-react";
 import type { Agent, AgentHealthConfig } from "@eddi/app-kit/lib/api/agents";
 import { ChipInput } from "@eddi/app-kit/components/shared/chip-input";
@@ -49,8 +49,12 @@ export const HealthConfigSection = memo(function HealthConfigSection({
 }) {
   const { t } = useTranslation();
   const id = useId();
-  const { hash, key: locationKey } = useLocation();
+  const { hash, key: locationKey, search } = useLocation();
   const linked = hash === "#outcomes";
+  // Changes only when the link is followed: leaving the hash (a tab click) must
+  // not remount, and so collapse, the section.
+  const [followed, setFollowed] = useState(linked ? locationKey : null);
+  if (linked && followed !== locationKey) setFollowed(locationKey);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (linked) rootRef.current?.scrollIntoView?.({ block: "start" });
@@ -148,13 +152,13 @@ export const HealthConfigSection = memo(function HealthConfigSection({
     <div ref={rootRef} className="scroll-mt-4">
       <EditorSection
         // Following the link again reopens a section collapsed meanwhile.
-        key={linked ? locationKey : "section"}
-        label={t("agentDetail.outcomes.title", "Conversation outcomes")}
+        key={followed ?? "section"}
+        label={t("agentDetail.outcomes.title", "Health: conversation outcomes")}
         icon={HeartPulse}
         accent="text-emerald-600 dark:text-emerald-400"
         variant="card"
         modified={modified}
-        defaultOpen={linked || !!agent.healthConfig}
+        defaultOpen={followed !== null || !!agent.healthConfig}
         toggleTestId="health-config-toggle"
       >
         <div className="space-y-4" data-testid="health-config-section">
@@ -164,6 +168,14 @@ export const HealthConfigSection = memo(function HealthConfigSection({
               "Tells Agent Health how to judge whether people got what they came for. Conversations are judged by the version they ran on, so a change counts from the version you save and deploy.",
             )}
           </SettingsHint>
+          <Link
+            to={{ search, hash: "#health" }}
+            replace
+            className="inline-block text-xs font-medium text-primary underline-offset-2 hover:underline"
+            data-testid="outcomes-health-link"
+          >
+            {t("agentDetail.links.health", "See the results in Health")}
+          </Link>
 
           <SettingsGroup
             title={t("agentDetail.outcomes.actionsTitle", "What this agent's actions mean")}

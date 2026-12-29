@@ -21,11 +21,14 @@ export const TurnBehaviourSection = memo(function TurnBehaviourSection({
   onChange,
   disabled = false,
   modified = false,
+  openByDefault = false,
 }: {
   agent: Agent;
   onChange: AgentEdit;
   disabled?: boolean;
   modified?: boolean;
+  /** Opens the section on first show, whatever it holds. */
+  openByDefault?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -64,7 +67,7 @@ export const TurnBehaviourSection = memo(function TurnBehaviourSection({
       accent="text-sky-500"
       variant="card"
       modified={modified}
-      defaultOpen={configured}
+      defaultOpen={openByDefault || configured}
       toggleTestId="turn-behaviour-toggle"
     >
       <div className="space-y-4" data-testid="turn-behaviour-section">

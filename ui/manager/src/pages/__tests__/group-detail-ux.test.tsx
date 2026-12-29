@@ -62,7 +62,7 @@ describe("GroupDetailPage — composer intent", () => {
     expect(toggle).toBeInTheDocument();
     expect(screen.getByTestId("composer-mode-new")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("composer-mode-continue")).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByPlaceholderText(/Ask a question for the group/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Ask a question for the team/i)).toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId("composer-mode-continue"));
     expect(screen.getByPlaceholderText(/Continue this discussion/i)).toBeInTheDocument();

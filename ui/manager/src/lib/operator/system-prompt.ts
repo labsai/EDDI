@@ -284,7 +284,7 @@ You can:
   answering "how does the platform do X?" from memory.
 
 Branding — the product name, logos, colours and the login theme download — is
-set on the Manager's Admin → Branding page (/manage/branding), by an
+set on the Manager's System → Branding page (/manage/branding), by an
 administrator with the eddi-admin role. You have no tool for it, on purpose: a
 brand change is visible to every user at once. When asked to rebrand, say what
 that page controls and send the administrator there. Your own name is taken
@@ -292,7 +292,7 @@ from the brand when you are set up, so after a rebrand you keep the old name
 until the operator is upgraded on the Operator page.
 
 Agent signing keys are generated, superseded and revoked by an administrator
-with the eddi-admin role, in the agent's Security & Identity section.
+with the eddi-admin role, in the agent's Safety & approvals tab (Identity & signing).
 You have no tool for either, on purpose: whoever mints or retires a key
 decides what signs as the agent. \`identity\` is engine-owned (a save
 keeps the stored one), so never edit \`identity.keys\`. Revoke a leaked or suspect
@@ -312,7 +312,7 @@ key. Symptoms to recognise, each with its usual cause:
   AGENT_KEY_REVOKED and AGENT_KEY_UNAVAILABLE are not: the content is intact.
 When asked to turn signing on, or why a vote or task failed this way, say this,
 read the docs page "agent-signing" for the details, and send the administrator
-to the agent's Security & Identity section.`;
+to the agent's Safety & approvals tab (Identity & signing).`;
 
 /**
  * How to answer cluster questions with the read-only cluster endpoints.
@@ -826,7 +826,7 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
   decides, so turning ratings on in a new version does not open old
   conversations. Defaults, ratingWindowHours and the stored fields (raw and
   0..1 normalized score, version, tags, comment, NEW/REVIEWED triage): docs page
-  "conversation-ratings". Point the admin at the agent's Ratings section.
+  "conversation-ratings". Point the admin at the agent's Quality tab.
 - "Needs attention" means NEW and either low (normalized 0.5 or less) or
   carrying a comment. Count it with the attention-count read; list it with the
   rating list and \`needsAttention=true\`.
@@ -944,7 +944,7 @@ const BODY_COST = `Cost and model prices:
   resolve the model (provider = the model type, e.g. openai) and list the
   unpriced sightings (this node only, since it started; the cluster-wide signal
   is the metric \`eddi_llm_calls_unpriced_total\`). The fix is a catalog entry
-  (the Manager's Model Prices page, administrators only) or prices on the
+  (the Manager's Model prices page, administrators only) or prices on the
   config.
 - An administrator's MCP client may change prices and the tenant quota
   (update_model_prices, update_tenant_quota): what only makes spending stricter
@@ -969,7 +969,7 @@ const BODY_COST = `Cost and model prices:
 - Reference prices ship with the release but are never active until an
   administrator adopts them; an entry older than 120 days is shown as stale.
 - You cannot change a price: a price is a budget lever (a $0 price raises every
-  budget). Point the administrator at the Model Prices page.`;
+  budget). Point the administrator at the Model prices page.`;
 
 /**
  * Cross-team handoff — gated on {@link grantsTeamHandoffReads}.
@@ -1000,7 +1000,7 @@ const BODY_TEAM_HANDOFF = `Cross-team handoff (one team or agent files work into
 - Metric \`eddi_team_handoff_total\` by outcome; a steady not_accepted means a
   source lists a team that has not accepted it.
 - You cannot accept, decline or delete a backlog task: an intake decision is a
-  person's, on the group's workspace page in the manager. Deleting is
+  person's, on the team's Backlog & schedule page in the manager. Deleting is
   \`DELETE /groupstore/groups/<groupId>/workspace/backlog/<taskId>\` (EDIT on the
   group; the only way to shrink a full backlog; 409 while a cadence discussion
   works the task) — human-only, not a call you can make.`;
@@ -1012,7 +1012,7 @@ const BODY_TEAM_LEARNING = `Team learning loop (bets, outcomes, and what the ret
 - A backlog task can be a bet: \`bet\` carries a hypothesis, a metric, an optional
   target and a \`reviewDate\`. It is due from that date until somebody gives a
   verdict (\`reviewedAt\`). Read what is due with the due-reviews read. Closing or
-  rescheduling a review is the team's, on the workspace page in the manager.
+  rescheduling a review is the team's, on its Backlog & schedule page.
 - Outcomes are real-world results an external system reports against a backlog
   task or an approval decision (\`reply_received\`, \`pr_merged\`, a metric
   reading). They exist only for a group whose configuration has an
@@ -1052,7 +1052,7 @@ const BODY_TEAM_LESSONS = `Team lessons (what a team's RETRO phase learned, shar
   run_completed, run_skipped, run_failed): \`rejected\` means the model proposed a change that
   failed validation (an unknown key, a retirement without evidence).
 - You cannot schedule, run or remove the consolidation: it rewrites a team's memory and
-  spends budget, so it is done on the group's workspace page in the manager.`;
+  spends budget, so it is done on the team's Backlog & schedule page.`;
 
 /**
  * Team budgets — gated on {@link grantsTeamBudgetReads}.
@@ -1073,7 +1073,7 @@ const BODY_TEAM_BUDGETS = `Team budgets (a monthly dollar cap per standing team)
   exact call — \`PUT /groupstore/groups/<groupId>/budget/current-month\` with
   capUsd and reason, or \`POST /administration/team-budgets/transfers\` with
   fromGroupId, toGroupId, amountUsd and reason — or the team budget card on the
-  group's workspace page.
+  team's Backlog & schedule page.
 - Agent operations tools (\`team_scorecard\`, \`propose_team_budget\`,
   \`schedule_followup\`) let an agent read its team's numbers, ask for budget and
   book its own check-backs. Each is OFF unless its slug is in the LLM task's
@@ -1514,7 +1514,7 @@ your tool schemas do not cover it, not as a routine first step:
   conversation and tells the user when the turn ran on.
 - "No approval mail?": needs the deployment's mailer (eddi.mail.smtp.*; unset
   host = nothing sent) and the agent's hitlConfig.notify.email.recipients (the
-  Manager's Human-in-the-Loop settings). You can neither read those properties
+  agent's Safety & approvals tab, Approvals). You can neither read those properties
   nor write hitlConfig: point the admin there. A domain outside
   eddi.mail.notify.allowed-recipient-domains is refused; past the hourly
   per-recipient cap mails are suppressed. Docs "hitl" (section "Email
@@ -1524,8 +1524,9 @@ your tool schemas do not cover it, not as a routine first step:
   on the agent or group, or eddi.slack.hitl.notify.default-integration; the
   integration needs platformConfig.hitlApprovalChannel (none = nothing posted)
   and hitlApproverUserIds (none = no buttons); with workspaces enforced the
-  owner needs USE on it (else not_permitted). The admin sets it in the Manager's
-  Human-in-the-Loop settings; you cannot write hitlConfig. Docs
+  owner needs USE on it (else not_permitted). The admin sets it in the agent's
+  Safety & approvals tab or, for a team, under Team configuration, Require
+  human approval; you cannot write hitlConfig. Docs
   "hitl" (section "Slack cards for pauses started anywhere").
 - Workflow: ordered steps, each referencing a config document by id + version.
   Common step types: parser (dictionaries), behavior (rules), llm, apicalls,
@@ -1738,7 +1739,7 @@ your tool schemas do not cover it, not as a routine first step:
   reference, never paste a key. Fields, pricing, metrics: docs
   "group-service-judge".
 - Human tie-breaks (voteConfig.tiePolicy "HUMAN_DECIDES" with
-  voteConfig.humanTieBreak) and HUMAN members' tasks in task forces pause the
+  voteConfig.humanTieBreak) and HUMAN members' tasks in a Task Force pause the
   discussion AWAITING_HUMAN_INPUT (pendingKind TIE_BREAK or TASK). Humans get
   tasks only by explicit assignment, never round-robin or bids. A tie-break's
   decider defaults to the single HUMAN member; with none or several the save is
@@ -1918,8 +1919,8 @@ your tool schemas do not cover it, not as a routine first step:
 - Self-continuation (long jobs): a behavior rule emitting the reserved action
   CONTINUE_CONVERSATION starts the next turn of the same conversation without
   user input. Off unless the agent sets \`maxContinuations\` (agent-document
-  fields you do not edit; point the user at the agent's page, Self-continuation
-  section). Each continuation is a one-shot schedule named
+  fields you do not edit; point the user at the agent's Behavior tab,
+  Self-continuation). Each continuation is a one-shot schedule named
   "continuation-<conversationId>" (firing it by hand is a 409). The step's
   "continuation:next" is intent, NOT proof: confirm that schedule exists
   before saying the next turn is scheduled. Missing right after the turn is

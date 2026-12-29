@@ -1564,7 +1564,7 @@ function ChatInputWithSecretToggle({
       setMentionIndex(0);
       setPickedStatus(
         option.kind === "team"
-          ? t("chat.mention.handOffToTeam", "Hand over to the team {{name}}", { name: option.name })
+          ? t("chat.mention.handOffToTeam", "Hand over to the agent team {{name}}", { name: option.name })
           : t("chat.mention.handOffToAgent", "Hand over to {{name}}", { name: option.name }),
       );
       const at = Math.min(mentionQuery.start, next.length);
@@ -1922,7 +1922,7 @@ ${unsent}` : draft.text));
               mentionTarget
                 ? t("chat.mention.placeholder", "Your question for {{name}}…", { name: mentionTarget.name })
                 : mention
-                  ? t("chat.mention.hint", "Message — type @ to hand over to another agent or team")
+                  ? t("chat.mention.hint", "Message — type @ to hand over to another agent or agent team")
                   : t("chat.placeholder")
             }
             disabled={disabled}

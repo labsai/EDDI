@@ -25,7 +25,7 @@ export function CatalogEmptyState({ canAuthor }: { canAuthor: boolean }) {
           <p className="max-w-md text-sm text-muted-foreground">
             {t(
               "Workforce.catalog.emptyAuthorHint",
-              "End users only see agents and teams that are listed. Open an agent or a group in the Manager and switch on \"Listed in the catalog\" — or, with workspaces on, make it published or internal. People still need access to use it.",
+              "End users only see agents and agent teams that are listed. Open an agent or an agent team in the Manager and switch on \"Listed in the catalog\" — or, with workspaces on, make it published or internal. People still need access to use it.",
             )}
           </p>
           <Button asChild variant="outline" size="sm">
@@ -38,7 +38,7 @@ export function CatalogEmptyState({ canAuthor }: { canAuthor: boolean }) {
         <p className="max-w-md text-sm text-muted-foreground">
           {t(
             "Workforce.catalog.emptyUserHint",
-            "No agents or teams have been made available to you yet. Check back later.",
+            "No agents or agent teams have been made available to you yet. Check back later.",
           )}
         </p>
       )}

@@ -244,7 +244,7 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
     case "consultableSelf":
       return t("emailChannel.problem.consultableSelf", "A target cannot consult its own agent.");
     case "consultableNotAgent":
-      return t("emailChannel.problem.consultableNotAgent", "Only agent targets can consult or be consulted; a group discussion consults its own members.");
+      return t("emailChannel.problem.consultableNotAgent", "Only agent targets can consult or be consulted; a team discussion consults its own members.");
     case "consultableTooMany":
       return t("emailChannel.problem.consultableTooMany", {
         max: EMAIL_MAX_CONSULTABLE_PER_TARGET,

@@ -213,6 +213,12 @@ describe("version and About", () => {
 });
 
 describe("update UI (R5)", () => {
+  // Updates sits in System, which starts collapsed: open it, or "no Updates
+  // entry" would hold for every brand.
+  beforeEach(() => {
+    localStorage.setItem("eddi-sidebar-sections", JSON.stringify({ v: 2, collapsed: [] }));
+  });
+
   it("branded: no Updates nav entry, no banner, and no request to GitHub even with auto-check on", async () => {
     setBrand(ZEBRA);
     let githubCalls = 0;

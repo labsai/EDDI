@@ -112,7 +112,7 @@ export function SlackNotifyField({
           data-testid="hitl-notify-slack-enabled"
         />
         {subject === "group"
-          ? t("hitl.slackNotifyEnableGroup", "Use a specific Slack integration for this group's approval cards")
+          ? t("hitl.slackNotifyEnableGroup", "Use a specific Slack integration for this team's approval cards")
           : t("hitl.slackNotifyEnableAgent", "Use a specific Slack integration for this agent's approval cards")}
       </label>
       {!on && (

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -1215,7 +1216,7 @@ function ModelCallFields({
         <Field
           label={t("llmEditor.grClfApiKey", "API key")}
           htmlFor={idOf("apikey")}
-          hint={t("llmEditor.grClfApiKeyHint", "Store the key in the vault and reference it as ${vault:name}.")}
+          hint={isolateReferences(t("llmEditor.grClfApiKeyHint", "Store the key in the vault and reference it as ${vault:name}."))}
         >
           <SecretKeyPicker
             id={idOf("apikey")}

@@ -274,7 +274,7 @@ export const READ_ENDPOINTS: readonly string[] = [
   // - Every `/administration/branding` endpoint, the reads included (`GET`
   //   the brand, `GET …/keycloak-theme.zip`, the writes, the image uploads and
   //   the reset), and the public `/branding/*` assets. A brand change is seen by
-  //   every user at once and is a one-click action on the Admin → Branding page,
+  //   every user at once and is a one-click action on the System → Branding page,
   //   so a tool would add risk without saving work (white-label plan, R9). The
   //   prompt names the page instead; `tool-scopes.test.ts` keeps them out.
   //
@@ -461,7 +461,7 @@ export const READ_ENDPOINTS: readonly string[] = [
   // Deliberately NOT granted:
   // - `PUT /administration/model-prices` and `GET …/model-prices/reference`: a
   //   price is a budget lever — a $0 price raises every budget that model counts
-  //   against — so price edits stay a human's, on the Manager's Model Prices page;
+  //   against — so price edits stay a human's, on the Manager's Model prices page;
   //   the reference list is only useful for such an edit.
   // - `POST /administration/quotas/{tenantId}/usage/reset` and
   //   `PUT /administration/quotas/{tenantId}`: resetting usage or changing a quota
@@ -479,7 +479,7 @@ export const READ_ENDPOINTS: readonly string[] = [
   // Cross-team handoff intake (EDDI 6.7.0+): a standing team's inbox of handoffs
   // waiting for review and where each handed-off backlog task came from — the read
   // that answers "why didn't Account Desk get the lead?". The backend checks VIEW
-  // on the group, as the Manager's workspace page does.
+  // on the group, as the Manager's Backlog & schedule page does.
   //
   // Deliberately NOT granted: `POST …/handoffs/{handoffId}/accept`, `…/decline`
   // and `DELETE …/backlog/{taskId}`. An intake decision is a human decision — the

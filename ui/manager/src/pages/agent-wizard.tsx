@@ -580,7 +580,7 @@ export function AgentWizardPage() {
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-linear-to-br from-primary to-primary/60 text-primary-foreground shadow-lg">
             <Wand2 className="h-5 w-5" />
           </div>
-          {t("setupWizard.title", "Agent Setup Wizard")}
+          {t("setupWizard.title", "New agent")}
         </h1>
         <p className="text-muted-foreground">
           {t("setupWizard.subtitle", "Create a fully configured agent in minutes")}

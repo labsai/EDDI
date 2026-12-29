@@ -169,7 +169,7 @@ function WorkforceWizard() {
   const steps = useMemo(
     () => [
       { label: t("Workforce.wizard.stepTemplate", "Template") },
-      { label: t("Workforce.wizard.stepTeam", "Team") },
+      { label: t("Workforce.wizard.stepTeam", "Members") },
       { label: t("Workforce.wizard.stepReview", "Review") },
     ],
     [t],
@@ -350,7 +350,7 @@ function WorkforceWizard() {
       })),
       {
         id: Workforce_PROGRESS_ID,
-        name: t("Workforce.wizard.settingUpBoard", "Assembling task force…"),
+        name: t("Workforce.wizard.settingUpBoard", "Creating team…"),
         status: "pending" as const,
       },
     ];
@@ -528,7 +528,7 @@ function WorkforceWizard() {
       );
 
       toast.success(
-        t("Workforce.wizard.success", "Task Force assembled successfully!"),
+        t("Workforce.wizard.success", "Agent team created"),
       );
       setIsCreating(false);
       creatingRef.current = false;
@@ -541,7 +541,7 @@ function WorkforceWizard() {
         error: message,
       });
       toast.error(
-        t("Workforce.wizard.groupError", "Failed to assemble task force: {{error}}", {
+        t("Workforce.wizard.groupError", "Failed to create the team: {{error}}", {
           error: message,
         }),
       );
@@ -578,7 +578,8 @@ function WorkforceWizard() {
     <div className="h-full min-h-0 overflow-y-auto">
       <div className="ms-auto me-auto max-w-3xl p-5 sm:p-8">
       {/* Close / cancel wizard — back to dashboard */}
-      <div className="flex items-center justify-end mb-4">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold text-foreground">{t("Workforce.newBoard", "New agent team")}</h1>
         <Link
           to="/workforce"
           onClick={(e) => {
@@ -670,7 +671,7 @@ function WorkforceWizard() {
       {/* Navigation buttons */}
       {!isCreating && (
         <div className="mt-8 flex justify-between">
-          <Button variant="outline" onClick={handleBack}>
+          <Button variant="outline" onClick={handleBack} data-testid="workforce-wizard-back">
             {t("Workforce.wizard.back", "Back")}
           </Button>
 
@@ -679,6 +680,7 @@ function WorkforceWizard() {
               variant="primary"
               disabled={!canProceed}
               onClick={handleNext}
+              data-testid="workforce-wizard-next"
             >
               {t("Workforce.wizard.next", "Next")}
             </Button>

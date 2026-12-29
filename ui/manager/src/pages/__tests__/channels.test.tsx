@@ -526,7 +526,7 @@ describe("ChannelsPage", () => {
       initialRoute: "/manage/channels",
     });
     expect(
-      screen.getByText(/Connect agents and groups to messaging platforms/)
+      screen.getByText(/Connect agents and agent teams to messaging platforms/)
     ).toBeInTheDocument();
   });
 

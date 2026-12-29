@@ -98,7 +98,7 @@ describe("CreateOrWizardDialog", () => {
         onQuickCreate={vi.fn()}
       />
     );
-    expect(screen.getByText("New Group")).toBeInTheDocument();
+    expect(screen.getByText("New agent team")).toBeInTheDocument();
   });
 
   it("shows description text for quick create", () => {

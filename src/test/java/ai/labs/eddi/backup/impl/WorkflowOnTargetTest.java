@@ -95,6 +95,17 @@ class WorkflowOnTargetTest {
         assertEquals(X, keyOf(WorkflowOnTarget.of(source, null).getWorkflowSteps().getFirst()));
     }
 
+    @Test
+    @DisplayName("which step is which does not depend on a credential the source writes in plain text")
+    void literalInTheSourceDecidesNothing() {
+        for (String stored : List.of("k1", "k2")) {
+            assertKeys(List.of("k1", "rest"), workflow(parser("a", "k1"), parser("b", X)),
+                    workflow(parser("a", stored), parser("b", "rest")));
+            assertKeys(List.of("rest", "k1"), workflow(parser("edited", X), parser("b", "k1")),
+                    workflow(parser("a", "rest"), parser("b", stored)));
+        }
+    }
+
     private static void assertKeys(List<String> expected, WorkflowConfiguration source, WorkflowConfiguration target) {
         source.getWorkflowSteps().stream().filter(step -> step.getConfig().containsKey("uri"))
                 .forEach(step -> step.getConfig().compute("uri", (key, uri) -> uri.toString().replace("parsers/0", "parsers/f")));

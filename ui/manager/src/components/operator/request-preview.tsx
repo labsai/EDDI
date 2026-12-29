@@ -1,3 +1,4 @@
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
@@ -15,8 +16,8 @@ import type { ResolvedRequestPreview } from "@eddi/app-kit/lib/api/hitl";
 /** Approver-facing text per escalating setting — see `escalation-flags.ts`. */
 const ESCALATION_TEXT: Record<string, string> = {
   dynamicAgentCreation:
-    "This group may create new agents while it runs. Those agents are not themselves approval-gated.",
-  dynamicAgentRecruitment: "This group may pull other existing agents into its discussions.",
+    "This team may create new agents while it runs. Those agents are not themselves approval-gated.",
+  dynamicAgentRecruitment: "This team may pull other existing agents into its discussions.",
   autoApproveOnTimeout:
     "Approvals for this resource are granted automatically when they time out, with nobody watching.",
   agentCreatedWithoutGate:
@@ -194,7 +195,7 @@ export function RequestPreview({ preview, pinned, callId }: RequestPreviewProps)
               <li key={flag.id} className="text-[11px] text-destructive">
                 <span className="font-mono">{flag.path}</span>
                 {" — "}
-                {t(`operator.approval.escalation.${flag.id}`, ESCALATION_TEXT[flag.id] ?? flag.path)}
+                {isolateReferences(t(`operator.approval.escalation.${flag.id}`, ESCALATION_TEXT[flag.id] ?? flag.path))}
               </li>
             ))}
           </ul>

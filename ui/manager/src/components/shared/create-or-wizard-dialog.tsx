@@ -40,13 +40,17 @@ export function CreateOrWizardDialog({
   const typeLabel =
     type === "agent"
       ? t("common.agent", "Agent")
-      : t("common.group", "Group");
+      : t("common.group", "Agent team");
 
   return (
     <AccessibleDialog
       open={open}
       onClose={onClose}
-      title={t("createOrWizard.title", { type: typeLabel, defaultValue: `New ${typeLabel}` })}
+      title={
+        type === "agent"
+          ? t("createOrWizard.title", { type: typeLabel, defaultValue: `New ${typeLabel}` })
+          : t("createOrWizard.newGroup", "New agent team")
+      }
       testId="create-or-wizard-dialog"
       maxWidth="max-w-2xl"
     >

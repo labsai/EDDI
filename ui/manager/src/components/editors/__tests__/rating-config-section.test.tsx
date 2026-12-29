@@ -48,7 +48,7 @@ describe("RatingConfigSection", () => {
     renderWithProviders(<Harness initial={base} />);
     // Collapsed while off, like the other opt-in sections.
     expect(screen.queryByTestId("rating-config-section")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Ratings/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Feedback ratings/ }));
     expect(screen.queryByTestId("rating-scale")).toBeNull();
     fireEvent.click(screen.getByTestId("rating-enabled"));
     expect(draft()).toEqual({ enabled: true });

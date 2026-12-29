@@ -75,11 +75,11 @@ export function KnowledgeHealthCard({ className }: KnowledgeHealthCardProps) {
   const metrics = [
     {
       value: health.workforceSize,
-      label: t("knowledgeHealth.workforceSize", "Workforce Size"),
+      label: t("knowledgeHealth.workforceSize", "Agents"),
       icon: Bot,
       description: t(
         "knowledgeHealth.workforceSizeDesc",
-        "Total deployed digital experts",
+        "Total deployed agents",
       ),
       hasProgress: false,
     },
@@ -95,11 +95,11 @@ export function KnowledgeHealthCard({ className }: KnowledgeHealthCardProps) {
     },
     {
       value: health.taskForceCount,
-      label: t("knowledgeHealth.taskForces", "Task Forces"),
+      label: t("knowledgeHealth.taskForces", "Agent teams"),
       icon: Users,
       description: t(
         "knowledgeHealth.taskForcesDesc",
-        "Collaborative agent groups",
+        "Agents working together",
       ),
       hasProgress: false,
     },
@@ -127,17 +127,17 @@ export function KnowledgeHealthCard({ className }: KnowledgeHealthCardProps) {
     health.healthStatus === "healthy"
       ? t(
           "knowledgeHealth.msgHealthy",
-          "{{rate}}% of your digital workforce was active in the last 30 days",
+          "{{rate}}% of your agents were active in the last 30 days",
           { rate: health.activeRate },
         )
       : health.healthStatus === "moderate"
         ? t(
             "knowledgeHealth.msgModerate",
-            "Some digital experts haven't been consulted recently",
+            "Some agents haven't been consulted recently",
           )
         : t(
             "knowledgeHealth.msgAtRisk",
-            "Most of your workforce is dormant — consider engaging them",
+            "Most of your agents are dormant — consider engaging them",
           );
 
   return (

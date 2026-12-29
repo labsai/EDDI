@@ -90,7 +90,9 @@ import java.net.URI;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import static ai.labs.eddi.backup.impl.AbstractBackupService.AGENT_EXT;
 import static ai.labs.eddi.backup.impl.AbstractBackupService.PARSER_EXT;
+import static ai.labs.eddi.backup.impl.AbstractBackupService.WORKFLOW_EXT;
 import static ai.labs.eddi.configs.descriptors.ResourceUtilities.createDocumentDescriptor;
 
 /**
@@ -756,7 +758,9 @@ public class UpgradeExecutor {
             int failuresBeforeAgent = outcome.failures.size();
             URI writtenAgentUri = agentMayChange
                     ? updateAgentConfig(targetAgentId, updatedWorkflowUris, newWorkflowUris, removedWorkflowIds,
-                            agentSettings, agentSettings != null ? agentRow(preview).targetVersion() : null, workflowOrder, compatible, outcome)
+                            agentSettings, agentSettings != null ? agentRow(preview).targetVersion() : null,
+                            agentSettings != null && PreviewRedaction.hidesPartOf(AGENT_EXT, source.readAgent().config()), workflowOrder,
+                            compatible, outcome)
                     : null;
             boolean agentUpdated = writtenAgentUri != null;
             URI agentUri = agentUpdated ? writtenAgentUri : currentAgentUri(targetAgentId);
@@ -2083,8 +2087,10 @@ public class UpgradeExecutor {
 
             // Adopting a config that repoints to exactly what the target already has
             // is the cross-instance no-op: same steps, different resource ids. Writing
-            // it would burn a workflow and an agent version to change nothing.
-            if (changed && configToWrite != targetConfig && sameSteps(configToWrite, targetConfig)) {
+            // it would burn a workflow and an agent version to change nothing. A source
+            // that brings a plaintext credential is a change, as in the preview.
+            if (changed && configToWrite != targetConfig && sameSteps(configToWrite, targetConfig)
+                    && !PreviewRedaction.hidesPartOf(WORKFLOW_EXT, sourceWf.config())) {
                 changed = false;
             }
 
@@ -2298,6 +2304,9 @@ public class UpgradeExecutor {
      *            the target version the preview compared against and rewrote
      *            {@code adoptedSettings} onto; when the agent is at another version
      *            by the time it is written, nothing is written and the run fails
+     * @param bringsCredential
+     *            whether the source's settings hold a plaintext credential of their
+     *            own, which counts as a change whatever the target holds
      * @return the agent's new URI, or null when the result is what the agent
      *         already is — nothing is written and no version is burned
      */
@@ -2307,6 +2316,7 @@ public class UpgradeExecutor {
                                   Set<String> removedWorkflowIds,
                                   String adoptedSettings,
                                   Integer adoptedFromVersion,
+                                  boolean bringsCredential,
                                   List<String> workflowOrder,
                                   boolean compatible,
                                   Outcome outcome) {
@@ -2383,7 +2393,7 @@ public class UpgradeExecutor {
                 adopted.setWorkflows(originalWorkflows);
                 signOnlyIfTargetCan(agentId, adopted, outcome);
                 String adoptedJson = jsonSerialization.serialize(adopted);
-                settingsChanged = adoptedJson == null || !adoptedJson.equals(jsonSerialization.serialize(current));
+                settingsChanged = bringsCredential || adoptedJson == null || !adoptedJson.equals(jsonSerialization.serialize(current));
             }
             if (!settingsChanged && workflows.equals(originalWorkflows)) {
                 // Everything that could have changed did not — e.g. a new workflow

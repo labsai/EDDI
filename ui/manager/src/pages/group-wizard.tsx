@@ -248,14 +248,14 @@ function defaultMemberPrompt(t: TFunction, name: string, role: string | null): s
   }
   return t(
     "groupWizard.defaultMemberPromptNoName",
-    "You are a member of this group. Provide clear, actionable insights from your domain perspective.",
+    "You are a member of this team. Provide clear, actionable insights from your domain perspective.",
   );
 }
 
 function defaultModeratorPrompt(t: TFunction): string {
   return t(
     "groupWizard.defaultModeratorPrompt",
-    "You are a skilled moderator. Synthesize the group's discussion into a clear, balanced summary that captures key insights, areas of agreement, and remaining disagreements.",
+    "You are a skilled moderator. Synthesize the team's discussion into a clear, balanced summary that captures key insights, areas of agreement, and remaining disagreements.",
   );
 }
 
@@ -309,7 +309,7 @@ function stepBlockers(
 ): string[] {
   const out: string[] = [];
   if (stepId === "config") {
-    if (!state.name.trim()) out.push(t("groupWizard.blockerName", "Enter a group name."));
+    if (!state.name.trim()) out.push(t("groupWizard.blockerName", "Enter a team name."));
     if (state.hitlEnabled) {
       if (state.approvalPhases.length === 0) {
         out.push(
@@ -348,7 +348,7 @@ function stepBlockers(
         }
       } else if (m.memberType === "GROUP") {
         if (!m.agentId.trim()) {
-          out.push(t("groupWizard.blockerMemberGroup", "{{member}}: pick the nested group.", { member: who }));
+          out.push(t("groupWizard.blockerMemberGroup", "{{member}}: pick the nested team.", { member: who }));
         }
       } else if (!mayCreateAgents && needsAgentCreation(m)) {
         // Creating an agent calls the admin-only setup endpoint: say so before the
@@ -989,7 +989,7 @@ function TemplateStep({
           to="/manage/groups/templates"
           className="font-medium text-primary underline-offset-2 hover:underline"
         >
-          {t("groupWizard.presetsLink", "Group Templates")}
+          {t("groupWizard.presetsLink", "Team templates")}
         </Link>
         .
       </p>
@@ -1486,7 +1486,7 @@ function HitlWizardSection({
           {/* Pin note */}
           {state.approvalPhases.length > 0 && (
             <p className="text-[10px] text-muted-foreground">
-              {t("groupWizard.hitlPinNote", "Enabling approval points fixes this group's discussion phases ({{granularity}} granularity).", { granularity: granularityLabel(t, state.style === "TASK_FORCE" ? hitl.granularity : "PHASE") })}
+              {t("groupWizard.hitlPinNote", "Enabling approval points fixes this team's discussion phases ({{granularity}} granularity).", { granularity: granularityLabel(t, state.style === "TASK_FORCE" ? hitl.granularity : "PHASE") })}
             </p>
           )}
         </div>
@@ -1760,7 +1760,7 @@ function MembersStep({
           <p className="mt-1 text-xs text-muted-foreground" data-testid="human-shared-discussion-hint">
             {t(
               "groupWizard.humanSharedDiscussionHint",
-              "When a human member other than the person who starts the discussion takes part, the agents do not use the starter's personal document library, personal memories or linked accounts there. Files shared into the discussion and group memories still work. The same applies when the group names somebody else to decide a tied vote or to answer the facilitator's escalations.",
+              "When a human member other than the person who starts the discussion takes part, the agents do not use the starter's personal document library, personal memories or linked accounts there. Files shared into the discussion and team memories still work. The same applies when the team names somebody else to decide a tied vote or to answer the facilitator's escalations.",
             )}
           </p>
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -2039,7 +2039,7 @@ function MemberCard({
             )}
           >
             <Users className="inline h-2.5 w-2.5 me-0.5" />
-            {t("common.group", "Group")}
+            {t("common.group", "Agent team")}
           </button>
           <button
             aria-pressed={member.memberType === "HUMAN"}
@@ -2710,7 +2710,7 @@ function GroupMemberPicker({
   return (
     <div>
       <label className="mb-1 block text-xs font-medium text-muted-foreground">
-        {t("groupWizard.selectGroup", "Select existing group")}
+        {t("groupWizard.selectGroup", "Select an existing team…")}
       </label>
 
       {isLoading ? (
@@ -2730,10 +2730,10 @@ function GroupMemberPicker({
         <div className="rounded-lg border border-dashed border-warn-400/50 bg-warn-400/5 px-3 py-3 text-center">
           <Users className="h-4 w-4 text-warn-500 mx-auto mb-1" />
           <p className="text-xs font-medium text-warn-600 dark:text-warn-400">
-            {t("groupWizard.noGroupsYet", "No groups available")}
+            {t("groupWizard.noGroupsYet", "No agent teams available")}
           </p>
           <p className="text-[10px] text-muted-foreground mt-0.5">
-            {t("groupWizard.noGroupsHint", "Create a group first, then add it as a nested sub-group member.")}
+            {t("groupWizard.noGroupsHint", "Create an agent team first, then add it as a nested sub-team member.")}
           </p>
         </div>
       ) : (
@@ -2746,7 +2746,7 @@ function GroupMemberPicker({
               !agentId ? "border-warn-400/50" : "border-input"
             )}
           >
-            <option value="">{t("groupWizard.selectGroup", "Select existing group…")}</option>
+            <option value="">{t("groupWizard.selectGroup", "Select an existing team…")}</option>
             {groups.filter((group) => group.id === agentId || !exclude?.has(group.id)).map((group) => (
               <option key={group.id} value={group.id}>
                 {group.name || group.id.slice(0, 12)} ({group.memberCount} members)
@@ -2759,7 +2759,7 @@ function GroupMemberPicker({
 
       {hasGroups && (
         <p className="mt-1 text-[10px] text-muted-foreground">
-          {t("groupWizard.groupMemberHint", "This group will participate as a nested sub-group in the discussion.")}
+          {t("groupWizard.groupMemberHint", "This team will take part in the discussion as a nested sub-team.")}
         </p>
       )}
     </div>

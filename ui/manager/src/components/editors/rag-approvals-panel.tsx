@@ -94,7 +94,7 @@ function ApprovalRow({ kbId, approval, mayApprove }: { kbId: string; approval: A
   });
   const label = approval.name || approval.agentId;
   const states = {
-    APPROVED: { text: t("kbApproval.state.approved", "Approved"), tone: "bg-success/15 text-success" },
+    APPROVED: { text: t("kbApproval.state.approved", "Approved"), tone: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" },
     WAITING: { text: t("kbApproval.state.waiting", "Waiting for your approval"), tone: "bg-warning/15 text-warning" },
     CHANGED: { text: t("kbApproval.state.changed", "Changed since your approval"), tone: "bg-warning/15 text-warning" },
     UNUSED: { text: t("kbApproval.state.unused", "Approved, no longer uses it"), tone: "bg-muted text-muted-foreground" },

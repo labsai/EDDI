@@ -9,7 +9,7 @@
 ## 1. What Workforce is
 
 The end-user app of EDDI (frontend unification plan, D1): the place a signed-in person uses
-AI — **chats** with agents and **teams** of agents, in one sidebar — served by EDDI at
+AI — **chats** with agents and **agent teams**, in one sidebar — served by EDDI at
 `/workforce`. Since phase 5 of the plan it is **its own app**: its own shell
 (`workforce.html`), entry (`src/main.tsx`), router (`src/app.tsx`), bundle, MSW handlers
 and E2E suite, beside `ui/manager` and `ui/chat`. It loads only what it uses, within its own
@@ -19,9 +19,15 @@ It is **role-aware**, as it was inside the Manager:
 
 | Role | Sees |
 | --- | --- |
-| `eddi-user` | Home (a box to type in, starters, recent items), the catalog of agents and teams they may use (`GET /catalog/*`), their chats and team sessions |
+| `eddi-user` | Home (a box to type in, starters, recent items), the catalog of agents and agent teams they may use (`GET /catalog/*`), their chats and team discussions |
 | `eddi-approver` | the same, plus the approvals the Manager's queue offers them (linked) |
-| `eddi-editor`, `eddi-admin` | plus "Build a team" (the wizard), team settings, analytics, links into the Manager; an admin a link to the Platform Operator (`/manage/operator`) |
+| `eddi-editor`, `eddi-admin` | plus "New agent team" (the wizard), team settings, Insights, Home's "Build and manage" section, links into the Manager; an admin a link to the Platform Operator (`/manage/operator`) |
+
+**One vocabulary** in every visible string (all locales): an **agent team** ("team" once that
+is clear), a **member** of it, a **discussion** (one run), a **template**. "Task Force" and
+"Advisory Board" are only template and style names, "Workforce" only the app's name,
+"workspace" only the sharing space. Identifiers, routes and i18n keys keep the older words
+(`board`, `taskForces`, …).
 
 **The Platform Operator is not in Workforce** (D5): an admin gets a link to it, never its
 drawer. Its allow-list, prompt and revision stay in `ui/manager/src/lib/operator`.
@@ -100,18 +106,24 @@ router takes it from there. The hashed chunks sit under `/assets/` beside the Ma
 
 ### The sidebar, Home and the chat URL (phase 4)
 
+- **The sidebar's order** (`components/workforce/workforce-sidebar.tsx`): **New chat** (every
+  role; goes Home with `NEW_CHAT_STATE` so the composer takes focus), Home, then ONE scroll
+  region with conversations, Agents (ten, then "show all") and Agent teams (an author's
+  "New agent team" is the `+` beside that heading), then Documents, My memory, Insights
+  (authors) and the theme ("Theme: …"). The three sections fold and remember it
+  (`hooks/use-stored-flag.ts`, `sidebar-section-heading.tsx`); do not nest another scroll box.
 - **The sidebar's conversations** (`components/workforce/session-list.tsx`, data in
   `hooks/use-workforce-sessions.ts`, shaping in `lib/workforce-sessions.ts`) list the person's
   chats (`GET /conversationstore/conversations?mine=true&excludeGroupMembers=true` — the
   backend applies the owner filter for an admin too and leaves out team members' threads,
   both in its query; never compare owners client-side, the recorded principal need not be
-  `preferred_username`) and team sessions (`GET /groups/{id}/conversations?mine=true` for
+  `preferred_username`) and team discussions (`GET /groups/{id}/conversations?mine=true` for
   each team they can see), grouped Pinned / Today / Yesterday / Previous 7 / Previous 30
   days / by month. `memberConversationIds` still hides member conversations started before
-  their descriptor recorded `groupConversationId`. Deleting the chat or team session on
+  their descriptor recorded `groupConversationId`. Deleting the chat or team discussion on
   screen returns to Home and clears the chat store. Rename and pin are
   `PATCH /conversationstore/conversations/{id}` (B2), delete is the owner `DELETE`; all three
-  update the TanStack cache first and restore it on error (`workforceKeys`). Team sessions
+  update the TanStack cache first and restore it on error (`workforceKeys`). Team discussions
   have no title or pin on the backend: their question is the title, and they can only be
   deleted. Every endpoint here is open to `eddi-user` — keep it that way
   (`e2e/workforce-end-user.spec.ts` fails on any store read).
@@ -119,7 +131,10 @@ router takes it from there. The hashed chunks sit under `/assets/` beside the Ma
   defaulting to the agent of the most recent chat, else the first listed; the picked agent's
   `appearance.starters` as chips; its review notice), `RecentSessions` (the top five of the
   sidebar's data), then the catalog with each agent's B4 appearance from
-  `GET /catalog/agents`. Sending hands the text to the chat in **router state**
+  `GET /catalog/agents`. Order: composer, Recent, Agents, Agent teams, then for authors only
+  `home-author-section.tsx` ("Build and manage": templates, knowledge health, what end users
+  see, the Manager's agent list), folded until opened, remembered, and not mounted while
+  folded. There are no shortcut tiles: the sidebar and headings already carry those. Sending hands the text to the chat in **router state**
   (`@eddi/app-kit/lib/workforce-chat-start`), never in the URL, so a link still only
   preselects an agent.
 - **The chat** is the shared `ChatPanel` with `urlSync`: `?agentId=…&conversationId=…` stays
@@ -149,9 +164,9 @@ router takes it from there. The hashed chunks sit under `/assets/` beside the Ma
 
 ### Tier 2 (phase 8)
 
-- **Teams beside chats (T2.1).** Home's picker lists the catalog's teams under the agents; with
+- **Teams beside chats (T2.1).** Home's picker lists the catalog's agent teams under the agents; with
   one picked, sending opens the board with the question in router state
-  (`lib/workforce-team-start.ts`), and the board starts a new session with it once and drops it.
+  (`lib/workforce-team-start.ts`), and the board starts a new discussion with it once and drops it.
   The board announces (a polite `role="status"`) a HUMAN member's pending turn and a decision
   (`decisionSummary`), and tells `HumanTurnBanner` whether the viewer is the member (username or
   e-mail against `pendingHumanInput.memberId`: wording only, the server decides).
@@ -160,10 +175,10 @@ router takes it from there. The hashed chunks sit under `/assets/` beside the Ma
   `transcriptMarkers`. A hand-off is recorded in this browser only
   (`@eddi/app-kit/lib/workforce-handoffs.ts`, keyed by principal, cleared at sign-out) and starts
   the target chat (`workforceChatStart(…, {handoffId})`, completed through
-  `onInitialConversationStarted`) or team session (`workforceTeamStart`, completed when the stream
+  `onInitialConversationStarted`) or team discussion (`workforceTeamStart`, completed when the stream
   names the conversation). There is no backend record; see the module's header for why.
 - **Shared artifacts (T2.6).** The board's artifacts button opens `artifacts-drawer.tsx`, loaded
-  lazily, in the same non-modal slide-over as the Team and Sessions panels (full width on a phone),
+  lazily, in the same non-modal slide-over as the Team and Discussions panels (full width on a phone),
   around `@eddi/conversation/team`'s `ArtifactVersions`.
 - **Turn notes (T2.7).** The member thread feeds `cascade_escalation` / `llm_retry` into a
   `TurnNotesLog` and renders `TurnNotes` and the reply's guardrail notices (`GuardrailNote`); the

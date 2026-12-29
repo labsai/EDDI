@@ -34,7 +34,7 @@ describe("TaskCascadeSection", () => {
   it("collapses when disabled and shows only the enable toggle once expanded", async () => {
     renderWithProviders(<Harness initial={{ type: "openai", parameters: {} } as LlmTask} />);
     // Collapsed while disabled — expand the section header.
-    await userEvent.click(screen.getByRole("button", { name: /model cascade/i }));
+    await userEvent.click(screen.getByTestId("llm-section-cascade-toggle"));
     expect(screen.getByTestId("cascade-enable")).not.toBeChecked();
     expect(screen.queryByTestId("cascade-ceilings")).not.toBeInTheDocument();
   });

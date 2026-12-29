@@ -120,7 +120,7 @@ export function ApprovalPolicySection({ ctx }: { ctx: MailControlContext }) {
               onUpdate={(updated) => setEdit({ draft: targets.map((x, j) => (j === i ? updated : x)), base: stored, unmatched })}
             />
           ) : (
-            <p className="text-xs text-muted-foreground">{t("mailControl.approval.groupTarget", "A group target has no email approval gate; its members' own approvals apply.")}</p>
+            <p className="text-xs text-muted-foreground">{t("mailControl.approval.groupTarget", "A team target has no email approval gate; its members' own approvals apply.")}</p>
           )}
         </div>
       ))}

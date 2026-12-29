@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useId } from "react";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -192,7 +193,7 @@ function TargetCard({
                 }}
               >
                 <option value="AGENT">{t("channelDetail.typeAgent", "Agent")}</option>
-                <option value="GROUP">{t("channelDetail.typeGroup", "Group")}</option>
+                <option value="GROUP">{t("channelDetail.typeGroup", "Agent team")}</option>
                 {(feedTriggers || target.type === "BACKLOG") && <option value="BACKLOG">{t("channelDetail.typeBacklog", "Team backlog")}</option>}
                 {!["AGENT", "GROUP", "BACKLOG"].includes(target.type) && <option value={target.type}>{target.type}</option>}
               </select>
@@ -205,7 +206,7 @@ function TargetCard({
               htmlFor={`target-id-${index}`}
             >
               {target.type === "GROUP" || target.type === "BACKLOG"
-                ? t("channelDetail.groupId", "Group ID")
+                ? t("channelDetail.groupId", "Agent team ID")
                 : target.type === "AGENT"
                   ? t("channelDetail.agentId", "Agent ID")
                   : t("channelDetail.targetId", "Target ID")}
@@ -317,7 +318,7 @@ function GroupTargetPicker({
       <option value="">
         {isLoading
           ? t("common.loading", "Loading…")
-          : t("channelDetail.selectGroup", "Select a group…")}
+          : t("channelDetail.selectGroup", "Select an agent team…")}
       </option>
       {value && !known && (
         // The group this channel already points at, which the list does not
@@ -664,10 +665,10 @@ export function ChannelDetailPage() {
     const literal = plaintextSecretFields(draft.platformConfig);
     if (literal.length > 0) {
       toast.error(
-        t("channelDetail.plaintextSecret", {
+        isolateReferences(t("channelDetail.plaintextSecret", {
           fields: literal.join(", "),
           defaultValue: `Store ${literal.join(", ")} in the secrets vault and reference it as \${vault:…} — plaintext credentials are not saved.`,
-        }),
+        })),
       );
       return;
     }

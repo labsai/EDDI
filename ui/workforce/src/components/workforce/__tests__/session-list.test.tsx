@@ -64,12 +64,52 @@ describe("SessionList", () => {
     // conv2 has no title: the agent's name and the date stand in.
     expect(screen.getByTestId("session-chat-conv2-label").textContent).toMatch(/·/);
     // Older than yesterday lands in a later group.
+    fireEvent.click(screen.getByTestId("workforce-sessions-show-all"));
     expect(within(screen.getByTestId("session-group-previous7")).getByTestId("session-chat-conv7")).toBeInTheDocument();
     // Opens the conversation by both ids.
     expect(screen.getByTestId("session-chat-conv1")).toHaveAttribute(
       "href",
       "/workforce/chat?agentId=agent1&conversationId=conv1",
     );
+  });
+
+  it("lists the latest conversations first and the rest on request", async () => {
+    renderWithProviders(<SessionList />);
+    await screen.findByTestId("session-group-pinned");
+    const rows = () => screen.getAllByTestId(/^session-(chat|team)-.*-label$/).length;
+    const toggle = screen.getByTestId("workforce-sessions-show-all");
+    const short = rows();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(rows()).toBeGreaterThan(short);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(rows()).toBe(short);
+  });
+
+  it("offers no Show all when the short list already holds every conversation", async () => {
+    const { unmount } = renderWithProviders(<SessionList />);
+    await screen.findByTestId("session-group-pinned");
+    fireEvent.click(screen.getByTestId("workforce-sessions-show-all"));
+    const labels = () => screen.getAllByTestId(/^session-(chat|team)-.*-label$/).map((el) => el.dataset.testid!);
+    const all = labels();
+    unmount();
+
+    // Conversations waiting for an approval are listed however old they are.
+    server.use(
+      http.get("*/agents/pending-approvals", () =>
+        HttpResponse.json(
+          all.map((id) => ({
+            conversationId: id.replace(/^session-(chat|team)-(.*)-label$/, "$2"),
+            agentId: "agent1",
+            pausedAt: new Date().toISOString(),
+          })),
+        ),
+      ),
+    );
+    renderWithProviders(<SessionList />);
+    await waitFor(() => expect(labels()).toHaveLength(all.length));
+    expect(screen.queryByTestId("workforce-sessions-show-all")).not.toBeInTheDocument();
   });
 
   it("renames a chat inline and sends the title to the owner endpoint", async () => {
@@ -191,6 +231,31 @@ describe("SessionList", () => {
     fireEvent.click(await screen.findByTestId("session-chat-conv2-delete"));
     fireEvent.click(await screen.findByTestId("alert-dialog-confirm"));
     await waitFor(() => expect(screen.getByTestId("session-chat-conv2")).toBeInTheDocument());
+  });
+
+  it("keeps an old team session listed and marked while it is open through a handoff link", async () => {
+    const session = (id: string, daysAgo: number) => ({
+      id,
+      groupId: "grp1",
+      userId: "admin",
+      state: "COMPLETED",
+      originalQuestion: `Question ${id}`,
+      transcript: [],
+      memberConversationIds: {},
+      lastModified: new Date(FIXED_NOW.getTime() - daysAgo * 86_400_000).toISOString(),
+    });
+    server.use(
+      http.get("*/groups/:groupId/conversations", ({ params }) =>
+        HttpResponse.json(
+          params.groupId === "grp1"
+            ? [...Array.from({ length: 12 }, (_, i) => session(`new${i}`, 0)), session("old", 300)]
+            : [],
+        ),
+      ),
+    );
+    renderWithProviders(<SessionList />, { initialRoute: "/workforce/grp1?conversation=old&version=3" });
+    expect(await screen.findByTestId("session-team-old")).toHaveAttribute("aria-current", "page");
+    expect(screen.queryAllByTestId(/^session-team-new\d+$/).length).toBeLessThan(12);
   });
 
   it("lists team sessions by their question and does not list their members' conversations as chats", async () => {
