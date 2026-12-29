@@ -57,6 +57,8 @@ cannot be edited or forged through the schedule API.
 | `delivery.maxItems` | 20 (1–50) | Items in one digest; the rest follow with the next poll |
 | `limits.maxItemsPerPoll` | 50 (1–200) | Most items delivered by one poll |
 | `limits.maxDeliveriesPerDay` | 100 (1–1000) | Starts per UTC day. Waiting items stay until the next day |
+| `limits.maxAttempts` | 5 (1–20) | Attempts before a delivery that keeps failing is given up |
+| `limits.maxWaitingItems` | 1000 (50–5000) | Items waiting for delivery per watch; the oldest beyond it are marked failed as `backlog_overflow` |
 | `limits.dailyCostBudgetUsd` | none | Stops further starts once the day's agent turns cost this much. A turn is counted when it finishes, so a budget can be exceeded by the turns already running |
 | `inputTemplate` | a list of titles and links | A template for the input of the turn or discussion; the items, with their summaries, are at `{event.data.items}` |
 
@@ -65,6 +67,7 @@ Deployment settings:
 | Property | Default | |
 |---|---|---|
 | `eddi.watch.max-integrations` | 200 | Watches this deployment may hold |
+| `eddi.watch.preview.max-per-minute` | 10 | Feed previews one caller may run per minute |
 | `eddi.watch.poll.max-duration` | `PT2M` | Longest one poll reads and delivers. Sources not reached are first next time |
 | `eddi.watch.item-retention` | `P90D` | Items are forgotten this long after they were last seen. A source that only answers "not modified" keeps its items |
 | `eddi.watch.sweep-interval` | `5m` | How often missing poll schedules are restored |
@@ -177,7 +180,7 @@ What the filing answer does to an item:
 | backlog or inbox full, daily cap, store unavailable | stays waiting, no attempt counted; later items wait too |
 | refused by a screening policy, such as a spent team budget | stays waiting, asked again after an hour, no attempt counted |
 | team missing or not accepting the watch, declined by a person, invalid | failed, with the reason in `lastError` |
-| concurrent change of the workspace | retried with a growing pause, given up after five attempts |
+| concurrent change of the workspace | retried with a growing pause, given up after `limits.maxAttempts` attempts |
 
 ## Failures
 
@@ -188,18 +191,18 @@ What the filing answer does to an item:
   **possible gap**: the feed moved faster than the poll interval.
 - A target that is busy, over quota or during a cluster outage leaves items waiting and
   counts no attempt. A target that does not exist or is not allowed fails them. Other
-  errors are retried five times.
+  errors are retried up to `limits.maxAttempts` times.
 - In the item list, `BASELINE` means the item was already there at the first read,
   `FILTERED` that a term or the age limit kept it out, and `FAILED` comes with a last error.
-- More than 1000 waiting items per watch: the oldest are marked failed as
-  `backlog_overflow`.
+- More than `limits.maxWaitingItems` waiting items per watch: the oldest are marked
+  failed as `backlog_overflow`.
 
 ## Endpoints
 
 | Call | Access | |
 |---|---|---|
-| `POST /channelstore/watch/preview` | admin, editor | Body: a `watch` block. Reads the feeds and shows what the filter lets through. Stores and starts nothing; 10 a minute per caller |
-| `GET /channelstore/channels/{id}/watch/status` | view | Sources, errors, today's use, next poll |
+| `POST /channelstore/watch/preview` | admin, editor | Body: a `watch` block. Reads the feeds and shows what the filter lets through. Stores and starts nothing; `eddi.watch.preview.max-per-minute` (10) a minute per caller |
+| `GET /channelstore/channels/{id}/watch/status` | view | Sources, errors, today's use, the limits in effect (`limits`), next poll |
 | `GET /channelstore/channels/{id}/watch/items` | view | History; `sourceId`, `state`, `limit` (≤200), `after` |
 | `POST /channelstore/channels/{id}/watch/poll` | edit | Poll now, at most once a minute |
 | `POST /channelstore/channels/{id}/watch/items/{itemKey}/redeliver?sourceId=…` | edit | Queue an item again. A filtered or baseline item has no summary any more |

@@ -936,6 +936,7 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.slack.max-body-bytes` | `1048576` | Largest body, in bytes, the Slack webhooks (`POST /integrations/slack/events`, `/interactive`) accept (413 above). A declared length over it is refused before the body is read; otherwise at most this much is read, before the signature is checked. Slack's own payloads are a few KB |
 | `eddi.webhook.max-body-bytes` | `262144` | Largest body, in bytes, the signed inbound webhook endpoint (`POST /integrations/webhook/{integrationId}`) reads before answering 413. The cap is applied to the raw bytes before the signature is checked, so it also bounds what an unauthenticated caller can make EDDI buffer |
 | `eddi.watch.max-integrations` | `200` | [Source watch](source-watch.md) integrations this deployment may hold. Creating one more is refused; existing ones keep running |
+| `eddi.watch.preview.max-per-minute` | `10` | Feed previews one caller may run per minute (`POST /channelstore/watch/preview`) |
 | `eddi.watch.poll.max-duration` | `PT2M` | Longest one poll of one watch reads and delivers. Sources it did not reach come first in the next poll. Keep it well below `eddi.schedule.fire-timeout` |
 | `eddi.watch.item-retention` | `P90D` | How long a watched item is remembered after it was last seen in its feed. An item forgotten too early is delivered again if the feed lists it again |
 | `eddi.watch.sweep-interval` | `5m` | How often each instance restores missing poll schedules of watches |

@@ -15,6 +15,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -31,13 +32,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 @ApplicationScoped
 public class WatchPreview {
 
-    static final int MAX_PREVIEWS_PER_MINUTE = 10;
+    static final int DEFAULT_MAX_PREVIEWS_PER_MINUTE = 10;
     static final int MAX_ITEMS_PER_SOURCE = 50;
     private static final Duration MAX_DURATION = Duration.ofSeconds(60);
 
     private final FeedFetcher fetcher;
     private final Cache<String, AtomicInteger> calls = Caffeine.newBuilder().expireAfterWrite(Duration.ofMinutes(1)).maximumSize(10_000)
             .build();
+
+    /** Previews a caller may run per minute. */
+    @Inject
+    @ConfigProperty(name = "eddi.watch.preview.max-per-minute", defaultValue = "10")
+    int maxPerMinute = DEFAULT_MAX_PREVIEWS_PER_MINUTE;
 
     Clock clock = Clock.systemUTC();
 
@@ -48,7 +54,7 @@ public class WatchPreview {
 
     /** Takes one of the caller's previews of this minute. */
     public boolean tryAcquire(String caller) {
-        return calls.get(caller, k -> new AtomicInteger()).incrementAndGet() <= MAX_PREVIEWS_PER_MINUTE;
+        return calls.get(caller, k -> new AtomicInteger()).incrementAndGet() <= maxPerMinute;
     }
 
     /**

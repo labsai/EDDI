@@ -60,10 +60,19 @@ class WatchPreviewTest {
 
     @Test
     void limitsEachCaller() {
-        for (int i = 0; i < WatchPreview.MAX_PREVIEWS_PER_MINUTE; i++) {
+        for (int i = 0; i < WatchPreview.DEFAULT_MAX_PREVIEWS_PER_MINUTE; i++) {
             assertTrue(preview.tryAcquire("alice"));
         }
         assertFalse(preview.tryAcquire("alice"));
         assertTrue(preview.tryAcquire("bob"));
+    }
+
+    @Test
+    void theDeploymentSetsThePreviewRate() {
+        preview.maxPerMinute = 2;
+
+        assertTrue(preview.tryAcquire("alice"));
+        assertTrue(preview.tryAcquire("alice"));
+        assertFalse(preview.tryAcquire("alice"));
     }
 }

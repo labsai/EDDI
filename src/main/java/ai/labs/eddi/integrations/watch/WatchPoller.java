@@ -54,8 +54,6 @@ public class WatchPoller {
 
     private static final Logger LOGGER = Logger.getLogger(WatchPoller.class);
 
-    /** Most items waiting per watch; the oldest beyond it are dropped. */
-    static final int PENDING_CAP = 1000;
     static final Duration MAX_BACKOFF = Duration.ofHours(24);
 
     /**
@@ -144,7 +142,7 @@ public class WatchPoller {
                 outcome = "interrupted";
                 return new PollReport(true, "The poll was interrupted.");
             }
-            int overflow = ledger.failOverflow(integrationId, PENDING_CAP);
+            int overflow = ledger.failOverflow(integrationId, settings.maxWaitingItems());
             metrics.items("overflow", overflow);
             delivery.deliver(integration, states, started.plus(maxDuration));
             if (!Thread.currentThread().isInterrupted()) {

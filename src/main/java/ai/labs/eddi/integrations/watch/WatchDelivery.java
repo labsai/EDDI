@@ -72,8 +72,6 @@ public class WatchDelivery {
     /** Context key that names the integration on a turn. */
     public static final String INTEGRATION_CONTEXT_KEY = "watchIntegrationId";
 
-    /** Attempts before a delivery is given up. */
-    static final int MAX_ATTEMPTS = 5;
     /**
      * How long a claim may stay without a recorded result before it is delivered
      * again. A claim only spans the start of the work, not the work itself.
@@ -115,7 +113,7 @@ public class WatchDelivery {
         String id = integration.id();
         WatchSettings settings = integration.settings();
         Instant now = clock.instant();
-        int recovered = ledger.recoverExpired(id, now, now, MAX_ATTEMPTS);
+        int recovered = ledger.recoverExpired(id, now, now, settings.maxAttempts());
         if (recovered > 0) {
             LOGGER.warnf("Watch %s: %d item(s) were claimed and never recorded; they are delivered again", sanitize(id), recovered);
         }
@@ -250,7 +248,7 @@ public class WatchDelivery {
     private void retryLater(WatchIntegration integration, Delivery delivery, String kind, String reason, String detail) {
         String id = integration.id();
         int attempts = delivery.items().stream().mapToInt(WatchItem::attempts).max().orElse(0) + 1;
-        if (attempts >= MAX_ATTEMPTS) {
+        if (attempts >= integration.settings().maxAttempts()) {
             ledger.fail(id, delivery.claimToken(), reason, clock.instant());
             metrics.delivery(kind, "failed");
         } else {

@@ -486,6 +486,34 @@ class WatchPollerTest {
     }
 
     @Test
+    @DisplayName("limits.maxAttempts decides when a failing delivery is given up")
+    void configuredAttempts() throws Exception {
+        settings(settings(null, null, null, null, new WatchSettings.Limits(null, null, null, 2, null)));
+        when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome(null, null, Refusal.UNEXPECTED, new RuntimeException("boom")));
+        baselined();
+        feed(item("a"));
+        for (int i = 0; i < 4; i++) {
+            clock.now = clock.now.plus(Duration.ofDays(1));
+            poll();
+        }
+
+        assertEquals(State.FAILED, row("a").state());
+        assertEquals(2, turns().size());
+    }
+
+    @Test
+    @DisplayName("limits.maxWaitingItems decides how many items may wait")
+    void configuredWaitingItems() throws Exception {
+        settings(settings(null, null, null, null, new WatchSettings.Limits(null, null, null, null, 50)));
+        baselined();
+        feed(IntStream.range(0, 60).mapToObj(i -> item("n" + i)).toArray(FeedItem[]::new));
+
+        poll();
+
+        assertEquals(10, ledger.page(ID, new ItemQuery("src", State.FAILED, 200, null)).items().size());
+    }
+
+    @Test
     @DisplayName("a claim whose start was never recorded is delivered again under the same id")
     void claimRecovery() throws Exception {
         baselined();

@@ -369,7 +369,7 @@ class WatchBacklogDeliveryTest {
         when(handoffs.file(any())).thenReturn(HandoffResult.of(Outcome.CONFLICT, "busy"));
         pending("a", "one");
 
-        for (int i = 0; i < WatchDelivery.MAX_ATTEMPTS; i++) {
+        for (int i = 0; i < WatchSettings.DEFAULT_MAX_ATTEMPTS; i++) {
             deliver(handoffs, null);
             clock.now = clock.now.plus(Duration.ofHours(25));
         }

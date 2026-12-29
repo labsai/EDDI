@@ -46,6 +46,25 @@ class WatchSettingsTest {
     }
 
     @Test
+    void attemptAndWaitingLimitsHaveDefaultsAndBounds() {
+        var source = List.of(source("a", "https://example.org/rss"));
+        var defaults = new WatchSettings(null, source, null, null, null, null, new WatchSettings.Limits(1, 1, null), null);
+        assertEquals(5, defaults.maxAttempts());
+        assertEquals(1000, defaults.maxWaitingItems());
+
+        for (var allowed : List.of(new WatchSettings.Limits(null, null, null, 1, 50),
+                new WatchSettings.Limits(null, null, null, 20, 5000))) {
+            var settings = new WatchSettings(null, source, null, null, null, null, allowed, null);
+            assertTrue(settings.validate().isEmpty(), () -> String.join(" ", settings.validate()));
+        }
+        for (var refused : List.of(new WatchSettings.Limits(null, null, null, 0, 49),
+                new WatchSettings.Limits(null, null, null, 21, 5001))) {
+            String errors = String.join(" ", new WatchSettings(null, source, null, null, null, null, refused, null).validate());
+            assertTrue(errors.contains("maxAttempts") && errors.contains("maxWaitingItems"), errors);
+        }
+    }
+
+    @Test
     void roundTripsThroughJsonWithoutDerivedProperties() throws Exception {
         var mapper = new ObjectMapper();
         var settings = new WatchSettings(600, List.of(source("a", "https://example.org/rss")), null, List.of("NEW"), "LATEST",

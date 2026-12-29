@@ -57,6 +57,11 @@ public record WatchSettings(
     public static final int DEFAULT_MAX_DELIVERIES_PER_DAY = 100;
     public static final int MAX_DELIVERIES_PER_DAY = 1000;
     public static final int MAX_INPUT_TEMPLATE_LENGTH = 4000;
+    public static final int DEFAULT_MAX_ATTEMPTS = 5;
+    public static final int MAX_MAX_ATTEMPTS = 20;
+    public static final int DEFAULT_MAX_WAITING_ITEMS = 1000;
+    public static final int MIN_WAITING_ITEMS = 50;
+    public static final int MAX_WAITING_ITEMS = 5000;
 
     public static final String TYPE_FEED = "feed";
     public static final String EVENT_NEW = "NEW";
@@ -96,7 +101,13 @@ public record WatchSettings(
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Limits(Integer maxItemsPerPoll, Integer maxDeliveriesPerDay, Double dailyCostBudgetUsd) {
+    public record Limits(Integer maxItemsPerPoll, Integer maxDeliveriesPerDay, Double dailyCostBudgetUsd, Integer maxAttempts,
+            Integer maxWaitingItems) {
+
+        /** Limits with the default attempts and waiting items. */
+        public Limits(Integer maxItemsPerPoll, Integer maxDeliveriesPerDay, Double dailyCostBudgetUsd) {
+            this(maxItemsPerPoll, maxDeliveriesPerDay, dailyCostBudgetUsd, null, null);
+        }
     }
 
     public int effectivePollSeconds() {
@@ -136,6 +147,21 @@ public record WatchSettings(
         return limits == null || limits.maxDeliveriesPerDay() == null ? DEFAULT_MAX_DELIVERIES_PER_DAY : limits.maxDeliveriesPerDay();
     }
 
+    /** Attempts before a delivery is given up. */
+    public int maxAttempts() {
+        return limits == null || limits.maxAttempts() == null ? DEFAULT_MAX_ATTEMPTS : limits.maxAttempts();
+    }
+
+    /** Most items waiting for delivery; the oldest beyond it are dropped. */
+    public int maxWaitingItems() {
+        return limits == null || limits.maxWaitingItems() == null ? DEFAULT_MAX_WAITING_ITEMS : limits.maxWaitingItems();
+    }
+
+    /** The limits in effect, every default applied. */
+    public Limits effectiveLimits() {
+        return new Limits(maxItemsPerPoll(), maxDeliveriesPerDay(), dailyCostBudgetUsd(), maxAttempts(), maxWaitingItems());
+    }
+
     /** Null means no cost budget. */
     public Double dailyCostBudgetUsd() {
         return limits == null ? null : limits.dailyCostBudgetUsd();
@@ -161,6 +187,8 @@ public record WatchSettings(
         if (limits != null) {
             range(errors, "watch.limits.maxItemsPerPoll", limits.maxItemsPerPoll(), 1, MAX_ITEMS_PER_POLL);
             range(errors, "watch.limits.maxDeliveriesPerDay", limits.maxDeliveriesPerDay(), 1, MAX_DELIVERIES_PER_DAY);
+            range(errors, "watch.limits.maxAttempts", limits.maxAttempts(), 1, MAX_MAX_ATTEMPTS);
+            range(errors, "watch.limits.maxWaitingItems", limits.maxWaitingItems(), MIN_WAITING_ITEMS, MAX_WAITING_ITEMS);
             Double budget = limits.dailyCostBudgetUsd();
             if (budget != null && !(Double.isFinite(budget) && budget > 0)) {
                 errors.add("watch.limits.dailyCostBudgetUsd must be a positive number, or left out for no budget.");

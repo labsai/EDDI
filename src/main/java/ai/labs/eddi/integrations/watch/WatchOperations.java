@@ -67,7 +67,7 @@ public class WatchOperations {
         return new Status(integrationId, settings.effectivePollSeconds(), schedule.map(ScheduleConfiguration::getNextFire).orElse(null),
                 schedule.map(ScheduleConfiguration::getLastFired).orElse(null), ledger.countPending(integrationId),
                 new Usage(today.toString(), usage.deliveries(), settings.maxDeliveriesPerDay(), usage.spentUsd(), settings.dailyCostBudgetUsd()),
-                sources);
+                sources, settings.effectiveLimits());
     }
 
     public Optional<ScheduleConfiguration> schedule(String integrationId) throws IResourceStore.ResourceStoreException {
