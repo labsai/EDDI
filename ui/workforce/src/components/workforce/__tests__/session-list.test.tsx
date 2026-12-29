@@ -208,6 +208,31 @@ describe("SessionList", () => {
     await waitFor(() => expect(screen.getByTestId("session-chat-conv2")).toBeInTheDocument());
   });
 
+  it("keeps an old team session listed and marked while it is open through a handoff link", async () => {
+    const session = (id: string, daysAgo: number) => ({
+      id,
+      groupId: "grp1",
+      userId: "admin",
+      state: "COMPLETED",
+      originalQuestion: `Question ${id}`,
+      transcript: [],
+      memberConversationIds: {},
+      lastModified: new Date(FIXED_NOW.getTime() - daysAgo * 86_400_000).toISOString(),
+    });
+    server.use(
+      http.get("*/groups/:groupId/conversations", ({ params }) =>
+        HttpResponse.json(
+          params.groupId === "grp1"
+            ? [...Array.from({ length: 12 }, (_, i) => session(`new${i}`, 0)), session("old", 300)]
+            : [],
+        ),
+      ),
+    );
+    renderWithProviders(<SessionList />, { initialRoute: "/workforce/grp1?conversation=old&version=3" });
+    expect(await screen.findByTestId("session-team-old")).toHaveAttribute("aria-current", "page");
+    expect(screen.queryAllByTestId(/^session-team-new\d+$/).length).toBeLessThan(12);
+  });
+
   it("lists team sessions by their question and does not list their members' conversations as chats", async () => {
     server.use(
       http.get("*/groups/:groupId/conversations", ({ params }) =>

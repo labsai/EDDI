@@ -258,6 +258,7 @@ function MemberCard({
         <div className="flex flex-1 flex-col gap-2 sm:flex-row">
           <input
             id={`name-${member.id}`}
+            data-testid={`member-name-${member.id}`}
             type="text"
             value={member.displayName}
             onChange={(e) => update({ displayName: e.target.value })}
@@ -413,6 +414,7 @@ function MemberCard({
                 </label>
                 <textarea
                   id={`prompt-${member.id}`}
+                  data-testid={`member-prompt-${member.id}`}
                   value={member.systemPrompt}
                   onChange={(e) => update({ systemPrompt: e.target.value })}
                   rows={4}
@@ -566,6 +568,7 @@ function TeamBuilder({
         </label>
         <input
           id="board-name"
+          data-testid="board-name-input"
           type="text"
           value={boardName}
           onChange={(e) => onBoardNameChange(e.target.value)}

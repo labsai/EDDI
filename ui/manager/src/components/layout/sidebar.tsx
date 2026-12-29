@@ -214,6 +214,7 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
                 className="mb-1 flex w-full items-center gap-1 px-3 text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/50 hover:text-sidebar-foreground/80 transition-colors"
                 aria-expanded={!collapsedSections.has(section.id)}
                 aria-controls={`sidebar-section-${section.id}`}
+                data-testid={`sidebar-section-${section.id}-toggle`}
               >
                 <ChevronRight
                   className={cn(
@@ -258,6 +259,7 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
                     )}
                     aria-current={isActive ? "page" : undefined}
                     aria-label={collapsed ? label : undefined}
+                    data-testid={`nav-${item.id}`}
                     title={collapsed ? label : undefined}
                   >
                     <item.icon className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -637,7 +639,12 @@ function HelpMenu({ collapsed, onAbout }: { collapsed: boolean; onAbout: () => v
               href={link.href}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                // As for About below: the link unmounts with the menu, so
+                // park focus on the trigger for the return from the new tab.
+                setOpen(false);
+                triggerRef.current?.focus();
+              }}
               className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-start text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent/10 focus:bg-sidebar-accent/10"
               role="menuitem"
               tabIndex={-1}

@@ -24,8 +24,7 @@ function at(roles: string[], path: string) {
 }
 
 const nav = () => screen.getByTestId("sidebar");
-const link = (name: string) =>
-  [...nav().querySelectorAll("nav a")].find((a) => a.textContent?.startsWith(name));
+const link = (id: string) => screen.queryByTestId(`nav-${id}`);
 const tabs = () => screen.queryByTestId("section-tabs");
 
 describe("sidebar entries with tabs", () => {
@@ -44,41 +43,41 @@ describe("sidebar entries with tabs", () => {
     ]);
     expect(links[1]).toHaveAttribute("aria-current", "page");
     expect(links[0]).not.toHaveAttribute("aria-current");
-    expect(link("Agents")).toHaveAttribute("aria-current", "page");
+    expect(link("agents")).toHaveAttribute("aria-current", "page");
   });
 
   it("has no strip on a detail route, and keeps the entry active", () => {
     at(["eddi-admin"], "/manage/workflowview/w1");
 
     expect(tabs()).not.toBeInTheDocument();
-    expect(link("Building blocks")).toHaveAttribute("aria-current", "page");
+    expect(link("building-blocks")).toHaveAttribute("aria-current", "page");
   });
 
   it("links an editor to Model prices, the only tab of Usage & costs they may open", () => {
     at(["eddi-editor"], "/manage/model-prices");
 
-    expect(link("Usage & costs")).toHaveAttribute("href", "/manage/model-prices");
+    expect(link("usage")).toHaveAttribute("href", "/manage/model-prices");
     expect(tabs()).not.toBeInTheDocument();
   });
 
   it("offers an admin Privacy as a tab beside User data", () => {
     at(["eddi-admin"], "/manage/userdata");
 
-    expect(tabs()!.querySelector('a[href="/manage/gdpr"]')).toHaveTextContent("Privacy");
+    expect(screen.getByTestId("section-tab-gdpr")).toHaveAttribute("href", "/manage/gdpr");
   });
 
   it("does not offer Privacy to a plain user who reaches their own data", () => {
     at(["eddi-user"], "/manage/userdata");
 
-    expect(link("User data & privacy")).toHaveAttribute("href", "/manage/userdata");
+    expect(link("user-data")).toHaveAttribute("href", "/manage/userdata");
     expect(tabs()).not.toBeInTheDocument();
   });
 
   it("offers a viewer Cluster but not Quotas", () => {
     at(["eddi-viewer"], "/manage/coordinator");
 
-    expect(link("Cluster")).toHaveAttribute("aria-current", "page");
-    expect(link("Usage & costs")).toBeUndefined();
+    expect(link("cluster")).toHaveAttribute("aria-current", "page");
+    expect(link("usage")).not.toBeInTheDocument();
     const system = [...nav().querySelectorAll("#sidebar-section-system a")].map((l) => l.getAttribute("href"));
     // Updates has no role restriction, so it sits beside Cluster.
     expect(system).toEqual(["/manage/coordinator", "/manage/updates"]);

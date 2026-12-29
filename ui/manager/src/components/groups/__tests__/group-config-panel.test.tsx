@@ -77,7 +77,7 @@ describe("GroupConfigPanel", () => {
     expect(screen.getByText("⭐ Mod")).toBeInTheDocument();
 
     // Nested Group badge
-    expect(screen.getByText("Agent team")).toBeInTheDocument();
+    expect(screen.getByTestId("group-member-team-badge-2")).toHaveTextContent(/^Agent team$/);
   });
 
   it("renders protocol configuration details", () => {
@@ -123,7 +123,7 @@ describe("GroupConfigPanel", () => {
       <GroupConfigPanel config={mockConfig} groupId="grp-1" groupVersion={1} />
     );
 
-    const deleteBtn = screen.getByText("Delete team and all its agents");
+    const deleteBtn = screen.getByTestId("group-delete-all-btn");
     expect(deleteBtn).toBeInTheDocument();
 
     await user.click(deleteBtn);
@@ -139,7 +139,7 @@ describe("GroupConfigPanel", () => {
     expect(screen.queryByTestId("group-delete-warning")).not.toBeInTheDocument();
 
     // Open again and confirm deletion
-    const deleteBtnFresh = screen.getByRole("button", { name: "Delete team and all its agents" });
+    const deleteBtnFresh = screen.getByTestId("group-delete-all-btn");
     await user.click(deleteBtnFresh);
     const confirmBtn = screen.getByRole("button", { name: "Confirm" });
     await user.click(confirmBtn);

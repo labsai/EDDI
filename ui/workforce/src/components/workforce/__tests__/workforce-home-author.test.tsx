@@ -23,8 +23,8 @@ describe("Workforce Home by role", () => {
     const order = [
       await screen.findByTestId("home-composer"),
       await screen.findByTestId("home-recent"),
-      await screen.findByRole("region", { name: "Agents" }),
-      screen.getByRole("region", { name: "Agent teams" }),
+      await screen.findByTestId("home-agents"),
+      screen.getByTestId("home-teams"),
       section,
     ];
     order.slice(1).forEach((el, i) => expect(follows(order[i]!, el)).toBe(true));
@@ -47,6 +47,6 @@ describe("Workforce Home by role", () => {
     );
     home(["eddi-editor"]);
     expect(await screen.findByTestId("home-composer")).toBeInTheDocument();
-    expect(await screen.findByText("Welcome to the Workforce")).toBeInTheDocument();
+    expect(await screen.findByTestId("workforce-onboarding-hero")).toBeInTheDocument();
   });
 });

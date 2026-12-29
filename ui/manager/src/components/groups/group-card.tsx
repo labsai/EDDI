@@ -58,7 +58,7 @@ export function GroupCard({
             {styleInfo.label}
           </div>
         ) : (
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground ring-1 ring-border">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground ring-1 ring-border" data-testid={`group-fallback-style-${group.id}`}>
             <Users className="h-3.5 w-3.5" />
             {t("groups.defaultLabel", "Agent team")}
           </div>
@@ -117,6 +117,7 @@ export function GroupCard({
         <Link
           to={`/manage/groups/${group.id}?version=${group.version}`}
           className="text-lg font-semibold text-foreground hover:text-primary transition-colors"
+          data-testid={`group-name-${group.id}`}
         >
           {group.name || t("groups.unnamed", "Unnamed team")}
           <ExternalLink className="ms-1 inline h-3.5 w-3.5 opacity-0 group-hover:opacity-50" />

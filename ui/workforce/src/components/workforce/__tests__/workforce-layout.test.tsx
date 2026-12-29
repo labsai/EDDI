@@ -68,13 +68,13 @@ describe("WorkforceLayout", () => {
     render();
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /menu/i })).toBeInTheDocument(),
+      expect(screen.getByTestId("workforce-open-menu")).toBeInTheDocument(),
     );
     // This is the case that stranded users: the sidebar exists but is not on
     // screen, so a page without its own back link leaves no way out.
     expect(screen.queryByTestId("workforce-new-chat")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /menu/i }));
+    fireEvent.click(screen.getByTestId("workforce-open-menu"));
 
     const drawer = await screen.findByRole("dialog");
     expect(drawer).toHaveAttribute("aria-modal", "true");
@@ -84,7 +84,7 @@ describe("WorkforceLayout", () => {
   it("closes the drawer on New chat and leaves focus for the composer", async () => {
     setViewport(800);
     render();
-    const menu = await screen.findByRole("button", { name: /menu/i });
+    const menu = await screen.findByTestId("workforce-open-menu");
     menu.focus();
     fireEvent.click(menu);
     const newChat = await screen.findByTestId("workforce-new-chat");
@@ -108,21 +108,21 @@ describe("WorkforceLayout", () => {
       </Routes>,
       "/workforce/*",
     );
-    const menu = await screen.findByRole("button", { name: /menu/i });
+    const menu = await screen.findByTestId("workforce-open-menu");
     menu.focus();
     fireEvent.click(menu);
     const newChat = await screen.findByTestId("workforce-new-chat");
     await waitFor(() => expect(menu).not.toHaveFocus());
     fireEvent.click(newChat);
-    const composer = await screen.findByTestId("home-composer", {}, { timeout: 5000 });
-    await waitFor(() => expect(composer.querySelector("textarea")).toHaveFocus(), { timeout: 5000 });
+    const composer = await screen.findByTestId("home-composer-input", {}, { timeout: 5000 });
+    await waitFor(() => expect(composer).toHaveFocus(), { timeout: 5000 });
   });
 
   it("closes the tablet drawer on Escape", async () => {
     setViewport(800);
     render();
 
-    fireEvent.click(await screen.findByRole("button", { name: /menu/i }));
+    fireEvent.click(await screen.findByTestId("workforce-open-menu"));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -133,7 +133,7 @@ describe("WorkforceLayout", () => {
     setViewport(800);
     render();
 
-    fireEvent.click(await screen.findByRole("button", { name: /menu/i }));
+    fireEvent.click(await screen.findByTestId("workforce-open-menu"));
     await screen.findByRole("dialog");
 
     // Target the backdrop specifically: `[aria-hidden="true"]` alone also

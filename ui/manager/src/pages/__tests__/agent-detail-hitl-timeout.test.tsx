@@ -59,7 +59,7 @@ describe("AgentDetailPage: an invalid tool-approval timeout", () => {
     const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const timeout = await screen.findByTestId("hitl-tool-approval-timeout");
     fireEvent.change(timeout, { target: { value: "PT30M" } });
@@ -88,7 +88,7 @@ describe("AgentDetailPage: an invalid approval timeout", () => {
     const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const timeout = await screen.findByTestId("hitl-approval-timeout");
     // A valid edit first, so there is something to save.

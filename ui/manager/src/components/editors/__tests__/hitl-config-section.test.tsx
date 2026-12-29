@@ -10,7 +10,7 @@ const mockOnChange = vi.fn();
 
 /** Expand the collapsible section (collapsed by default when HITL is off). */
 function expandSection() {
-  fireEvent.click(screen.getByRole("button", { name: /^Approvals/i }));
+  fireEvent.click(screen.getByTestId("hitl-config-toggle"));
 }
 
 describe("HitlConfigSection", () => {

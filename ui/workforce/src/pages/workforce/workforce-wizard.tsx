@@ -671,7 +671,7 @@ function WorkforceWizard() {
       {/* Navigation buttons */}
       {!isCreating && (
         <div className="mt-8 flex justify-between">
-          <Button variant="outline" onClick={handleBack}>
+          <Button variant="outline" onClick={handleBack} data-testid="workforce-wizard-back">
             {t("Workforce.wizard.back", "Back")}
           </Button>
 
@@ -680,6 +680,7 @@ function WorkforceWizard() {
               variant="primary"
               disabled={!canProceed}
               onClick={handleNext}
+              data-testid="workforce-wizard-next"
             >
               {t("Workforce.wizard.next", "Next")}
             </Button>

@@ -276,9 +276,8 @@ describe("GroupsPage", () => {
 
     renderPage();
 
-    await waitFor(() => {
-      expect(screen.getByText("New agent team")).toBeInTheDocument();
-    });
+    const empty = await screen.findByTestId("empty-state");
+    expect(within(empty).getByRole("button")).toHaveTextContent("New agent team");
   });
 
   it("shows 'no results' empty state when search has no matches", async () => {
@@ -449,23 +448,10 @@ describe("GroupsPage", () => {
     renderPage();
     const user = userEvent.setup();
 
-    await waitFor(() => {
-      expect(screen.getByText("New agent team")).toBeInTheDocument();
-    });
-
-    // Click the create button in the empty state
-    const createButtons = screen.getAllByText("New agent team");
-    // Find the one that's NOT in the header (the empty state one)
-    const emptyStateBtn = createButtons.find(
-      (btn) => !btn.closest("[data-testid='create-group-btn']")
-    );
-    if (emptyStateBtn) {
-      await user.click(emptyStateBtn);
-      await waitFor(() => {
-        // Should trigger the create dialog or wizard dialog
-        expect(screen.getByText("Quick Create")).toBeInTheDocument();
-      });
-    }
+    // The page header has a button of the same name; this is the empty state's own.
+    const empty = await screen.findByTestId("empty-state");
+    await user.click(within(empty).getByRole("button"));
+    expect(await screen.findByText("Quick Create")).toBeInTheDocument();
   });
 
   // ─── List view links ──────────────────────────────────────────────────

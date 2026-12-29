@@ -34,20 +34,20 @@ function renderWizard(template = "custom") {
   return renderPage(`/workforce/new?template=${template}`, <WorkforceWizard />, "/workforce/new");
 }
 
-const next = () => screen.getByRole("button", { name: /^next$/i });
+const next = () => screen.getByTestId("workforce-wizard-next");
 
 /** Advance from the template step to the team step. */
 async function gotoTeamStep(user: User) {
   await waitFor(() => expect(next()).toBeEnabled());
   await user.click(next());
-  return await screen.findByLabelText(/team name/i);
+  return await screen.findByTestId("board-name-input");
 }
 
 /** Custom template: board name + both advisor names, nothing else. */
 async function fillNamesOnly(user: User) {
   const boardName = await gotoTeamStep(user);
   await user.type(boardName, "Product Strategy Board");
-  const nameFields = screen.getAllByLabelText(/member name/i);
+  const nameFields = screen.getAllByTestId(/^member-name-/);
   await user.type(nameFields[0]!, "Ana");
   await user.type(nameFields[1]!, "Bo");
 }
@@ -55,7 +55,7 @@ async function fillNamesOnly(user: User) {
 /** Click Next (which fails and opens the cards), then fill both prompts. */
 async function fillPrompts(user: User) {
   await user.click(next());
-  const prompts = await screen.findAllByLabelText(/personality & expertise/i);
+  const prompts = await screen.findAllByTestId(/^member-prompt-/);
   await user.type(prompts[0]!, "You are a market analyst.");
   await user.type(prompts[1]!, "You are a risk officer.");
 }
@@ -70,7 +70,7 @@ async function completeCustomTeam(user: User) {
   await fillPrompts(user);
   await setDefaultKey(user);
   await user.click(next());
-  return await screen.findByRole("button", { name: /create team/i });
+  return await screen.findByTestId("workforce-wizard-create");
 }
 
 

@@ -66,16 +66,16 @@ describe("TaskMemorySection", () => {
     renderWithProviders(
       <TaskMemorySection task={emptyTask} onChange={onChange} />
     );
-    expect(
-      screen.getByText("History size (token window)")
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("llm-section-tokenWindow-toggle")).toHaveTextContent(
+      "History size (token window)"
+    );
   });
 
   it("renders Conversation Memory section", () => {
     renderWithProviders(
       <TaskMemorySection task={emptyTask} onChange={onChange} />
     );
-    expect(screen.getByText("Summarize older turns")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-section-summary-toggle")).toHaveTextContent("Summarize older turns");
   });
 
   it("offers a self-hosted summary provider only when the task itself is openai-compatible", async () => {
@@ -84,7 +84,7 @@ describe("TaskMemorySection", () => {
       Array.from((screen.getByTestId("summary-provider-select") as HTMLSelectElement).options).map((o) => o.value);
 
     const view = renderWithProviders(<TaskMemorySection task={taskWithSummary} onChange={onChange} />);
-    if (!screen.queryByTestId("summary-provider-select")) await user.click(screen.getByText("Summarize older turns"));
+    if (!screen.queryByTestId("summary-provider-select")) await user.click(screen.getByTestId("llm-section-summary-toggle"));
     // No base URL field here, and an openai task has none to inherit.
     expect(options()).not.toContain("openai-compatible");
     expect(options()).toContain("ollama");
@@ -96,7 +96,7 @@ describe("TaskMemorySection", () => {
         onChange={onChange}
       />,
     );
-    if (!screen.queryByTestId("summary-provider-select")) await user.click(screen.getByText("Summarize older turns"));
+    if (!screen.queryByTestId("summary-provider-select")) await user.click(screen.getByTestId("llm-section-summary-toggle"));
     // Same provider as the task: the summarizer inherits its baseUrl and key.
     expect(options()).toContain("openai-compatible");
   });
@@ -105,7 +105,7 @@ describe("TaskMemorySection", () => {
     renderWithProviders(
       <TaskMemorySection task={emptyTask} onChange={onChange} />
     );
-    expect(screen.getByText("Retries")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-section-retry-toggle")).toHaveTextContent("Retries");
   });
 
   it("shows token window inputs when section is expanded", async () => {
@@ -125,7 +125,7 @@ describe("TaskMemorySection", () => {
       <TaskMemorySection task={emptyTask} onChange={onChange} />
     );
     // Click to expand Conversation Memory section
-    await user.click(screen.getByText("Summarize older turns"));
+    await user.click(screen.getByTestId("llm-section-summary-toggle"));
     expect(screen.getByTestId("summary-enable")).toBeInTheDocument();
   });
 
@@ -144,7 +144,7 @@ describe("TaskMemorySection", () => {
     renderWithProviders(
       <TaskMemorySection task={emptyTask} onChange={onChange} />
     );
-    await user.click(screen.getByText("Retries"));
+    await user.click(screen.getByTestId("llm-section-retry-toggle"));
     expect(screen.getByTestId("retry-section")).toBeInTheDocument();
     expect(screen.getByText("Max Attempts")).toBeInTheDocument();
   });
@@ -155,7 +155,7 @@ describe("TaskMemorySection", () => {
       <TaskMemorySection task={emptyTask} onChange={onChange} />
     );
     // Expand the section
-    await user.click(screen.getByText("Summarize older turns"));
+    await user.click(screen.getByTestId("llm-section-summary-toggle"));
     // Check the enable checkbox
     await user.click(screen.getByTestId("summary-enable"));
     expect(onChange).toHaveBeenCalledWith(

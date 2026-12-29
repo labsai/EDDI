@@ -239,6 +239,7 @@ export function CommandPalette() {
           {pages.map((page) => (
             <Command.Item
               key={page.path}
+              data-testid={`palette-page-${page.path}`}
               value={`navigate ${page.label} ${page.path}`}
               keywords={page.search}
               onSelect={() => handleSelect(page.path, page.label)}
@@ -306,6 +307,8 @@ export function CommandPalette() {
             {mayOpen("/manage/agents") && (
               <Command.Item
                 value="action new agent create"
+                keywords={[t("commandPalette.createAgent", "Create New Agent")]}
+                data-testid="palette-action-create-agent"
                 onSelect={() =>
                   handleSelect(mayOpen("/manage/agents/wizard") ? "/manage/agents/wizard" : "/manage/agents", t("commandPalette.createAgent", "Create New Agent"))
                 }
@@ -318,6 +321,8 @@ export function CommandPalette() {
             {mayOpen("/manage/chat") && (
               <Command.Item
                 value="action open chat start conversation"
+                keywords={[t("commandPalette.openChat", "Open test chat")]}
+                data-testid="palette-action-open-chat"
                 onSelect={() => handleSelect("/manage/chat", t("commandPalette.openChat", "Open test chat"))}
                 className={itemClass}
               >

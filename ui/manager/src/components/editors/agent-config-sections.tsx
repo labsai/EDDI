@@ -303,6 +303,7 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
   return (
     <EditorSection
       label={t("agentDetail.securityIdentity", "Identity & signing")}
+      toggleTestId="identity-signing-toggle"
       icon={ShieldCheck}
       accent="text-rose-500"
       variant="card"
@@ -2060,6 +2061,7 @@ export const SessionManagementSection = memo(function SessionManagementSection({
   return (
     <EditorSection
       label={t("agentDetail.sessionManagement", "Checkpoints")}
+      toggleTestId="session-management-toggle"
       icon={Fingerprint}
       accent="text-teal-500"
       variant="card"

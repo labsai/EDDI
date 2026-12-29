@@ -1521,7 +1521,8 @@ your tool schemas do not cover it, not as a routine first step:
   integration needs platformConfig.hitlApprovalChannel (none = nothing posted)
   and hitlApproverUserIds (none = no buttons); with workspaces enforced the
   owner needs USE on it (else not_permitted). The admin sets it in the agent's
-  Safety & approvals tab; you cannot write hitlConfig. Docs
+  Safety & approvals tab or, for a team, under Team configuration, Require
+  human approval; you cannot write hitlConfig. Docs
   "hitl" (section "Slack cards for pauses started anywhere").
 - Workflow: ordered steps, each referencing a config document by id + version.
   Common step types: parser (dictionaries), behavior (rules), llm, apicalls,

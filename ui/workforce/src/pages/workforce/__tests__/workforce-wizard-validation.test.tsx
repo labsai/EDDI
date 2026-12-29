@@ -44,21 +44,21 @@ function renderWizard(template = "custom") {
   return renderPage(`/workforce/new?template=${template}`, <WorkforceWizard />, "/workforce/new");
 }
 
-const next = () => screen.getByRole("button", { name: /^next$/i });
-const back = () => screen.getByRole("button", { name: /^back$/i });
+const next = () => screen.getByTestId("workforce-wizard-next");
+const back = () => screen.getByTestId("workforce-wizard-back");
 
 /** Advance from the template step to the team step. */
 async function gotoTeamStep(user: User) {
   await waitFor(() => expect(next()).toBeEnabled());
   await user.click(next());
-  return await screen.findByLabelText(/team name/i);
+  return await screen.findByTestId("board-name-input");
 }
 
 /** Custom template: board name + both advisor names, nothing else. */
 async function fillNamesOnly(user: User) {
   const boardName = await gotoTeamStep(user);
   await user.type(boardName, "Product Strategy Board");
-  const nameFields = screen.getAllByLabelText(/member name/i);
+  const nameFields = screen.getAllByTestId(/^member-name-/);
   await user.type(nameFields[0]!, "Ana");
   await user.type(nameFields[1]!, "Bo");
 }
@@ -66,7 +66,7 @@ async function fillNamesOnly(user: User) {
 /** Click Next (which fails and opens the cards), then fill both prompts. */
 async function fillPrompts(user: User) {
   await user.click(next());
-  const prompts = await screen.findAllByLabelText(/personality & expertise/i);
+  const prompts = await screen.findAllByTestId(/^member-prompt-/);
   await user.type(prompts[0]!, "You are a market analyst.");
   await user.type(prompts[1]!, "You are a risk officer.");
 }
@@ -81,7 +81,7 @@ async function completeCustomTeam(user: User) {
   await fillPrompts(user);
   await setDefaultKey(user);
   await user.click(next());
-  return await screen.findByRole("button", { name: /create team/i });
+  return await screen.findByTestId("workforce-wizard-create");
 }
 
 beforeEach(() => {
@@ -97,7 +97,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     await user.click(next());
 
     // Still on the team step — the board name field is the anchor.
-    expect(screen.getByLabelText(/team name/i)).toBeInTheDocument();
+    expect(screen.getByTestId("board-name-input")).toBeInTheDocument();
     const errors = await screen.findAllByRole("alert");
     expect(errors).toHaveLength(2);
     for (const error of errors) expect(error).toHaveTextContent(/system prompt is required/i);
@@ -110,11 +110,11 @@ describe("Workforce wizard — the team step says what the backend will refuse",
 
     // The prompt lives behind the collapse toggle and is not rendered while
     // the card is shut.
-    expect(screen.queryByLabelText(/personality & expertise/i)).toBeNull();
+    expect(screen.queryByTestId(/^member-prompt-/)).toBeNull();
 
     await user.click(next());
 
-    const prompts = await screen.findAllByLabelText(/personality & expertise/i);
+    const prompts = await screen.findAllByTestId(/^member-prompt-/);
     expect(prompts).toHaveLength(2);
     expect(prompts[0]).toHaveAttribute("aria-invalid", "true");
     // Focus lands on the first problem, not on the Next button that was clicked.
@@ -140,7 +140,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
 
     // And Next still refuses to advance.
     await user.click(next());
-    expect(screen.getByLabelText(/team name/i)).toBeInTheDocument();
+    expect(screen.getByTestId("board-name-input")).toBeInTheDocument();
     // Both advisors inherit the shared provider, so the shared key block is
     // flagged too — it is the one field that fixes both — and gets focus.
     const errors = screen.getAllByRole("alert");
@@ -172,7 +172,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     expect(screen.queryByTestId("apikey-defaults")).toBeNull();
 
     await user.click(next());
-    expect(await screen.findByRole("button", { name: /create team/i })).toBeInTheDocument();
+    expect(await screen.findByTestId("workforce-wizard-create")).toBeInTheDocument();
     expect(screen.getAllByText(/ollama \(local\) · llama3\.3:70b/i)).toHaveLength(2);
   });
 
@@ -186,10 +186,10 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     await setDefaultKey(user);
 
     await user.click(next());
-    const prompts = await screen.findAllByLabelText(/personality & expertise/i);
+    const prompts = await screen.findAllByTestId(/^member-prompt-/);
     await user.type(prompts[0]!, "You are a market analyst.");
 
-    expect(screen.getAllByLabelText(/personality & expertise/i)[0]).toBe(prompts[0]);
+    expect(screen.getAllByTestId(/^member-prompt-/)[0]).toBe(prompts[0]);
     expect(prompts[0]).toHaveValue("You are a market analyst.");
     expect(document.activeElement).toBe(prompts[0]);
     // …and now that nothing is flagged, it can be collapsed by hand again.
@@ -207,7 +207,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     await fillNamesOnly(user);
 
     await user.click(next()); // opens the cards on the prompt requirement
-    await screen.findAllByLabelText(/personality & expertise/i);
+    await screen.findAllByTestId(/^member-prompt-/);
 
     // Advisor 1: use an existing agent…
     await user.click(screen.getAllByRole("button", { name: /use existing agent/i })[0]!);
@@ -236,7 +236,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     const flagged = await screen.findAllByTestId(/^member-error-/);
     expect(flagged).toHaveLength(2);
     for (const f of flagged) expect(f).toHaveTextContent(/system prompt is required/i);
-    expect(screen.getByLabelText(/team name/i)).toBeInTheDocument();
+    expect(screen.getByTestId("board-name-input")).toBeInTheDocument();
   });
 
   it("still requires a key for gemini-vertex, which LLM_PROVIDERS calls keyless", () => {
@@ -286,7 +286,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     await fillNamesOnly(user);
 
     await user.click(next());
-    await screen.findAllByLabelText(/personality & expertise/i);
+    await screen.findAllByTestId(/^member-prompt-/);
     await user.click(screen.getAllByRole("button", { name: /use existing agent/i })[0]!);
     await user.click(next());
 
@@ -309,7 +309,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     await user.click(next());
 
     expect(await screen.findByTestId("board-name-error")).toHaveTextContent(/give this team a name/i);
-    expect(document.activeElement).toBe(screen.getByLabelText(/team name/i));
+    expect(document.activeElement).toBe(screen.getByTestId("board-name-input"));
   });
 
   it("does not carry a failed attempt's flags back onto a freshly picked template", async () => {
@@ -323,7 +323,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     await user.click(await screen.findByText(/advisory board/i));
     await user.click(next());
 
-    await screen.findByLabelText(/team name/i);
+    await screen.findByTestId("board-name-input");
     expect(screen.queryAllByRole("alert")).toHaveLength(0);
   });
 });
@@ -344,7 +344,7 @@ describe("Workforce wizard — templates and starter prompts", () => {
 
     await setDefaultKey(user);
     await user.click(next());
-    expect(await screen.findByRole("button", { name: /create team/i })).toBeInTheDocument();
+    expect(await screen.findByTestId("workforce-wizard-create")).toBeInTheDocument();
     // The seeded prompt is what will be sent, and the review shows it.
     expect(screen.getAllByText(/you are marketing expert, the marketing voice/i)).toHaveLength(1);
   });
@@ -360,7 +360,7 @@ describe("Workforce wizard — templates and starter prompts", () => {
     const buttons = await screen.findAllByRole("button", { name: /insert a starter prompt/i });
     await user.click(buttons[0]!);
 
-    const prompts = screen.getAllByLabelText(/personality & expertise/i);
+    const prompts = screen.getAllByTestId(/^member-prompt-/);
     expect((prompts[0] as HTMLTextAreaElement).value).toMatch(/^You are Ana, the Finance voice on this team/);
     // The button is gone once there is text to edit instead.
     expect(screen.getAllByRole("button", { name: /insert a starter prompt/i })).toHaveLength(1);
@@ -377,7 +377,7 @@ describe("Workforce wizard — templates and starter prompts", () => {
 
     await user.click(screen.getAllByRole("button", { name: /insert a starter prompt/i })[0]!);
 
-    const prompt = screen.getAllByLabelText(/personality & expertise/i)[0] as HTMLTextAreaElement;
+    const prompt = screen.getAllByTestId(/^member-prompt-/)[0] as HTMLTextAreaElement;
     expect(prompt.value).toMatch(/^You are the Finance voice on this team/);
     expect(prompt.value).not.toMatch(/You are ,/);
   });
@@ -418,7 +418,7 @@ describe("Workforce wizard — creation failures", () => {
     expect(screen.queryByTestId("apikey-defaults")).toBeNull();
 
     await user.click(next());
-    await user.click(await screen.findByRole("button", { name: /create team/i }));
+    await user.click(await screen.findByTestId("workforce-wizard-create"));
 
     await waitFor(() => expect(bodies).toHaveLength(2));
     for (const body of bodies) {
@@ -467,7 +467,7 @@ describe("Workforce wizard — creation failures", () => {
 
     await waitFor(() => expect(groupPosts).toBe(1));
     expect(setupNames).toEqual(["Ana", "Bo"]);
-    expect(screen.queryByRole("button", { name: /create team/i })).toBeNull();
+    expect(screen.queryByTestId("workforce-wizard-create")).toBeNull();
   });
 
   it("shows the backend's message instead of [object Object]", async () => {
@@ -561,18 +561,18 @@ describe("Workforce wizard — creation failures", () => {
 
     // Ana was provisioned before the failure: her card says so and no longer
     // offers a prompt to edit — an edit there would silently not apply.
-    await screen.findByLabelText(/team name/i);
+    await screen.findByTestId("board-name-input");
     expect(screen.getByText(/^created$/i)).toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: /expand/i })[0]!);
     expect(screen.getByTestId(/member-created-note-/)).toHaveTextContent(/reused as is/i);
     // Bo's card still has its editable prompt.
-    expect(screen.queryAllByLabelText(/personality & expertise/i)).toHaveLength(0);
+    expect(screen.queryAllByTestId(/^member-prompt-/)).toHaveLength(0);
     await user.click(screen.getAllByRole("button", { name: /expand/i })[0]!);
-    expect(screen.getAllByLabelText(/personality & expertise/i)).toHaveLength(1);
+    expect(screen.getAllByTestId(/^member-prompt-/)).toHaveLength(1);
 
     await user.click(next()); // → review, summary view again
 
-    expect(await screen.findByRole("button", { name: /create team/i })).toBeInTheDocument();
+    expect(await screen.findByTestId("workforce-wizard-create")).toBeInTheDocument();
     expect(screen.getByText(/^created$/i)).toBeInTheDocument(); // Ana
     expect(screen.getByText(/^new$/i)).toBeInTheDocument(); // Bo
   });

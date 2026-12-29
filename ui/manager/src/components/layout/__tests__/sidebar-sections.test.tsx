@@ -31,9 +31,8 @@ describe("Sidebar — collapsible sections", () => {
     expect(sectionButtons.length).toBe(0);
   });
 
-  /** The section header button whose label is `name`. */
-  const header = (name: string) =>
-    screen.getAllByRole("button").find((b) => b.textContent?.trim() === name)!;
+  /** The header button of the section `id`. */
+  const header = (id: string) => screen.getByTestId(`sidebar-section-${id}-toggle`);
   const render = () => renderWithProviders(<Sidebar collapsed={false} onToggle={() => {}} />);
   const stored = () => JSON.parse(localStorage.getItem("eddi-sidebar-sections")!);
 
@@ -43,14 +42,14 @@ describe("Sidebar — collapsible sections", () => {
     expect(screen.getByText("Dashboard")).toBeInTheDocument();
     expect(screen.getByText("Building blocks")).toBeInTheDocument();
     expect(screen.getByText("Secrets")).toBeInTheDocument();
-    expect(header("System")).toHaveAttribute("aria-expanded", "false");
+    expect(header("system")).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Logs")).not.toBeInTheDocument();
   });
 
   it("hides section items when the header is clicked", () => {
     render();
 
-    fireEvent.click(header("Access & data"));
+    fireEvent.click(header("access"));
 
     expect(screen.queryByText("Secrets")).not.toBeInTheDocument();
     expect(screen.getByText("Dashboard")).toBeInTheDocument();
@@ -58,7 +57,7 @@ describe("Sidebar — collapsible sections", () => {
 
   it("remembers that the user expanded System", () => {
     const { unmount } = render();
-    fireEvent.click(header("System"));
+    fireEvent.click(header("system"));
     expect(stored()).toEqual({ v: 2, collapsed: [] });
     unmount();
 
@@ -69,7 +68,7 @@ describe("Sidebar — collapsible sections", () => {
   it("persists collapsed state in localStorage by section id", () => {
     render();
 
-    fireEvent.click(header("Access & data"));
+    fireEvent.click(header("access"));
 
     expect(stored().v).toBe(2);
     expect(stored().collapsed).toEqual(expect.arrayContaining(["access", "system"]));
@@ -85,7 +84,7 @@ describe("Sidebar — collapsible sections", () => {
     render();
 
     expect(screen.queryByText("Secrets")).not.toBeInTheDocument();
-    expect(header("System")).toHaveAttribute("aria-expanded", "false");
+    expect(header("system")).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText("Dashboard")).toBeInTheDocument();
   });
 
@@ -94,8 +93,8 @@ describe("Sidebar — collapsible sections", () => {
 
     render();
 
-    expect(header("Home")).toHaveAttribute("aria-expanded", "false");
-    expect(header("System")).toHaveAttribute("aria-expanded", "false");
+    expect(header("home")).toHaveAttribute("aria-expanded", "false");
+    expect(header("system")).toHaveAttribute("aria-expanded", "false");
   });
 
   it("keeps the current page's entry visible inside a collapsed section", () => {
@@ -103,7 +102,7 @@ describe("Sidebar — collapsible sections", () => {
       initialRoute: "/manage/logs",
     });
 
-    expect(header("System")).toHaveAttribute("aria-expanded", "false");
+    expect(header("system")).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByRole("link", { name: "Logs" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByText("Audit trail")).not.toBeInTheDocument();
     expect(localStorage.getItem("eddi-sidebar-sections")).toBeNull();

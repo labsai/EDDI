@@ -182,7 +182,7 @@ describe("AgentDetailPage — switching versions", () => {
     }));
 
     renderDetail();
-    await openTab("Safety & approvals");
+    await openTab("safety");
     const picker = await screen.findByTestId("version-picker");
     await waitFor(() => expect(screen.getByTestId("max-cost-per-conversation")).toHaveValue(LATEST));
     await userEvent.selectOptions(picker, "2");
@@ -237,7 +237,7 @@ describe("AgentDetailPage — viewers", () => {
     const sections = screen.getByTestId("agent-config-sections");
 
     // Open every collapsed section, and every collapsed block inside one, tab by tab.
-    for (const tab of ["Behavior", "Memory", "Safety & approvals", "Quality", "Publishing"] as const) {
+    for (const tab of ["behavior", "memory", "safety", "quality", "publishing"] as const) {
       await openTab(tab);
       for (let round = 0; round < 5; round++) {
         const closed = within(sections).queryAllByRole("button", { expanded: false });
@@ -265,10 +265,10 @@ describe("AgentDetailPage — viewers", () => {
 
     // The sections are read-only one by one, not through a disabled fieldset,
     // which would also disable the headers that expand them.
-    await openTab("Publishing");
+    await openTab("publishing");
     expect(screen.getByRole("button", { name: /Capabilities/i })).toBeEnabled();
 
-    await openTab("Behavior");
+    await openTab("behavior");
     await userEvent.type(screen.getByTestId("max-cost-per-conversation"), "9");
     await userEvent.keyboard("{Control>}s{/Control}");
     await new Promise((r) => setTimeout(r, 50));

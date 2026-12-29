@@ -104,7 +104,7 @@ export function WorkflowDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // Cascade context from URL (when navigating from agent-detail)
   const agentId = searchParams.get("agentId") ?? undefined;
@@ -640,7 +640,16 @@ export function WorkflowDetailPage() {
   const handleVersionChange = useCallback((v: number) => {
     setVersion(v);
     setLocalExtensions(null);
-  }, []);
+    // The breadcrumb and document title name the version in the URL.
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set("version", String(v));
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
 
   /* ─── Loading / Error states ─── */
   if (isLoading) {

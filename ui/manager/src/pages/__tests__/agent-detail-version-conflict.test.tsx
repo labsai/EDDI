@@ -128,7 +128,7 @@ describe("Agent detail — a save that conflicts", () => {
     renderPage();
 
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Memory");
+    await openTab("memory");
     await user.click(screen.getByText("Checkpoints"));
     await user.click(snapshotToggle());
 
@@ -149,7 +149,7 @@ describe("Agent detail — a save that conflicts", () => {
     renderPage();
 
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Memory");
+    await openTab("memory");
     await user.click(screen.getByText("Checkpoints"));
     await user.click(snapshotToggle());
     expect(snapshotToggle().checked).toBe(true);
@@ -167,7 +167,7 @@ describe("Agent detail — a save that conflicts", () => {
     renderPage();
 
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Memory");
+    await openTab("memory");
     await user.click(screen.getByText("Checkpoints"));
 
     // 1. A save that succeeds: v1 -> v2, and the page follows it.
@@ -213,7 +213,7 @@ describe("Agent detail — a save that conflicts", () => {
     renderPage();
 
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Memory");
+    await openTab("memory");
     await user.click(screen.getByText("Checkpoints"));
     await user.click(snapshotToggle());
     expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument();
@@ -417,7 +417,7 @@ describe("Agent detail — a conflicting save with a reason", () => {
     const user = userEvent.setup();
     renderPage(<ChangeNotePrompt client="manager" />);
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await user.click(screen.getByTestId("hitl-review-allow-edits"));
     await user.type(await screen.findByTestId("change-note-input"), "allow edits");
 
@@ -450,7 +450,7 @@ describe("Agent detail — a conflicting save with a reason", () => {
     expect(screen.queryByTestId("change-note-prompt")).not.toBeInTheDocument();
     await waitFor(() => expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument());
 
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await user.click(screen.getByTestId("hitl-review-allow-edits"));
     expect(screen.getByTestId("change-note-input")).toHaveValue("");
   });
@@ -488,7 +488,7 @@ describe("Agent detail — a conflicting save over hitlConfig", () => {
     const user = userEvent.setup();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await user.click(screen.getByTestId("hitl-review-allow-edits"));
 
     current = 2;
@@ -568,7 +568,7 @@ describe("Agent detail — a newer version arriving by refetch while a draft is 
     const user = userEvent.setup();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await user.click(screen.getByTestId("hitl-review-allow-edits"));
     expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument();
     return user;
@@ -622,7 +622,7 @@ describe("Agent detail — a newer version arriving by refetch while a draft is 
 
   it("follows the newest version when the edit was undone by hand, leaving no stale draft", async () => {
     const user = await openDraft();
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await user.click(screen.getByTestId("hitl-review-allow-edits"));
     expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument();
 
@@ -650,7 +650,7 @@ describe("Agent detail — edits held outside the draft", () => {
     const user = userEvent.setup();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Quality");
+    await openTab("quality");
     expect(screen.getByTestId("discard-btn")).toBeDisabled();
 
     await user.type(screen.getByTestId("outcome-actions-input"), "CONVERSATION_START");
@@ -667,7 +667,7 @@ describe("Agent detail — edits held outside the draft", () => {
     const user = userEvent.setup();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Memory");
+    await openTab("memory");
     await user.click(screen.getByTestId("memory-own-rules"));
     await user.selectOptions(screen.getByTestId("memory-default-visibility"), "global");
     await user.click(screen.getByTestId("discard-btn"));
@@ -682,7 +682,7 @@ describe("Agent detail — edits held outside the draft", () => {
     const user = userEvent.setup();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
-    await openTab("Safety & approvals");
+    await openTab("safety");
     expect(screen.queryByTestId("hitl-defaults-not-stored")).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId("hitl-config-enabled"));

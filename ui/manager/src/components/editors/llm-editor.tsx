@@ -364,12 +364,13 @@ function TaskEditor({
     summary: groupSummary(group),
     problem: groupProblem(group),
     forceOpen: matchesGroup(group),
-    hidden: !!search && !matchesGroup(group),
+    // A field the server just refused stays findable whatever is being searched for.
+    hidden: !!search && !matchesGroup(group) && !(group === "context" && refused),
   });
   const section = (group: GroupId, id: SectionId, children: React.ReactNode) => (
     <SettingBlock
       defaultOpen={sectionSet(task, id) || sectionProblem(task, id)}
-      match={search ? search.sections.has(id) : undefined}
+      match={search ? search.sections.has(id) || (id === "documents" && refused) : undefined}
       keep={search?.groups.has(group)}
     >
       {children}
@@ -1220,7 +1221,7 @@ function TaskEditor({
               </div>
               ))}
               {section("tools", "toolResponses", (
-          <EditorSection label={t("llmEditor.toolResponseLimits", "Tool Response Limits")} icon={Scissors}>
+          <EditorSection label={t("llmEditor.toolResponseLimits", "Tool Response Limits")} icon={Scissors} toggleTestId="llm-section-toolResponses-toggle">
               <div className="space-y-2">
                 <p className="text-[10px] text-muted-foreground">
                   {t("llmEditor.toolResponseLimitsDesc", "Truncate verbose tool outputs before re-injection into the LLM context window. Prevents context bloat.")}
@@ -1857,6 +1858,7 @@ function TaskEditor({
               {section("cost", "budget", (
           <EditorSection
             label={t("llmEditor.budgetCosts", "Budget & Costs")}
+            toggleTestId="llm-section-budget-toggle"
             icon={DollarSign}
             accent="text-ochre-500"
             defaultOpen={false}
@@ -1924,6 +1926,7 @@ function TaskEditor({
               {section("cost", "toolLimits", (
           <EditorSection
             label={t("llmEditor.execution", "Tool-call limits")}
+            toggleTestId="llm-section-toolLimits-toggle"
             icon={Cpu}
             accent="text-sky-500"
             defaultOpen={false}

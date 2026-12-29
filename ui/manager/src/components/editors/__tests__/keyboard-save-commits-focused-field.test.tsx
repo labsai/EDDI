@@ -87,7 +87,7 @@ describe("keyboard save commits the focused field first", () => {
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
 
-    await openTab("Safety & approvals");
+    await openTab("safety");
     const require = await screen.findByTestId("hitl-tool-require");
     await user.click(require);
     await user.type(require, "transfer_funds");
@@ -127,7 +127,7 @@ describe("keyboard save commits the focused field first", () => {
       );
       const user = userEvent.setup();
       renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
-      await openTab("Safety & approvals");
+      await openTab("safety");
       const require = await screen.findByTestId("hitl-tool-require");
       await user.click(require);
       await user.type(require, "transfer_funds");

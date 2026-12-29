@@ -20,6 +20,7 @@ export function SectionTabs({ item, current, tabs }: SectionTabsData) {
             key={page.path}
             to={page.path}
             aria-current={active ? "page" : undefined}
+            data-testid={`section-tab-${page.path.replace("/manage/", "")}`}
             className={cn(
               "shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",

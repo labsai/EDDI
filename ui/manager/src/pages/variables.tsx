@@ -182,7 +182,7 @@ export function VariablesPage() {
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-foreground">
+          <h1 className="text-2xl font-bold text-foreground" data-testid="variables-title">
             {t("variables.title", "Variables")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">

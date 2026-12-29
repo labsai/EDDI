@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { screen, within } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { EditorValidityContext } from "@eddi/app-kit/components/editors/editor-validity";
+import { EditorSaveErrorContext } from "@/components/editors/editor-save-error";
 import { LlmEditor, type LlmConfig } from "@/components/editors/llm-editor";
 import { GROUP_IDS } from "@/components/editors/llm/task-groups";
 import type { LlmTask } from "@eddi/app-kit/components/editors/llm/types";
@@ -102,8 +103,8 @@ describe("LlmEditor groups", () => {
     expect(screen.getByTestId("llm-model-settings-param-topP-input")).toBeVisible();
     // Inside an opened group, the section with a value starts open.
     await user.click(toggle("cost"));
-    expect(screen.getByRole("button", { name: "Budget & Costs" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Tool-call limits" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("llm-section-budget-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("llm-section-toolLimits-toggle")).toHaveAttribute("aria-expanded", "false");
   });
 
   it("says a rejected temperature is dropped beside the field, with the model group closed", () => {
@@ -134,10 +135,13 @@ describe("LlmEditor groups", () => {
     const input = screen.getByDisplayValue("a");
     await user.clear(input);
     await user.type(input, "a, b, ");
-    const section = screen.getByRole("button", { name: "Tool-call limits" });
+    const section = screen.getByTestId("llm-section-toolLimits-toggle");
     await user.click(section);
     expect(input).not.toBeVisible();
+    // Still the same field: a detached one would keep its value too.
+    expect(input).toBeInTheDocument();
     await user.click(section);
+    expect(input).toBeVisible();
     expect(input).toHaveValue("a, b, ");
   });
 
@@ -177,6 +181,30 @@ describe("LlmEditor groups", () => {
     await user.clear(screen.getByTestId("llm-find-setting"));
     expect(toggle("cost")).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByTestId("llm-group-safety")).toBeVisible();
+  });
+
+  it.each(["maxUnitTokens", "maxCardsRecalled", "retentionDays", "pageRender"])(
+    "finds Documents by its JSON field %s",
+    async (name) => {
+      const user = userEvent.setup();
+      render([fresh]);
+      await user.type(screen.getByTestId("llm-find-setting"), name);
+      expect(screen.getByTestId("llm-group-context")).toBeVisible();
+      expect(toggle("context")).toHaveAttribute("aria-expanded", "true");
+    },
+  );
+
+  it("keeps a refused Documents field in view while searching for something else", async () => {
+    const user = userEvent.setup();
+    const task = { ...fresh, documents: { split: { maxUnits: 9 } } } as unknown as LlmTask;
+    render([task], (node) => (
+      <EditorSaveErrorContext.Provider value="langchain.task[0].documents.split.maxUnits is 9, above the operator bound of 5">
+        {node}
+      </EditorSaveErrorContext.Provider>
+    ));
+    await user.type(screen.getByTestId("llm-find-setting"), "maxBudgetPerConversation");
+    expect(screen.getByTestId("llm-group-safety")).not.toBeVisible();
+    expect(screen.getByText(/above the operator bound of 5/)).toBeVisible();
   });
 
   it("filters the model settings by the same search box", async () => {

@@ -5,7 +5,9 @@
  */
 import { PARAMETER_CATALOG, findProvider } from "@/lib/llm-parameter-catalog";
 import { matchesFilter } from "./model-settings/model-settings-utils";
-import { GROUP_SECTIONS, otherParamKeys, type GroupId, type SectionId } from "./task-groups";
+import { DOCUMENT_NUMBERS, GROUP_SECTIONS, otherParamKeys, type GroupId, type SectionId } from "./task-groups";
+import { LLM_LARGE_PATHS } from "../llm-large-documents-fields";
+import { LLM_LIBRARY_PATHS } from "../llm-library-fields";
 import type { LlmTask } from "@eddi/app-kit/components/editors/llm/types";
 
 type Translate = (key: string) => string;
@@ -69,7 +71,12 @@ export const SECTION_TERMS: Record<SectionId, Terms> = {
     keys: d(
       "title desc handling unitForm delegation advanced splitStrategy pagesPerUnit maxUnits imagesGroup imagesMode pageRender tablesImage sharingGroup maxDepth libraryGroup libraryEnabled libraryPromote libraryScopes libraryTeams libraryMemoryCard largeGroup summaryGroup summaryLlm",
     ),
-    json: j("documents structure unitForm split images tables sharing library large delegation"),
+    json: [
+      ...j("documents structure unitForm split images tables sharing delegation split.strategy images.mode images.pageRender tables.image"),
+      ...DOCUMENT_NUMBERS,
+      ...LLM_LIBRARY_PATHS,
+      ...LLM_LARGE_PATHS,
+    ],
   },
   promptSafety: {
     keys: k(

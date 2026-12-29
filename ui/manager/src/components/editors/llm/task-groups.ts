@@ -230,7 +230,8 @@ export function sectionSet(task: LlmTask, section: SectionId): boolean {
   }
 }
 
-const DOCUMENT_NUMBERS: readonly string[] = [
+/** Paths of the number fields under `documents`. */
+export const DOCUMENT_NUMBERS: readonly string[] = [
   "split.pagesPerUnit",
   "split.maxUnitTokens",
   "split.minUnitTokens",

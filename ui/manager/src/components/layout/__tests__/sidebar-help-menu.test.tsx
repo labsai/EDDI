@@ -27,6 +27,15 @@ describe("Sidebar — Help & Tour menu", () => {
     expect(within(within(menu).getByTestId("help-chapter-agents")).queryByText("Completed")).toBeNull();
   });
 
+  it("returns focus to the trigger when an outside link closes the menu", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Sidebar collapsed={false} onToggle={() => {}} />);
+    await user.click(screen.getByTestId("sidebar-help"));
+    await user.click(await screen.findByTestId("help-docs"));
+    expect(screen.queryByTestId("help-menu-dropdown")).not.toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-help")).toHaveFocus();
+  });
+
   it("replays a chapter on the current page straight away", async () => {
     const user = userEvent.setup();
     renderWithProviders(<Sidebar collapsed={false} onToggle={() => {}} />, { initialRoute: "/manage" });

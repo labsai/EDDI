@@ -152,7 +152,7 @@ describe("AgentDetailPage — Generate signing key", () => {
     );
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const button = await screen.findByTestId("generate-signing-key");
     await waitFor(() => expect(button).toBeEnabled());
@@ -190,7 +190,7 @@ describe("AgentDetailPage — Generate signing key", () => {
       </MemoryRouter>,
     );
     const user = userEvent.setup();
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const revoke = await screen.findByTestId("revoke-signing-key-1");
     await waitFor(() => expect(revoke).toBeEnabled());
@@ -241,7 +241,7 @@ describe("AgentDetailPage — Generate signing key", () => {
       </MemoryRouter>,
     );
     const user = userEvent.setup();
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const button = await screen.findByTestId("generate-signing-key");
     await waitFor(() => expect(button).toBeEnabled());
@@ -275,7 +275,7 @@ describe("AgentDetailPage — Generate signing key", () => {
     );
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const button = await screen.findByTestId("generate-signing-key");
     await waitFor(() => expect(button).toBeEnabled());
@@ -304,7 +304,7 @@ describe("AgentDetailPage — Generate signing key", () => {
     );
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const revoke = await screen.findByTestId("revoke-signing-key-1");
     await waitFor(() => expect(revoke).toBeEnabled());
@@ -338,7 +338,7 @@ describe("AgentDetailPage — signing-key buttons for a known non-admin", () => 
       </AuthContext.Provider>,
       "/manage/agentview/:id",
     );
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     // The identity, with its key, is on screen ...
     expect(await screen.findByTestId("identity-section")).toBeInTheDocument();
@@ -356,7 +356,7 @@ describe("AgentDetailPage — signing-key buttons for a known non-admin", () => 
       </AuthContext.Provider>,
       "/manage/agentview/:id",
     );
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     expect(await screen.findByTestId("generate-signing-key")).toBeInTheDocument();
     expect(screen.getByTestId("revoke-signing-key-1")).toBeInTheDocument();

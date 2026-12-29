@@ -1,5 +1,7 @@
 # Lines of the default operator instructions that revision note 2026-12-28-manager-page-names added. Generated; see history.txt.
+0be5e1d6
 10b10d10
+16ca351d
 3aaa9b6a
 499a13d7
 510d3a82
@@ -13,5 +15,4 @@ a9974d65
 b8ede15d
 ba1d68ef
 bbd9a72a
-c184b40c
 d53dcab6

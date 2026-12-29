@@ -326,7 +326,7 @@ export function GroupConfigPanel({
                   </Badge>
                 )}
                 {member.memberType === "GROUP" && (
-                  <Badge variant="secondary" className="text-[10px] px-1 py-0">
+                  <Badge variant="secondary" className="text-[10px] px-1 py-0" data-testid={`group-member-team-badge-${idx}`}>
                     <Users className="h-2 w-2 me-0.5" />
                     {t("groups.memberTypeGroup", "Agent team")}
                   </Badge>

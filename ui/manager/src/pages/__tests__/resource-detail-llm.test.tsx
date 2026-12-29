@@ -20,11 +20,10 @@ async function openGroups(user: ReturnType<typeof userEvent.setup>, ...groups: s
   }
 }
 
-/** Opens a section by its heading; one that holds a value is open already. */
-async function openSection(user: ReturnType<typeof userEvent.setup>, name: string) {
-  const groups = { "Tool Response Limits": "tools", "Budget & Costs": "cost" } as Record<string, string>;
-  if (groups[name]) await openGroups(user, groups[name]);
-  const header = screen.getByRole("button", { name });
+/** Opens a section by its header; one that holds a value is open already. */
+async function openSection(user: ReturnType<typeof userEvent.setup>, section: "toolResponses" | "budget") {
+  await openGroups(user, section === "budget" ? "cost" : "tools");
+  const header = screen.getByTestId(`llm-section-${section}-toggle`);
   if (header.getAttribute("aria-expanded") !== "true") await user.click(header);
   expect(header).toHaveAttribute("aria-expanded", "true");
 }
@@ -139,9 +138,16 @@ describe("LangChain Editor", () => {
 
   it("renders model cascade section header", async () => {
     renderLlmPage();
+    // The collapsed group row names what it holds; opening it shows the section.
     await waitFor(() => {
-      expect(screen.getByText("Cheap model first (cascade)")).toBeVisible();
+      const summary = screen.getByTestId("llm-group-reliability-summary");
+      expect(summary).toBeVisible();
+      expect(summary).toHaveTextContent("Cheap model first (cascade)");
     });
+    await openGroups(userEvent.setup(), "reliability");
+    const header = screen.getByTestId("llm-section-cascade-toggle");
+    expect(header).toBeVisible();
+    expect(header).toHaveTextContent("Cheap model first (cascade)");
   });
 
   it("renders cascade enable toggle checked", async () => {
@@ -158,22 +164,33 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(userEvent.setup(), "reliability");
     await waitFor(() => {
-      expect(screen.getByDisplayValue("gpt-5.4-mini")).toBeVisible();
+      const model = screen.getByTestId("cascade-step-model-0");
+      expect(model).toBeVisible();
+      expect(model).toHaveValue("gpt-5.4-mini");
     });
   });
 
   it("renders budget and costs section header", async () => {
     renderLlmPage();
+    // The collapsed group row names what it holds; opening it shows the section.
     await waitFor(() => {
-      expect(screen.getByText("Budget & Costs")).toBeVisible();
+      const summary = screen.getByTestId("llm-group-cost-summary");
+      expect(summary).toBeVisible();
+      expect(summary).toHaveTextContent("Budget & Costs");
     });
+    await openGroups(userEvent.setup(), "cost");
+    const header = screen.getByTestId("llm-section-budget-toggle");
+    expect(header).toBeVisible();
+    expect(header).toHaveTextContent("Budget & Costs");
   });
 
   it("renders execution section header", async () => {
     renderLlmPage();
     await openGroups(userEvent.setup(), "cost");
     await waitFor(() => {
-      expect(screen.getByText("Tool-call limits")).toBeVisible();
+      const header = screen.getByTestId("llm-section-toolLimits-toggle");
+      expect(header).toBeVisible();
+      expect(header).toHaveTextContent("Tool-call limits");
     });
   });
 
@@ -181,7 +198,9 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(userEvent.setup(), "reliability");
     await waitFor(() => {
-      expect(screen.getByText("Retries")).toBeVisible();
+      const header = screen.getByTestId("llm-section-retry-toggle");
+      expect(header).toBeVisible();
+      expect(header).toHaveTextContent("Retries");
     });
   });
 
@@ -189,7 +208,9 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(userEvent.setup(), "context");
     await waitFor(() => {
-      expect(screen.getByText("Knowledge lookup (RAG)")).toBeVisible();
+      const header = screen.getByTestId("llm-section-rag-toggle");
+      expect(header).toBeVisible();
+      expect(header).toHaveTextContent("Knowledge lookup (RAG)");
     });
   });
 
@@ -198,7 +219,9 @@ describe("LangChain Editor", () => {
   it("renders Prompt Safety section header", async () => {
     renderLlmPage();
     await waitFor(() => {
-      expect(screen.getByText("Prompt Safety")).toBeVisible();
+      const summary = screen.getByTestId("llm-group-safety-summary");
+      expect(summary).toBeVisible();
+      expect(summary).toHaveTextContent("Prompt Safety");
     });
   });
 
@@ -237,9 +260,9 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Tool Response Limits" })).toBeVisible();
+      expect(screen.getByTestId("llm-section-toolResponses-toggle")).toBeVisible();
     });
-    await openSection(user, "Tool Response Limits");
+    await openSection(user, "toolResponses");
     await waitFor(() => {
       expect(screen.getByTestId("tool-response-strategy")).toBeVisible();
     });
@@ -254,10 +277,10 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "tools", "context");
     await waitFor(() => {
-      expect(screen.getByText("Knowledge lookup (RAG)")).toBeVisible();
+      expect(screen.getByTestId("llm-section-rag-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("Knowledge lookup (RAG)"));
+    await user.click(screen.getByTestId("llm-section-rag-toggle"));
 
     await waitFor(() => {
       expect(screen.getByTestId("httpcall-rag")).toBeVisible();
@@ -269,10 +292,10 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "context");
     await waitFor(() => {
-      expect(screen.getByText("Knowledge lookup (RAG)")).toBeVisible();
+      expect(screen.getByTestId("llm-section-rag-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("Knowledge lookup (RAG)"));
+    await user.click(screen.getByTestId("llm-section-rag-toggle"));
 
     await waitFor(() => {
       expect(screen.getByTestId("enable-workflow-rag")).toBeVisible();
@@ -284,10 +307,10 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "context");
     await waitFor(() => {
-      expect(screen.getByText("Knowledge lookup (RAG)")).toBeVisible();
+      expect(screen.getByTestId("llm-section-rag-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("Knowledge lookup (RAG)"));
+    await user.click(screen.getByTestId("llm-section-rag-toggle"));
 
     await waitFor(() => {
       expect(screen.getByTestId("add-kb-ref")).toBeVisible();
@@ -299,10 +322,10 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "context");
     await waitFor(() => {
-      expect(screen.getByText("Knowledge lookup (RAG)")).toBeVisible();
+      expect(screen.getByTestId("llm-section-rag-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("Knowledge lookup (RAG)"));
+    await user.click(screen.getByTestId("llm-section-rag-toggle"));
 
     await waitFor(() => {
       expect(screen.getByTestId("add-kb-ref")).toBeVisible();
@@ -453,9 +476,9 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Tool Response Limits" })).toBeVisible();
+      expect(screen.getByTestId("llm-section-toolResponses-toggle")).toBeVisible();
     });
-    await openSection(user, "Tool Response Limits");
+    await openSection(user, "toolResponses");
     await waitFor(() => {
       expect(screen.getByTestId("tool-response-strategy")).toBeVisible();
     });
@@ -625,10 +648,10 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "cost");
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Budget & Costs" })).toBeVisible();
+      expect(screen.getByTestId("llm-section-budget-toggle")).toBeVisible();
     });
 
-    await openSection(user, "Budget & Costs");
+    await openSection(user, "budget");
 
     await waitFor(() => {
       // Verify cost tracking and tool caching labels are visible
@@ -642,10 +665,10 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "cost");
     await waitFor(() => {
-      expect(screen.getByText("Tool-call limits")).toBeVisible();
+      expect(screen.getByTestId("llm-section-toolLimits-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("Tool-call limits"));
+    await user.click(screen.getByTestId("llm-section-toolLimits-toggle"));
 
     await waitFor(() => {
       expect(screen.getByText("Max Tool Iterations")).toBeVisible();
@@ -710,10 +733,10 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Tool Response Limits" })).toBeVisible();
+      expect(screen.getByTestId("llm-section-toolResponses-toggle")).toBeVisible();
     });
 
-    await openSection(user, "Tool Response Limits");
+    await openSection(user, "toolResponses");
 
     await waitFor(() => {
       expect(screen.getByTestId("tool-response-default-chars")).toBeVisible();
@@ -781,10 +804,10 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Tool Response Limits" })).toBeVisible();
+      expect(screen.getByTestId("llm-section-toolResponses-toggle")).toBeVisible();
     });
 
-    await openSection(user, "Tool Response Limits");
+    await openSection(user, "toolResponses");
 
     await waitFor(() => {
       expect(screen.getByTestId("tool-response-strategy")).toBeVisible();
@@ -801,7 +824,9 @@ describe("LangChain Editor", () => {
     renderLlmPage();
     await openGroups(userEvent.setup(), "context");
     await waitFor(() => {
-      expect(screen.getByText("Summarize older turns")).toBeVisible();
+      const header = screen.getByTestId("llm-section-summary-toggle");
+      expect(header).toBeVisible();
+      expect(header).toHaveTextContent("Summarize older turns");
     });
   });
 });

@@ -503,8 +503,9 @@ describe("TopBar", () => {
       <TopBar onMenuClick={() => {}} sidebarVisible={false} />,
       { initialRoute: "/manage/groups/wizard" },
     );
-    expect(screen.getByText("New agent team")).toBeInTheDocument();
+    expect(screen.getByTestId("breadcrumb-current")).toHaveTextContent(/^New agent team$/);
     expect(screen.queryByText("New agent")).not.toBeInTheDocument();
+    expect(screen.getByTestId("breadcrumb-current")).not.toHaveTextContent(/^New agent$/);
   });
 
   it("user menu trigger has aria-expanded attribute", async () => {
@@ -598,7 +599,7 @@ describe("TopBar", () => {
         <TopBar onMenuClick={() => {}} sidebarVisible={false} />,
         { initialRoute: route }
       );
-      expect(screen.getByText(label)).toBeInTheDocument();
+      expect(screen.getByTestId("breadcrumb-current")).toHaveTextContent(new RegExp(`^${label}$`));
       unmount();
     }
   });
@@ -610,6 +611,6 @@ describe("TopBar", () => {
     );
 
     // workflowview maps to nav.packages via labelMap
-    expect(screen.getByText("Workflows")).toBeInTheDocument();
+    expect(screen.getByTestId("breadcrumb-current")).toHaveTextContent(/^Workflows$/);
   });
 });

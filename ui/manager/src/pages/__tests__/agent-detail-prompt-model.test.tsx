@@ -112,7 +112,9 @@ describe("Prompt & model card", () => {
     server.use(http.get("*/workflowstore/workflows/:id", () => new HttpResponse(null, { status: 500 })));
     renderCard();
     const error = await screen.findByTestId("prompt-model-error");
-    expect(within(error).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    const retry = within(error).getByTestId("prompt-model-error-retry");
+    expect(retry).toHaveTextContent(/^Retry$/);
+    expect(within(error).getByRole("button")).toBe(retry);
     expect(screen.queryByTestId("prompt-model-no-llm")).not.toBeInTheDocument();
   });
 

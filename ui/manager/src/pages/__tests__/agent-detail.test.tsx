@@ -32,7 +32,7 @@ function renderAgentDetail(id = "agent1") {
 
 /** Wait for section to load, then expand the A2A collapsible header */
 async function expandA2ASection() {
-  await openTab("Publishing");
+  await openTab("publishing");
   const section = await screen.findByTestId("a2a-section");
   const header = section.querySelector("button");
   if (header) {
@@ -159,7 +159,7 @@ describe("AgentDetailPage", () => {
   // ─── A2A section ────────────────────────────────────────────────────────
   it("renders A2A protocol section", async () => {
     renderAgentDetail();
-    await openTab("Publishing");
+    await openTab("publishing");
     await waitFor(() => {
       expect(screen.getByTestId("a2a-section")).toBeInTheDocument();
     });
@@ -205,7 +205,7 @@ describe("AgentDetailPage", () => {
   // ─── Channels ───────────────────────────────────────────────────────────
   it("points to the Channels page and offers no way to add a channel here", async () => {
     renderAgentDetail("agent2");
-    await openTab("Publishing");
+    await openTab("publishing");
     const section = await screen.findByTestId("channels-section");
     expect(within(section).getByRole("link", { name: /manage channels/i })).toHaveAttribute("href", "/manage/channels");
     expect(screen.queryByTestId("add-slack-channel-btn")).not.toBeInTheDocument();
@@ -213,7 +213,7 @@ describe("AgentDetailPage", () => {
 
   it("shows the agent document's legacy channel entries for agent3", async () => {
     renderAgentDetail("agent3");
-    await openTab("Publishing");
+    await openTab("publishing");
     expect(await screen.findByTestId("legacy-channels")).toHaveTextContent("C0123ABCDEF");
   });
 
@@ -632,7 +632,7 @@ describe("AgentDetailPage", () => {
   // ─── Security & Identity section ──────────────────────────────────────
   it("renders Security & Identity section", async () => {
     renderAgentDetail("agent1");
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await waitFor(() => {
       expect(screen.getByText("Identity & signing")).toBeInTheDocument();
     });
@@ -641,7 +641,7 @@ describe("AgentDetailPage", () => {
   // ─── Capabilities section ──────────────────────────────────────────────
   it("renders Capabilities section", async () => {
     renderAgentDetail("agent1");
-    await openTab("Publishing");
+    await openTab("publishing");
     await waitFor(() => {
       expect(screen.getByText("Capabilities")).toBeInTheDocument();
     });
@@ -650,7 +650,7 @@ describe("AgentDetailPage", () => {
   // ─── User Memory section ──────────────────────────────────────────────
   it("renders User Memory section", async () => {
     renderAgentDetail("agent1");
-    await openTab("Memory");
+    await openTab("memory");
     await waitFor(() => {
       expect(screen.getByText("User Memory")).toBeInTheDocument();
     });
@@ -714,7 +714,7 @@ describe("AgentDetailPage", () => {
   // ─── Raw Configuration section ──────────────────────────────────────────
   it("expands raw config section and shows JSON content", async () => {
     renderAgentDetail("agent1");
-    await openTab("Advanced");
+    await openTab("advanced");
     const user = userEvent.setup();
 
     await waitFor(() => {

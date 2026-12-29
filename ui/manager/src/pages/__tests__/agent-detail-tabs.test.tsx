@@ -62,10 +62,10 @@ describe("agent page tabs — URL", () => {
   it("writes the tab into the URL, keeping other parameters and replacing history", async () => {
     const router = renderAt("/manage/agentview/agent1?keep=1");
     await ready();
-    await openTab("Safety & approvals");
+    await openTab("safety");
     expect(router.state.location.search).toBe("?keep=1&tab=safety");
     expect(router.state.historyAction).toBe("REPLACE");
-    await openTab("Overview");
+    await openTab("overview");
     expect(router.state.location.search).toBe("?keep=1");
   });
 
@@ -74,7 +74,7 @@ describe("agent page tabs — URL", () => {
     await ready();
     expect(selectedTab()).toBe("agent-tab-quality");
     expect(await screen.findByTestId("agent-health-toggle")).toHaveAttribute("aria-expanded", "true");
-    await openTab("Memory");
+    await openTab("memory");
     expect(router.state.location.hash).toBe("");
     expect(selectedTab()).toBe("agent-tab-memory");
   });
@@ -84,8 +84,8 @@ describe("agent page tabs — URL", () => {
     await ready();
     expect(selectedTab()).toBe("agent-tab-safety");
     expect(screen.getByTestId("hitl-oversight-toggle")).toHaveAttribute("aria-expanded", "true");
-    await openTab("Memory");
-    await openTab("Safety & approvals");
+    await openTab("memory");
+    await openTab("safety");
     expect(screen.getByTestId("hitl-oversight-toggle")).toHaveAttribute("aria-expanded", "true");
   });
 
@@ -104,7 +104,7 @@ describe("agent page tabs — URL", () => {
     expect(screen.queryByTestId("agent-tests-section")).not.toBeInTheDocument();
     expect(screen.queryByTestId("change-history")).not.toBeInTheDocument();
     expect(requested.filter((p) => p.includes("health"))).toEqual([]);
-    await openTab("Quality");
+    await openTab("quality");
     expect(screen.getByTestId("agent-tests-section")).toBeInTheDocument();
     server.events.removeAllListeners("request:start");
   });
@@ -142,17 +142,17 @@ describe("agent page tabs — edits across tabs", () => {
   it("keeps edits and invalid input, marks the tabs, and never asks to leave", async () => {
     renderAt("/manage/agentview/agent1");
     await ready();
-    await openTab("Behavior");
+    await openTab("behavior");
     await userEvent.click(screen.getByRole("button", { name: /^Limits/ }));
     fireEvent.change(screen.getByTestId("max-cost-per-conversation"), { target: { value: "-1" } });
     expect(screen.getByTestId("agent-tab-behavior-invalid")).toBeInTheDocument();
-    await openTab("Memory");
+    await openTab("memory");
     expect(screen.queryByTestId("unsaved-confirm")).not.toBeInTheDocument();
     await userEvent.click(screen.getByTestId("auto-snapshot-enabled"));
     expect(screen.getByTestId("agent-tab-memory-modified")).toBeInTheDocument();
-    await openTab("Overview");
+    await openTab("overview");
     expect(screen.queryByTestId("unsaved-confirm")).not.toBeInTheDocument();
-    await openTab("Behavior");
+    await openTab("behavior");
     expect(screen.getByTestId("max-cost-per-conversation")).toHaveValue(-1);
   });
 
@@ -166,10 +166,10 @@ describe("agent page tabs — edits across tabs", () => {
     );
     renderAt("/manage/agentview/agent1");
     await ready();
-    await openTab("Behavior");
+    await openTab("behavior");
     await userEvent.click(screen.getByRole("button", { name: /^Limits/ }));
     fireEvent.change(screen.getByTestId("max-cost-per-conversation"), { target: { value: "-1" } });
-    await openTab("Memory");
+    await openTab("memory");
     await userEvent.click(screen.getByTestId("auto-snapshot-enabled"));
     await userEvent.click(screen.getByTestId("save-btn"));
     expect(selectedTab()).toBe("agent-tab-behavior");
@@ -180,7 +180,7 @@ describe("agent page tabs — edits across tabs", () => {
     const router = renderAt("/manage/agentview/agent1?tab=memory");
     await ready();
     await userEvent.click(await screen.findByTestId("auto-snapshot-enabled"));
-    await openTab("Advanced");
+    await openTab("advanced");
     expect(screen.queryByTestId("unsaved-confirm")).not.toBeInTheDocument();
     void router.navigate("/manage/agentview/agent2");
     expect(await screen.findByTestId("unsaved-confirm")).toBeInTheDocument();
@@ -193,14 +193,17 @@ describe("agent page tabs — edits across tabs", () => {
         return HttpResponse.json({
           resource: "eddi://ai.labs.agent/agentstore/agents/agent1?version=1",
           name: "Support Agent",
-          accessLevel: "VIEW",
+          callerLevel: "VIEW",
         });
       }),
     );
     renderAt("/manage/agentview/agent1");
     await ready();
+    // Read-only for real, or the checks below would hold for an editor too.
+    await openTab("memory");
+    expect(await screen.findByTestId("auto-snapshot-enabled")).toBeDisabled();
     for (const tab of screen.getAllByRole("tab")) expect(tab).toBeEnabled();
-    await openTab("Safety & approvals");
+    await openTab("safety");
     expect(within(screen.getByRole("tabpanel")).getByTestId("approvals-link")).toHaveAttribute("href", "/manage/approvals");
   });
 });

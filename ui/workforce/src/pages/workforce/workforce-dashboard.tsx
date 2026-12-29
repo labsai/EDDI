@@ -228,6 +228,7 @@ function WorkforceSection() {
   return (
     <section
       aria-label={t("workforce.title", "Agents")}
+      data-testid="home-agents"
       className="br-section-enter"
       style={{ '--enter-delay': '0ms' } as React.CSSProperties}
     >
@@ -463,6 +464,7 @@ function AuthorDashboard() {
       {/* ─── Agent teams ─────────────────────────────────────── */}
       <section
         aria-label={t("Workforce.dashboard.taskForcesLabel", "Agent teams")}
+        data-testid="home-teams"
         className="br-section-enter"
         style={{ '--enter-delay': '100ms' } as React.CSSProperties}
       >

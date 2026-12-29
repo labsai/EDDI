@@ -62,24 +62,36 @@ describe("command palette — pages", () => {
   });
 
   it.each([
-    ["Triggers", "Intent routing"],
-    ["GDPR", "Privacy"],
-    ["Orphans", "Unused resources"],
-    ["Coordinator", "Cluster"],
-  ])("finds a page by its old name %s", async (query, label) => {
+    ["Triggers", "/manage/triggers"],
+    ["GDPR", "/manage/gdpr"],
+    ["Orphans", "/manage/orphans"],
+    ["Coordinator", "/manage/coordinator"],
+  ])("finds a page by its old name %s", async (query, path) => {
     useCommandPalette.setState({ isOpen: true });
     renderWithProviders(<CommandPalette />);
 
     await userEvent.type(screen.getByRole("combobox"), query);
 
-    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.getByTestId(`palette-page-${path}`)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Open test chat", "palette-action-open-chat"],
+    ["Create new agent", "palette-action-create-agent"],
+  ])("finds the quick action by its own label %s", async (query, id) => {
+    useCommandPalette.setState({ isOpen: true });
+    renderWithProviders(<CommandPalette />);
+
+    await userEvent.type(screen.getByRole("combobox"), query);
+
+    expect(screen.getByTestId(id)).toBeInTheDocument();
   });
 
   it("Create New Agent opens the wizard — the old ?action=create target was read by nothing", () => {
     useCommandPalette.setState({ isOpen: true });
     renderWithProviders(<CommandPalette />);
 
-    fireEvent.click(screen.getByText("Create New Agent"));
+    fireEvent.click(screen.getByTestId("palette-action-create-agent"));
     expect(mockNavigate).toHaveBeenCalledWith("/manage/agents/wizard", undefined);
   });
 });

@@ -52,7 +52,7 @@ const DESTINATIONS = [
     link: "Conversations",
     exact: true,
     // A sibling tab above the page, not a sidebar entry of its own.
-    tab: "Active conversations",
+    tab: "section-tab-conversations/monitoring",
     url: /\/manage\/conversations\/monitoring/,
     heading: /conversation|monitoring|active/i,
     // Everything else on this page — the list, the refresh button, the bulk bar
@@ -69,7 +69,7 @@ const DESTINATIONS = [
   {
     label: "Resources",
     link: /building blocks/i,
-    tab: "Resources",
+    tab: "section-tab-resources",
     url: /\/manage\/resources/,
     heading: /resource/i,
     testId: "resource-types-grid",
@@ -106,7 +106,7 @@ test.describe("Navigation", () => {
 
       await link.click();
       if ("tab" in dest) {
-        await page.getByTestId("section-tabs").getByRole("link", { name: dest.tab, exact: true }).click();
+        await page.getByTestId(dest.tab).click();
       }
 
       await expect(page).toHaveURL(dest.url);

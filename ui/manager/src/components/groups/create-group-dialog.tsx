@@ -224,7 +224,7 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
       <div className="relative w-full max-w-2xl max-h-[85dvh] overflow-hidden rounded-xl border border-border bg-card shadow-2xl flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border px-5 py-3">
-          <h2 className="text-lg font-bold">{t("groups.createGroup", "New agent team")}</h2>
+          <h2 className="text-lg font-bold" data-testid="create-group-title">{t("groups.createGroup", "New agent team")}</h2>
           <button onClick={resetAndClose} className="rounded-md p-1 hover:bg-secondary transition-colors" aria-label={t("common.close", "Close")}>
             <X className="h-5 w-5" />
           </button>

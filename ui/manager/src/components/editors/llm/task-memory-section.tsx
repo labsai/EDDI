@@ -14,6 +14,7 @@ export function TaskTokenWindowSection({ task, onChange, readOnly }: TaskSection
   return (
       <EditorSection
         label={t("llmEditor.tokenWindow", "History size (token window)")}
+        toggleTestId="llm-section-tokenWindow-toggle"
         icon={ScrollText}
         accent="text-cyan-500"
         defaultOpen={task.maxContextTokens != null && task.maxContextTokens > 0}
@@ -76,6 +77,7 @@ export function TaskSummarySection({ task, onChange, readOnly }: TaskSectionProp
   return (
       <EditorSection
         label={t("llmEditor.conversationMemory", "Summarize older turns")}
+        toggleTestId="llm-section-summary-toggle"
         icon={ScrollText}
         accent="text-teal-500"
         defaultOpen={!!(task.conversationSummary?.enabled)}
@@ -285,6 +287,7 @@ export function TaskRetrySection({ task, onChange, readOnly }: TaskSectionProps)
   return (
       <EditorSection
         label={t("llmEditor.retryConfig", "Retries")}
+        toggleTestId="llm-section-retry-toggle"
         icon={RotateCcw}
         accent="text-orange-500"
         defaultOpen={false}

@@ -55,7 +55,7 @@ describe("SecurityIdentitySection", () => {
     renderWithProviders(
       <SecurityIdentitySection agent={baseAgent} onChange={mockOnChange} />
     );
-    expect(screen.getByText("Identity & signing")).toBeInTheDocument();
+    expect(screen.getByTestId("identity-signing-toggle")).toHaveTextContent("Identity & signing");
   });
 
   it("shows identity section when expanded", async () => {
@@ -63,7 +63,7 @@ describe("SecurityIdentitySection", () => {
     renderWithProviders(
       <SecurityIdentitySection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Identity & signing"));
+    await user.click(screen.getByTestId("identity-signing-toggle"));
     expect(screen.getByTestId("identity-section")).toBeInTheDocument();
     expect(screen.getByText("Cryptographic Identity")).toBeInTheDocument();
     expect(screen.getByText("Agent DID")).toBeInTheDocument();
@@ -75,7 +75,7 @@ describe("SecurityIdentitySection", () => {
     renderWithProviders(
       <SecurityIdentitySection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Identity & signing"));
+    await user.click(screen.getByTestId("identity-signing-toggle"));
     expect(screen.getByTestId("security-toggles")).toBeInTheDocument();
     expect(screen.getByText("Sign team discussion messages")).toBeInTheDocument();
     expect(screen.getByText("Require peer verification")).toBeInTheDocument();
@@ -335,7 +335,7 @@ describe("SecurityIdentitySection", () => {
     renderWithProviders(
       <SecurityIdentitySection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Identity & signing"));
+    await user.click(screen.getByTestId("identity-signing-toggle"));
     await user.click(screen.getByTestId("security-flag-signInterAgentMessages"));
     expect(mockOnChange).toHaveBeenCalledWith(expect.objectContaining({
           security: expect.objectContaining({ signInterAgentMessages: true }),
@@ -756,7 +756,7 @@ describe("SessionManagementSection", () => {
     renderWithProviders(
       <SessionManagementSection agent={baseAgent} onChange={mockOnChange} />
     );
-    expect(screen.getByText("Checkpoints")).toBeInTheDocument();
+    expect(screen.getByTestId("session-management-toggle")).toHaveTextContent("Checkpoints");
   });
 
   it("shows auto-snapshot checkbox when expanded", async () => {
@@ -764,7 +764,7 @@ describe("SessionManagementSection", () => {
     renderWithProviders(
       <SessionManagementSection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Checkpoints"));
+    await user.click(screen.getByTestId("session-management-toggle"));
     expect(screen.getByTestId("session-management-section")).toBeInTheDocument();
     expect(screen.getByTestId("auto-snapshot-enabled")).toBeInTheDocument();
   });
@@ -773,7 +773,7 @@ describe("SessionManagementSection", () => {
     const user = userEvent.setup();
     const agent: Agent = { ...baseAgent, sessionManagement: { forkingEnabled: true, maxForksPerConversation: 3 } };
     renderWithProviders(<SessionManagementSection agent={agent} onChange={mockOnChange} />);
-    await user.click(screen.getByText("Checkpoints"));
+    await user.click(screen.getByTestId("session-management-toggle"));
     expect(screen.queryByTestId("forking-enabled")).not.toBeInTheDocument();
     expect(screen.queryByText(/Session Forking/)).not.toBeInTheDocument();
     await user.click(screen.getByTestId("auto-snapshot-enabled"));
@@ -789,7 +789,7 @@ describe("SessionManagementSection", () => {
     renderWithProviders(
       <SessionManagementSection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Checkpoints"));
+    await user.click(screen.getByTestId("session-management-toggle"));
     await user.click(screen.getByTestId("auto-snapshot-enabled"));
     expect(mockOnChange).toHaveBeenCalledWith(expect.objectContaining({
           sessionManagement: expect.objectContaining({
@@ -833,7 +833,9 @@ describe("ChannelsSection", () => {
 
   it("says where channels are managed and offers no way to add one", () => {
     renderWithProviders(<ChannelsSection agent={baseAgent} onChange={mockOnChange} />);
-    expect(screen.getByRole("link", { name: /manage channels/i })).toHaveAttribute("href", "/manage/channels");
+    const link = screen.getByTestId("channels-link");
+    expect(link).toHaveTextContent(/manage channels/i);
+    expect(link).toHaveAttribute("href", "/manage/channels");
     expect(screen.queryByTestId("legacy-channels")).not.toBeInTheDocument();
     expect(screen.queryByTestId("add-slack-channel-btn")).not.toBeInTheDocument();
   });
@@ -853,7 +855,9 @@ describe("ChannelsSection", () => {
     renderWithProviders(<ChannelsSection agent={legacy} onChange={mockOnChange} />);
     await user.click(screen.getByTestId("remove-channel-0"));
     expect(mockOnChange).not.toHaveBeenCalled();
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
+    const confirm = within(screen.getByRole("dialog")).getByTestId("alert-dialog-confirm");
+    expect(confirm).toHaveTextContent(/^Remove$/);
+    await user.click(confirm);
     expect(mockOnChange).toHaveBeenCalledWith({ ...legacy, channels: [legacy.channels![1]] });
   });
 

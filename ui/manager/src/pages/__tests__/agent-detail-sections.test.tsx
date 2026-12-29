@@ -48,7 +48,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("renders Security & Identity section header", async () => {
     renderPage();
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await waitFor(() => {
       expect(screen.getByText(/Identity & signing/i)).toBeInTheDocument();
     });
@@ -56,7 +56,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("renders Capabilities section header", async () => {
     renderPage();
-    await openTab("Publishing");
+    await openTab("publishing");
     await waitFor(() => {
       expect(screen.getByText(/Capabilities/i)).toBeInTheDocument();
     });
@@ -64,7 +64,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("renders User Memory section header", async () => {
     renderPage();
-    await openTab("Memory");
+    await openTab("memory");
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /User Memory/i })).toBeInTheDocument();
     });
@@ -73,7 +73,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
   // Security section auto-opens because agent.identity.agentDid is set in mock data
   it("renders security toggles (section auto-opens)", async () => {
     renderPage();
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await waitFor(() => {
       expect(screen.getByText("Sign team discussion messages")).toBeInTheDocument();
     });
@@ -83,7 +83,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
   // the section must not offer a toggle for it.
   it("shows both security toggles and no MCP-signing toggle", async () => {
     renderPage();
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await waitFor(() => {
       expect(screen.getByText("Sign team discussion messages")).toBeInTheDocument();
       expect(screen.getByText("Require peer verification")).toBeInTheDocument();
@@ -93,7 +93,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("shows identity fields (section auto-opens)", async () => {
     renderPage();
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await waitFor(() => {
       expect(screen.getByTestId("identity-section")).toBeInTheDocument();
     });
@@ -102,7 +102,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
   it("renders capabilities section content when expanded", async () => {
     const user = userEvent.setup();
     renderPage();
-    await openTab("Publishing");
+    await openTab("publishing");
     await waitFor(() => {
       expect(screen.getByText(/Capabilities/i)).toBeInTheDocument();
     });
@@ -116,7 +116,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("renders user memory section content when expanded", async () => {
     renderPage();
-    await openTab("Memory");
+    await openTab("memory");
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /User Memory/i })).toBeInTheDocument();
     });
@@ -131,7 +131,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("renders Session Management section header", async () => {
     renderPage();
-    await openTab("Memory");
+    await openTab("memory");
     await waitFor(() => {
       expect(screen.getByText("Checkpoints")).toBeInTheDocument();
     });
@@ -139,7 +139,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("renders auto-snapshot toggle from mock data (enabled)", async () => {
     renderPage();
-    await openTab("Memory");
+    await openTab("memory");
     // Session Management auto-opens because autoSnapshot.enabled is true
     await waitFor(() => {
       expect(screen.getByTestId("auto-snapshot-enabled")).toBeInTheDocument();
@@ -164,7 +164,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
     );
     const user = userEvent.setup();
     renderPage();
-    await openTab("Memory");
+    await openTab("memory");
     await user.click(await screen.findByTestId("auto-snapshot-enabled"));
     expect(screen.queryByTestId("forking-enabled")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("save-btn"));
@@ -174,7 +174,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("shows identity section with agentDid from mock data", async () => {
     renderPage();
-    await openTab("Safety & approvals");
+    await openTab("safety");
     await waitFor(() => {
       // Mock data has identity.agentDid = "did:eddi:agent-1"
       expect(screen.getByDisplayValue("did:eddi:agent-1")).toBeInTheDocument();
@@ -198,7 +198,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
     );
 
     renderPage("agent-a2a");
-    await openTab("Publishing");
+    await openTab("publishing");
 
     await waitFor(() => {
       expect(screen.getByText(/Agent-to-Agent \(A2A\)/i)).toBeInTheDocument();
@@ -253,7 +253,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
     );
 
     renderPage("agent-a2a-toggle");
-    await openTab("Publishing");
+    await openTab("publishing");
 
     // Expand A2A section
     await waitFor(() => {
@@ -297,7 +297,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
     );
 
     renderPage("agent-hitl");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const field = await screen.findByTestId("hitl-notify-email-recipients");
     // A valid edit enters the draft; the invalid one after it does not.
@@ -325,7 +325,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
       ),
     );
     renderPage("agent-hitl");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const field = await screen.findByTestId("hitl-notify-slack-integration");
     await user.clear(field);
@@ -352,7 +352,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
       ),
     );
     renderPage("agent-hitl");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const field = await screen.findByTestId("hitl-notify-slack-integration");
     expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument();
@@ -380,7 +380,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
       ),
     );
     renderPage("agent-hitl");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     fireEvent.change(await screen.findByTestId("hitl-notify-slack-integration"), { target: { value: "ops|slack" } });
     await user.click(await screen.findByTestId("review-changes-btn"));
@@ -403,7 +403,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
       ),
     );
     renderPage("agent-hitl");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const field = await screen.findByTestId("hitl-notify-slack-integration");
     await user.clear(field);

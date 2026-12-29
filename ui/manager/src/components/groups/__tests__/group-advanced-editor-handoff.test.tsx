@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 
 const mockMutate = vi.fn();
@@ -55,7 +55,7 @@ describe("GroupAdvancedEditor — cross-team handoff", () => {
     fireEvent.click(screen.getByTestId("adv-handoff-add-target"));
     const row = screen.getByTestId("adv-handoff-target-0");
     fireEvent.change(row.querySelector('input[aria-label="alias"]')!, { target: { value: "desk" } });
-    fireEvent.change(row.querySelector('input[aria-label="target team id"]')!, { target: { value: "g-desk" } });
+    fireEvent.change(within(row).getByTestId("group-select-id"), { target: { value: "g-desk" } });
     fireEvent.click(screen.getByTestId("adv-save"));
     expect(saved().handoffConfig?.targets).toEqual([{ alias: "desk", groupId: "g-desk", description: "" }]);
   });

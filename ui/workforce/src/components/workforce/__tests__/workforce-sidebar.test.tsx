@@ -250,7 +250,9 @@ describe("WorkforceSidebar — order and roles", () => {
     mockAgents(1);
     asRole(["eddi-user"]);
     await screen.findByTestId("workforce-sidebar-teams");
-    expect(screen.getByRole("link", { name: "New chat" })).toHaveAttribute("href", "/workforce");
+    const newChat = screen.getByTestId("workforce-new-chat");
+    expect(newChat).toHaveAttribute("href", "/workforce");
+    expect(newChat).toHaveAccessibleName("New chat");
     expect(screen.queryByTestId("workforce-new-team")).toBeNull();
     expect(screen.queryByTestId("workforce-insights-link")).toBeNull();
   });

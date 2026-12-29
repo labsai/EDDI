@@ -272,7 +272,7 @@ describe("AgentDetailPage — signing-key requests", () => {
     recordKeyRequests();
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const button = await screen.findByTestId("generate-signing-key");
     await waitFor(() => expect(button).toBeEnabled());
@@ -293,7 +293,7 @@ describe("AgentDetailPage — signing-key requests", () => {
     recordKeyRequests();
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     // The mock agent has the legacy key and key v1: only the legacy key has a newer one.
     const supersede = await screen.findByTestId("supersede-signing-key-0");
@@ -310,7 +310,7 @@ describe("AgentDetailPage — signing-key requests", () => {
     recordKeyRequests();
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
-    await openTab("Safety & approvals");
+    await openTab("safety");
 
     const select = await screen.findByTestId("minimum-algorithm-select");
     await waitFor(() => expect(select).toBeEnabled());

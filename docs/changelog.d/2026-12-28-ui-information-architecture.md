@@ -22,6 +22,7 @@ end users building shortcuts that only an author can use.
   libraries), Unused resources (Orphans), Sync agents (Sync), Cluster (Coordinator), Backlog &
   schedule (a team's workspace). The command palette still finds the old names.
 - Breadcrumbs show the name of a team, workflow, resource, channel or connection, not its id.
+  Choosing another version of a workflow now changes the address too, so the name follows it.
 - The OpenAPI explorer and the documentation moved from the sidebar into the Help menu.
 
 **Agent page**: seven tabs (Overview, Behavior, Memory, Safety & approvals, Publishing, Quality,

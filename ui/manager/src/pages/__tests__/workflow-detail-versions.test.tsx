@@ -97,6 +97,8 @@ describe("WorkflowDetailPage — versions and the agent", () => {
     await userEvent.setup().click(screen.getByTestId("workflow-switch-to-latest"));
     await waitFor(() => expect(screen.queryByTestId("workflow-old-version-notice")).not.toBeInTheDocument());
     expect(await screen.findByTestId("save-btn")).toBeInTheDocument();
+    // The breadcrumb and title name the version in the URL, so it follows.
+    expect(screen.getByTestId("location")).toHaveTextContent("?version=2&agentId=agent1&agentVer=3");
     // From the latest, the agent's older pin is offered to be repointed.
     expect(await screen.findByTestId("agent-pin-update")).toBeInTheDocument();
     expect(writes).toBe(0);

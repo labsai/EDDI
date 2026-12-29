@@ -50,7 +50,12 @@ export function SessionList() {
   const pausedIds = new Set(pausedItems.map((item) => item.conversationId));
   const location = useLocation();
   const navigate = useNavigate();
-  const activeHref = location.pathname + location.search;
+  // By id, not by href: a handoff link to a team session also names a version.
+  const isOpenSession = (s: WorkforceSession) => {
+    const target = new URL(s.href, window.location.origin);
+    const param = s.kind === "team" ? "conversation" : "conversationId";
+    return location.pathname === target.pathname && new URLSearchParams(location.search).get(param) === s.id;
+  };
   const [showAll, setShowAll] = useState(false);
   const allGroups = useMemo(() => groupSessions(sessions, Date.now()), [sessions]);
   // Pinned, waiting and open conversations are listed however old they are.
@@ -61,7 +66,7 @@ export function SessionList() {
         .map((group) => ({
           ...group,
           sessions: group.sessions.filter(
-            (s) => s.pinned || recent++ < SIDEBAR_SESSION_LIMIT || pausedIds.has(s.id) || s.href === activeHref,
+            (s) => s.pinned || recent++ < SIDEBAR_SESSION_LIMIT || pausedIds.has(s.id) || isOpenSession(s),
           ),
         }))
         .filter((group) => group.sessions.length > 0);
@@ -128,7 +133,7 @@ export function SessionList() {
         session.kind === "chat" &&
         location.pathname.startsWith("/workforce/chat") &&
         useChatStore.getState().conversationId === session.id;
-      if (!openInChat && activeHref !== session.href) return;
+      if (!openInChat && !isOpenSession(session)) return;
       navigate("/workforce", { replace: true });
       if (session.kind === "chat" && useChatStore.getState().conversationId === session.id) {
         useChatStore.getState().clearMessages();
@@ -177,7 +182,7 @@ export function SessionList() {
                   key={`${session.kind}-${session.id}`}
                   session={session}
                   label={sessionLabel(session, formatDate)}
-                  active={activeHref === session.href}
+                  active={isOpenSession(session)}
                   paused={pausedIds.has(session.id)}
                   renaming={renamingId === session.id}
                   onStartRename={() => setRenamingId(session.id)}

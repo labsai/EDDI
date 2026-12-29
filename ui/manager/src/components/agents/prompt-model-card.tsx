@@ -212,7 +212,7 @@ function Problem({ text, onRetry, testId }: { text: string; onRetry?: () => void
       <AlertCircle className="h-4 w-4" aria-hidden="true" />
       {text}
       {onRetry && (
-        <Button size="sm" variant="outline" onClick={onRetry}>
+        <Button size="sm" variant="outline" onClick={onRetry} data-testid={`${testId}-retry`}>
           {t("common.retry", "Retry")}
         </Button>
       )}
