@@ -75,7 +75,9 @@ public class WorkspaceHandoffs {
         /** The {@code handoff_to_team} tool. */
         TOOL,
         /** A {@code handoffConfig.onDecision} rule on discussion completion. */
-        DECISION
+        DECISION,
+        /** A used claim of an evidence sheet was corrected. */
+        CORRECTION
     }
 
     /** How the task entered this team's backlog. */

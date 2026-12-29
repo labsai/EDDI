@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.configs.groups.IEvidenceSheetStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
@@ -51,6 +52,19 @@ class RestAgentGroupStoreExtendedTest {
         jsonSchemaCreator = mock(IJsonSchemaCreator.class);
         restStore = new RestAgentGroupStore(groupStore, documentDescriptorStore, jsonSchemaCreator,
                 mock(IGroupWorkspaceStore.class), mock(IScheduleStore.class), mock(ResourceAccessGuard.class));
+    }
+
+    @Test
+    void onlyAPermanentDeleteRemovesTheEvidenceSheets() throws Exception {
+        var evidence = mock(IEvidenceSheetStore.class);
+        restStore.evidenceSheetStore = evidence;
+        when(groupStore.getCurrentResourceId("group1")).thenReturn(createResourceId("group1", 1));
+
+        restStore.deleteGroup("group1", 1, false);
+        verify(evidence, never()).deleteByOwnerGroupId("group1");
+
+        restStore.deleteGroup("group1", 1, true);
+        verify(evidence).deleteByOwnerGroupId("group1");
     }
 
     // ==================== updateGroup ====================

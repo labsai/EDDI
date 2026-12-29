@@ -6,6 +6,9 @@ package ai.labs.eddi.engine.gdpr;
 
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
+import ai.labs.eddi.configs.groups.model.EvidenceSheet;
+import ai.labs.eddi.configs.groups.InMemoryEvidenceSheetStore;
+import ai.labs.eddi.configs.groups.IEvidenceSheetStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
@@ -416,4 +419,27 @@ class GdprGroupDataTest {
                     && output.containsKey("failedCategories");
         }));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void evidenceSheets_areErasedAndExportedByCreator() throws Exception {
+        var evidence = new InMemoryEvidenceSheetStore();
+        Instance<IEvidenceSheetStore> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(evidence);
+        service.setEvidenceSheetStore(instance);
+        var sheet = new EvidenceSheet();
+        sheet.setOwnerGroupId("group-1");
+        sheet.setTitle("Budget");
+        sheet.setCreatedBy(USER_ID);
+        evidence.create(sheet);
+
+        UserDataExport export = service.exportUserData(USER_ID);
+        assertEquals("Budget", export.evidenceSheets().getFirst().title());
+        assertFalse(export.evidenceSheetsTruncated());
+
+        service.deleteUserData(USER_ID);
+        assertTrue(evidence.listByOwnerGroupId("group-1").isEmpty());
+    }
+
 }

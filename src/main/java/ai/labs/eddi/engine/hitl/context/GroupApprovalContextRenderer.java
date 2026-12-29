@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.engine.hitl.context;
 
+import ai.labs.eddi.configs.groups.IEvidenceSheetStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.model.EvidenceSheet;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
@@ -39,10 +41,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@code lastByType.<TYPE>} and {@code lastBySpeaker.<agentId>} (each
  * {@code {content, displayName, phaseName}}; errors and skips do not count),
  * {@code tasksAwaitingApproval[] {id, subject, description, assignee, result}}
- * and {@code artifacts.<name> {type, version, status, content, json}}
- * ({@code json} is the parsed content of a JSON artifact, else null). Every
- * string is capped at {@value ApprovalContextTemplateData#MAX_STRING_CHARS}
- * characters.
+ * {@code artifacts.<name> {type, version, status, content, json}} ({@code json}
+ * is the parsed content of a JSON artifact, else null) and {@code evidence[]}:
+ * the group's OWN evidence sheets (newest {@value #MAX_SHEETS},
+ * {@value #MAX_SHEET_CLAIMS} claims each) as
+ * {@code {id, title, status, version, claims[] {id, text, status, note,
+ * sources[] {publisher, kind, url, reference, publishedAt, excerpt}}}}. Sheets
+ * another team shares are not included. Every string is capped at
+ * {@value ApprovalContextTemplateData#MAX_STRING_CHARS} characters.
  * <p>
  * Artifacts are read from the artifact store once per pause (at most
  * {@value #MAX_ARTIFACTS}); a failed read leaves {@code group.artifacts} empty
@@ -58,10 +64,22 @@ public class GroupApprovalContextRenderer {
     /** Artifacts exposed to a template. */
     public static final int MAX_ARTIFACTS = 20;
 
+    /** Evidence sheets exposed to a template, newest first. */
+    public static final int MAX_SHEETS = 5;
+    /** Claims exposed per evidence sheet. */
+    public static final int MAX_SHEET_CLAIMS = 50;
+
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final ApprovalContextRenderer renderer;
     private final ISharedArtifactStore artifactStore;
+    /** Set by CDI; {@code null} in tests that build the renderer by hand. */
+    private IEvidenceSheetStore evidenceStore;
+
+    @Inject
+    void setEvidenceSheetStore(IEvidenceSheetStore evidenceStore) {
+        this.evidenceStore = evidenceStore;
+    }
 
     @Inject
     public GroupApprovalContextRenderer(ApprovalContextRenderer renderer, ISharedArtifactStore artifactStore) {
@@ -87,7 +105,9 @@ public class GroupApprovalContextRenderer {
             }
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("hitl", hitl(gc, granularity));
-            data.put("group", group(gc, config, phaseIdx, granularity, readArtifacts(gc)));
+            Map<String, Object> group = group(gc, config, phaseIdx, granularity, readArtifacts(gc));
+            group.put("evidence", evidence(readSheets(gc, config)));
+            data.put("group", group);
             List<ApprovalContextRenderer.Work> work = new ArrayList<>();
             for (ApprovalContextBlock block : blocks) {
                 work.add(new ApprovalContextRenderer.Work(block, block.getLabel(), RenderedApprovalContext.SOURCE_GROUP, null, data));
@@ -119,6 +139,57 @@ public class GroupApprovalContextRenderer {
             LOGGER.warnf("Artifacts of %s not readable for the approval context: %s", sanitize(gc.getId()), sanitize(e.getMessage()));
             return List.of();
         }
+    }
+
+    private List<EvidenceSheet> readSheets(GroupConversation gc, AgentGroupConfiguration config) {
+        if (evidenceStore == null || config.getEvidenceConfig() == null || gc.getGroupId() == null) {
+            return List.of();
+        }
+        try {
+            List<EvidenceSheet> all = evidenceStore.listByOwnerGroupId(gc.getGroupId());
+            // the store answers oldest first; an approver wants the newest
+            return all == null ? List.of() : all.subList(Math.max(0, all.size() - MAX_SHEETS), all.size()).reversed();
+        } catch (Exception e) {
+            LOGGER.warnf("Evidence sheets of group %s not readable for the approval context: %s", sanitize(gc.getGroupId()),
+                    sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /** The {@code group.evidence} list. Package-private for tests. */
+    static List<Map<String, Object>> evidence(List<EvidenceSheet> sheets) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (EvidenceSheet sheet : sheets) {
+            Map<String, Object> s = new LinkedHashMap<>();
+            s.put("id", sheet.getId());
+            s.put("title", ApprovalContextTemplateData.capString(sheet.getTitle()));
+            s.put("status", sheet.getStatus().name());
+            s.put("version", sheet.getVersion());
+            List<Map<String, Object>> claims = new ArrayList<>();
+            for (var claim : sheet.getClaims().subList(0, Math.min(sheet.getClaims().size(), MAX_SHEET_CLAIMS))) {
+                Map<String, Object> c = new LinkedHashMap<>();
+                c.put("id", claim.id());
+                c.put("text", ApprovalContextTemplateData.capString(claim.text()));
+                c.put("status", claim.status().name());
+                c.put("note", ApprovalContextTemplateData.capString(claim.note()));
+                List<Map<String, Object>> sources = new ArrayList<>();
+                for (var source : claim.sources()) {
+                    Map<String, Object> src = new LinkedHashMap<>();
+                    src.put("publisher", ApprovalContextTemplateData.capString(source.publisher()));
+                    src.put("kind", source.kind() != null ? source.kind().name() : null);
+                    src.put("url", ApprovalContextTemplateData.capString(source.url()));
+                    src.put("reference", ApprovalContextTemplateData.capString(source.reference()));
+                    src.put("publishedAt", source.publishedAt());
+                    src.put("excerpt", ApprovalContextTemplateData.capString(source.excerpt()));
+                    sources.add(src);
+                }
+                c.put("sources", sources);
+                claims.add(c);
+            }
+            s.put("claims", claims);
+            out.add(s);
+        }
+        return out;
     }
 
     /** The {@code group} root. Package-private for tests. */
