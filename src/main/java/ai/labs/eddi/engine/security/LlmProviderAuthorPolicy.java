@@ -72,7 +72,9 @@ import java.util.stream.Collectors;
  * passes: an editor may change the prompt of an administrator's Bedrock agent,
  * but not point it at another model, region or profile, and not add one. For a
  * restricted provider "exactly" means the provider together with every
- * parameter that selects the model, its location or its credentials.
+ * parameter that selects the model, its location or its credentials, as a
+ * redacted read shows them: one plaintext credential may take the place of
+ * another.
  * <p>
  * <b>A text scan of the document tree</b>, deliberately, like
  * {@link CallerTokenAuthorPolicy}: a provider is named in an LLM task, a
