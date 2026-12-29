@@ -12,6 +12,7 @@ import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -34,9 +35,9 @@ import static org.mockito.Mockito.when;
 /**
  * {@code lessonConfig.consolidation.parameters} is held to the rule a SERVICE
  * judge's parameters already follow: a new plaintext credential is refused at
- * save, so a group config cannot become a plaintext key store. A literal the
- * stored version already holds is carried over, so no stored group stops
- * saving.
+ * save, so a group config cannot become a plaintext key store. Where the stored
+ * version already holds one, a literal is carried over, so no stored group
+ * stops saving; both versions are compared as a redacted read shows them.
  */
 @DisplayName("AgentGroupStore — plaintext credentials in lesson consolidation parameters")
 class AgentGroupStoreConsolidationCredentialTest {
@@ -99,14 +100,67 @@ class AgentGroupStoreConsolidationCredentialTest {
     }
 
     @Test
-    @DisplayName("a changed literal, or one the stored version does not hold, is refused on update")
-    void changedLiteralRefused() throws Exception {
+    @DisplayName("where the stored version holds a literal, another one is carried over too")
+    void anotherLiteralUnderTheSameKeyAccepted() throws Exception {
+        doReturn(withParameters(Map.of("apiKey", LITERAL, "accessKey", LITERAL))).when(store).read(ID, 1);
+
+        assertDoesNotThrow(() -> store.validateConsolidationCredentials(ID, 1,
+                withParameters(Map.of("apiKey", LITERAL + "-changed", "accessKey", "another"))));
+    }
+
+    @Test
+    @DisplayName("a literal under a key the stored version has no literal for is refused on update")
+    void newLiteralRefusedOnUpdate() throws Exception {
+        doReturn(withParameters(Map.of("apiKey", LITERAL, "accessKey", "${vault:access}"))).when(store).read(ID, 1);
+
+        for (String key : List.of("secretKey", "accessKey")) {
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> store.validateConsolidationCredentials(ID, 1, withParameters(Map.of("apiKey", LITERAL, key, "another"))));
+            assertTrue(e.getMessage().contains("lessonConfig.consolidation.parameters." + key), e.getMessage());
+            assertFalse(e.getMessage().contains("parameters.apiKey"), e.getMessage());
+        }
+    }
+
+    @Test
+    @DisplayName("a literal that also names a ${connection:...} is refused whatever the stored version holds")
+    void literalWithConnectionReferenceRefused() throws Exception {
+        String mixed = LITERAL + " ${connection:crm}";
+        for (String storedValue : List.of(mixed, LITERAL)) {
+            doReturn(withParameters(Map.of("apiKey", storedValue))).when(store).read(ID, 1);
+            assertThrows(IllegalArgumentException.class,
+                    () -> store.validateConsolidationCredentials(ID, 1, withParameters(Map.of("apiKey", mixed))));
+        }
+    }
+
+    @Test
+    @DisplayName("a URL holding a password and a ${connection:...} is refused whatever the stored version holds")
+    void urlWithPasswordAndConnectionReferenceRefused() throws Exception {
+        String url = "https://user:%s@llm.example/v1?route=${connection:crm}";
+        for (String storedPassword : List.of("first-password", "second-password")) {
+            doReturn(withParameters(Map.of("baseUrl", url.formatted(storedPassword)))).when(store).read(ID, 1);
+            var e = assertThrows(IllegalArgumentException.class, () -> store.validateConsolidationCredentials(ID, 1,
+                    withParameters(Map.of("baseUrl", url.formatted("first-password")))));
+            assertTrue(e.getMessage().contains("lessonConfig.consolidation.parameters.baseUrl"), e.getMessage());
+            assertFalse(e.getMessage().contains("first-password"), e.getMessage());
+        }
+    }
+
+    @Test
+    @DisplayName("a stored URL with a ${connection:...} and no credential is carried over")
+    void urlWithConnectionReferenceCarriedOver() throws Exception {
+        String url = "https://llm.example/v1?route=${connection:crm}";
+        doReturn(withParameters(Map.of("baseUrl", url))).when(store).read(ID, 1);
+
+        assertDoesNotThrow(() -> store.validateConsolidationCredentials(ID, 1, withParameters(Map.of("baseUrl", url))));
+    }
+
+    @Test
+    @DisplayName("the redaction marker is not carried over in place of a stored literal")
+    void redactionMarkerRefused() throws Exception {
         doReturn(withParameters(Map.of("apiKey", LITERAL))).when(store).read(ID, 1);
 
-        assertThrows(IllegalArgumentException.class,
-                () -> store.validateConsolidationCredentials(ID, 1, withParameters(Map.of("apiKey", LITERAL + "-changed"))));
-        assertThrows(IllegalArgumentException.class,
-                () -> store.validateConsolidationCredentials(ID, 1, withParameters(Map.of("apiKey", LITERAL, "secretKey", "another"))));
+        assertThrows(IllegalArgumentException.class, () -> store.validateConsolidationCredentials(ID, 1,
+                withParameters(Map.of("apiKey", ConfigSecretRedactor.REDACTED))));
     }
 
     @Test
