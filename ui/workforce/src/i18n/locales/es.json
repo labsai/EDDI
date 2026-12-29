@@ -23,6 +23,7 @@
   },
   "Workforce": {
     "board": {
+      "noAccess": "No tiene acceso a este equipo de agentes.",
       "continuePlaceholder": "Continuar esta discusión…",
       "inputDisabledClosed": "Esta discusión está cerrada",
       "newDiscussion": "Nueva discusión",

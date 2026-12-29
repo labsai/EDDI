@@ -23,6 +23,7 @@
   },
   "Workforce": {
     "board": {
+      "noAccess": "ليس لديك وصول إلى فريق الوكلاء هذا.",
       "continuePlaceholder": "متابعة هذه المناقشة…",
       "inputDisabledClosed": "هذه المناقشة مغلقة",
       "newDiscussion": "مناقشة جديدة",

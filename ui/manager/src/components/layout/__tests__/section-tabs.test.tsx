@@ -73,6 +73,16 @@ describe("sidebar entries with tabs", () => {
     expect(tabs()).not.toBeInTheDocument();
   });
 
+  it("offers Updates to a viewer but not to an approver, who cannot read the update check", () => {
+    at(["eddi-approver"], "/manage/approvals");
+    expect(link("updates")).not.toBeInTheDocument();
+  });
+
+  it("offers Updates to an approver who is also a user", () => {
+    at(["eddi-approver", "eddi-user"], "/manage/approvals");
+    expect(link("updates")).toBeInTheDocument();
+  });
+
   it("offers a viewer Cluster but not Quotas", () => {
     at(["eddi-viewer"], "/manage/coordinator");
 

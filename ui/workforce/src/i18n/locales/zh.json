@@ -23,6 +23,7 @@
   },
   "Workforce": {
     "board": {
+      "noAccess": "您无权访问此智能体团队。",
       "continuePlaceholder": "继续此讨论…",
       "inputDisabledClosed": "此讨论已关闭",
       "newDiscussion": "新建讨论",

@@ -70,13 +70,16 @@ export const EDDI_ROLES: readonly string[] = [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER
  *   every member of a team reaches its library, which end users do in Workforce;
  *   the Manager's page is for the authoring roles. Another team's library and the
  *   settings are the administrator's (anyone else gets 404).
- * - `userdata.own`: admin + user — `IRestUserMemoryStore`, `IRestPropertiesStore`;
- *   `userdata.conversations`: admin only — `IRestUserConversationStore`.
+ * - `userdata.own`: admin + user — `IRestPropertiesStore`, the narrower of the
+ *   User data page's stores (`IRestUserMemoryStore` also admits eddi-editor, for
+ *   Workforce's "My memory"); `userdata.conversations`: admin only —
+ *   `IRestUserConversationStore`.
+ * - `updates.read`: admin, editor, user, viewer — `IRestUpdateCheck.read`.
  *
  * The pending-approvals lists (`IRestAgentEngine`, `IRestGroupConversation`) admit
  * exactly the `approvals.decide` roles, so the hooks that poll them ask only for those.
  *
- * So `eddi-viewer` opens ONE Manager screen: the cluster console. It also reads
+ * So `eddi-viewer` opens TWO Manager screens: the cluster console and Updates. It also reads
  * documentation, agent usage, workspace info and team budgets, which have no
  * screen of their own.
  *
@@ -135,6 +138,7 @@ export const CAPABILITY_ROLES = {
   "userdata.own": [ROLE_ADMIN, ROLE_USER],
   // `IRestUserConversationStore` is class-level admin only (the other two tabs admit eddi-user).
   "userdata.conversations": [ROLE_ADMIN],
+  "updates.read": [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER, ROLE_VIEWER],
 } as const satisfies Record<string, readonly string[]>;
 
 export type Capability = keyof typeof CAPABILITY_ROLES;
@@ -196,6 +200,7 @@ const SCREENS: ReadonlyArray<{ path: string; capability: Capability; exact?: boo
   // `IRestBrandingAdmin`: eddi-admin only — a brand is deployment identity.
   { path: "/manage/branding", capability: "branding.manage" },
   { path: "/manage/userdata", capability: "userdata.own" },
+  { path: "/manage/updates", capability: "updates.read" },
 ];
 // route-integrity:ignore-end
 

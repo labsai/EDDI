@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useGroup, useResolvedGroupVersion } from "@eddi/app-kit/hooks/use-groups";
 import { useCatalogGroup } from "@/hooks/use-catalog";
+import { isApiError } from "@eddi/app-kit/lib/api-client";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
 import { catalogGroupAsConfig } from "@eddi/app-kit/lib/api/catalog";
 import type { AgentGroupConfiguration } from "@eddi/app-kit/lib/api/groups";
@@ -16,13 +17,16 @@ import type { AgentGroupConfiguration } from "@eddi/app-kit/lib/api/groups";
  * catalog does not offer them resolves to no configuration; running it is still
  * decided by the backend's USE check, not by this.
  *
+ * `forbidden` is set only when the group store refused an author (403). A group
+ * missing from an end user's catalog is not a refusal (it may just be unlisted).
+ *
  * `version` is `undefined` while an author's current-version lookup is in flight,
  * so callers keep their version-dependent queries disabled meanwhile.
  */
 export function useWorkforceGroup(
   boardId: string | undefined,
   urlVersion: string | null,
-): { version: number | undefined; data: AgentGroupConfiguration | undefined; isLoading: boolean } {
+): { version: number | undefined; data: AgentGroupConfiguration | undefined; isLoading: boolean; forbidden?: boolean } {
   const { canAuthor } = useWorkforceAccess();
 
   const authorVersion = useResolvedGroupVersion(canAuthor ? boardId : undefined, urlVersion);
@@ -38,6 +42,7 @@ export function useWorkforceGroup(
     return {
       version: authorVersion,
       data: authorQuery.data,
+      forbidden: isApiError(authorQuery.error) && authorQuery.error.status === 403,
       // A disabled query reports isLoading false, so the version lookup counts too.
       isLoading: authorQuery.isLoading || authorVersion === undefined,
     };
