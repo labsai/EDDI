@@ -6,3 +6,4 @@ Repo `labsai/EDDI`, branch `fix/image-test-findings`. Found with Keycloak roles 
 - **Request access offered "Can chat" for workflows and building blocks.** Only an agent's panel offers it now; the others default to "Can view".
 - **Updates was shown to `eddi-approver`, whose update check is refused.** A new `updates.read` capability hides the page from an account that holds none of the roles that may read it.
 - **A team the caller may not open showed an empty board.** The Workforce board now says so and links back. This covers the group store's 403 (editors). An end user reads the catalog, where a missing team may only be unlisted, so their board is unchanged.
+- **Log injection (CodeQL 689, 690).** `SecretResolver` sanitizes vault references where it logs them.
