@@ -28,6 +28,9 @@ import org.jboss.logging.Logger;
  * goes on the wire: a client cannot tell the difference. A frame would not do —
  * the Quarkus REST client turns every block that ends in a blank line, a
  * comment included, into an event.
+ * <p>
+ * Needs no org binding: it hands nothing to another thread and reads no data of
+ * an org. The one callback logs a failed write.
  */
 @ApplicationScoped
 public class SseResponseHead {
