@@ -86,7 +86,7 @@ export function TriggersPage() {
         </div>
         <Button onClick={() => setShowCreate(true)} className="gap-2" data-testid="create-trigger-btn">
           <Plus className="h-4 w-4" />
-          {t("triggers.create", "New Trigger")}
+          {t("triggers.create", "New Route")}
         </Button>
       </div>
 
@@ -130,7 +130,7 @@ export function TriggersPage() {
               <p className="mt-4 text-sm">
                 {search.trim()
                   ? t("common.noResults")
-                  : t("triggers.empty", "No triggers configured yet")}
+                  : t("triggers.empty", "No intent routes configured yet")}
               </p>
             </div>
           ) : (
@@ -157,7 +157,7 @@ export function TriggersPage() {
                 { intent: editTrigger.intent, config },
                 {
                   onSuccess: () => {
-                    toast.success(t("triggers.updated", "Trigger updated"));
+                    toast.success(t("triggers.updated", "Route updated"));
                     setEditTrigger(null);
                   },
                   onError: (err) => toast.error(err.message),
@@ -166,7 +166,7 @@ export function TriggersPage() {
             } else {
               createTrigger.mutate(config, {
                 onSuccess: () => {
-                  toast.success(t("triggers.created", "Trigger created"));
+                  toast.success(t("triggers.created", "Route created"));
                   setShowCreate(false);
                 },
                 onError: (err) => toast.error(err.message),
@@ -181,15 +181,15 @@ export function TriggersPage() {
       <AlertDialog
         open={!!deleteIntent}
         onOpenChange={() => setDeleteIntent(null)}
-        title={t("triggers.deleteTitle", "Delete Trigger")}
-        description={t("triggers.deleteDesc", 'Permanently delete the trigger for intent "{{intent}}"?', { intent: deleteIntent ?? "" })}
+        title={t("triggers.deleteTitle", "Delete Route")}
+        description={t("triggers.deleteDesc", 'Permanently delete the route for intent "{{intent}}"?', { intent: deleteIntent ?? "" })}
         confirmLabel={t("common.delete")}
         variant="destructive"
         onConfirm={() => {
           if (deleteIntent) {
             deleteTrigger.mutate(deleteIntent, {
               onSuccess: () => {
-                toast.success(t("triggers.deleted", "Trigger deleted"));
+                toast.success(t("triggers.deleted", "Route deleted"));
                 setDeleteIntent(null);
               },
               onError: (err) => toast.error(err.message),
@@ -218,10 +218,10 @@ function TriggerCard({
 
   return (
     <div className="rounded-xl border border-border bg-card" data-testid={`trigger-${trigger.intent}`}>
-      <div className="flex items-center gap-3 px-5 py-4">
+      <div className="flex items-center gap-2 px-3 py-4 sm:gap-3 sm:px-5">
         <button
           type="button"
-          className="flex flex-1 items-center gap-3 cursor-pointer text-start"
+          className="flex min-w-0 flex-1 items-center gap-2 cursor-pointer text-start sm:gap-3"
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
           aria-controls={`trigger-content-${trigger.intent}`}
@@ -230,8 +230,8 @@ function TriggerCard({
             {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4 rtl:rotate-180" />}
           </span>
           <Zap className="h-4 w-4 text-ochre-500 shrink-0" aria-hidden="true" />
-          <span className="flex-1 font-semibold text-sm text-foreground font-mono">{trigger.intent}</span>
-          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+          <span className="min-w-0 flex-1 break-all font-semibold text-sm text-foreground font-mono">{trigger.intent}</span>
+          <span className="shrink-0 whitespace-nowrap rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
             {t("agents.count", { count: trigger.agentDeployments.length })}
           </span>
         </button>
@@ -294,7 +294,7 @@ function TriggerDialog({
     onSave({ intent: intent.trim(), agentDeployments: deps });
   }, [intent, deployments, onSave]);
 
-  const dialogTitle = initial ? t("triggers.editTitle", "Edit Trigger") : t("triggers.createTitle", "Create Trigger");
+  const dialogTitle = initial ? t("triggers.editTitle", "Edit Route") : t("triggers.createTitle", "Create Route");
 
   return (
     <AccessibleDialog

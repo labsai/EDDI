@@ -100,7 +100,7 @@ export function TopBar({ onMenuClick, sidebarVisible }: TopBarProps) {
                 <ChevronRight className="hidden h-3.5 w-3.5 text-muted-foreground/60 lg:block rtl:rotate-180" aria-hidden="true" />
               )}
               {idx === breadcrumbs.length - 1 ? (
-                <span className="truncate font-medium text-foreground" aria-current="page" data-testid="breadcrumb-current">
+                <span className="truncate font-medium text-foreground" aria-current="page" title={crumb.label} data-testid="breadcrumb-current">
                   {crumb.label}
                 </span>
               ) : (

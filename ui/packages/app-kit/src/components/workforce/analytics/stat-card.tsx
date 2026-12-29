@@ -1,8 +1,10 @@
 // stat-card.tsx — KPI stat card for analytics dashboard
 
+import type { ReactNode } from "react";
+
 interface StatCardProps {
   label: string;
-  value: string | number;
+  value: ReactNode;
   subtitle?: string;
   icon: React.ComponentType<{ className?: string }>;
   delay?: number;
@@ -12,12 +14,14 @@ function StatCard({ label, value, subtitle, icon: Icon, delay = 0 }: StatCardPro
 
   return (
     <div
-      className="rounded-xl border border-border bg-card p-5 br-card-premium br-card-enter"
+      className="rounded-xl border border-border bg-card p-4 sm:p-5 br-card-premium br-card-enter"
       style={{ "--enter-delay": `${delay}ms` } as React.CSSProperties}
     >
-      <div className="flex items-start justify-between">
-        <div className="flex-1">
-          <p className="text-xs text-muted-foreground uppercase tracking-wider">
+      {/* On a phone the cards sit two abreast and a long word ("Abschlussquote")
+          leaves no room beside it, so the icon goes on top. */}
+      <div className="flex flex-col-reverse items-start gap-2 sm:flex-row sm:justify-between">
+        <div className="min-w-0 max-w-full flex-1 break-words">
+          <p className="text-xs text-muted-foreground uppercase tracking-wider hyphens-auto">
             {label}
           </p>
           <p className="mt-1 text-2xl font-bold">{value}</p>

@@ -613,4 +613,13 @@ describe("TopBar", () => {
     // workflowview maps to nav.packages via labelMap
     expect(screen.getByTestId("breadcrumb-current")).toHaveTextContent(/^Workflows$/);
   });
+
+  it("gives the current page's name as a tooltip, since a phone truncates it", () => {
+    renderWithProviders(<TopBar onMenuClick={() => {}} sidebarVisible={false} />, {
+      initialRoute: "/manage/capabilities",
+    });
+
+    const current = screen.getByTestId("breadcrumb-current");
+    expect(current).toHaveAttribute("title", current.textContent);
+  });
 });

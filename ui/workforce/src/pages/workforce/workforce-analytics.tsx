@@ -346,7 +346,8 @@ function WorkforceAnalytics() {
         <StatCard
           icon={Users}
           label={t("analyticsPage.activeExperts", "Active agents")}
-          value={`${analytics.activeExperts} / ${analytics.totalExperts}`}
+          // A count of a total: left-to-right, or right-to-left languages show 8 / 0.
+          value={<bdi dir="ltr">{`${analytics.activeExperts} / ${analytics.totalExperts}`}</bdi>}
           subtitle={t("analyticsPage.participatedRecently", "participated in discussions")}
           delay={120}
         />

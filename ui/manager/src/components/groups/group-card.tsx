@@ -116,7 +116,7 @@ export function GroupCard({
       <div className="mt-4 flex-1">
         <Link
           to={`/manage/groups/${group.id}?version=${group.version}`}
-          className="text-lg font-semibold text-foreground hover:text-primary transition-colors"
+          className="text-lg font-semibold text-foreground hover:text-primary transition-colors [overflow-wrap:anywhere]"
           data-testid={`group-name-${group.id}`}
         >
           {group.name || t("groups.unnamed", "Unnamed team")}
