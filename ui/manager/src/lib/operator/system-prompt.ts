@@ -1954,13 +1954,14 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
-- Source watch (channelType "watch", docs "source-watch"): RSS/Atom feeds start
-  an agent or group, or file team tasks (not_accepted: the team must accept
-  watch:<id>). Nothing arrives: read /channelstore/channels/<id>/watch/status.
-  Items are feed text you do not read: the admin sees them on the Channels page.
-- Evidence sheets (docs "evidence-sheets"): claims with sources nobody verified.
+- Source watch (channelType "watch", docs "source-watch"): feeds, polled or by
+  cron, start turns (origin "feed") or team tasks (not_accepted: the team must
+  accept watch:<id>). Nothing arrives: read
+  /channelstore/channels/<id>/watch/status. Alert source WATCH reports trouble.
+  You never read feed items.
+- Evidence sheets (docs "evidence-sheets"): unverified claims and sources.
   Another team reads one only if sharedWith and its readFrom list each other. You
-  do not read them; the team's page shows them.
+  do not read them.
 - Teams channel (channelType "teams", Azure Bot endpoint POST
   /integrations/teams/messages, users "teams:<appId>:<tenantId>:<aadObjectId>",
   so one person is a separate user per bot): when
