@@ -1,5 +1,5 @@
 import { isNonIdempotentMethod } from "../../lib/http-methods";
-import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
+import { isolateReferences } from "../shared/isolate-references";
 import { useState, useCallback, useId, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionTags } from "./action-tags";
@@ -2171,6 +2171,8 @@ export function ApiCallsEditor({
                 "apiCallsEditor.authHeaderRefPlaceholder",
                 "Optional — ${vault:my-api-key} for a spec behind auth",
               )}
+              // A reference, and so is the example in the placeholder.
+              dir="ltr"
               aria-invalid={!authRefValid}
               aria-label={t(
                 "apiCallsEditor.authHeaderRefLabel",

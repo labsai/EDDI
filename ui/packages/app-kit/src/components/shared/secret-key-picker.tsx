@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useRef, useEffect, useId } from "react";
-import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
+import { isolateReferences } from "./isolate-references";
 import { useTranslation } from "react-i18next";
 import {
   KeyRound,

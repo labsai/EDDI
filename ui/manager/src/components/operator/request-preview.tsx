@@ -1,3 +1,4 @@
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
@@ -194,7 +195,7 @@ export function RequestPreview({ preview, pinned, callId }: RequestPreviewProps)
               <li key={flag.id} className="text-[11px] text-destructive">
                 <span className="font-mono">{flag.path}</span>
                 {" — "}
-                {t(`operator.approval.escalation.${flag.id}`, ESCALATION_TEXT[flag.id] ?? flag.path)}
+                {isolateReferences(t(`operator.approval.escalation.${flag.id}`, ESCALATION_TEXT[flag.id] ?? flag.path))}
               </li>
             ))}
           </ul>
