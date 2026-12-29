@@ -338,6 +338,30 @@ class RestImportServiceScheduleFailureTest {
                 "an identity that already names the importer is the one case the archive's value is known to be right");
     }
 
+    @Test
+    @DisplayName("a merge keeps the stored message where the archive has the placeholder of a credential")
+    void mergeKeepsTheStoredMessage() throws Exception {
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            writeSchedule(dir, "sched1",
+                    "{\"id\":\"sched1\",\"name\":\"nightly\",\"cronExpression\":\"0 2 * * *\",\"message\":\"run ${vault:REDACTED}\"}");
+        });
+        stubExistingAgentForMerge();
+        var existing = new ScheduleConfiguration();
+        existing.setId("alreadyHere");
+        existing.setName("nightly");
+        existing.setMessage("run stored-value");
+        when(scheduleStore.readSchedulesByAgentId(NEW_AGENT_ID)).thenReturn(List.of(existing));
+        when(scheduleStore.readSchedule("alreadyHere")).thenReturn(existing);
+
+        runImport("merge", null);
+
+        var captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(restScheduleStore).updateSchedule(eq("alreadyHere"), captor.capture());
+        assertEquals("run stored-value", captor.getValue().getMessage());
+        assertEquals("0 2 * * *", captor.getValue().getCronExpression());
+    }
+
     /**
      * With no identity in the archive at all there is nothing to carry over and
      * nothing to reject — the schedule surface files it under the system scheduler,

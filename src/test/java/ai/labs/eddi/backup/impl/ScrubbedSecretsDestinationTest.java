@@ -294,4 +294,18 @@ class ScrubbedSecretsDestinationTest {
 
         assertFalse(merged.contains("live-step-key"), merged);
     }
+
+    @Test
+    @DisplayName("under a changed host a pure reference is kept, with a scheme word too, and a literal beside one is not")
+    void onlyAPureReferenceFollowsAChangedHost() throws Exception {
+        String call = "{\"baseUrl\":\"https://%s\",\"apiKey\":\"%s\"}";
+        String moved = call.formatted("new.example.com", ScrubbedSecrets.PLACEHOLDER);
+
+        for (String reference : List.of("${vault:k}", "Bearer ${vault:k}", "Basic ${vault:u}:${vault:p}")) {
+            assertTrue(ScrubbedSecrets.restore(moved, call.formatted("old.example.com", reference), jsonSerialization).contains(reference),
+                    reference);
+        }
+        String merged = ScrubbedSecrets.restore(moved, call.formatted("old.example.com", "${vault:u}:stored-value"), jsonSerialization);
+        assertFalse(merged.contains("stored-value"), merged);
+    }
 }
