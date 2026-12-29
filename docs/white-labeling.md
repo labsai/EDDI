@@ -244,7 +244,7 @@ The operator takes the product name: it introduces itself as the *<product> Plat
 
 - **A rebrand reaches an existing operator through Upgrade.** Its instructions are written onto the agent when it is activated, and are never edited in place. After a rebrand, open **Operator** and choose **Upgrade** (or Reconfigure): the replacement is built with the new name. Until then the operator keeps the name it was set up with; everything else keeps working.
 - **The operator is recognised by a marker, never by its name.** Activation, upgrade, replacement, the trust check and the discovery of unregistered operators all read the `[eddi-platform-operator]` marker on the agent's descriptor, so renaming the agent or the product cannot make the Manager lose or mistake its operator. Only operators set up before the marker existed are found by a name containing "operator".
-- **It cannot change the brand.** The branding endpoints are deliberately not among its tools, reads included: a brand change is seen by every user at once, and it is one click on the page. Asked to rebrand, it names the System → Branding page and what it controls. When the admin is on that page, the operator's screen context says `branding`.
+- **It cannot change the brand.** The branding endpoints are deliberately not among its tools, reads included: a brand change is seen by every user at once, and it is one click on the page. Asked to rebrand, it names the System → Branding page and what it controls. An operator activated before that page moved still says Admin → Branding until it is upgraded. When the admin is on that page, the operator's screen context says `branding`.
 
 ## API surfaces
 
