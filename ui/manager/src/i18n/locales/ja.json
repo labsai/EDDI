@@ -7471,7 +7471,23 @@
       "BURN_RATE": "失敗がエラーバジェットを消費している",
       "CRITICAL_TREND": "重要な指標が有意に悪化する"
     },
-    "healthStatusesHint": "次への変化を通知（未選択時：両方）"
+    "healthStatusesHint": "次への変化を通知（未選択時：両方）",
+    "sourceWatch": "ソース監視に対応が必要",
+    "sourceWatchShort": "ソース監視",
+    "watches": "監視",
+    "watchesHint": "通知する監視（未選択ならすべて）",
+    "noWatches": "ソース監視はまだありません。",
+    "watchEventsLabel": "イベント",
+    "watchCount": "監視：{{n}}",
+    "allWatches": "すべての監視",
+    "watchEvent": {
+      "deliveryLimit": "1日の配信上限に到達",
+      "costBudget": "1日の費用予算に到達",
+      "sourceFailing": "ソースが失敗し続けている",
+      "sourceStopped": "ソースが停止された",
+      "itemsFailed": "配信できなかった項目がある",
+      "waitingOverflow": "待機中の項目が多すぎる"
+    }
   },
   "groupLearning": {
     "betToggle": "ベットとして登録",
@@ -7896,7 +7912,9 @@
     "taskReference": "参照 {{id}}",
     "acceptTitle": "チームがこの監視を受け入れる必要があります",
     "acceptHint": "チームのチーム間引き継ぎ設定（受け入れ元、先にレビュー）にこのソースを追加してください。それまで項目は not_accepted で失敗します。追加後に再配信してください。",
-    "openTeam": "チーム {{id}} を開く"
+    "openTeam": "チーム {{id}} を開く",
+    "seeAlerts": "ソース監視のアラートを見る",
+    "newAlert": "この監視のアラートを設定"
   },
   "evidence": {
     "title": "エビデンスシート",

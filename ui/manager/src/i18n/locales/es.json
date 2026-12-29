@@ -7527,7 +7527,23 @@
       "BURN_RATE": "Los fallos consumen el presupuesto de errores",
       "CRITICAL_TREND": "Una medida crítica empeora de forma significativa"
     },
-    "healthStatusesHint": "Avisar de un cambio de estado a (ninguno elegido: ambos)"
+    "healthStatusesHint": "Avisar de un cambio de estado a (ninguno elegido: ambos)",
+    "sourceWatch": "Una vigilancia de fuentes necesita atención",
+    "sourceWatchShort": "Vigilancias de fuentes",
+    "watches": "Vigilancias",
+    "watchesHint": "Vigilancias que notificar (ninguna elegida: todas)",
+    "noWatches": "Aún no hay vigilancias de fuentes.",
+    "watchEventsLabel": "Eventos",
+    "watchCount": "Vigilancias: {{n}}",
+    "allWatches": "Todas las vigilancias",
+    "watchEvent": {
+      "deliveryLimit": "Límite diario de entregas alcanzado",
+      "costBudget": "Presupuesto diario de coste alcanzado",
+      "sourceFailing": "Una fuente falla repetidamente",
+      "sourceStopped": "Se detuvo una fuente",
+      "itemsFailed": "No se pudieron entregar elementos",
+      "waitingOverflow": "Hay demasiados elementos en espera"
+    }
   },
   "groupLearning": {
     "betToggle": "Registrar como apuesta",
@@ -7952,7 +7968,9 @@
     "taskReference": "Referencia {{id}}",
     "acceptTitle": "El equipo debe aceptar esta vigilancia",
     "acceptHint": "Añada esta fuente a los ajustes de traspaso entre equipos (fuentes aceptadas, revisar primero). Hasta entonces los elementos fallan con not_accepted; vuelva a entregarlos después.",
-    "openTeam": "Abrir el equipo {{id}}"
+    "openTeam": "Abrir el equipo {{id}}",
+    "seeAlerts": "Ver las alertas de las vigilancias de fuentes",
+    "newAlert": "Avisarme sobre esta vigilancia"
   },
   "evidence": {
     "title": "Fichas de evidencias",

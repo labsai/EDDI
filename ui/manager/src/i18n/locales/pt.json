@@ -7527,7 +7527,23 @@
       "BURN_RATE": "As falhas consomem o orçamento de erros",
       "CRITICAL_TREND": "Uma medida crítica piora de forma significativa"
     },
-    "healthStatusesHint": "Avisar uma mudança de estado para (nenhum escolhido: ambos)"
+    "healthStatusesHint": "Avisar uma mudança de estado para (nenhum escolhido: ambos)",
+    "sourceWatch": "Um monitoramento de fontes precisa de atenção",
+    "sourceWatchShort": "Monitoramentos de fontes",
+    "watches": "Monitoramentos",
+    "watchesHint": "Monitoramentos a avisar (nenhum escolhido: todos)",
+    "noWatches": "Ainda não há monitoramentos de fontes.",
+    "watchEventsLabel": "Eventos",
+    "watchCount": "Monitoramentos: {{n}}",
+    "allWatches": "Todos os monitoramentos",
+    "watchEvent": {
+      "deliveryLimit": "Limite diário de entregas atingido",
+      "costBudget": "Orçamento diário de custo atingido",
+      "sourceFailing": "Uma fonte falha repetidamente",
+      "sourceStopped": "Uma fonte foi interrompida",
+      "itemsFailed": "Houve itens não entregues",
+      "waitingOverflow": "Há itens demais em espera"
+    }
   },
   "groupLearning": {
     "betToggle": "Registrar como aposta",
@@ -7952,7 +7968,9 @@
     "taskReference": "Referência {{id}}",
     "acceptTitle": "A equipa tem de aceitar esta vigilância",
     "acceptHint": "Adicione esta fonte às definições de passagem entre equipas (fontes aceites, rever primeiro). Até lá os itens falham com not_accepted; volte a entregá-los depois.",
-    "openTeam": "Abrir a equipa {{id}}"
+    "openTeam": "Abrir a equipa {{id}}",
+    "seeAlerts": "Ver alertas dos monitoramentos de fontes",
+    "newAlert": "Avisar-me sobre este monitoramento"
   },
   "evidence": {
     "title": "Fichas de evidências",

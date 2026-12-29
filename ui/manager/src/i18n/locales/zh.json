@@ -7471,7 +7471,23 @@
       "BURN_RATE": "失败正在消耗错误预算",
       "CRITICAL_TREND": "关键指标显著变差"
     },
-    "healthStatusesHint": "报告状态变为（未选择时：两者）"
+    "healthStatusesHint": "报告状态变为（未选择时：两者）",
+    "sourceWatch": "某个来源监控需要处理",
+    "sourceWatchShort": "来源监控",
+    "watches": "监控",
+    "watchesHint": "要上报的监控（不选则全部）",
+    "noWatches": "还没有来源监控。",
+    "watchEventsLabel": "事件",
+    "watchCount": "监控：{{n}}",
+    "allWatches": "所有监控",
+    "watchEvent": {
+      "deliveryLimit": "已达到每日投递上限",
+      "costBudget": "已达到每日费用预算",
+      "sourceFailing": "某个来源持续失败",
+      "sourceStopped": "某个来源已停止",
+      "itemsFailed": "有条目投递失败",
+      "waitingOverflow": "等待中的条目过多"
+    }
   },
   "groupLearning": {
     "betToggle": "作为押注创建",
@@ -7896,7 +7912,9 @@
     "taskReference": "参考编号 {{id}}",
     "acceptTitle": "团队必须接受此监视",
     "acceptHint": "请将此来源添加到团队的跨团队交接设置中（接受的来源，先审核）。在此之前条目会以 not_accepted 失败；之后请重新投递。",
-    "openTeam": "打开团队 {{id}}"
+    "openTeam": "打开团队 {{id}}",
+    "seeAlerts": "查看来源监控告警",
+    "newAlert": "为此监控设置告警"
   },
   "evidence": {
     "title": "证据表",

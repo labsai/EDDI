@@ -1,8 +1,10 @@
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
 import { Badge, Button, formatUsd } from "@eddi/ui";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
+import { useIsAdminOrUnknown } from "@eddi/app-kit/hooks/use-auth";
 import { usePollWatch, useWatchStatus } from "@/hooks/use-watch";
 import { formatWatchTime } from "@/lib/watch-format";
 import { FeedLink } from "./watch-preview";
@@ -11,6 +13,8 @@ import { FeedLink } from "./watch-preview";
 export function WatchStatusPanel({ integrationId, canEdit, dirty }: { integrationId: string; canEdit: boolean; dirty: boolean }) {
   const { t, i18n } = useTranslation();
   const status = useWatchStatus(integrationId);
+  // Watch alert rules cover no agent, so only an administrator can see or write them.
+  const isAdmin = useIsAdminOrUnknown();
   const poll = usePollWatch(integrationId);
   const time = (value: string | null | undefined) => formatWatchTime(value, i18n.language);
 
@@ -60,6 +64,12 @@ export function WatchStatusPanel({ integrationId, canEdit, dirty }: { integratio
           {t("sourceWatch.pollNow", "Poll now")}
         </Button>
       </div>
+      {isAdmin && (
+        <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs" data-testid="watch-alert-links">
+          <Link className="text-primary hover:underline" to="/manage/alerts?source=WATCH">{t("sourceWatch.seeAlerts", "See source watch alerts")}</Link>
+          <Link className="text-primary hover:underline" to={`/manage/alerts?tab=rules&newWatch=${encodeURIComponent(integrationId)}`}>{t("sourceWatch.newAlert", "Alert me about this watch")}</Link>
+        </p>
+      )}
       {dirty && <p className="text-xs text-muted-foreground">{t("sourceWatch.savedOnly", "Polling and the status use the saved settings, not your unsaved changes.")}</p>}
       <ul className="space-y-2">
         {data.sources.map((source) => (

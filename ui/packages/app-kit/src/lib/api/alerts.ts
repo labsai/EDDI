@@ -13,9 +13,11 @@ import { seg } from "./path-segment";
 
 /**
  * `HEALTH` rules watch an agent's health (status change, burn rate, critical trend); their condition is
- * `healthTriggers` and, for STATUS_CHANGE, `healthStatuses`.
+ * `healthTriggers` and, for STATUS_CHANGE, `healthStatuses`. `WATCH` rules watch source watches
+ * (channelType "watch"); their condition is `watchIds` (empty = every watch) and `watchEvents`, and
+ * they are scoped to no agent.
  */
-export type AlertSource = "RATING" | "CONVERSATION_ERROR" | "OUTPUT_MATCH" | "HEALTH";
+export type AlertSource = "RATING" | "CONVERSATION_ERROR" | "OUTPUT_MATCH" | "HEALTH" | "WATCH";
 export type MatchOp = "exists" | "eq" | "neq" | "in" | "gt" | "gte" | "lt" | "lte" | "contains";
 export type ErrorKind = "TURN_ERROR" | "TURN_INTERRUPTED" | "TURN_DEADLINE" | "COST_CEILING" | "TENANT_BUDGET";
 export type DigestMode = "NONE" | "HOURLY" | "DAILY";
@@ -30,6 +32,23 @@ export type HealthTrigger = "STATUS_CHANGE" | "BURN_RATE" | "CRITICAL_TREND";
 export const HEALTH_TRIGGERS: HealthTrigger[] = ["STATUS_CHANGE", "BURN_RATE", "CRITICAL_TREND"];
 /** The statuses a STATUS_CHANGE trigger can report; none chosen means both. */
 export const HEALTH_ALERT_STATUSES = ["WATCH", "NEEDS_ATTENTION"] as const;
+
+/** What a `WATCH` rule can report. */
+export type WatchAlertEvent =
+  | "DAILY_DELIVERY_LIMIT"
+  | "DAILY_COST_BUDGET"
+  | "SOURCE_FAILING"
+  | "SOURCE_STOPPED"
+  | "ITEMS_FAILED"
+  | "WAITING_OVERFLOW";
+export const WATCH_ALERT_EVENTS: WatchAlertEvent[] = [
+  "DAILY_DELIVERY_LIMIT",
+  "DAILY_COST_BUDGET",
+  "SOURCE_FAILING",
+  "SOURCE_STOPPED",
+  "ITEMS_FAILED",
+  "WAITING_OVERFLOW",
+];
 
 /** Mirrors AlertRuleValidator. */
 export const ALERT_LIMITS = {
@@ -63,6 +82,10 @@ export interface AlertCondition {
   healthTriggers?: string[] | null;
   /** HEALTH: the statuses a STATUS_CHANGE reports (WATCH and NEEDS_ATTENTION by default). */
   healthStatuses?: string[] | null;
+  /** WATCH: the channel integrations watched; empty or absent means every watch. */
+  watchIds?: string[] | null;
+  /** WATCH: what is reported. */
+  watchEvents?: WatchAlertEvent[] | null;
 }
 
 export interface DeliveryTarget {
@@ -262,7 +285,8 @@ export function blankRule(source: AlertSource, agentId: string): AlertRule {
   return {
     name: "",
     enabled: true,
-    scope: agentId ? { allAgents: false, agentIds: [agentId] } : { allAgents: true, agentIds: [] },
+    // A watch belongs to no agent, so a WATCH rule names none.
+    scope: agentId && source !== "WATCH" ? { allAgents: false, agentIds: [agentId] } : { allAgents: true, agentIds: [] },
     source,
     condition: defaultCondition(source),
     delivery: [],
@@ -278,6 +302,8 @@ export function defaultCondition(source: AlertSource): AlertCondition {
       return { maxNormalizedScore: 0.5, onComment: true };
     case "OUTPUT_MATCH":
       return { path: "properties.escalate", op: "eq", value: true, includeValue: false };
+    case "WATCH":
+      return { watchIds: [], watchEvents: [...WATCH_ALERT_EVENTS] };
     case "HEALTH":
       // healthStatuses left out: the backend then reports both WATCH and NEEDS_ATTENTION.
       return { healthTriggers: ["STATUS_CHANGE", "BURN_RATE"] };

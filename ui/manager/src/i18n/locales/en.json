@@ -7471,7 +7471,23 @@
       "BURN_RATE": "Failures burn the error budget",
       "CRITICAL_TREND": "A critical measure gets significantly worse"
     },
-    "healthStatusesHint": "Report a status change into (none chosen: both)"
+    "healthStatusesHint": "Report a status change into (none chosen: both)",
+    "sourceWatch": "A source watch needs attention",
+    "sourceWatchShort": "Source watches",
+    "watches": "Watches",
+    "watchesHint": "Watches to report (none chosen: all)",
+    "noWatches": "No source watches yet.",
+    "watchEventsLabel": "Events",
+    "watchCount": "Watches: {{n}}",
+    "allWatches": "Every watch",
+    "watchEvent": {
+      "deliveryLimit": "Daily delivery limit reached",
+      "costBudget": "Daily cost budget reached",
+      "sourceFailing": "A source keeps failing",
+      "sourceStopped": "A source was stopped",
+      "itemsFailed": "Items failed to deliver",
+      "waitingOverflow": "Too many items are waiting"
+    }
   },
   "groupLearning": {
     "betToggle": "File as a bet",
@@ -7896,7 +7912,9 @@
     "taskReference": "Reference {{id}}",
     "acceptTitle": "The team must accept this watch",
     "acceptHint": "Add this source to the team's cross-team handoff settings (accepted sources, review first). Until then items fail as not_accepted; redeliver them afterwards.",
-    "openTeam": "Open team {{id}}"
+    "openTeam": "Open team {{id}}",
+    "seeAlerts": "See source watch alerts",
+    "newAlert": "Alert me about this watch"
   },
   "evidence": {
     "title": "Evidence sheets",

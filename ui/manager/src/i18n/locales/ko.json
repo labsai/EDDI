@@ -7471,7 +7471,23 @@
       "BURN_RATE": "실패가 오류 예산을 소진함",
       "CRITICAL_TREND": "핵심 지표가 유의미하게 나빠짐"
     },
-    "healthStatusesHint": "다음으로 바뀌면 알림(선택 없음: 둘 다)"
+    "healthStatusesHint": "다음으로 바뀌면 알림(선택 없음: 둘 다)",
+    "sourceWatch": "소스 감시에 확인이 필요함",
+    "sourceWatchShort": "소스 감시",
+    "watches": "감시",
+    "watchesHint": "알릴 감시(선택하지 않으면 전체)",
+    "noWatches": "아직 소스 감시가 없습니다.",
+    "watchEventsLabel": "이벤트",
+    "watchCount": "감시: {{n}}",
+    "allWatches": "모든 감시",
+    "watchEvent": {
+      "deliveryLimit": "일일 전달 한도 도달",
+      "costBudget": "일일 비용 예산 도달",
+      "sourceFailing": "소스가 계속 실패함",
+      "sourceStopped": "소스가 중지됨",
+      "itemsFailed": "전달에 실패한 항목",
+      "waitingOverflow": "대기 중인 항목이 너무 많음"
+    }
   },
   "groupLearning": {
     "betToggle": "베팅으로 등록",
@@ -7896,7 +7912,9 @@
     "taskReference": "참조 {{id}}",
     "acceptTitle": "팀이 이 감시를 수락해야 합니다",
     "acceptHint": "팀의 팀 간 인계 설정(허용 소스, 먼저 검토)에 이 소스를 추가하세요. 그 전까지 항목은 not_accepted로 실패하며, 이후 다시 전달하세요.",
-    "openTeam": "팀 {{id}} 열기"
+    "openTeam": "팀 {{id}} 열기",
+    "seeAlerts": "소스 감시 알림 보기",
+    "newAlert": "이 감시에 대해 알림 받기"
   },
   "evidence": {
     "title": "근거 시트",

@@ -7471,7 +7471,23 @@
       "BURN_RATE": "Fehler verbrauchen das Fehlerbudget",
       "CRITICAL_TREND": "Eine kritische Kennzahl verschlechtert sich deutlich"
     },
-    "healthStatusesHint": "Statuswechsel melden nach (keiner gewählt: beide)"
+    "healthStatusesHint": "Statuswechsel melden nach (keiner gewählt: beide)",
+    "sourceWatch": "Eine Quellenüberwachung braucht Aufmerksamkeit",
+    "sourceWatchShort": "Quellenüberwachungen",
+    "watches": "Überwachungen",
+    "watchesHint": "Zu meldende Überwachungen (keine gewählt: alle)",
+    "noWatches": "Noch keine Quellenüberwachungen.",
+    "watchEventsLabel": "Ereignisse",
+    "watchCount": "Überwachungen: {{n}}",
+    "allWatches": "Jede Überwachung",
+    "watchEvent": {
+      "deliveryLimit": "Tageslimit für Zustellungen erreicht",
+      "costBudget": "Tägliches Kostenbudget erreicht",
+      "sourceFailing": "Eine Quelle schlägt wiederholt fehl",
+      "sourceStopped": "Eine Quelle wurde gestoppt",
+      "itemsFailed": "Einträge konnten nicht zugestellt werden",
+      "waitingOverflow": "Zu viele Einträge warten"
+    }
   },
   "groupLearning": {
     "betToggle": "Als Wette anlegen",
@@ -7896,7 +7912,9 @@
     "taskReference": "Referenz {{id}}",
     "acceptTitle": "Das Team muss diese Überwachung annehmen",
     "acceptHint": "Fügen Sie diese Quelle den teamübergreifenden Übergabe-Einstellungen des Teams hinzu (akzeptierte Quellen, zuerst prüfen). Bis dahin scheitern Einträge mit not_accepted; stellen Sie sie danach erneut zu.",
-    "openTeam": "Team {{id}} öffnen"
+    "openTeam": "Team {{id}} öffnen",
+    "seeAlerts": "Meldungen der Quellenüberwachungen ansehen",
+    "newAlert": "Bei dieser Überwachung benachrichtigen"
   },
   "evidence": {
     "title": "Beleglisten",

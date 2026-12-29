@@ -7527,7 +7527,23 @@
       "BURN_RATE": "Les échecs consomment le budget d'erreurs",
       "CRITICAL_TREND": "Une mesure critique se dégrade nettement"
     },
-    "healthStatusesHint": "Signaler un changement de statut vers (aucun choisi : les deux)"
+    "healthStatusesHint": "Signaler un changement de statut vers (aucun choisi : les deux)",
+    "sourceWatch": "Une surveillance de sources demande votre attention",
+    "sourceWatchShort": "Surveillances de sources",
+    "watches": "Surveillances",
+    "watchesHint": "Surveillances à signaler (aucune choisie : toutes)",
+    "noWatches": "Aucune surveillance de sources pour l'instant.",
+    "watchEventsLabel": "Événements",
+    "watchCount": "Surveillances : {{n}}",
+    "allWatches": "Toutes les surveillances",
+    "watchEvent": {
+      "deliveryLimit": "Limite quotidienne de livraisons atteinte",
+      "costBudget": "Budget quotidien atteint",
+      "sourceFailing": "Une source échoue à répétition",
+      "sourceStopped": "Une source a été arrêtée",
+      "itemsFailed": "Des éléments n'ont pas pu être livrés",
+      "waitingOverflow": "Trop d'éléments en attente"
+    }
   },
   "groupLearning": {
     "betToggle": "Enregistrer comme pari",
@@ -7952,7 +7968,9 @@
     "taskReference": "Référence {{id}}",
     "acceptTitle": "L'équipe doit accepter cette veille",
     "acceptHint": "Ajoutez cette source aux réglages de transmission entre équipes (sources acceptées, révision d'abord). D'ici là, les éléments échouent avec not_accepted ; relivrez-les ensuite.",
-    "openTeam": "Ouvrir l'équipe {{id}}"
+    "openTeam": "Ouvrir l'équipe {{id}}",
+    "seeAlerts": "Voir les alertes des surveillances de sources",
+    "newAlert": "M'alerter pour cette surveillance"
   },
   "evidence": {
     "title": "Fiches de preuves",
