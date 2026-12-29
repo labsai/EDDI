@@ -209,11 +209,11 @@ Metrics Reference dashboard under **Team Budgets**.
 
 ## In the Manager
 
-- The group's workspace page shows a **team budget card** (cap, spent, remaining, reset date, a History table, and a
+- The team's **Backlog & schedule** page shows a **team budget card** (cap, spent, remaining, reset date, a History table, and a
   badge when the budget is spent or the tenant is the tighter limit). It is absent for a group without a
   `teamBudget`.
 - **Quotas** lists the teams that have a budget, with a bar per team, among the first 50 groups of the group list
-  (the batch endpoint's limit). A budgeted team beyond those is not in the table; read it on its workspace page or
+  (the batch endpoint's limit). A budgeted team beyond those is not in the table; read it on its Backlog & schedule page or
   with `GET /groupstore/groups/{groupId}/budget`. If the budgets cannot be read, the table says so and offers a
   retry.
 - An administrator gets **Adjust this month** (cap and a required reason; refused below the spend) and **Transfer
