@@ -160,6 +160,17 @@ class LoopbackCallerAuthFilterTest {
     }
 
     @Test
+    @DisplayName("a feed-tainted request's loopback carries the feed taint")
+    void forwardsTheFeedTaint() throws Exception {
+        MultivaluedMap<String, Object> headers = new MultivaluedHashMap<>();
+        try (var request = TurnOriginTestSupport.inboundRequest("Feed")) {
+            filterFor(null, null).filter(requestWith(headers));
+        }
+
+        assertEquals(TurnOrigin.FEED, headers.getFirst(TurnOrigin.HEADER));
+    }
+
+    @Test
     @DisplayName("a loopback states an approval only for the approved call's own conversation, not one it runs inline")
     void approvalOnlyForTheApprovedConversation() throws Exception {
         var protection = SelfUngatingGuard.Protection.ofAgent("agent-1");

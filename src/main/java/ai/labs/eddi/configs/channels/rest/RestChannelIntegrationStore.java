@@ -453,8 +453,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      */
     @Override
     public Response decideHeldEmail(String id, String rowId, EmailHeldMailView.DecisionRequest request) {
-        if (TurnOrigin.currentIsEmail()) {
-            throw new ForbiddenException("A conversation an email started cannot decide held mail.");
+        if (TurnOrigin.currentIsTainted()) {
+            throw new ForbiddenException("A conversation an email or a feed started cannot decide held mail.");
         }
         String decision = request == null || request.decision() == null ? null : request.decision().trim();
         if (decision == null || !EmailReviewState.DECISIONS.contains(decision)) {
@@ -637,12 +637,12 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * A conversation an email started never reads held mail: it is other senders'
-     * untrusted text, which the turn could echo or act on (v3 plan §5.3).
+     * A conversation an email or a feed started never reads held mail: it is other
+     * senders' untrusted text, which the turn could echo or act on (v3 plan §5.3).
      */
     private static void refuseTaintedRead() {
-        if (TurnOrigin.currentIsEmail()) {
-            throw new ForbiddenException("A conversation an email started cannot read held mail.");
+        if (TurnOrigin.currentIsTainted()) {
+            throw new ForbiddenException("A conversation an email or a feed started cannot read held mail.");
         }
     }
 

@@ -173,9 +173,9 @@ public class ConversationMemorySnapshot {
      */
     private ResolutionPrincipal.Provenance resolutionProvenance;
     /**
-     * The origin taint ({@code TurnOrigin#EMAIL}) of the conversation, or
-     * {@code null}. Absent in documents written before it existed; an email
-     * conversation among those is still recognised by its user id.
+     * The origin taint ({@code TurnOrigin}: {@code email} or {@code feed}) of the
+     * conversation, or {@code null}. Absent in documents written before it existed;
+     * an email conversation among those is still recognised by its user id.
      */
     private String origin;
     /**

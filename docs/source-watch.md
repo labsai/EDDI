@@ -99,21 +99,32 @@ Turns run as the principal `watch:<integration id>` in a new conversation per de
 
 ## What feed text is not protected by
 
-A turn started by a watch, and the work a team does from a task a watch filed, carry **no
-origin mark**: they are treated like turns from an inbound webhook. The restrictions EDDI puts
-on turns that began with an inbound e-mail do **not** apply: such a turn can never change channel
-integrations or decide approvals, changes agent configuration only when a person approved that
-very call, and runs under the [e-mail channel](email-integration.md)'s own approval gate. Feed text
-that talks a model into a tool call is stopped only by what you configured:
+A feed's publisher is a stranger. EDDI therefore marks the work a watch starts with the
+**origin taint** `feed`: the turns and group discussions it starts, a task it files in a team's
+backlog (also while it waits in the intake inbox and after a person accepts it), the cadence run
+that works that task, and everything those go on to start (delegates, sub-agents, nested
+discussions, check-backs, A2A peers, requests to EDDI's own API). Nothing clears it.
+
+A tainted turn is restricted as a turn that began with an inbound e-mail is
+([the list](email-integration.md#a-mail-cannot-change-its-own-rules)):
+
+- it can never change channel integrations, approvals, shares, secrets, connections, team
+  handoff decisions or team budgets, and never reads or decides held mail;
+- it changes agent configuration and deployments only when a person approved that very call;
+- what it writes to persistent memory, team lessons included, is stored with `origin: "feed"`
+  and is **not shown** to conversations that carry no taint. A team that learns from feed-driven
+  runs does not hand those lessons to its other runs;
+- every HTTP request it sends carries `X-Eddi-Turn-Origin: feed`, to third parties too.
+
+What exists for mail alone does **not** apply: there is no e-mail approval gate, no reply review
+and no send-out grant. So the taint does not stop feed text from talking a model into any other
+tool call. That is stopped only by what you configured:
 
 - give the agent a watch starts **no tools with side effects**, or require
   [approval](hitl.md) for them;
 - for a backlog target keep `REVIEW` intake, so a person reads each item before the team does,
-  and remember that the team's members then work it with all their tools;
+  and remember that the team's members then work it with their tools;
 - on the team that accepts a watch, keep approval gates on tools that send, write or spend.
-
-A dedicated feed origin, with the restrictions but without the e-mail approval gate, does not
-exist yet.
 
 ## Filing items in a team's backlog
 

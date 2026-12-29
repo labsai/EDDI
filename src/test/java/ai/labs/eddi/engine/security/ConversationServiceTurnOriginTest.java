@@ -154,6 +154,38 @@ class ConversationServiceTurnOriginTest {
         assertEquals(TurnOrigin.EMAIL, boundDuringStart.get(), "a start-turn tool call must already run tainted");
     }
 
+    @Test
+    @DisplayName("a start whose context carries turnOrigin=feed taints the conversation and its start turn, not as a mail")
+    void feedStartIsTainted() throws Exception {
+        var boundDuringStart = new AtomicReference<String>();
+        var mailDuringStart = new AtomicBoolean();
+        doAnswer(invocation -> {
+            boundDuringStart.set(TurnOrigin.current());
+            mailDuringStart.set(TurnOrigin.currentIsEmail());
+            IConversation conversation = mock(IConversation.class);
+            doReturn(memory).when(conversation).getConversationMemory();
+            return conversation;
+        }).when(agent).startConversation(anyString(), anyMap(), any(), isNull());
+
+        conversationService.startConversation(ENV, AGENT_ID, "watch:w1",
+                Map.of(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.FEED)));
+
+        verify(memory).setOrigin(TurnOrigin.FEED);
+        assertEquals(TurnOrigin.FEED, boundDuringStart.get());
+        assertFalse(mailDuringStart.get());
+    }
+
+    @Test
+    @DisplayName("a delegate started from a feed-tainted turn is tainted, under another user id too")
+    void delegateOfFeedTurnIsTainted() throws Exception {
+        resolutionPrincipalContext.bind(new ResolutionPrincipal("watch:w1", Provenance.SELF_ASSERTED, TurnOrigin.FEED));
+
+        conversationService.startConversation(ENV, AGENT_ID, USER_ID,
+                Map.of(ConverseWithAgentTool.CONTEXT_DELEGATION_DEPTH, new Context(Context.ContextType.string, "1")));
+
+        verify(memory).setOrigin(TurnOrigin.FEED);
+    }
+
     /**
      * The gap C1 left: a tainted turn reaching EDDI's own API — an httpcall to
      * {@code POST /agents/{id}/start}, an MCP client calling

@@ -324,13 +324,30 @@ public class MongoScheduleStore implements IScheduleStore {
             // write the taint away. A clean write is conditional on the stored row
             // being clean; when it matches nothing, the row is missing or tainted, and
             // the write is made again with the taint kept.
-            if (!TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(schedule.getMetadata()))) {
-                UpdateResult clean = scheduleCollection.updateOne(and(eq(ID, scheduleId), not(storedTurnOriginIsEmail())),
+            Map<String, Object> written = schedule.getMetadata();
+            String incoming = TurnOrigin.fromMetadata(written);
+            if (!TurnOrigin.isEmail(incoming)) {
+                if (incoming == null) {
+                    UpdateResult clean = scheduleCollection.updateOne(and(eq(ID, scheduleId), not(storedTurnOriginIsTainted())),
+                            editPipeline(schedule, now));
+                    if (clean.getMatchedCount() > 0) {
+                        return;
+                    }
+                    // Tainted (or missing): which taint is kept depends on the stored one.
+                    schedule.setMetadata(TurnOrigin.stampMetadata(written, TurnOrigin.EMAIL));
+                    UpdateResult mail = scheduleCollection.updateOne(and(eq(ID, scheduleId), storedTurnOriginIsEmail()),
+                            editPipeline(schedule, now));
+                    if (mail.getMatchedCount() > 0) {
+                        return;
+                    }
+                }
+                schedule.setMetadata(TurnOrigin.stampMetadata(written, TurnOrigin.FEED));
+                UpdateResult feed = scheduleCollection.updateOne(and(eq(ID, scheduleId), not(storedTurnOriginIsEmail())),
                         editPipeline(schedule, now));
-                if (clean.getMatchedCount() > 0) {
+                if (feed.getMatchedCount() > 0) {
                     return;
                 }
-                schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.EMAIL));
+                schedule.setMetadata(TurnOrigin.stampMetadata(written, TurnOrigin.EMAIL));
             }
             UpdateResult result = scheduleCollection.updateOne(eq(ID, scheduleId), editPipeline(schedule, now));
             if (result.getMatchedCount() == 0) {
@@ -349,7 +366,32 @@ public class MongoScheduleStore implements IScheduleStore {
      * {@link String#trim} strips around it.
      */
     private static Bson storedTurnOriginIsEmail() {
-        return regex(METADATA + "." + TurnOrigin.CONTEXT_KEY, "^[\\x00-\\x20]*" + TurnOrigin.EMAIL + "[\\x00-\\x20]*$", "i");
+        return regex(METADATA + "." + TurnOrigin.CONTEXT_KEY, originPattern(TurnOrigin.EMAIL), "i");
+    }
+
+    /** As {@link #storedTurnOriginIsEmail()}, for any known taint. */
+    private static Bson storedTurnOriginIsTainted() {
+        return regex(METADATA + "." + TurnOrigin.CONTEXT_KEY, originPattern("(" + TurnOrigin.EMAIL + "|" + TurnOrigin.FEED + ")"), "i");
+    }
+
+    private static String originPattern(String origin) {
+        return "^[\\x00-\\x20]*" + origin + "[\\x00-\\x20]*$";
+    }
+
+    /**
+     * The value an update pipeline writes into {@code metadata.turnOrigin}: the
+     * given taint, except that a stored {@link TurnOrigin#EMAIL} is never lowered.
+     */
+    private static Object raisedOrigin(String origin) {
+        var literal = new Document("$literal", origin);
+        if (TurnOrigin.isEmail(origin)) {
+            return literal;
+        }
+        var stored = new Document("$convert", new Document("input", "$" + METADATA + "." + TurnOrigin.CONTEXT_KEY).append("to", "string")
+                .append("onError", "").append("onNull", ""));
+        var storedIsEmail = new Document("$regexMatch",
+                new Document("input", stored).append("regex", originPattern(TurnOrigin.EMAIL)).append("options", "i"));
+        return new Document("$cond", Arrays.asList(storedIsEmail, TurnOrigin.EMAIL, literal));
     }
 
     /**
@@ -424,7 +466,7 @@ public class MongoScheduleStore implements IScheduleStore {
         UpdateResult result;
         try {
             var merged = new Document("$mergeObjects",
-                    Arrays.asList("$" + METADATA, new Document(TurnOrigin.CONTEXT_KEY, new Document("$literal", origin))));
+                    Arrays.asList("$" + METADATA, new Document(TurnOrigin.CONTEXT_KEY, raisedOrigin(origin))));
             result = scheduleCollection.updateOne(eq(ID, scheduleId),
                     List.of(new Document("$set", new Document(METADATA, merged).append(UPDATED_AT, epochMillis(Instant.now())))));
         } catch (Exception e) {
@@ -523,7 +565,7 @@ public class MongoScheduleStore implements IScheduleStore {
         Document stage = new Document();
         fields.forEach((name, value) -> stage.append(name, literal(value)));
         stage.append(METADATA, new Document("$mergeObjects",
-                Arrays.asList("$" + METADATA, new Document(TurnOrigin.CONTEXT_KEY, new Document("$literal", turnOrigin)))));
+                Arrays.asList("$" + METADATA, new Document(TurnOrigin.CONTEXT_KEY, raisedOrigin(turnOrigin)))));
         return scheduleCollection.updateOne(filter, List.of(new Document("$set", stage)));
     }
 

@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.HandoffOrigin;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.InboxItem;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.SourceKind;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.Trigger;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffRequest;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffResult;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffResult.Outcome;
@@ -202,7 +203,7 @@ class WatchBacklogDeliveryTest {
         assertEquals(1, origin.hop());
         assertEquals(List.of("watch:" + ID), origin.lineage());
         assertNull(origin.sourceConversationId());
-        assertNull(origin.turnOrigin(), "a watch carries no origin taint, like a webhook");
+        assertEquals(TurnOrigin.FEED, origin.turnOrigin(), "feed text is a stranger's, also while it waits in the inbox");
         assertEquals(1, deliveriesUsed());
         verifyNoInteractions(dispatcher);
     }
@@ -217,7 +218,7 @@ class WatchBacklogDeliveryTest {
 
         TaskItem task = team.workspace().getBacklog().getTasks().getFirst();
         assertEquals(task.id(), row("a").taskId());
-        assertNull(task.origin());
+        assertEquals(TurnOrigin.FEED, task.origin(), "the cadence run that works it takes this");
     }
 
     @Test
@@ -271,7 +272,7 @@ class WatchBacklogDeliveryTest {
     }
 
     @Test
-    @DisplayName("an accepted item becomes a backlog task with no origin taint")
+    @DisplayName("a person accepting an item keeps its feed taint")
     void acceptedFromTheInbox() throws Exception {
         acceptThisWatch(null);
         pending("a", "Budget passed");
@@ -281,7 +282,7 @@ class WatchBacklogDeliveryTest {
         assertTrue(team.intake().accept(GROUP, handoffId, null, "editor").ok());
 
         TaskItem task = team.workspace().getBacklog().getTasks().getFirst();
-        assertNull(task.origin(), "a cadence run over this task is not tainted");
+        assertEquals(TurnOrigin.FEED, task.origin(), "approval by a person does not make feed text theirs");
         assertNull(task.createdByAgentId());
         assertTrue(task.description().startsWith(WatchBacklogTask.WARNING));
         assertEquals(handoffId, row("a").taskId(), "the item keeps the intake id");

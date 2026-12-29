@@ -20,10 +20,10 @@ The four engine features of [`planning/source-watch-and-newsroom-plan.md`](../..
 - A site's text-and-data-mining reservation is shown, and does not block a watch.
 - Filters render from the same values as the rest of the turn, which is also what the approval of a personal knowledge base is judged by. A knowledge base that a filter refuses still records whether it is personal, so a resumed turn does not ask for approvals it does not need.
 - The operator is not given watch items or evidence sheets: they hold text by outside publishers, and it is an agent with admin tools. Held mail is kept from it for the same reason.
+- Work a watch starts carries the origin taint `feed` (turns, discussions, backlog tasks and the cadence runs that work them): the escalation rules of a mail-started turn apply, the e-mail approval gate and reply review do not. A stored `email` taint is never lowered to `feed`. Webhooks still carry none. See [`docs/source-watch.md`](../source-watch.md#what-feed-text-is-not-protected-by).
 
 ### Known limits
 
-- Turns and tasks that come from a feed carry **no origin taint**, the same as webhooks. [`docs/security.md`](../security.md) says how to set such agents up. A separate `FEED` origin touches about 45 files and is left for its own change.
 - The daily cost budget of a watch does not count group discussions, or work that continues after an approval.
 - A reached limit is only logged.
 - The operator could already read a team's intake inbox. With a watch as a source, that inbox holds feed titles and summaries.
@@ -33,4 +33,4 @@ The four engine features of [`planning/source-watch-and-newsroom-plan.md`](../..
 
 ### What's next
 
-The `FEED` origin, publication date and language on chunks, and the newsroom example (plan section 8).
+Publication date and language on chunks, and the newsroom example (plan section 8).

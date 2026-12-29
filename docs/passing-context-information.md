@@ -119,7 +119,7 @@ behalf, and the engine trusts them to decide what a turn may do:
 | `delegationAllowanceId` | `converse_with_agent`, `create_sub_agent` | The stored allowance of the delegation this turn belongs to (see [Cost ceilings across delegations](group-conversations.md#cost-ceilings-across-delegations)) |
 | `scheduleFireId` | [Schedules](scheduling.md) | The run a scheduled fire belongs to, which [`toolQuotas`](langchain.md) rules with `window: "RUN"` count per |
 | `scheduleMaxCostPerFire` | [Schedules](scheduling.md) | The fire's `maxCostPerFire` allowance |
-| `turnOrigin` | The [email channel](email-integration.md#managing-senders), groups and scheduled check-backs | Taints a conversation a mail started (`email`), so its turns cannot change channel integrations or decide approvals |
+| `turnOrigin` | The [email channel](email-integration.md#managing-senders), groups and scheduled check-backs | Taints a conversation a mail (`email`) or a [source watch](source-watch.md) (`feed`) started, so its turns cannot change channel integrations or decide approvals |
 | `attachmentShareDepth` | `converse_with_agent` with [files](langchain.md#handing-files-to-a-delegated-agent) | How many hops the files handed to this conversation have travelled, which `documents.sharing.maxDepth` bounds. Its extension `attachmentShareDepthMax` carries the sender's hop limit and is reserved with it |
 | `emailIntegration` | [Email channel](email-integration.md) | The integration a mail's turn came from |
 | `followUpDepth` | [Follow-up scheduling](agent-ops-tools.md#follow-up-scheduling) | Which check-back in a row started this turn; the booking tool counts on from it (`agentOps.followUp.maxChainLength`) |

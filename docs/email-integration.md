@@ -779,6 +779,11 @@ over A2A (the `X-Eddi-Turn-Origin` header). The taint is stored with the convers
 a self-continuation still carries it, and nothing clears it. A conversation of an `email:` or `email-anon:` user
 counts as tainted even when it predates the stored taint.
 
+A [source watch](source-watch.md#what-feed-text-is-not-protected-by) taints what it starts the same way, with
+`origin=feed`. Everything below about refused operations, carrying the taint and persistent memory holds for it too
+(the values read `feed`); the email approval gate, reply review and send-out grants are for `email` alone. Where both
+meet, the taint is `email`, and a stored `email` is never lowered to `feed`.
+
 The A2A header is accepted from any caller, without proof that a mail was involved, because it can only restrict. It
 is stored like any taint: when a peer reuses an A2A context, the conversation behind it stays tainted, and later turns
 in that context are refused the guarded operations below even if they did not send the header. That is a loss of

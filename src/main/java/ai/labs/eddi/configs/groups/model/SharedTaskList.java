@@ -73,12 +73,13 @@ public class SharedTaskList {
      *            date) - {@code null} for an ordinary task, so every stored task
      *            and every old config reads unchanged
      * @param origin
-     *            the origin taint ({@code TurnOrigin#EMAIL}) of the turn that filed
-     *            or changed the task, or {@code null}: a mail, or a turn a mail
-     *            started, wrote it. Sticky — {@link SharedTaskList} never lets a
-     *            replacement clear it — and a cadence that pulls a tainted task
-     *            runs a tainted discussion (email plan v3 §5.3). An old document
-     *            reads as untainted.
+     *            the origin taint ({@code TurnOrigin}: {@code email} or
+     *            {@code feed}) of the turn that filed or changed the task, or
+     *            {@code null}: a mail or a feed, or a turn one of them started,
+     *            wrote it. Sticky — {@link SharedTaskList} never lets a replacement
+     *            clear it — and a cadence that pulls a tainted task runs a tainted
+     *            discussion (email plan v3 §5.3). An old document reads as
+     *            untainted.
      */
     public record TaskItem(
             String id,

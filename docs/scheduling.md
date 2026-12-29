@@ -385,9 +385,9 @@ an MCP `create_schedule` or a ZIP import) drops `followupType`, `followupTarget`
 add them to a schedule that is not already a check-back: otherwise a schedule writer could make
 the conversation the scheduler created for that schedule pass for a borrowed one, and a delete
 or reset would leave it open. A `PUT` to a check-back keeps the stored markers —
-`followupType`, `followupTarget`, `bookedByAgentId`, `bookedInConversationId`, `conversationId` and the email origin taint
+`followupType`, `followupTarget`, `bookedByAgentId`, `bookedInConversationId`, `conversationId` and the origin taint
 `turnOrigin` — whatever the body says about them: an edit can neither drop the taint of a
-check-back a mail-started turn booked, and a body cannot add one; the only way an edit adds it is being made from a mail-started turn, which taints the schedule by its own origin.
+check-back a tainted (mail- or feed-started) turn booked, and a body cannot add one; the only way an edit adds it is being made from a tainted turn, which taints the schedule by its own origin.
 
 `emailApprovalGate` — the email approval gate a mail-tainted schedule fires under — is EDDI's
 too. A body never sets it: a create drops it, and an edit keeps the stored one. A schedule a
