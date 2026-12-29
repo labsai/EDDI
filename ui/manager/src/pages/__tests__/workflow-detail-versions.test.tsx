@@ -221,7 +221,8 @@ describe("WorkflowDetailPage — versions and the agent", () => {
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("?version=3&agentId=agent1&agentVer=3"));
   });
 
-  it("stays on a version chosen while the agent was still being written", async () => {
+  // 2 is the version the save started from: choosing it again is a choice too.
+  it.each([1, 2])("stays on version %i chosen while the agent was still being written", async (chosen) => {
     let finish = () => {};
     const held = new Promise<void>((resolve) => (finish = resolve));
     let agentWrites = 0;
@@ -248,11 +249,13 @@ describe("WorkflowDetailPage — versions and the agent", () => {
     await removeFirstStep();
     await userEvent.setup().click(screen.getByTestId("save-btn"));
     await waitFor(() => expect(agentWrites).toBe(1));
-    await act(() => router.navigate("/manage/workflowview/wf1?version=1&agentId=agent1&agentVer=3"));
+    // The saved workflow is in the address before the agent is written.
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("?version=3&agentId=agent1&agentVer=3"));
+    await act(() => router.navigate(`/manage/workflowview/wf1?version=${chosen}&agentId=agent1&agentVer=3`));
     finish();
     // The agent version follows; the workflow version the user opened stays.
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("?version=1&agentId=agent1&agentVer=4"));
-    expect(screen.getByTestId("version-badge")).toHaveTextContent("v1");
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(`?version=${chosen}&agentId=agent1&agentVer=4`));
+    expect(screen.getByTestId("version-badge")).toHaveTextContent(`v${chosen}`);
   });
 
   it("a plain Save without an agent context writes only the workflow", async () => {
@@ -290,6 +293,8 @@ describe("WorkflowDetailPage — leaving with unsaved edits", () => {
   // Changing the address during the save would make the router drop the
   // navigation it holds, and "Save & leave" would save but stay.
   it("Save & leave saves and then leaves", async () => {
+    let finish = () => {};
+    const held = new Promise<void>((resolve) => (finish = resolve));
     const saved: { kind: string; body: { workflowSteps?: unknown[]; workflows?: string[] } }[] = [];
     server.use(
       http.put("*/workflowstore/workflows/:id", async ({ request, params }) => {
@@ -301,6 +306,7 @@ describe("WorkflowDetailPage — leaving with unsaved edits", () => {
       }),
       http.put("*/agentstore/agents/:id", async ({ request, params }) => {
         saved.push({ kind: "agent", body: (await request.json()) as object });
+        await held;
         return new HttpResponse(null, {
           status: 200,
           headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${params.id}?version=4` },
@@ -337,9 +343,12 @@ describe("WorkflowDetailPage — leaving with unsaved edits", () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId("leave-link"));
     await user.click(await screen.findByTestId("unsaved-save"));
+    // Still here until the last write has landed.
+    await waitFor(() => expect(saved.map((s) => s.kind)).toEqual(["workflow", "agent"]));
+    expect(screen.getByTestId("location")).toHaveTextContent("/manage/workflowview/wf1");
+    finish();
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/elsewhere$/));
     // Leaving without the edit would end on the same page.
-    expect(saved.map((s) => s.kind)).toEqual(["workflow", "agent"]);
     expect(saved[0]!.body.workflowSteps).toHaveLength(5);
     expect(saved[1]!.body.workflows).toEqual(["eddi://ai.labs.workflow/workflowstore/workflows/wf1?version=3"]);
   });

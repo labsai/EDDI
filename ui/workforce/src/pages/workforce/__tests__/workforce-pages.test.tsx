@@ -248,7 +248,7 @@ describe("Workforce Pages", () => {
       await user.click(nextBtn);
 
       // Step 2: Team builder
-      expect(await screen.findByText(/Team name/i)).toBeInTheDocument();
+      expect(await screen.findByTestId("board-name-input")).toBeInTheDocument();
 
       // Back button should work
       const backBtn = screen.getByTestId("workforce-wizard-back");

@@ -338,16 +338,19 @@ export function WorkflowDetailPage() {
   }, [id, searchParams]);
 
   // After a save, a reload has to open what was saved. A link that names no
-  // version keeps naming none: it means the latest. What the user opened while
-  // the save was running (`from` is the address it started at) is left alone.
+  // version keeps naming none: it means the latest. Each part is written as soon
+  // as it is saved, so a version the user opens afterwards is never overwritten;
+  // `from` is the address the save started at, in case they left it since.
   const followSavedVersions = useCallback(
-    (from: typeof shown.current, saved: { version: number; agentVer?: number }) => {
+    (from: typeof shown.current, saved: { version?: number; agentVer?: number }) => {
       const now = shown.current;
       if (!from || !now || now.id !== from.id) return;
       const same = (key: string) => now.params.get(key) === from.params.get(key);
       const next = new URLSearchParams(now.params);
-      if (next.has("version") && same("version")) next.set("version", String(saved.version));
+      if (saved.version !== undefined && next.has("version") && same("version")) next.set("version", String(saved.version));
       if (saved.agentVer !== undefined && same("agentId") && same("agentVer")) next.set("agentVer", String(saved.agentVer));
+      // At once: a later part may be written before the page has rendered this one.
+      shown.current = { id: now.id, params: next };
       setSearchParams(next, { replace: true });
     },
     [setSearchParams],
@@ -414,13 +417,11 @@ export function WorkflowDetailPage() {
     }
     // Track the new version so subsequent saves target the correct version
     setVersion(newWorkflowVersion);
+    if (followUrl) followSavedVersions(from, { version: newWorkflowVersion });
     setLocalExtensions(null);
     setCreatedResources([]);
 
-    if (!agent || !agentId || !currentAgentVer) {
-      if (followUrl) followSavedVersions(from, { version: newWorkflowVersion });
-      return { newWorkflowVersion };
-    }
+    if (!agent || !agentId || !currentAgentVer) return { newWorkflowVersion };
 
     const newWfUri = `eddi://ai.labs.workflow/workflowstore/workflows/${id}?version=${newWorkflowVersion}`;
     const updatedAgent: Agent = {
@@ -438,13 +439,12 @@ export function WorkflowDetailPage() {
       }
       setAgentCompatible(false);
       setCurrentAgentVer(newAgentVersion);
-      if (followUrl) followSavedVersions(from, { version: newWorkflowVersion, agentVer: newAgentVersion });
+      if (followUrl) followSavedVersions(from, { agentVer: newAgentVersion });
       queryClient.invalidateQueries({ queryKey: ["agents"] });
       return { newWorkflowVersion, newAgentVersion };
     } catch (err) {
       // The workflow is written; only the agent still points at the old one.
       // The mismatch banner offers the way forward.
-      if (followUrl) followSavedVersions(from, { version: newWorkflowVersion });
       throw new AgentReferenceError(
         t(
           "packageEditor.agentUpdateFailed",
@@ -572,7 +572,7 @@ export function WorkflowDetailPage() {
       setAgentCompatible(false);
       if (newAgentVersion !== null) {
         setCurrentAgentVer(newAgentVersion);
-        followSavedVersions(from, { version: resolvedVersion, agentVer: newAgentVersion });
+        followSavedVersions(from, { agentVer: newAgentVersion });
       }
       queryClient.invalidateQueries({ queryKey: ["agents"] });
       showSavedNotLiveToast({ t, queryClient, agentId, newAgentVersion });
