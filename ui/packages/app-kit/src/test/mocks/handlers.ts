@@ -6358,6 +6358,7 @@ export const backupSyncHandlers = [
       deliveryId: null,
       conversationId: null,
       groupConversationId: null,
+      taskId: null,
       attempts: 0,
       nextAttemptAt: null,
       lastError: null,
