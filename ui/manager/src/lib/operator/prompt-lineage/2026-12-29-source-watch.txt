@@ -1,0 +1,12 @@
+# Lines of the default operator instructions that revision note 2026-12-29-source-watch added. Generated; see history.txt.
+0017b44c
+253eecc0
+3b0c9b1b
+4026f6ea
+56064910
+7925c941
+8c478052
+a6617424
+c4829521
+c666a520
+f18685f1
