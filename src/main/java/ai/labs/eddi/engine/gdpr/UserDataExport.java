@@ -5,7 +5,6 @@
 package ai.labs.eddi.engine.gdpr;
 
 import ai.labs.eddi.configs.groups.model.GroupConversation;
-import ai.labs.eddi.configs.groups.model.EvidenceSheet;
 import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
@@ -90,11 +89,6 @@ import java.util.Map;
  *            true when the user has more audit entries than the cap, so
  *            {@code auditEntries} holds only the newest — the bundle is then
  *            incomplete
- * @param evidenceSheets
- *            the evidence sheets the user's discussions created (claims and
- *            sources; other teams' usage records are left out), capped
- * @param evidenceSheetsTruncated
- *            true when that cap bit - the bundle is then incomplete
  *
  * @author ginccc
  * @since 6.0.0
@@ -118,24 +112,7 @@ public record UserDataExport(
         boolean sharedArtifactsTruncated,
         List<String> failedCategories,
         List<String> notices,
-        boolean auditEntriesTruncated,
-        List<EvidenceSheetExportEntry> evidenceSheets,
-        boolean evidenceSheetsTruncated) {
-
-    /** The shape that predates the evidence sheet section: none. */
-    public UserDataExport(String userId, Instant exportedAt, List<UserMemoryEntry> memories,
-            List<ConversationExportEntry> conversations, List<UserConversation> managedConversations,
-            List<AuditExportEntry> auditEntries, List<AttachmentExportEntry> attachments,
-            int totalConversations, boolean conversationsTruncated, List<String> failedConversationIds,
-            List<ConnectionGrantExportEntry> connectionGrants, Map<String, Object> additionalData,
-            List<GroupConversationExportEntry> groupConversations, boolean groupConversationsTruncated,
-            List<SharedArtifactExportEntry> sharedArtifacts, boolean sharedArtifactsTruncated, List<String> failedCategories,
-            List<String> notices, boolean auditEntriesTruncated) {
-        this(userId, exportedAt, memories, conversations, managedConversations, auditEntries, attachments, totalConversations,
-                conversationsTruncated, failedConversationIds, connectionGrants, additionalData, groupConversations,
-                groupConversationsTruncated, sharedArtifacts, sharedArtifactsTruncated, failedCategories, notices, auditEntriesTruncated,
-                List.of(), false);
-    }
+        boolean auditEntriesTruncated) {
 
     /**
      * Backward-compatible constructor for the shape that predates
@@ -178,7 +155,6 @@ public record UserDataExport(
         sharedArtifacts = sharedArtifacts == null ? List.of() : List.copyOf(sharedArtifacts);
         failedCategories = failedCategories == null ? List.of() : List.copyOf(failedCategories);
         notices = notices == null ? List.of() : List.copyOf(notices);
-        evidenceSheets = evidenceSheets == null ? List.of() : List.copyOf(evidenceSheets);
     }
 
     /**
@@ -325,7 +301,7 @@ public record UserDataExport(
     public boolean complete() {
         return !conversationsTruncated && failedConversationIds.isEmpty() && omittedCategories().isEmpty()
                 && !additionalData.containsValue(EXPORT_FAILED) && !groupConversationsTruncated && !sharedArtifactsTruncated
-                && !auditEntriesTruncated && !evidenceSheetsTruncated
+                && !auditEntriesTruncated
                 && failedCategories.isEmpty() && additionalData.values().stream().noneMatch(UserDataExport::isSectionTruncated);
     }
 
@@ -391,18 +367,6 @@ public record UserDataExport(
             long version,
             String content,
             List<SharedArtifact.ArtifactRevision> history,
-            Instant createdAt,
-            Instant updatedAt) {
-    }
-
-    /** An evidence sheet one of the user's discussions created. */
-    public record EvidenceSheetExportEntry(
-            String sheetId,
-            String ownerGroupId,
-            String title,
-            String status,
-            long version,
-            List<EvidenceSheet.Claim> claims,
             Instant createdAt,
             Instant updatedAt) {
     }

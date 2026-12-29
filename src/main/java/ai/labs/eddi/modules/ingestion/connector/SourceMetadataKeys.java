@@ -20,9 +20,9 @@ import java.util.List;
  *
  * <p>
  * Chunks are written today with {@code documentId}, {@code url}, {@code title},
- * {@code sourceName}, {@code sourceKey}, {@code runId}, {@code ingestedAt},
- * {@code ingestedAtMillis} and {@code kbId}. The other keys are reserved:
- * copying them onto chunks comes with the connectors that produce them.
+ * {@code sourceName}, {@code sourceKey}, {@code runId}, {@code ingestedAt} and
+ * {@code kbId}. The other keys are reserved: copying them onto chunks comes
+ * with the connectors that produce them.
  */
 public final class SourceMetadataKeys {
 

@@ -71,7 +71,6 @@ describe("TaskGuardrailsSection", () => {
       "judge",
       "json-object",
       "expression",
-      "near-copy",
       "disclosure",
     ]);
   });

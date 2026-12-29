@@ -6264,9 +6264,6 @@ export const backupSyncHandlers = [
     });
   }),
 
-  // ── Evidence sheets (`IRestGroupEvidence`): none unless a test says otherwise ──
-  http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json([])),
-
   // ── Source watch (channelType "watch"), field names as in `WatchViews`; null fields are omitted, as the server does ──
   http.post("*/channelstore/watch/preview", async ({ request }) => {
     const settings = (await request.json()) as { sources?: { id: string; url: string; label?: string }[] };

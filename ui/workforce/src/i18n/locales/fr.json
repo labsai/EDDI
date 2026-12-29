@@ -19,19 +19,6 @@
       "finalAnswer": "Réponse finale",
       "phase": "Phase",
       "roundResult": "Résultat du tour"
-    },
-    "evidence": {
-      "label": "Fiches de preuves",
-      "hint": "Les membres consignent des affirmations avec leurs sources ; les fiches subsistent après la discussion. Les outils intégrés doivent aussi être activés pour les agents.",
-      "sharedWith": "Partagées avec",
-      "sharedWithHint": "Ces équipes peuvent lire les fiches de cette équipe si elles l'indiquent aussi.",
-      "readFrom": "Lire depuis",
-      "readFromHint": "Cette équipe souhaite lire les fiches de ces équipes ; chacune doit aussi les partager avec elle.",
-      "addTeam": "Ajouter une équipe",
-      "removeTeam": "Retirer l'équipe {{number}} de « {{list}} »",
-      "tooMany": "20 équipes au maximum par liste.",
-      "twice": "Une équipe figure deux fois.",
-      "badId": "Choisissez une équipe sur chaque ligne."
     }
   },
   "Workforce": {
@@ -107,10 +94,7 @@
       "artifactsPanel": "Panneau des artefacts partagés",
       "artifactsTitle": "Artefacts partagés",
       "artifactsClose": "Fermer les artefacts partagés",
-      "artifactsHint": "Les membres de l’équipe les rédigent avec leurs outils. Vous pouvez lire chaque version que le serveur conserve encore.",
-      "evidence": "Fiches de preuves ({{n}})",
-      "evidencePanel": "Panneau des fiches de preuves",
-      "evidenceClose": "Fermer les fiches de preuves"
+      "artifactsHint": "Les membres de l’équipe les rédigent avec leurs outils. Vous pouvez lire chaque version que le serveur conserve encore."
     },
     "olderWork": {
       "add": "Ajouter aux miens",

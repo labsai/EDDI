@@ -175,88 +175,6 @@ parameters. The `name` must match the `name` field of the `RagConfiguration`, no
 
 When `enableWorkflowRag` is `true`, the system retrieves from every KB the workflow binds, with no per-KB list to maintain. **If `knowledgeBases` is non-empty, `enableWorkflowRag` and `ragDefaults` are ignored** and only the named KBs are searched. It still discovers those KBs from the workflow's `eddi://ai.labs.rag` steps — an agent with no such step has nothing to auto-discover.
 
-#### Metadata filters
-
-A knowledge base reference can restrict which chunks are retrieved, by source, title or ingestion
-date. The vector store applies the filter **while it searches**, so `maxResults` counts matching
-chunks only.
-
-```json
-{
-  "knowledgeBases": [{
-    "name": "newsroom-archive",
-    "maxResults": 5,
-    "filters": [
-      { "key": "sourceName", "oneOf": ["reuters", "dpa"] },
-      { "key": "ingestedAt", "maxAgeDays": 30 },
-      { "key": "title", "equals": "{context.headline}" }
-    ],
-    "onEmptyFilterValue": "noResults"
-  }]
-}
-```
-
-All conditions must hold (AND). Without `filters` nothing changes. A workflow-discovery task
-(`enableWorkflowRag`) has no references, so it cannot filter.
-
-| Key | Holds | Written by | Operators |
-|---|---|---|---|
-| `sourceName` | the ingestion source's `name` | ingestion sources | `equals`, `oneOf` |
-| `source` | the `documentName` | `POST .../ingest` | `equals`, `oneOf` |
-| `title` | the document title (capped) | ingestion sources | `equals`, `oneOf` |
-| `url` | the citation URL | ingestion sources | `equals`, `oneOf` |
-| `documentId` | the document id | ingestion sources | `equals`, `oneOf` |
-| `ingestedAt` | when the chunk was last embedded | ingestion sources and `POST .../ingest` | `since`, `after`, `before`, `maxAgeDays` |
-
-Each condition has exactly one operator. Other keys are refused when the configuration is saved.
-There is no `language` or tag key: ingestion does not write one.
-
-**A chunk that lacks the filtered key is never returned.** A filter on `title` excludes everything
-sent through `POST .../ingest`, which has none.
-
-**Dates.** A value is a day (`2026-03-01`, meaning the whole UTC day) or an instant with an offset
-(`2026-03-01T09:00:00+01:00`). `since` is on or after, `after` is later than (for a day: from the
-next day), `before` is earlier than (for a day: before it starts). `maxAgeDays` counts 24-hour
-days back from now.
-
-> **`ingestedAt` is not the publication date.** It is when EDDI last embedded the chunk: a changed
-> document, and a rebuilt or re-embedded knowledge base, get a new one. Modification dates from a
-> source are not stored on chunks.
->
-> **Re-ingest once before filtering on dates.** Date conditions compare a numeric key,
-> `ingestedAtMillis`, that only chunks written by this version or later carry. Older chunks are
-> left out by every date condition until their documents are embedded again (purge and run the
-> source, or send the document again with `replace=true`).
-
-**Templates.** `equals`, `oneOf`, `since`, `after` and `before` may be templates such as
-`{context.topic}`, rendered from the turn's data. The result is used as a value only; it is never
-rendered again. If a value renders **empty** (a missing context variable renders empty), the default
-`onEmptyFilterValue: noResults` searches nothing for that knowledge base. `skipCondition` leaves
-that one condition out and logs a warning — it widens the search, so choose it only when that is
-acceptable. An empty element of a `oneOf` list is dropped; an empty list counts as empty. A date
-that renders to something unreadable, a render error, or an invalid stored condition always
-searches nothing, whatever the setting.
-
-The filter is added to the [knowledge base isolation](#knowledge-base-isolation) filter and never
-replaces it; the audience and document-index rules are unchanged. The `rag:trace:<taskId>` entry
-lists the filtered keys (`filterKeys`, `filterSkippedKeys`, or `filtered` with the reason), not
-the values. Filters apply to agent retrieval; the editor tools under `/ragstore/rags/` (`/search`,
-`/evaluate`, `/chunks`) and `httpCallRag` do not use them.
-
-#### What each store does with metadata and filters
-
-Every ingestion source writes the keys above as strings, plus the numeric `ingestedAtMillis`. All
-six stores apply the filter inside the search.
-
-| Store | How values are stored | Filter applied in search | Needs | Verified by |
-|---|---|---|---|---|
-| `in-memory` | Java values | yes | — | unit tests |
-| `pgvector` | `json`/`jsonb` column; compared as `text` or `bigint` | yes, a `WHERE` with bound parameters | — | Testcontainers (`KnowledgeBaseFilterPgVectorIT`) |
-| `chroma` | string and number metadata | yes, `where` | — | Testcontainers (`KnowledgeBaseFilterChromaIT`) |
-| `mongodb-atlas` | nested `metadata` document | yes, the `$vectorSearch` pre-filter | every filtered field declared as `filter` in the vector index (`metadata.sourceName`, `metadata.ingestedAtMillis`, …), or Atlas rejects the search and the trace records the failure | translation: unit tests; index requirement: Atlas documentation, not tested here |
-| `elasticsearch` | dynamic mapping: text with a `.keyword` sub-field, numbers as `long` | yes, the k-NN `filter` | the default dynamic mapping (EDDI creates no explicit one); with Elasticsearch's default `ignore_above: 256`, a longer text value (a long `url` or `title`) never matches | library source and unit tests; server mapping behaviour not tested here |
-| `qdrant` | payload fields | yes, the query filter | — (a payload index only makes it faster) | library source; filter translation in unit tests only |
-
 #### Option 3: httpCall RAG
 
 ```json
@@ -3702,5 +3620,5 @@ Config-driven knowledge bases for LLM tasks, httpCall-based RAG, six vector stor
 
 - More ingestion source types — email, a person's own Google Drive (sitemap discovery already ships with web sources — see [Sitemaps](#sitemaps))
 - OCR for scanned PDFs and images
-- Advanced retrieval: re-ranking, hybrid search, filtering on language or tags
+- Advanced retrieval: re-ranking, hybrid search, metadata filtering
 - ONNX in-process embeddings (air-gapped / edge deployments)

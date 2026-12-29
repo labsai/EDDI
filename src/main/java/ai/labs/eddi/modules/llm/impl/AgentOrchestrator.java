@@ -87,7 +87,6 @@ import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.modules.llm.tools.GroupDiscussionLauncher;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
-import ai.labs.eddi.engine.groups.evidence.EvidenceService;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -438,13 +437,6 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile ISharedArtifactStore sharedArtifactStore;
-
-    /**
-     * Evidence sheets. Field-injected like the above; {@code EvidenceToolsProvider}
-     * treats null as "no evidence tools".
-     */
-    @Inject
-    volatile EvidenceService evidenceService;
 
     /**
      * The agent-operations tools (team scorecard, budget proposal, follow-up
@@ -1095,7 +1087,6 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService,
                         new HandoffFileSupport(attachmentStore, documentLibraryService, documentSettings, teamLibraryEnvironment)),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
-                new EvidenceToolsProvider(liveDiscussionRegistry, agentGroupStore, evidenceService),
                 new GroupShareToolsProvider(liveDiscussionRegistry, agentGroupStore, attachmentShareService, attachmentStore, documentSettings,
                         maxAttachmentsPerTurn),
                 documentToolsProvider().withOpenableFiles(openableFiles), libraryTools, new AttachmentToolsProvider(contextual, openableFiles)));

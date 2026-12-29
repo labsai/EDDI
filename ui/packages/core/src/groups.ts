@@ -721,20 +721,6 @@ export interface ArtifactConfig {
 }
 export const ARTIFACT_DEFAULT_MAX_PER_DISCUSSION = 5;
 
-/**
- * Governs evidence sheets (backend `AgentGroupConfiguration.EvidenceConfig`).
- * Absent or `allowEvidenceTools: false` means the tools are never assembled.
- * Another team reads a sheet only when the owner lists it in `sharedWith` and it
- * lists the owner in `readFrom`.
- */
-export interface EvidenceConfig {
-  allowEvidenceTools: boolean;
-  sharedWith?: string[];
-  readFrom?: string[];
-}
-/** Most group ids in `sharedWith` and in `readFrom`. */
-export const EVIDENCE_MAX_GROUPS = 20;
-
 /** What an expired HUMAN turn does (I6). */
 export type OnHumanTimeout = "SKIP_TURN" | "ABORT";
 

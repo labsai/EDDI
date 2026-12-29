@@ -450,8 +450,6 @@ eddi_group_outcomes_total{outcome}  # Team outcome reports: recorded, duplicate,
 eddi_group_lessons_total{outcome}  # Team lesson consolidation: merged, retired, rejected, skipped_changed, run_completed, run_skipped, run_failed (see team-learning-loop.md)
 eddi_team_handoff_intake_total{outcome}      # Intake decisions: approved, approved_edited, rejected
 eddi_team_handoff_store_failures_total{operation}  # Store failures while handing off
-eddi_evidence_tool_total{operation,outcome}  # Evidence sheet tool calls (see evidence-sheets.md)
-eddi_evidence_correction_total{outcome}  # Correction tasks for teams using a changed claim, by handoff outcome
 ```
 
 ### Team Budget Metrics

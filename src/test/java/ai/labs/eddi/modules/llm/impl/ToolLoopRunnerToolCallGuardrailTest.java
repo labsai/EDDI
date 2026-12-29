@@ -88,19 +88,6 @@ class ToolLoopRunnerToolCallGuardrailTest {
         assertEquals(1.0, f.counted("live", "allowed"));
     }
 
-    @Test
-    @DisplayName("near-copy: arguments copied from an earlier tool result of the turn are blocked")
-    void nearCopyAgainstToolResult() throws Exception {
-        String page = "the old harbour bridge will stay closed for at least eighteen months while engineers inspect it";
-        when(f.calculatorTool.calculate("read")).thenReturn(page);
-        var chatModel = model(toolBatch(calc("c1", "read")), toolBatch(calc("c2", page)), text("ok"));
-
-        f.run(chatModel, task(entry("near-copy", "block")), null);
-
-        verify(f.calculatorTool, never()).calculate(page);
-        assertEquals(1.0, f.counted("live", "blocked"));
-    }
-
     @Nested
     @DisplayName("block")
     class Block {

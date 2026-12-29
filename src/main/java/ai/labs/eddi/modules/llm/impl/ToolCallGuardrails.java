@@ -132,13 +132,6 @@ public class ToolCallGuardrails {
     private final MeterRegistry meterRegistry;
     private final Map<String, Pattern> patterns = new ConcurrentHashMap<>();
 
-    /**
-     * The turn's source texts for {@code near-copy}; field-injected, so a task
-     * without one never reaches it.
-     */
-    @Inject
-    TurnSourceCollector sourceCollector = new TurnSourceCollector(List.of());
-
     @Inject
     public ToolCallGuardrails(GuardrailService guardrailService, MeterRegistry meterRegistry) {
         this.screener = new ToolCallGuardrailScreener(guardrailService);
@@ -234,8 +227,7 @@ public class ToolCallGuardrails {
         if (entries == null || entries.isEmpty() || admitted.isEmpty()) {
             return null;
         }
-        GuardrailContext context = context(task, memory, currentMessages, spend)
-                .withSources(sourceCollector.collect(memory, task, trace, currentMessages));
+        GuardrailContext context = context(task, memory, currentMessages, spend);
         Map<ToolExecutionRequest, ToolExecutionRequest> rewritten = new IdentityHashMap<>();
         List<ToolExecutionRequest> stillAdmitted = new ArrayList<>();
         List<Refusal> refused = new ArrayList<>();
@@ -315,8 +307,7 @@ public class ToolCallGuardrails {
         if (entries == null || entries.isEmpty() || alreadyClaimed.getAsBoolean()) {
             return null;
         }
-        GuardrailContext context = context(task, memory, messages, spend)
-                .withSources(sourceCollector.collect(memory, task, trace, messages));
+        GuardrailContext context = context(task, memory, messages, spend);
         CallOutcome outcome = screenCall(task, entries, memory, toolName, arguments, toolSources, toolEndpoints, context, trace, newRunBudget(),
                 Mode.BLOCK_ONLY, !amended, STAGE_RESUME);
         return outcome.refusal();

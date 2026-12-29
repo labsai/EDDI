@@ -72,14 +72,6 @@ public interface ContentGuardrail {
     }
 
     /**
-     * Checks that the configured action makes sense for this type: a message naming
-     * the problem, or null. Checked at deploy time like {@link #validate}.
-     */
-    default String validateAction(GuardrailAction action) {
-        return null;
-    }
-
-    /**
      * Configuration that works but deserves a word at deploy time (logged as a
      * WARN, never refused) — e.g. a model-backed guardrail without prices, whose
      * calls the turn's cost ceilings cannot see.

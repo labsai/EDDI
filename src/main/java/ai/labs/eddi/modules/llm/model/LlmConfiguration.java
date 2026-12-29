@@ -4,7 +4,6 @@
  */
 package ai.labs.eddi.modules.llm.model;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import ai.labs.eddi.configs.apicalls.model.PostResponse;
 import ai.labs.eddi.configs.apicalls.model.PreRequest;
 import ai.labs.eddi.configs.groups.model.HandoffPolicies;
@@ -2685,39 +2684,6 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         /** Override: min similarity score (null = use KB default) */
         private Double minScore;
 
-        /**
-         * Conditions on chunk metadata, all of which a chunk must meet (AND) to be
-         * retrieved. Applied by the vector store while it searches. Null or empty: no
-         * filtering.
-         */
-        @JsonInclude(JsonInclude.Include.NON_EMPTY)
-        private List<RetrievalFilterCondition> filters;
-
-        /**
-         * What happens when a templated filter value renders empty: {@code noResults}
-         * (default) — this knowledge base returns nothing for the turn;
-         * {@code skipCondition} — only that condition is left out, with a warning,
-         * which widens the search.
-         */
-        @JsonInclude(JsonInclude.Include.NON_NULL)
-        private String onEmptyFilterValue;
-
-        public List<RetrievalFilterCondition> getFilters() {
-            return filters;
-        }
-
-        public void setFilters(List<RetrievalFilterCondition> filters) {
-            this.filters = filters;
-        }
-
-        public String getOnEmptyFilterValue() {
-            return onEmptyFilterValue;
-        }
-
-        public void setOnEmptyFilterValue(String onEmptyFilterValue) {
-            this.onEmptyFilterValue = onEmptyFilterValue;
-        }
-
         public String getName() {
             return name;
         }
@@ -2740,91 +2706,6 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setMinScore(Double minScore) {
             this.minScore = minScore;
-        }
-    }
-
-    /**
-     * One condition of a knowledge base reference's {@code filters}: a metadata key
-     * and exactly one operator. Text values may be templates, rendered from the
-     * turn's data as values.
-     */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public static class RetrievalFilterCondition {
-        /** The metadata key: {@code sourceName}, {@code ingestedAt}, … */
-        private String key;
-
-        /** Text keys: the value the chunk must have. */
-        private String equals;
-
-        /** Text keys: the chunk must have one of these values. */
-        private List<String> oneOf;
-
-        /** Date keys: on or after this date or instant. */
-        private String since;
-
-        /** Date keys: after this date (from the next day) or instant. */
-        private String after;
-
-        /** Date keys: before this date or instant. */
-        private String before;
-
-        /** Date keys: not older than this many days (of 24 hours) before now. */
-        private Integer maxAgeDays;
-
-        public String getKey() {
-            return key;
-        }
-
-        public void setKey(String key) {
-            this.key = key;
-        }
-
-        public String getEquals() {
-            return equals;
-        }
-
-        public void setEquals(String equals) {
-            this.equals = equals;
-        }
-
-        public List<String> getOneOf() {
-            return oneOf;
-        }
-
-        public void setOneOf(List<String> oneOf) {
-            this.oneOf = oneOf;
-        }
-
-        public String getSince() {
-            return since;
-        }
-
-        public void setSince(String since) {
-            this.since = since;
-        }
-
-        public String getAfter() {
-            return after;
-        }
-
-        public void setAfter(String after) {
-            this.after = after;
-        }
-
-        public String getBefore() {
-            return before;
-        }
-
-        public void setBefore(String before) {
-            this.before = before;
-        }
-
-        public Integer getMaxAgeDays() {
-            return maxAgeDays;
-        }
-
-        public void setMaxAgeDays(Integer maxAgeDays) {
-            this.maxAgeDays = maxAgeDays;
         }
     }
 

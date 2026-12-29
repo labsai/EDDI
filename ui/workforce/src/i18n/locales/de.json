@@ -19,19 +19,6 @@
       "finalAnswer": "Endgültige Antwort",
       "phase": "Phase",
       "roundResult": "Rundenergebnis"
-    },
-    "evidence": {
-      "label": "Beleglisten",
-      "hint": "Mitglieder halten Behauptungen mit ihren Quellen fest; die Listen bleiben nach der Diskussion erhalten. Bei den Agenten müssen zudem die integrierten Werkzeuge aktiviert sein.",
-      "sharedWith": "Geteilt mit",
-      "sharedWithHint": "Diese Teams dürfen die Listen dieses Teams lesen, wenn sie ihrerseits dieses Team eintragen.",
-      "readFrom": "Lesen von",
-      "readFromHint": "Dieses Team möchte die Listen dieser Teams lesen; jedes davon muss auch mit ihm teilen.",
-      "addTeam": "Team hinzufügen",
-      "removeTeam": "Team {{number}} aus „{{list}}“ entfernen",
-      "tooMany": "Höchstens 20 Teams pro Liste.",
-      "twice": "Ein Team ist doppelt eingetragen.",
-      "badId": "Wählen Sie in jeder Zeile ein Team."
     }
   },
   "Workforce": {
@@ -107,10 +94,7 @@
       "artifactsPanel": "Bereich für geteilte Artefakte",
       "artifactsTitle": "Geteilte Artefakte",
       "artifactsClose": "Geteilte Artefakte schließen",
-      "artifactsHint": "Die Mitglieder des Teams schreiben sie mit ihren Werkzeugen. Du kannst jede Version lesen, die der Server noch aufbewahrt.",
-      "evidence": "Belegblätter ({{n}})",
-      "evidencePanel": "Bereich mit Belegblättern",
-      "evidenceClose": "Belegblätter schließen"
+      "artifactsHint": "Die Mitglieder des Teams schreiben sie mit ihren Werkzeugen. Du kannst jede Version lesen, die der Server noch aufbewahrt."
     },
     "olderWork": {
       "add": "Zu meinen hinzufügen",

@@ -1571,18 +1571,5 @@
     "deployUnapproved": "不经批准直接部署",
     "approve": "批准此版本",
     "notRead": "无法加载您要批准的内容，因此暂时不能批准。"
-  },
-  "evidence": {
-    "title": "证据表",
-    "note": "列出来源不等于已核实：引擎不会验证来源的内容。",
-    "claimCount": "主张：{{claims}}",
-    "closed": "已关闭",
-    "unverified": "未核实",
-    "confirmed": "已确认",
-    "disputed": "有争议",
-    "retracted": "已撤回",
-    "claimNote": "备注：{{note}}",
-    "usedBy": "已记录的使用次数：{{uses}}",
-    "unnamedSource": "（未命名来源）"
   }
 }

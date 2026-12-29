@@ -2,7 +2,6 @@ import { useTranslation } from "react-i18next";
 import { Database, Plus, X, Trash2, AlertTriangle } from "lucide-react";
 import { EditorSection } from "@eddi/app-kit/components/editors/editor-section";
 import type { TaskSectionProps } from "./task-section-props";
-import { KbFilters } from "./kb-filters";
 
 /**
  * RAG (Retrieval Augmented Generation) configuration section.
@@ -120,15 +119,6 @@ export function TaskRagSection({ task, onChange, readOnly }: TaskSectionProps) {
                   />
                 </div>
               </div>
-              <KbFilters
-                reference={kb}
-                readOnly={readOnly}
-                onChange={(next) => {
-                  const updated = [...(task.knowledgeBases ?? [])];
-                  updated[kbIdx] = next;
-                  onChange({ ...task, knowledgeBases: updated });
-                }}
-              />
             </div>
           ))}
           {(task.knowledgeBases ?? []).length === 0 && (

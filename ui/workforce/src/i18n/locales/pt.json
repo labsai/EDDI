@@ -19,19 +19,6 @@
       "finalAnswer": "Resposta final",
       "phase": "Fase",
       "roundResult": "Resultado da rodada"
-    },
-    "evidence": {
-      "label": "Fichas de evidências",
-      "hint": "Os membros registam afirmações com as respetivas fontes; as fichas permanecem após a discussão. Os agentes também precisam das ferramentas integradas ativadas.",
-      "sharedWith": "Partilhadas com",
-      "sharedWithHint": "Estas equipas podem ler as fichas desta equipa, se também a indicarem.",
-      "readFrom": "Ler de",
-      "readFromHint": "Esta equipa quer ler as fichas destas equipas; cada uma tem também de as partilhar com ela.",
-      "addTeam": "Adicionar equipa",
-      "removeTeam": "Remover a equipa {{number}} de «{{list}}»",
-      "tooMany": "No máximo 20 equipas por lista.",
-      "twice": "Uma equipa aparece duas vezes.",
-      "badId": "Escolha uma equipa em cada linha."
     }
   },
   "Workforce": {
@@ -107,10 +94,7 @@
       "artifactsPanel": "Painel de artefatos compartilhados",
       "artifactsTitle": "Artefatos compartilhados",
       "artifactsClose": "Fechar artefatos compartilhados",
-      "artifactsHint": "Os membros da equipe os escrevem com suas ferramentas. Você pode ler cada versão que o servidor ainda mantém.",
-      "evidence": "Fichas de evidências ({{n}})",
-      "evidencePanel": "Painel de fichas de evidências",
-      "evidenceClose": "Fechar fichas de evidências"
+      "artifactsHint": "Os membros da equipe os escrevem com suas ferramentas. Você pode ler cada versão que o servidor ainda mantém."
     },
     "olderWork": {
       "add": "Adicionar aos meus",

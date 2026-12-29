@@ -9,8 +9,6 @@ import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.memory.ConversationGroups;
-import ai.labs.eddi.engine.memory.IMemoryItemConverter;
-import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
@@ -52,7 +50,6 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
-import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -60,7 +57,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Discovers RAG configurations from the workflow, performs retrieval, and
@@ -150,21 +146,6 @@ public class RagContextProvider {
     @ConfigProperty(name = "eddi.rag.retrieval.max-fetch", defaultValue = "400")
     int maxFetch = 400;
 
-    /** Builds the data that filter templates are rendered from. */
-    @Inject
-    IMemoryItemConverter memoryItemConverter;
-
-    /**
-     * Renders templated filter values. Field-injected like the converter; when
-     * null, a templated value cannot be rendered and the knowledge base returns
-     * nothing.
-     */
-    @Inject
-    ITemplatingEngine templatingEngine;
-
-    /** The clock {@code maxAgeDays} counts back from. */
-    Clock clock = Clock.systemUTC();
-
     @Inject
     public RagContextProvider(IAgentStore agentStore, IWorkflowStore workflowStore, IResourceClientLibrary resourceClientLibrary,
             EmbeddingModelFactory embeddingModelFactory, EmbeddingStoreFactory embeddingStoreFactory, IDataFactory dataFactory) {
@@ -230,10 +211,6 @@ public class RagContextProvider {
         List<String> notApproved = new ArrayList<>();
         var currentStep = memory.getCurrentStep();
         String taskId = task.getId() != null ? task.getId() : "default";
-        // Filters render from the data the turn renders its prompts from; an owner's
-        // approval was judged by the same. Without it, converted once and only if a
-        // filter renders a template.
-        var filterData = new AtomicReference<>(templateData);
 
         for (var step : ragSteps) {
             RagConfiguration ragConfig = step.config();
@@ -282,7 +259,6 @@ public class RagContextProvider {
             // Determine retrieval params
             int maxResults;
             double minScore;
-            KnowledgeBaseReference reference = null;
 
             if (useWorkflowDiscovery) {
                 // Use ragDefaults or KB defaults
@@ -297,7 +273,6 @@ public class RagContextProvider {
                 var ref = kbRefs.stream().filter(r -> kbName.equals(r.getName())).findFirst().orElse(null);
                 if (ref == null)
                     continue; // This KB not referenced by task
-                reference = ref;
 
                 maxResults = ref.getMaxResults() != null ? ref.getMaxResults() : ragConfig.getMaxResults();
                 minScore = ref.getMinScore() != null ? ref.getMinScore() : ragConfig.getMinScore();
@@ -347,20 +322,6 @@ public class RagContextProvider {
                 traceEntries.add(warningTrace);
             }
 
-            // The author's metadata filter, built before anything is embedded or
-            // searched. A filter that cannot be built completely stops this knowledge
-            // base: searching without it would return what the author excluded.
-            KnowledgeBaseFilters.Compiled filtered = KnowledgeBaseFilters.compile(reference, templatingEngine,
-                    () -> filterData.updateAndGet(data -> data != null ? data : templateData(memory)), clock);
-            if (filtered.refusal() != null) {
-                traceEntries.add(refusedTrace(kbName, personal, filtered));
-                continue;
-            }
-            if (!filtered.skippedKeys().isEmpty()) {
-                LOGGER.warnf("Knowledge base '%s': the filter on %s rendered empty and is left out (onEmptyFilterValue=skipCondition)",
-                        LogSanitizer.sanitize(kbName), LogSanitizer.sanitize(String.join(", ", filtered.skippedKeys())));
-            }
-
             try {
                 // Step 4: Build EmbeddingModel + EmbeddingStore + ContentRetriever
                 // QUERY: this vector is the search key, not a stored document. Passing
@@ -400,8 +361,6 @@ public class RagContextProvider {
                 // the per-id layout only ever sees chunks tagged with its own id, even
                 // in a physical table it shares.
                 Filter isolation = EmbeddingStoreFactory.retrievalFilter(ragConfigId, ragConfig);
-                // The author's filter only ever narrows what isolation admits.
-                Filter searchFilter = KnowledgeBaseFilters.and(isolation, filtered.filter());
 
                 // Step 5: Retrieve — one hit per media segment, each entry judged by its
                 // own threshold, the folder scope applied, then cut to maxResults.
@@ -418,7 +377,7 @@ public class RagContextProvider {
                                     .queryEmbedding(queryVector)
                                     .maxResults(size)
                                     .minScore(threshold)
-                                    .filter(searchFilter)
+                                    .filter(isolation)
                                     .build()).matches();
                             if (!found.isEmpty()) {
                                 storeAnswered.set(true);
@@ -450,13 +409,6 @@ public class RagContextProvider {
                 traceEntry.put("maxResults", maxResults);
                 traceEntry.put("minScore", minScore);
                 traceEntry.put("retrievedCount", relevant.size());
-                // Keys only: a rendered value may be personal data.
-                if (!filtered.appliedKeys().isEmpty()) {
-                    traceEntry.put("filterKeys", filtered.appliedKeys());
-                }
-                if (!filtered.skippedKeys().isEmpty()) {
-                    traceEntry.put("filterSkippedKeys", filtered.skippedKeys());
-                }
                 if (personal && !relevant.isEmpty()) {
                     traceEntry.put(PERSONAL, ragConfigId);
                     traceEntry.put(APPROVED_BY, approvedBy);
@@ -513,29 +465,6 @@ public class RagContextProvider {
         currentStep.storeData(ragContextData);
 
         return notice == null ? formattedContext : notice + "\n\n" + formattedContext;
-    }
-
-    private Map<String, Object> templateData(IConversationMemory memory) {
-        return memoryItemConverter == null ? Map.of() : memoryItemConverter.convert(memory);
-    }
-
-    /**
-     * The trace entry of a knowledge base that was not searched because of its
-     * filter.
-     */
-    private static Map<String, Object> refusedTrace(String kbName, boolean personal, KnowledgeBaseFilters.Compiled filtered) {
-        if (KnowledgeBaseFilters.REFUSED_EMPTY_VALUE.equals(filtered.refusal())) {
-            LOGGER.debugf("Knowledge base '%s' returns nothing: the filter on %s rendered empty", LogSanitizer.sanitize(kbName),
-                    LogSanitizer.sanitize(String.join(", ", filtered.refusedKeys())));
-        } else {
-            LOGGER.warnf("Knowledge base '%s' returns nothing: its filter on %s cannot be applied (%s)", LogSanitizer.sanitize(kbName),
-                    LogSanitizer.sanitize(String.join(", ", filtered.refusedKeys())), filtered.refusal());
-        }
-        Map<String, Object> trace = traceEntry(kbName, personal);
-        trace.put("filtered", filtered.refusal());
-        trace.put("filterKeys", filtered.refusedKeys());
-        trace.put("retrievedCount", 0);
-        return trace;
     }
 
     private static Map<String, Object> traceEntry(String kbName, boolean personal) {

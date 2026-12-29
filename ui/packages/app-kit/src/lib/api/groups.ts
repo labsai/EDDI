@@ -9,7 +9,6 @@ import {
   DEFAULT_MEMBER_UNAVAILABLE_POLICY,
   normalizeLifecyclePolicy,
   type ArtifactConfig,
-  type EvidenceConfig,
   type CostPolicy,
   type ContextWindowConfig,
   type DiscussionPhase,
@@ -98,8 +97,6 @@ export interface AgentGroupConfiguration {
   stanceSummary?: StanceSummaryConfig | null;
   /** Governs shared artifacts / blackboard-lite (I17). Absent = artifact tools not assembled. */
   artifactConfig?: ArtifactConfig | null;
-  /** Governs evidence sheets. Absent = evidence tools not assembled, nothing shared. */
-  evidenceConfig?: EvidenceConfig | null;
   /**
    * Turn-timeout policy for HUMAN members (I6). `null` waits indefinitely. A
    * group with any HUMAN member should set this deliberately — the backend

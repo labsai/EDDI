@@ -1,4 +1,0 @@
-Knows watches can run on a cron, mark what they start with origin "feed" and
-raise WATCH alerts. Can read a source watch's status (not its items or a team's evidence sheets,
-which carry outside text), and knows why a watch delivers nothing and why a
-filtered knowledge base is empty.

@@ -70,8 +70,7 @@ export interface GroupHandoffConfig {
   accept?: AcceptPolicy | null;
 }
 
-/** `CORRECTION`: a claim of an evidence sheet that this team used was corrected. */
-export type HandoffTrigger = "TOOL" | "DECISION" | "CORRECTION" | "WATCH";
+export type HandoffTrigger = "TOOL" | "DECISION" | "WATCH";
 export type HandoffIntake = "AUTO" | "PENDING" | "APPROVED" | "APPROVED_EDITED";
 
 /** Where a handed-off task came from (backend `WorkspaceHandoffs.HandoffOrigin`). */

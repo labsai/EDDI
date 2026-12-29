@@ -1,2 +1,0 @@
-Knows the near-copy guardrail: what it compares with, that it cannot redact,
-and the reasons it records.

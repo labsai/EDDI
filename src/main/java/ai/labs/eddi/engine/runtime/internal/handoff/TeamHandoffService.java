@@ -609,12 +609,10 @@ public class TeamHandoffService {
      * receiving team that requires peer verification is then shown the task only
      * while that agent signs verifiably (see {@code TaskRecordView}). A
      * {@code DECISION} handoff renders the source group's decision record and names
-     * no agent; an inbox item a person accepts is not filed here. A
-     * {@code CORRECTION} carries the text of the member that changed the claim
-     * (none when a person did).
+     * no agent; an inbox item a person accepts is not filed here.
      */
     private static String writingAgentOf(HandoffRequest request) {
-        if (request.trigger() == WorkspaceHandoffs.Trigger.DECISION) {
+        if (request.trigger() != WorkspaceHandoffs.Trigger.TOOL) {
             return null;
         }
         if (request.sourceMemberAgentId() != null && !request.sourceMemberAgentId().isBlank()) {

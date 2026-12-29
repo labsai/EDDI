@@ -54,7 +54,6 @@
   - [Group Approved-Result Actions](group-approved-result-actions.md)
   - [Cross-Team Handoff](team-handoff.md)
   - [Team Learning Loop](team-learning-loop.md)
-  - [Evidence Sheets](evidence-sheets.md)
 - [Human-in-the-Loop (HITL)](hitl.md)
   - [HITL Review & Audit](hitl-review-and-audit.md)
   - [HITL Oversight — Analytics, Sampled Audit, Earned Autonomy](hitl-oversight.md)

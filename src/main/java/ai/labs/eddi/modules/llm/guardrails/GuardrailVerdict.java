@@ -31,13 +31,8 @@ import java.util.List;
  *            ({@code judge}), author-declared and therefore safe to record;
  *            empty for every other type. Used to rate attempts for
  *            {@code onExhausted: deliver-best}
- * @param rating
- *            how bad a finding is, for choosing the best attempt, when a count
- *            of issue codes does not say it (e.g. the length of a copied run);
- *            0 when not used
  */
-public record GuardrailVerdict(Kind kind, String text, String reason, String repromptHint, double costUsd, List<String> issues,
-        int rating) {
+public record GuardrailVerdict(Kind kind, String text, String reason, String repromptHint, double costUsd, List<String> issues) {
 
     /** The three possible findings. */
     public enum Kind {
@@ -45,11 +40,6 @@ public record GuardrailVerdict(Kind kind, String text, String reason, String rep
     }
 
     private static final GuardrailVerdict ALLOW_VERDICT = new GuardrailVerdict(Kind.ALLOW, null, null, null, 0.0);
-
-    /** A verdict without a rating. */
-    public GuardrailVerdict(Kind kind, String text, String reason, String repromptHint, double costUsd, List<String> issues) {
-        this(kind, text, reason, repromptHint, costUsd, issues, 0);
-    }
 
     /** A verdict without issue codes. */
     public GuardrailVerdict(Kind kind, String text, String reason, String repromptHint, double costUsd) {
@@ -68,19 +58,6 @@ public record GuardrailVerdict(Kind kind, String text, String reason, String rep
 
     public static GuardrailVerdict allow() {
         return ALLOW_VERDICT;
-    }
-
-    /**
-     * Nothing found, but worth recording why: the check could not be carried out in
-     * full for a reason that is not a failure. Recorded as a {@code warn}.
-     */
-    public static GuardrailVerdict noted(String reason) {
-        return new GuardrailVerdict(Kind.ALLOW, null, reason, null, 0.0);
-    }
-
-    /** A violation that carries a {@link #rating()}. */
-    public static GuardrailVerdict rated(String reason, String repromptHint, int rating) {
-        return new GuardrailVerdict(Kind.VIOLATION, null, reason, repromptHint, 0.0, List.of(), rating);
     }
 
     public static GuardrailVerdict rewrite(String text, String reason) {
@@ -110,21 +87,17 @@ public record GuardrailVerdict(Kind kind, String text, String reason, String rep
 
     /** This verdict with the cost of evaluating it attached. */
     public GuardrailVerdict withCost(double cost) {
-        return new GuardrailVerdict(kind, text, reason, repromptHint, cost, issues, rating);
+        return new GuardrailVerdict(kind, text, reason, repromptHint, cost, issues);
     }
 
     /**
      * How bad this verdict rates the text, for choosing the best of several
-     * attempts: 0 when nothing was found, else the {@link #rating()} when there is
-     * one, the number of issue codes for a grading guardrail, 1 for any other
-     * finding.
+     * attempts: 0 when nothing was found, the number of issue codes for a grading
+     * guardrail, 1 for any other finding.
      */
     public int severity() {
         if (!triggered()) {
             return 0;
-        }
-        if (rating > 0) {
-            return rating;
         }
         return issues.isEmpty() ? 1 : issues.size();
     }

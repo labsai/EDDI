@@ -12,7 +12,6 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
-import ai.labs.eddi.configs.groups.IEvidenceSheetStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.engine.groups.lessons.ILessonHistoryStore;
 import ai.labs.eddi.engine.groups.outcomes.OutcomeEventService;
@@ -74,10 +73,6 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     /** Field-injected; {@code null} in tests built with {@code new}. */
     @Inject
     ILessonHistoryStore lessonHistoryStore;
-
-    /** Field-injected; {@code null} in tests built with {@code new}. */
-    @Inject
-    IEvidenceSheetStore evidenceSheetStore;
 
     /**
      * Field-injected; {@code null} in tests built with {@code new}. A group runs
@@ -403,13 +398,6 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
                 workspaceStore.deleteByGroupId(id);
             } catch (Exception e) {
                 LOG.errorf(e, "Failed to cascade workspace deletion for group %s", sanitize(id));
-            }
-            if (evidenceSheetStore != null) {
-                try {
-                    evidenceSheetStore.deleteByOwnerGroupId(id);
-                } catch (Exception e) {
-                    LOG.errorf(e, "Failed to cascade evidence-sheet deletion for group %s", sanitize(id));
-                }
             }
             if (outcomeEventService != null) {
                 try {

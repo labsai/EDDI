@@ -159,27 +159,6 @@ class TeamHandoffServiceTest {
         return workspaces.readOrCreate(TARGET);
     }
 
-    /**
-     * An evidence sheet correction as EvidenceService files it for a person's
-     * change.
-     */
-    @Test
-    void aCorrectionFromAGroupNeedsTheTargetsAcceptAndIsFiledOnce() throws Exception {
-        var correction = new HandoffRequest(SourceKind.GROUP, SOURCE_GROUP, null, null, null, null, TARGET,
-                "Evidence correction: claim c1 of sheet s1 (v3)", "details", null, Trigger.CORRECTION, null, null, "evidence sheet s1", 0,
-                List.of(), "evidence:s1:c1:3", 0, null);
-
-        assertEquals(Outcome.FILED, service.file(correction).outcome());
-        service.file(correction);
-        assertEquals(1, workspace().getBacklog().size(), "the same claim version files one task");
-
-        accept = new AcceptPolicy(List.of(), 0, 0);
-        var next = new HandoffRequest(SourceKind.GROUP, SOURCE_GROUP, null, null, null, null, TARGET,
-                "Evidence correction: claim c1 of sheet s1 (v4)", "details", null, Trigger.CORRECTION, null, null, "evidence sheet s1", 0,
-                List.of(), "evidence:s1:c1:4", 0, null);
-        assertEquals(Outcome.NOT_ACCEPTED, service.file(next).outcome());
-    }
-
     // ------------------------------------------------------------------ consent
 
     @Nested

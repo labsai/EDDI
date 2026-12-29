@@ -38,24 +38,14 @@ import java.util.Map;
  * @param spend
  *            asked before a guardrail makes a paid call of its own; never null
  *            ({@link PaidCallGate#UNGATED} when none is given)
- * @param sources
- *            the turn's source texts, for a guardrail that compares the text
- *            with them; never null, and empty unless the task configures one
  */
 public record GuardrailContext(GuardrailPhase phase, String taskId, String conversationId, String agentId, Map<String, String> parameters,
-        List<ChatMessage> messages, String retrievedContext, TurnDeadline deadline, PaidCallGate spend, TurnSources sources) {
+        List<ChatMessage> messages, String retrievedContext, TurnDeadline deadline, PaidCallGate spend) {
 
     public GuardrailContext {
         parameters = parameters != null ? Map.copyOf(withoutNulls(parameters)) : Map.of();
         messages = messages != null ? List.copyOf(messages) : List.of();
         spend = spend != null ? spend : PaidCallGate.UNGATED;
-        sources = sources != null ? sources : TurnSources.EMPTY;
-    }
-
-    /** A context without source texts. */
-    public GuardrailContext(GuardrailPhase phase, String taskId, String conversationId, String agentId, Map<String, String> parameters,
-            List<ChatMessage> messages, String retrievedContext, TurnDeadline deadline, PaidCallGate spend) {
-        this(phase, taskId, conversationId, agentId, parameters, messages, retrievedContext, deadline, spend, null);
     }
 
     /** A context without spend checks. */
@@ -75,20 +65,12 @@ public record GuardrailContext(GuardrailPhase phase, String taskId, String conve
      * context, the deadline and the spend checks are kept.
      */
     public GuardrailContext with(GuardrailPhase newPhase, Map<String, String> newParameters, List<ChatMessage> newMessages) {
-        return new GuardrailContext(newPhase, taskId, conversationId, agentId, newParameters, newMessages, retrievedContext, deadline, spend,
-                sources);
+        return new GuardrailContext(newPhase, taskId, conversationId, agentId, newParameters, newMessages, retrievedContext, deadline, spend);
     }
 
     /** This context with other spend checks. */
     public GuardrailContext withSpend(PaidCallGate newSpend) {
-        return new GuardrailContext(phase, taskId, conversationId, agentId, parameters, messages, retrievedContext, deadline, newSpend,
-                sources);
-    }
-
-    /** This context with the turn's source texts. */
-    public GuardrailContext withSources(TurnSources newSources) {
-        return new GuardrailContext(phase, taskId, conversationId, agentId, parameters, messages, retrievedContext, deadline, spend,
-                newSources);
+        return new GuardrailContext(phase, taskId, conversationId, agentId, parameters, messages, retrievedContext, deadline, newSpend);
     }
 
     /** A parameter, or {@code fallback} when it is unset or blank. */

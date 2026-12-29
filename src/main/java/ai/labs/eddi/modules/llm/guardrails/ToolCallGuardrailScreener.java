@@ -228,10 +228,6 @@ public final class ToolCallGuardrailScreener {
         }
         cost += verdict.costUsd();
         if (!verdict.triggered()) {
-            if (verdict.reason() != null) {
-                service.emit(onOutcome, new GuardrailOutcome(config.getType(), GuardrailPhase.TOOL_CALL, GuardrailAction.WARN,
-                        safe(verdict.reason(), GuardrailService.REASON_ERROR), repromptsSoFar));
-            }
             return Result.allow(cost);
         }
         String reason = safe(verdict.reason(), safe(config.getType(), "guardrail"));

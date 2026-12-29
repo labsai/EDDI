@@ -78,8 +78,6 @@ public class WorkspaceHandoffs {
         TOOL,
         /** A {@code handoffConfig.onDecision} rule on discussion completion. */
         DECISION,
-        /** A used claim of an evidence sheet was corrected. */
-        CORRECTION,
         /** A source watch found a new or changed feed item. */
         WATCH
     }
