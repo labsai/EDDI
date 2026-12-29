@@ -14,7 +14,8 @@ function seed(): Record<string, TeamBudgetSnapshot> {
   return {
     studio: { ...base, groupId: "studio", groupName: "Content Studio", baseUsd: 35, capUsd: 35, spentUsd: 12.5, remainingUsd: 22.5, exhausted: false, limitedBy: "TEAM" },
     radar: { ...base, groupId: "radar", groupName: "Signal Radar", baseUsd: 30, capUsd: 30, spentUsd: 28, remainingUsd: 2, exhausted: false, limitedBy: "TEAM" },
-    free: { ...base, groupId: "free", groupName: "No Budget", baseUsd: null, capUsd: null, spentUsd: 0, remainingUsd: null, exhausted: false, limitedBy: "NONE" },
+    // Shaped as the server sends it: its mapper omits null fields, so no cap keys at all.
+    free: { ...base, tenantRemainingUsd: undefined, groupId: "free", groupName: "No Budget", spentUsd: 0, exhausted: false, limitedBy: "NONE" } as unknown as TeamBudgetSnapshot,
   };
 }
 
@@ -46,7 +47,7 @@ export const teamBudgetHandlers = [
   }),
   http.put("*/groupstore/groups/:groupId/budget/current-month", async ({ params, request }) => {
     const team = teams[String(params.groupId)];
-    if (!team || team.capUsd === null) {
+    if (!team || team.capUsd == null) {
       return HttpResponse.json({ error: "Group has no teamBudget configured" }, { status: 400 });
     }
     const body = (await request.json()) as { capUsd?: number; reason?: string };
@@ -74,7 +75,7 @@ export const teamBudgetHandlers = [
     if (body.fromGroupId === body.toGroupId) {
       return HttpResponse.json({ error: "A transfer needs two different teams" }, { status: 400 });
     }
-    if (!from || !to || from.capUsd === null || to.capUsd === null || !body.reason?.trim() || !(body.amountUsd > 0)) {
+    if (!from || !to || from.capUsd == null || to.capUsd == null || !body.reason?.trim() || !(body.amountUsd > 0)) {
       return HttpResponse.json({ error: "A transfer needs two budgeted teams, an amount and a reason." }, { status: 400 });
     }
     if (from.capUsd - body.amountUsd < from.spentUsd) {

@@ -28,7 +28,7 @@ I'm your AI assistant. Here's what I can do:
 
 - Answer questions using **AI-powered reasoning**
 - Render \`inline code\` and code blocks
-- Display math: $E = mc^2$
+- Display math: $$E = mc^2$$
 - Format **bold**, *italic*, and ~~strikethrough~~ text
 - Show [links](https://labs.ai) and lists
 

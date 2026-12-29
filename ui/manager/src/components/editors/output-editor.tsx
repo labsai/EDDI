@@ -165,7 +165,7 @@ function OutputItemEditor({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex items-start gap-1.5" data-testid="output-item-row">
+    <div className="flex flex-wrap items-start gap-1.5" data-testid="output-item-row">
       {/* A new type keeps only the fields it declares: a leftover one (the "text" every
           new alternative starts with) is refused by the strict config parser on save. */}
       <select value={item.type} onChange={(e) => onChange(withItemType(item, e.target.value))}
@@ -179,7 +179,7 @@ function OutputItemEditor({
         <>
           <input type="text" value={item.text ?? ""} onChange={(e) => onChange({ ...item, text: e.target.value })}
             readOnly={readOnly} placeholder={t("outputEditor.textPlaceholder", "Output text...")} aria-label={t("outputEditor.textPlaceholder", "Output text...")}
-            className="h-7 flex-1 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+            className="h-7 min-w-32 flex-1 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
           <NumberInput placeholder="0" integer value={item.delay} onChange={(v) => onChange({ ...item, delay: v })}
             readOnly={readOnly} title={t("outputEditor.delayMs", "Delay (ms)")} aria-label={t("outputEditor.delayMs", "Delay (ms)")} data-testid="output-text-delay"
             className="h-7 w-16 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
@@ -188,7 +188,7 @@ function OutputItemEditor({
         <>
           <input type="text" value={item.uri ?? ""} onChange={(e) => onChange({ ...item, uri: e.target.value })}
             readOnly={readOnly} placeholder={t("outputEditor.uriPlaceholder", "Image URL...")} aria-label={t("outputEditor.uriPlaceholder", "Image URL...")} data-testid="output-image-uri"
-            className="h-7 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+            className="h-7 min-w-32 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
           <input type="text" value={item.alt ?? ""} onChange={(e) => onChange({ ...item, alt: e.target.value })}
             readOnly={readOnly} placeholder={t("outputEditor.altPlaceholder", "Alt text...")} aria-label={t("outputEditor.altPlaceholder", "Alt text...")} data-testid="output-image-alt"
             className="h-7 w-28 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
@@ -197,7 +197,7 @@ function OutputItemEditor({
         <>
           <input type="text" value={item.path ?? ""} onChange={(e) => onChange({ ...item, path: e.target.value })}
             readOnly={readOnly} placeholder={t("outputEditor.pathPlaceholder", "Link path...")} aria-label={t("outputEditor.pathPlaceholder", "Link path...")} data-testid="output-link-path"
-            className="h-7 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+            className="h-7 min-w-32 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
           <input type="text" value={item.label ?? ""} onChange={(e) => onChange({ ...item, label: e.target.value })}
             readOnly={readOnly} placeholder={t("outputEditor.labelPlaceholder", "Link label...")} aria-label={t("outputEditor.labelPlaceholder", "Link label...")} data-testid="output-link-label"
             className="h-7 w-24 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
@@ -206,7 +206,7 @@ function OutputItemEditor({
             className="h-7 w-16 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
         </>
       ) : item.type === "button" ? (
-        <div className="flex flex-1 flex-wrap items-center gap-1.5" data-testid="output-button-fields">
+        <div className="flex min-w-48 flex-1 flex-wrap items-center gap-1.5" data-testid="output-button-fields">
           <input type="text" value={item.buttonType ?? ""} onChange={(e) => onChange({ ...item, buttonType: e.target.value })}
             readOnly={readOnly} placeholder={t("outputEditor.buttonTypePlaceholder", "Button type (e.g. postback)")} aria-label={t("outputEditor.buttonTypePlaceholder", "Button type (e.g. postback)")} data-testid="output-button-type"
             className="h-7 w-40 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
@@ -217,7 +217,7 @@ function OutputItemEditor({
             readOnly={readOnly} placeholder={t("outputEditor.onPressPlaceholder", '{"action":"..."}')} testId="output-button-onpress" />
         </div>
       ) : item.type === "inputField" ? (
-        <div className="flex flex-1 flex-wrap items-center gap-1.5" data-testid="output-inputfield-fields">
+        <div className="flex min-w-48 flex-1 flex-wrap items-center gap-1.5" data-testid="output-inputfield-fields">
           <input type="text" value={item.subType ?? ""} onChange={(e) => onChange({ ...item, subType: e.target.value })}
             readOnly={readOnly} placeholder={t("outputEditor.subTypePlaceholder", "Sub type (e.g. text, email)")} aria-label={t("outputEditor.subTypePlaceholder", "Sub type (e.g. text, email)")} data-testid="output-input-subtype"
             className="h-7 w-32 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
@@ -266,13 +266,13 @@ function QuickReplyRow({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-1.5" data-testid="quickreply-row">
+    <div className="flex flex-wrap items-center gap-1.5" data-testid="quickreply-row">
       <input type="text" value={qr.value} onChange={(e) => onChange({ ...qr, value: e.target.value })}
         readOnly={readOnly} placeholder={t("outputEditor.qrValue", "Button text")} aria-label={t("outputEditor.qrValue", "Button text")}
         className="h-7 w-36 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
       <input type="text" value={qr.expressions} onChange={(e) => onChange({ ...qr, expressions: e.target.value })}
         readOnly={readOnly} placeholder={t("outputEditor.qrExpressions", "Expressions")} aria-label={t("outputEditor.qrExpressions", "Expressions")}
-        className="h-7 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+        className="h-7 min-w-32 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
       <label className="inline-flex items-center gap-1 text-xs text-foreground">
         <input type="checkbox" checked={qr.isDefault ?? false} onChange={(e) => onChange({ ...qr, isDefault: e.target.checked })}
           disabled={readOnly} className="h-3 w-3 accent-primary" />
@@ -298,7 +298,7 @@ function OutputConfigEditor({
 
   return (
     <div className="rounded-xl border border-border bg-card shadow-sm" data-testid="output-config-editor">
-      <div className="flex items-center gap-2 p-3">
+      <div className="flex flex-wrap items-center gap-2 p-3">
         <button type="button" onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
           aria-label={t("outputEditor.toggleOutput", "Show or hide output details")}
@@ -310,22 +310,24 @@ function OutputConfigEditor({
         </span>
         <input type="text" value={config.action} onChange={(e) => onChange({ ...config, action: e.target.value })}
           readOnly={readOnly} placeholder={t("outputEditor.actionName", "Action name")} aria-label={t("outputEditor.actionName", "Action name")}
-          className="h-8 flex-1 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          className="h-8 min-w-32 flex-1 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           data-testid="output-action-input" />
-        <div className="flex items-center gap-1">
-          <label className="text-xs text-muted-foreground whitespace-nowrap">{t("outputEditor.timesOccurred", "×")}</label>
-          <NumberInput emptyValue={0} integer value={config.timesOccurred}
-            aria-label={t("outputEditor.timesOccurredLabel", "Times occurred")}
-            onChange={(v) => onChange({ ...config, timesOccurred: v ?? 0 })}
-            readOnly={readOnly} className="h-8 w-14 rounded-md border border-input bg-background px-2 text-xs text-center text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+        <div className="ms-auto flex items-center gap-2">
+          <div className="flex items-center gap-1">
+            <label className="text-xs text-muted-foreground whitespace-nowrap">{t("outputEditor.timesOccurred", "×")}</label>
+            <NumberInput emptyValue={0} integer value={config.timesOccurred}
+              aria-label={t("outputEditor.timesOccurredLabel", "Times occurred")}
+              onChange={(v) => onChange({ ...config, timesOccurred: v ?? 0 })}
+              readOnly={readOnly} className="h-8 w-14 rounded-md border border-input bg-background px-2 text-xs text-center text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+          </div>
+          {!readOnly && (
+            <button type="button" onClick={onRemove}
+              className="rounded p-1.5 text-muted-foreground hover:text-destructive transition-colors"
+              aria-label={t("outputEditor.removeOutput", "Remove")}>
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
         </div>
-        {!readOnly && (
-          <button type="button" onClick={onRemove}
-            className="rounded p-1.5 text-muted-foreground hover:text-destructive transition-colors"
-            aria-label={t("outputEditor.removeOutput", "Remove")}>
-            <Trash2 className="h-4 w-4" />
-          </button>
-        )}
       </div>
 
       {expanded && (

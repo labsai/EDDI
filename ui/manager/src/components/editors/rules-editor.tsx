@@ -266,7 +266,7 @@ function KeyValueRow({
   const { t } = useTranslation();
   return (
     <div>
-    <div className="flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
       {/* Committed on blur/Enter and refused when taken: renaming on every
           keystroke re-keyed the map mid-word, and a spelling that matched
           another key (typing "occurrence" over "o…") silently merged the two
@@ -288,7 +288,7 @@ function KeyValueRow({
           onChange={(e) => onValueChange(e.target.value)}
           disabled={readOnly}
           aria-label={t("rulesEditor.configValueOf", "Value of {{key}}", { key: configKey })}
-          className="h-7 flex-1 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
+          className="h-7 min-w-24 flex-1 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
           data-testid={`config-select-${configKey}`}
         >
           {!options.includes(value) && (
@@ -309,7 +309,7 @@ function KeyValueRow({
           placeholder={valuePlaceholder ?? t("rulesEditor.configValue", "Value")}
           aria-label={t("rulesEditor.configValueOf", "Value of {{key}}", { key: configKey })}
           aria-invalid={invalidMessage ? true : undefined}
-          className={`h-7 flex-1 rounded border bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring ${
+          className={`h-7 min-w-24 flex-1 rounded border bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring ${
             invalidMessage ? "border-destructive" : "border-input"
           }`}
         />
@@ -443,7 +443,7 @@ function ConditionEditor({
       className={`rounded-lg border bg-card ${depth > 0 ? "border-dashed border-muted-foreground/30" : "border-border"}`}
       data-testid="condition-editor"
     >
-      <div className="flex items-center gap-2 p-2">
+      <div className="flex flex-wrap items-center gap-2 p-2">
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
@@ -625,7 +625,7 @@ function RuleEditor({
       data-testid="rule-editor"
     >
       {/* Rule header */}
-      <div className="flex items-center gap-2 p-3">
+      <div className="flex flex-wrap items-center gap-2 p-3">
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
@@ -646,27 +646,29 @@ function RuleEditor({
           onChange={(e) => onChange({ ...rule, name: e.target.value })}
           readOnly={readOnly}
           placeholder={t("rulesEditor.ruleName", "Rule Name")}
-          className="h-8 flex-1 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          className="h-8 min-w-32 flex-1 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           data-testid="rule-name-input"
         />
-        {!readOnly && (
-          <>
-            <MoveButtons
-              onUp={onMoveUp}
-              onDown={onMoveDown}
-              label={rule.name || t("rulesEditor.thisRule", "this rule")}
-              testId="rule-move"
-            />
-            <button
-              type="button"
-              onClick={onRemove}
-              className="rounded p-1.5 text-muted-foreground hover:text-destructive transition-colors"
-              aria-label={t("rulesEditor.removeRule", "Remove Rule")}
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
-          </>
-        )}
+        <div className="ms-auto flex items-center gap-2">
+          {!readOnly && (
+            <>
+              <MoveButtons
+                onUp={onMoveUp}
+                onDown={onMoveDown}
+                label={rule.name || t("rulesEditor.thisRule", "this rule")}
+                testId="rule-move"
+              />
+              <button
+                type="button"
+                onClick={onRemove}
+                className="rounded p-1.5 text-muted-foreground hover:text-destructive transition-colors"
+                aria-label={t("rulesEditor.removeRule", "Remove Rule")}
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
       {!(rule.conditions ?? []).some(hasLastStepActionMatcher) && (
         <div className="px-3 pb-3">
@@ -952,7 +954,7 @@ export function RulesEditor({
             data-testid="rules-group"
           >
             {/* Group header */}
-            <div className="flex items-center gap-2 p-3">
+            <div className="flex flex-wrap items-center gap-2 p-3">
               <button
                 type="button"
                 onClick={() => toggleGroup(gi)}
@@ -975,7 +977,7 @@ export function RulesEditor({
                 readOnly={readOnly}
                 aria-label={t("rulesEditor.groupName", "Group Name")}
                 placeholder={t("rulesEditor.groupName", "Group Name")}
-                className="h-8 flex-1 rounded-md border border-input bg-background px-3 text-sm font-semibold text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="h-8 min-w-32 flex-1 rounded-md border border-input bg-background px-3 text-sm font-semibold text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               />
               <select
                 value={
@@ -1007,28 +1009,30 @@ export function RulesEditor({
                   </option>
                 ))}
               </select>
-              {!readOnly && (
-                <>
-                  <MoveButtons
-                    onUp={gi > 0 ? () => moveGroup(gi, gi - 1) : undefined}
-                    onDown={
-                      gi < (config.behaviorGroups ?? []).length - 1
-                        ? () => moveGroup(gi, gi + 1)
-                        : undefined
-                    }
-                    label={group.name || t("rulesEditor.thisGroup", "this group")}
-                    testId="group-move"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => removeGroup(gi)}
-                    className="rounded p-1.5 text-muted-foreground hover:text-destructive transition-colors"
-                    aria-label={t("rulesEditor.removeGroup", "Remove Group")}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </>
-              )}
+              <div className="ms-auto flex items-center gap-2">
+                {!readOnly && (
+                  <>
+                    <MoveButtons
+                      onUp={gi > 0 ? () => moveGroup(gi, gi - 1) : undefined}
+                      onDown={
+                        gi < (config.behaviorGroups ?? []).length - 1
+                          ? () => moveGroup(gi, gi + 1)
+                          : undefined
+                      }
+                      label={group.name || t("rulesEditor.thisGroup", "this group")}
+                      testId="group-move"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeGroup(gi)}
+                      className="rounded p-1.5 text-muted-foreground hover:text-destructive transition-colors"
+                      aria-label={t("rulesEditor.removeGroup", "Remove Group")}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Group body — rules */}

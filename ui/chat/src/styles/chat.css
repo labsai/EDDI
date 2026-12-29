@@ -74,6 +74,14 @@ a:hover { opacity: 0.85; }
   object-fit: contain;
 }
 
+/* The default EDDI logo is pure white, so it is inverted on the light theme (as
+   the Manager does). Not when the embedder set the header's own colour
+   (`?headerBg=` / `?surfaceColor=`), which the white glyph may have been chosen
+   against. */
+[data-theme="light"]:not([style*="--chat-surface"]) .chat-header__logo--default {
+  filter: invert(1);
+}
+
 .chat-header__agent-name {
   font-size: 0.85rem;
   font-weight: 500;
@@ -405,6 +413,13 @@ a:hover { opacity: 0.85; }
   padding: 6px 10px;
   text-align: start;
   font-size: 0.85rem;
+}
+
+/* The bubble breaks long words anywhere it has to; a table cell must not, or a
+   wide table squeezes every column to a few letters instead of scrolling. */
+.message__bubble .markdown-body .table-scroll :is(th, td) {
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 .message__bubble .markdown-body th {
@@ -1605,6 +1620,12 @@ a:hover { opacity: 0.85; }
 .recovery-banner__btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* Under the notice that the conversation could not start: just the button. */
+.chat-start-retry {
+  display: flex;
+  justify-content: center;
 }
 
 /* ─── System notices (the widget talking, not the agent) ─── */

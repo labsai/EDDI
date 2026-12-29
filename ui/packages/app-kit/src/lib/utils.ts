@@ -1,23 +1,30 @@
+import i18n from "i18next";
+
 // One class-name joiner for the Manager and the primitives it shares with the
 // Chat UI (@eddi/ui).
 // The formatting helpers the team components share live there too.
 export { cn, formatDuration, formatUsd, getInitials, hashColor } from "@eddi/ui";
 
-/** Format a timestamp into a human-friendly relative time string */
-export function formatRelativeTime(timestamp: number): string {
+/**
+ * A past timestamp as "5h ago", in the app's language (`Intl.RelativeTimeFormat`).
+ * From `dateFrom` days on, the date itself.
+ */
+export function formatRelativeTime(timestamp: number, dateFrom = Infinity): string {
   if (!timestamp || !Number.isFinite(timestamp)) return "—";
-  const now = Date.now();
-  const diff = now - timestamp;
+  const diff = Date.now() - timestamp;
   if (diff < 0 || !Number.isFinite(diff)) return "—";
-  const seconds = Math.floor(diff / 1000);
-  const minutes = Math.floor(seconds / 60);
+  const lang = i18n.resolvedLanguage ?? i18n.language ?? "en";
+  const minutes = Math.floor(diff / 60_000);
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
-
-  if (days > 0) return `${days}d ago`;
-  if (hours > 0) return `${hours}h ago`;
-  if (minutes > 0) return `${minutes}m ago`;
-  return "just now";
+  if (days >= dateFrom) return new Date(timestamp).toLocaleDateString(lang);
+  // "narrow" is the compact "5h ago" in English; in German it reads "vor 5 m".
+  const style = lang.startsWith("en") ? "narrow" : "short";
+  if (minutes < 1) return new Intl.RelativeTimeFormat(lang, { style, numeric: "auto" }).format(0, "second");
+  const format = new Intl.RelativeTimeFormat(lang, { style });
+  if (days > 0) return format.format(-days, "day");
+  if (hours > 0) return format.format(-hours, "hour");
+  return format.format(-minutes, "minute");
 }
 
 /** Agent deployment status color configuration */

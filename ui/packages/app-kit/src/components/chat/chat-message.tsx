@@ -183,11 +183,11 @@ export const ChatMessage = memo(function ChatMessage({
                 <MessageAttachments attachments={message.attachments} renderAction={renderAttachmentAction} />
               ) : null}
               {message.content && (
-                <p className="whitespace-pre-wrap">{message.content}</p>
+                <p dir="auto" className="whitespace-pre-wrap">{message.content}</p>
               )}
             </div>
           ) : (
-            <div className="prose prose-sm dark:prose-invert max-w-none overflow-hidden [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
+            <div dir="auto" className="prose prose-sm dark:prose-invert max-w-none overflow-hidden [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
               {verdict ? (
                 <div className="flex flex-col gap-3" data-testid="chat-verdict">
                   <DecisionRecordCard decision={verdictToDecision(verdict)} className="not-prose" />
@@ -373,7 +373,7 @@ export function ChatNotice({ content }: { content: string }) {
       data-testid="chat-notice"
     >
       <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
-      <span className="max-w-[min(75%,40rem)] whitespace-pre-wrap text-center">{content}</span>
+      <span dir="auto" className="max-w-[min(75%,40rem)] whitespace-pre-wrap text-center">{content}</span>
       <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
     </div>
   );
