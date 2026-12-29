@@ -704,7 +704,7 @@ class WatchPollerTest {
     @DisplayName("a group discussion's cost counts against the budget and stops further starts")
     void groupCostCounts() throws Exception {
         target.setType(ChannelTarget.TargetType.GROUP);
-        when(dispatcher.startGroupDiscussion(anyString(), anyString(), anyString()))
+        when(dispatcher.startGroupDiscussion(anyString(), anyString(), anyString(), eq(TurnOrigin.FEED)))
                 .thenReturn(new Outcome(null, "talk-1", null, null));
         settings(settings(null, null, null, new WatchSettings.DeliveryOptions("PER_ITEM", null),
                 new WatchSettings.Limits(null, null, 5.0)));
@@ -716,7 +716,7 @@ class WatchPollerTest {
 
         poll();
 
-        verify(dispatcher, times(1)).startGroupDiscussion(anyString(), anyString(), anyString());
+        verify(dispatcher, times(1)).startGroupDiscussion(anyString(), anyString(), anyString(), eq(TurnOrigin.FEED));
         assertEquals(6.0, stateStore.spentOn(ID, today()), 1e-9);
         assertEquals(1, ledger.countPending(ID));
     }
