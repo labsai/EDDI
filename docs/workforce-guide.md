@@ -33,6 +33,8 @@ Home is the first screen. From top to bottom:
 4. **Recent**: your five most recent chats and team sessions. Click one to continue it.
 5. **Agents and teams**: everything you may use, as cards. An agent's card shows the name, picture
    and colour its designer chose. Click an agent to open a chat with it, or a team to open its board.
+6. **Build and manage** (only if you may create agents or teams): shortcuts for building them. It is
+   folded until you open it.
 
 If Home shows nothing to pick, no agent or team has been offered to you yet. Ask your
 administrator. Agents are offered one by one; see [Listing is opt-in](catalog.md#listing-is-opt-in).
@@ -43,6 +45,8 @@ administrator. Agents are offered one by one; see [Listing is opt-in](catalog.md
 
 The sidebar lists your own conversations: **chats** (with one agent) and **team sessions** (a
 discussion of a team). Nobody else's conversations appear here, not even for an administrator.
+The eight most recent are shown, with the pinned ones and any that wait for a person; **Show all**
+lists the rest.
 
 They are grouped by when you last used them:
 

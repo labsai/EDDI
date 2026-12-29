@@ -44,7 +44,7 @@ Self-continuation is off unless the agent opts in. Two agent-level fields:
 | `continuationInput` | string, ≤ 4096 characters | empty | The user input of every continuation turn. A literal written by the agent designer — never a template, never runtime data. Set it when an LLM task builds its user message from the input: some providers refuse an empty one. |
 
 Both are validated when the agent is saved and on ZIP import: an out-of-range value is a `400`.
-In the Manager they are under **Limits → Self-continuation**.
+In the Manager they are on the agent's page: **Behavior** tab → **Self-continuation**.
 
 ### Ask for the next turn
 
