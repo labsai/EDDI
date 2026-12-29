@@ -6,6 +6,7 @@ import { Input } from "@eddi/app-kit/components/ui/input";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useWatchPreview } from "@/hooks/use-watch";
 import { WatchPreviewResult } from "./watch-preview";
+import { WatchScheduleFields } from "./watch-schedule";
 import {
   WATCH_DEFAULTS,
   WATCH_LIMITS,
@@ -207,14 +208,7 @@ export function WatchSettingsFields({
       <WatchSourcesFields watch={watch} onChange={onChange} />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <NumberField
-          label={t("sourceWatch.pollSeconds", "Poll interval (seconds)")}
-          testId="watch-poll-seconds"
-          value={watch.pollSeconds}
-          placeholder={String(WATCH_DEFAULTS.pollSeconds)}
-          hint={t("sourceWatch.pollHint", "300 to 86400. Empty uses 900.")}
-          onChange={(pollSeconds) => set({ pollSeconds })}
-        />
+        <WatchScheduleFields watch={watch} onChange={set} />
         <div className="space-y-1">
           <label htmlFor={`${uid}-events`} className="text-xs font-medium">{t("sourceWatch.events", "Deliver")}</label>
           <select id={`${uid}-events`} data-testid="watch-events" className={selectClass} value={deliversChanges(watch) ? "changed" : "new"} onChange={(e) => set({ events: e.target.value === "changed" ? ["NEW", "CHANGED"] : ["NEW"] })}>
@@ -267,9 +261,11 @@ export function WatchSettingsFields({
             step="any"
             value={limits?.dailyCostBudgetUsd}
             placeholder={t("sourceWatch.noLimit", "No limit")}
-            hint={t("sourceWatch.budgetHint", "Counts agent turns only, not group discussions.")}
+            hint={t("sourceWatch.budgetHint", "Counts agent turns, group discussions and work after an approval. Team backlog tasks are paid from the team's budget.")}
             onChange={(dailyCostBudgetUsd) => setBlock("limits", { dailyCostBudgetUsd })}
           />
+          <NumberField label={t("sourceWatch.maxAttempts", "Delivery attempts per item")} testId="watch-max-attempts" value={limits?.maxAttempts} placeholder={String(WATCH_DEFAULTS.maxAttempts)} onChange={(maxAttempts) => setBlock("limits", { maxAttempts })} />
+          <NumberField label={t("sourceWatch.maxWaitingItems", "Most items waiting")} testId="watch-max-waiting" value={limits?.maxWaitingItems} placeholder={String(WATCH_DEFAULTS.maxWaitingItems)} onChange={(maxWaitingItems) => setBlock("limits", { maxWaitingItems })} />
         </div>
         <div className="space-y-1">
           <label htmlFor={`${uid}-template`} className="text-xs font-medium">{t("sourceWatch.inputTemplate", "Input template")}</label>
