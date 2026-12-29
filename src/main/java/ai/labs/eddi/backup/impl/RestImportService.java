@@ -1712,7 +1712,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             if (localResId != null) {
                 WorkflowConfiguration workflowConfig = jsonSerialization.deserialize(workflowFileString, WorkflowConfiguration.class);
                 IRestWorkflowStore restWorkflowStore = getRestResourceStore(IRestWorkflowStore.class);
-                transaction.addFindings(WorkflowConfigSaveValidator.problems(workflowConfig));
                 return updateTracked(IWorkflowStore.class, IRestWorkflowStore.resourceURI, localResId.getId(),
                         localResId.getVersion(), workflowConfig, restWorkflowStore::updateWorkflow, transaction);
             }
@@ -1813,6 +1812,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * origin id stay as the merge left them, which is logged.
      *
      * <p>
+     * Where the archive has only the export placeholder of a credential, the value
+     * stored here stays ({@link ExistingCredentials}).
+     *
+     * <p>
      * A store that refuses the update - a dictionary whose regular expression does
      * not compile, httpcalls over this deployment's batch ceiling - fails the merge
      * with the store's own answer. The resource exists here, so creating it instead
@@ -1837,7 +1840,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * store whose save-time checks can refuse content it already holds — see
      * {@link #updateApiCalls}.
      */
-    private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
+    private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T imported,
                                   RestUpdate<T> restUpdate, RestUpdate<T> restoreUpdate, ImportTransaction transaction) {
         ImportTransaction.TrackedUpdate tracked = transaction.trackedUpdate(storeClass, localId);
         T previous = null;
@@ -1845,6 +1848,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (tracked == null) {
             previous = readForRollback(storeClass, localId, localVersion);
             requireRestorable(previous, localId);
+        }
+        // Before the checks below, which have to see what is written. A later update of
+        // the same resource takes the credentials from the original as well.
+        @SuppressWarnings("unchecked")
+        T existing = tracked == null ? previous : (T) tracked.original;
+        var kept = ExistingCredentials.keepIn(imported, existing, jsonSerialization);
+        T document = kept.document();
+        if (tracked == null) {
             if (llmProviderAuthorPolicy != null) {
                 // Same reasoning for restricted LLM settings: an editor may replace an
                 // administrator's Bedrock config (removing it is allowed), but writing it
@@ -1873,6 +1884,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // Only for a write the store took: a refused snippet update costs that snippet
         // alone and the import goes on. Without the version: one merge can update a
         // resource twice, and that is still one document to repair.
+        transaction.addFindings(UpgradeExecutor.validatorFindings(document));
+        transaction.addFindings(ImportRedactedPlaceholders.labelled(kept.findings(), resourceUri + localId));
         transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri + localId));
         int newVersion = localVersion + 1;
         if (tracked != null) {
@@ -2484,7 +2497,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateLangchain(LlmConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestLlmStore store = getRestResourceStore(IRestLlmStore.class);
-        transaction.addFindings(LlmConfigSaveValidator.problems(config));
         // Entered inside the callback: updateTracked also calls it for the
         // compensation.
         return updateTracked(ILlmStore.class, IRestLlmStore.resourceURI, localId, localVersion, config,
@@ -3541,11 +3553,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             String matchedId = existingByName.remove(schedule.getName());
             // $.id is assigned here (or by the store), whatever the archive carried; an
             // export scrubs a schedule's UUID id to the placeholder, which is harmless.
+            List<String> keptTexts = List.of();
             ScheduleConfiguration overwritten = matchedId != null ? readScheduleForRollback(matchedId) : null;
             if (matchedId != null && overwritten != null) {
                 final String existingId = matchedId;
                 schedule.setId(existingId);
                 keepOwnerOfOverwrittenSchedule(schedule, overwritten);
+                keptTexts = ExistingCredentials.keepInSchedule(schedule, overwritten);
                 requireScheduleWritten(restScheduleStore.updateSchedule(existingId, schedule), 200, scheduleFilePath);
                 transaction.recordCompensation(() -> restoreScheduleQuietly(existingId, overwritten));
             } else {
@@ -3558,8 +3572,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             }
             // After the write. Schedule names are not unique, so the archive file and
             // the id the schedule has here are named as well.
-            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"),
-                    schedule.getName() + ", " + scheduleFilePath.getFileName() + ", " + schedule.getId()));
+            String scheduleIdentity = schedule.getName() + ", " + scheduleFilePath.getFileName() + ", " + schedule.getId();
+            transaction.addFindings(ImportRedactedPlaceholders.labelled(keptTexts, scheduleIdentity));
+            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"), scheduleIdentity));
             imported++;
         }
 

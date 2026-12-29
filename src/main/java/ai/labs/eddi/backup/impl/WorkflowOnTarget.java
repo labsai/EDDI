@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * A source workflow as a sync would write it over a target workflow: its
@@ -44,30 +45,69 @@ final class WorkflowOnTarget {
         if (target == null) {
             return result;
         }
+        repointToReferencesOf(target, result);
+        restoreSteps(result, result, target, ScrubbedSecrets::isTargetBound);
+        return result;
+    }
+
+    /**
+     * An imported workflow as a merge would write it over the one stored here: only
+     * the export placeholders become the stored values. The references stay,
+     * because the import has already pointed them at the versions it wrote.
+     *
+     * @param existing
+     *            read unredacted
+     * @return a new document with its own steps, maps and lists
+     */
+    static WorkflowConfiguration withCredentialsOf(WorkflowConfiguration imported, WorkflowConfiguration existing) {
+        WorkflowConfiguration result = copyOf(imported);
+        // Compared under the stored references: the new versions would make every step
+        // look changed.
+        WorkflowConfiguration compared = copyOf(imported);
+        repointToReferencesOf(existing, compared);
+        restoreSteps(result, compared, existing, ScrubbedSecrets::carriesPlaceholder);
+        return result;
+    }
+
+    private static void repointToReferencesOf(WorkflowConfiguration target, WorkflowConfiguration workflow) {
         Map<String, URI> targetUris = new HashMap<>();
         WorkflowExtensions.scan(target).forEach(ref -> targetUris.put(ref.key(), ref.extensionUri()));
-        for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(result)) {
+        for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(workflow)) {
             URI targetUri = targetUris.get(ref.key());
             if (targetUri != null) {
                 ref.repointTo(targetUri);
             }
         }
-
-        Map<URI, List<WorkflowStep>> targetSteps = stepsByType(target);
-        stepsByType(result).forEach((type, steps) -> restoreSteps(steps, targetSteps.getOrDefault(type, List.of())));
-        return result;
     }
 
-    /** Both lists hold the steps of one type, in the order of their workflow. */
-    private static void restoreSteps(List<WorkflowStep> steps, List<WorkflowStep> targetSteps) {
+    /**
+     * @param result
+     *            the workflow whose steps get the target's values
+     * @param compared
+     *            the same workflow under the target's references; may be the same
+     *            object
+     * @param bound
+     *            which texts yield to the target's value
+     */
+    private static void restoreSteps(WorkflowConfiguration result, WorkflowConfiguration compared, WorkflowConfiguration target,
+                                     Predicate<String> bound) {
+        Map<URI, List<WorkflowStep>> comparedSteps = stepsByType(compared);
+        Map<URI, List<WorkflowStep>> targetSteps = stepsByType(target);
+        stepsByType(result).forEach((type, steps) -> restoreSteps(steps, comparedSteps.get(type), targetSteps.getOrDefault(type, List.of()),
+                bound));
+    }
+
+    /** The lists hold the steps of one type, in the order of their workflow. */
+    private static void restoreSteps(List<WorkflowStep> steps, List<WorkflowStep> compared, List<WorkflowStep> targetSteps,
+                                     Predicate<String> bound) {
         // All counterparts first: restoring a step changes what the others are compared
         // with.
-        List<Map<String, Object>> contents = steps.stream().map(WorkflowOnTarget::withoutReferences).toList();
+        List<Map<String, Object>> contents = compared.stream().map(WorkflowOnTarget::withoutReferences).toList();
         List<Map<String, Object>> targetContents = targetSteps.stream().map(WorkflowOnTarget::withoutReferences).toList();
         List<WorkflowStep> counterparts = new ArrayList<>(steps.size());
         for (int i = 0; i < steps.size(); i++) {
-            int counterpart = ScrubbedSecrets.containsTargetBound(contents.get(i))
-                    ? counterpartOf(i, steps, targetSteps, contents, targetContents)
+            int counterpart = ScrubbedSecrets.containsBound(contents.get(i), bound)
+                    ? counterpartOf(i, compared, targetSteps, contents, targetContents, bound)
                     : -1;
             counterparts.add(counterpart < 0 ? null : targetSteps.get(counterpart));
         }
@@ -77,8 +117,8 @@ final class WorkflowOnTarget {
                 // Each map on its own: every step type keeps a credential next to its
                 // destination, so a changed destination in one map says nothing about the
                 // other.
-                step.setConfig(ScrubbedSecrets.restoreMap(step.getConfig(), counterparts.get(i).getConfig()));
-                step.setExtensions(ScrubbedSecrets.restoreMap(step.getExtensions(), counterparts.get(i).getExtensions()));
+                step.setConfig(ScrubbedSecrets.restoreMap(step.getConfig(), counterparts.get(i).getConfig(), bound));
+                step.setExtensions(ScrubbedSecrets.restoreMap(step.getExtensions(), counterparts.get(i).getExtensions(), bound));
             }
         }
     }
@@ -102,14 +142,15 @@ final class WorkflowOnTarget {
      *            the step; {@code targetContents} likewise
      */
     private static int counterpartOf(int index, List<WorkflowStep> steps, List<WorkflowStep> targetSteps,
-                                     List<Map<String, Object>> contents, List<Map<String, Object>> targetContents) {
-        if (index < targetSteps.size() && sameContent(steps.get(index), targetSteps.get(index))) {
+                                     List<Map<String, Object>> contents, List<Map<String, Object>> targetContents,
+                                     Predicate<String> bound) {
+        if (index < targetSteps.size() && sameContent(steps.get(index), targetSteps.get(index), bound)) {
             return index;
         }
         if (steps.size() == targetSteps.size()) {
             boolean othersAreTheSame = true;
             for (int i = 0; i < steps.size() && othersAreTheSame; i++) {
-                othersAreTheSame = i == index || sameContent(steps.get(i), targetSteps.get(i));
+                othersAreTheSame = i == index || sameContent(steps.get(i), targetSteps.get(i), bound);
             }
             if (othersAreTheSame) {
                 return index;
@@ -117,7 +158,7 @@ final class WorkflowOnTarget {
         }
         int match = -1;
         for (int i = 0; i < targetContents.size(); i++) {
-            if (ScrubbedSecrets.equalApartFromPlaceholders(contents.get(index), targetContents.get(i))) {
+            if (ScrubbedSecrets.equalApartFrom(contents.get(index), targetContents.get(i), bound)) {
                 if (match >= 0) {
                     return -1;
                 }
@@ -128,11 +169,11 @@ final class WorkflowOnTarget {
             return -1;
         }
         Object matched = targetContents.get(match);
-        return contents.stream().filter(content -> ScrubbedSecrets.equalApartFromPlaceholders(content, matched)).count() == 1 ? match : -1;
+        return contents.stream().filter(content -> ScrubbedSecrets.equalApartFrom(content, matched, bound)).count() == 1 ? match : -1;
     }
 
-    private static boolean sameContent(WorkflowStep step, WorkflowStep target) {
-        return ScrubbedSecrets.equalApartFromPlaceholders(contentOf(step), contentOf(target));
+    private static boolean sameContent(WorkflowStep step, WorkflowStep target, Predicate<String> bound) {
+        return ScrubbedSecrets.equalApartFrom(contentOf(step), contentOf(target), bound);
     }
 
     private static Map<String, Object> withoutReferences(WorkflowStep step) {

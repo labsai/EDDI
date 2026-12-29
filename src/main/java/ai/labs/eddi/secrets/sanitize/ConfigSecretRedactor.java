@@ -495,7 +495,7 @@ public final class ConfigSecretRedactor {
      * scaffolding: a password made of symbols or non-ASCII letters splits into no
      * word, and used to be left in clear for that reason alone.
      */
-    static boolean isLiteral(String value) {
+    public static boolean isLiteral(String value) {
         Matcher references = REFERENCE_OR_TEMPLATE.matcher(value);
         if (!references.find()) {
             return true;
