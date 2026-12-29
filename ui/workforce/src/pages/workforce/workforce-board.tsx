@@ -1667,7 +1667,7 @@ function WorkforceBoard() {
           >
             <Suspense fallback={<div className="p-4"><Skeleton className="h-6 w-1/2" /></div>}>
               <EvidenceDrawer
-                groupId={boardId ?? ""}
+                groupId={boardId}
                 onClose={() => {
                   setShowEvidence(false);
                   requestAnimationFrame(() => panelTriggerRef.current?.focus());
