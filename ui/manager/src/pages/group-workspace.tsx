@@ -12,6 +12,7 @@ import { BackLink } from "@/components/shared/back-link";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { HandoffInbox } from "@/components/groups/handoff-inbox";
 import { HandoffOriginBadge } from "@/components/groups/handoff-origin-badge";
+import { OriginBadge } from "@eddi/conversation/team";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { cn, formatUsd } from "@eddi/app-kit/lib/utils";
 import { TeamBudgetCard } from "@eddi/app-kit/components/workforce/team-budget-card";
@@ -431,6 +432,7 @@ export function GroupWorkspacePage() {
                 <div className="flex items-center gap-2">
                   <span className="flex-1 text-xs font-medium text-foreground">{task.subject}</span>
                   <HandoffOriginBadge origin={workspace.handoffs?.origins?.[task.id]} nameOf={nameOf} />
+                  <OriginBadge origin={task.origin} />
                   <span className={cn("rounded-full px-1.5 py-0 text-[9px] font-medium", STATUS_BADGE[task.status] ?? "bg-muted")}>
                     {t(`groups.taskStatus.${task.status}`, STATUS_FALLBACK[task.status] ?? task.status)}
                   </span>

@@ -242,6 +242,10 @@
       "SKIPPED": "ข้ามไป",
       "FAILED": "ล้มเหลว",
       "TIMED_OUT": "หมดเวลา"
+    },
+    "turnOrigin": {
+      "email": "มาจากอีเมล",
+      "feed": "มาจากฟีด"
     }
   },
   "taskBoard": {

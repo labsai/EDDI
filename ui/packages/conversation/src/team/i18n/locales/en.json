@@ -242,6 +242,10 @@
       "SKIPPED": "Skipped",
       "FAILED": "Failed",
       "TIMED_OUT": "Timed out"
+    },
+    "turnOrigin": {
+      "email": "From mail",
+      "feed": "From a feed"
     }
   },
   "taskBoard": {

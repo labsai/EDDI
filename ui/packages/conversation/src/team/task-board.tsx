@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { OriginBadge } from "./origin-badge";
 import {
   ClipboardList,
   Loader2,
@@ -38,6 +39,8 @@ interface Task {
    * to notice: it is work the team discovered rather than work it was given.
    */
   filedBy?: string | null;
+  /** `email` or `feed` when the task came from mail or a feed. */
+  origin?: string | null;
   /**
    * The winning bid this task was assigned by (I18) — only ever present on a
    * PERSISTED task list (`SharedTaskList.awardedBids`); the live `task_plan_created`
@@ -198,6 +201,12 @@ function TaskCard({
           <UserPlus className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
           {t("taskBoard.filedBy", "Filed by {{agent}}", { agent: task.filedBy })}
         </p>
+      )}
+
+      {task.origin && (
+        <div className="mt-1.5">
+          <OriginBadge origin={task.origin} />
+        </div>
       )}
 
       {/* Won by bid auction (I18) */}
@@ -608,6 +617,7 @@ export function PersistedTaskBoard({
         assignedTo:
           task.assignedDisplayName || task.assignedAgentId || t("taskBoard.unassigned", "Unassigned"),
         priority: task.priority,
+        origin: task.origin,
         // Only the persisted task list carries this; the live `task_plan_created`
         // event predates agent-filed tasks and describes the PLAN phase's output,
         // which by definition has no filer.

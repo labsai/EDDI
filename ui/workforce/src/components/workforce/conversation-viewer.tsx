@@ -5,7 +5,7 @@ import { cn, formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import { useGroupConversation } from "@eddi/app-kit/hooks/use-groups";
 import { Badge, Button } from "@eddi/ui";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
-import { DecisionRecordCard, DiscussionInsights, PersistedTaskBoard } from "@eddi/conversation/team";
+import { DecisionRecordCard, DiscussionInsights, OriginBadge, PersistedTaskBoard } from "@eddi/conversation/team";
 import { DiscussionPanel } from "@eddi/app-kit/components/groups/overview/discussion-panel";
 import { hasDisplayableDecision } from "@eddi/app-kit/lib/group-config";
 import { isUnansweredOutcome } from "@eddi/core/groups";
@@ -198,6 +198,7 @@ function ConversationViewer({
             <Badge variant={badgeVariant} className="text-[10px]" data-testid="conversation-viewer-state">
               {stateText}
             </Badge>
+            <OriginBadge origin={conversation.origin} />
             {timestamp > 0 && (
               <span className="text-xs text-muted-foreground">
                 {formatRelativeTime(timestamp)}
