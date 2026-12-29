@@ -187,7 +187,7 @@ function KnowledgeBaseEntry({ notice, request }: { notice: DeploymentNotice; req
       ) : approval ? (
         <>
           {approval.state === "APPROVED" && (
-            <p className="text-xs font-medium text-success" data-testid="kb-approval-approved">
+            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400" data-testid="kb-approval-approved">
               {t("kbApproval.state.approved", "Approved")}
             </p>
           )}

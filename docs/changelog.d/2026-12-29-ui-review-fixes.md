@@ -16,4 +16,11 @@
 
 ### Layout
 
-LAYOUT-PLACEHOLDER
+- On phones, the dictionary editor, intent routing, the Insights cards and long team names fit the
+  screen; delete buttons are reachable again.
+- Opening a sidebar section near the bottom scrolls it into view.
+- The secrets table shows who may use a secret without scrolling sideways. Dates have no time (the
+  tooltip has it), and row actions are icons with tooltips and accessible names.
+- `${vault:...}` and `${connection:...}` references stay readable in right-to-left languages.
+- A team discussion's approval in Workforce names the team.
+- The "Approved" mark of a knowledge base approval is green: it used a colour the theme does not have.
