@@ -37,6 +37,20 @@ function value(v: number, unit: MeasureUnit): string {
   return formatMeasureValue(v, unit);
 }
 
+/**
+ * Outcome coverage and the share it falls short of. The server sends both unrounded, so 49.9 % against
+ * 50 % would both read "50%": then they get decimals until they differ, the coverage cut, never rounded up.
+ */
+function shortfall(coverage: number, required: number): [string, string] {
+  let pair: [string, string] = [value(coverage, "ratio"), value(required, "ratio")];
+  for (let digits = 1; pair[0] === pair[1] && digits <= 6; digits++) {
+    const scale = 10 ** (digits + 2);
+    const percent = new Intl.NumberFormat(activeLocale(), { style: "percent", maximumFractionDigits: digits });
+    pair = [percent.format(Math.floor(coverage * scale) / scale), percent.format(required)];
+  }
+  return pair;
+}
+
 /** A reason about one measure's value: band, target or change. Null when a needed parameter is missing. */
 function measureReason(t: TFunction, reason: Reason, p: Params): string | null {
   const unit = str(p, "unit") as MeasureUnit | undefined;
@@ -117,9 +131,10 @@ function hintPart(t: TFunction, message: HealthMessage): string | null {
       const coverage = num(p, "coverage");
       const required = num(p, "required");
       if (coverage === undefined || required === undefined) return null;
+      const [covered, needed] = shortfall(coverage, required);
       return t("health.hint.lowOutcomeCoverage", {
-        coverage: isolate(value(coverage, "ratio")),
-        required: isolate(value(required, "ratio")),
+        coverage: isolate(covered),
+        required: isolate(needed),
         defaultValue:
           "Outcome coverage {{coverage}} is below the {{required}} this rate needs: map the actions that end sessions (healthConfig.outcomes, see outcome-suggestions)",
       });

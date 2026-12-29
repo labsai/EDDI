@@ -117,6 +117,18 @@ describe("health reasons and hints in the app's language", () => {
     );
   });
 
+  it.each([
+    [0.494, 0.495, "49%", "50%"],
+    [0.499, 0.5, "49.9%", "50%"],
+    [0.49996, 0.5, "49.9%", "50%"],
+    [0.32, 0.5, "32%", "50%"],
+  ])("never says an outcome coverage of %s reaches the %s it needs", async (coverage, required, covered, needed) => {
+    const t = await inLanguage("en");
+    expect(hintText(t, "SERVER", [{ code: "LOW_OUTCOME_COVERAGE", params: { coverage, required } }])).toContain(
+      `Outcome coverage ${covered} is below the ${needed} this rate needs`,
+    );
+  });
+
   it("does not round a target just under 100 % up to 100 %", async () => {
     const t = await inLanguage("en");
     const reason: Reason = {
