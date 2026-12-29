@@ -109,10 +109,10 @@ function renderSettings() {
 }
 
 async function rename(user: ReturnType<typeof userEvent.setup>, name: string) {
-  const input = await screen.findByLabelText(/Team name/i);
+  const input = await screen.findByTestId("settings-name");
   await user.clear(input);
   await user.type(input, name);
-  await user.click(screen.getByRole("button", { name: /Save Changes/i }));
+  await user.click(screen.getByTestId("settings-save"));
   // Wait for the page to finish handling the save, not just for the server.
   await waitFor(() => expect(screen.queryByText(/Saving…/)).not.toBeInTheDocument());
 }
@@ -125,7 +125,7 @@ describe("WorkforceSettings — after a save", () => {
 
     await rename(user, "Board Two");
     await waitFor(() => expect(current).toBe(2));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Save Changes/i })).toBeDisabled());
+    await waitFor(() => expect(screen.getByTestId("settings-save")).toBeDisabled());
     expect(screen.getByDisplayValue("Board Two")).toBeInTheDocument();
 
     await rename(user, "Board Three");
@@ -134,7 +134,7 @@ describe("WorkforceSettings — after a save", () => {
     expect(conflicts).toEqual([]);
     expect(docs[3]!.name).toBe("Board Three");
     // And it stays clean once the server's (normalised) copy has been read.
-    await waitFor(() => expect(screen.getByRole("button", { name: /Save Changes/i })).toBeDisabled());
+    await waitFor(() => expect(screen.getByTestId("settings-save")).toBeDisabled());
   });
 
   it("deletes the version the save created", async () => {
@@ -145,7 +145,7 @@ describe("WorkforceSettings — after a save", () => {
     await rename(user, "Board Two");
     await waitFor(() => expect(current).toBe(2));
 
-    await user.click(screen.getByRole("button", { name: "Delete team only" }));
+    await user.click(screen.getByTestId("settings-delete-team"));
     await user.click(await screen.findByTestId("alert-dialog-confirm"));
 
     await waitFor(() => expect(deletes).toEqual([2]));
@@ -161,13 +161,13 @@ describe("WorkforceSettings — after a save", () => {
     heldVersion = 2;
     await rename(user, "Board Two");
     await waitFor(() => expect(current).toBe(2));
-    const input = screen.getByLabelText(/Team name/i);
+    const input = screen.getByTestId("settings-name");
     await user.clear(input);
     await user.type(input, "Draft");
 
     // The server's (normalised, so different) copy of v2 arrives now.
     releaseRead();
-    await waitFor(() => expect(screen.getByRole("button", { name: /Save Changes/i })).toBeEnabled());
+    await waitFor(() => expect(screen.getByTestId("settings-save")).toBeEnabled());
     await new Promise((r) => setTimeout(r, 100));
     expect(screen.getByDisplayValue("Draft")).toBeInTheDocument();
   });
@@ -179,7 +179,7 @@ describe("WorkforceSettings — after a save", () => {
 
     await rename(user, "Board Two");
     await waitFor(() => expect(current).toBe(2));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Save Changes/i })).toBeDisabled());
+    await waitFor(() => expect(screen.getByTestId("settings-save")).toBeDisabled());
 
     await user.click(screen.getByRole("button", { name: "open v1" }));
     await screen.findByDisplayValue("Board One");
@@ -207,7 +207,7 @@ describe("WorkforceSettings — unsaved edits", () => {
   it("registers with the in-app navigation guard while the form is dirty", async () => {
     renderSettings();
     const user = userEvent.setup();
-    const input = await screen.findByLabelText(/Team name/i);
+    const input = await screen.findByTestId("settings-name");
     expect(anyGuardDirty()).toBe(false);
     await user.type(input, " edited");
     await waitFor(() => expect(anyGuardDirty()).toBe(true));

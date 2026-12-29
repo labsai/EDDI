@@ -87,6 +87,31 @@ describe("SessionList", () => {
     expect(rows()).toBe(short);
   });
 
+  it("offers no Show all when the short list already holds every conversation", async () => {
+    const { unmount } = renderWithProviders(<SessionList />);
+    await screen.findByTestId("session-group-pinned");
+    fireEvent.click(screen.getByTestId("workforce-sessions-show-all"));
+    const labels = () => screen.getAllByTestId(/^session-(chat|team)-.*-label$/).map((el) => el.dataset.testid!);
+    const all = labels();
+    unmount();
+
+    // Conversations waiting for an approval are listed however old they are.
+    server.use(
+      http.get("*/agents/pending-approvals", () =>
+        HttpResponse.json(
+          all.map((id) => ({
+            conversationId: id.replace(/^session-(chat|team)-(.*)-label$/, "$2"),
+            agentId: "agent1",
+            pausedAt: new Date().toISOString(),
+          })),
+        ),
+      ),
+    );
+    renderWithProviders(<SessionList />);
+    await waitFor(() => expect(labels()).toHaveLength(all.length));
+    expect(screen.queryByTestId("workforce-sessions-show-all")).not.toBeInTheDocument();
+  });
+
   it("renames a chat inline and sends the title to the owner endpoint", async () => {
     renderWithProviders(<SessionList />);
     fireEvent.click(await screen.findByTestId("session-chat-conv3-rename"));

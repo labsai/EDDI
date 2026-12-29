@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, Link, MemoryRouter, Outlet, Route, RouterProvider, Routes, useLocation } from "react-router-dom";
 import { ThemeProvider } from "@eddi/ui";
@@ -221,6 +221,40 @@ describe("WorkflowDetailPage — versions and the agent", () => {
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("?version=3&agentId=agent1&agentVer=3"));
   });
 
+  it("stays on a version chosen while the agent was still being written", async () => {
+    let finish = () => {};
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    let agentWrites = 0;
+    server.use(
+      http.put("*/agentstore/agents/:id", async ({ params }) => {
+        agentWrites++;
+        await held;
+        return new HttpResponse(null, {
+          status: 200,
+          headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${params.id}?version=4` },
+        });
+      }),
+    );
+    const router = createMemoryRouter([{ path: "/manage/workflowview/:id", element: <><WorkflowDetailPage /><Probe /></> }], {
+      initialEntries: ["/manage/workflowview/wf1?version=2&agentId=agent1&agentVer=3"],
+    });
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ThemeProvider defaultTheme="light" storageKey="eddi-theme-test">
+          <RouterProvider router={router} />
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+    await removeFirstStep();
+    await userEvent.setup().click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(agentWrites).toBe(1));
+    await act(() => router.navigate("/manage/workflowview/wf1?version=1&agentId=agent1&agentVer=3"));
+    finish();
+    // The agent version follows; the workflow version the user opened stays.
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("?version=1&agentId=agent1&agentVer=4"));
+    expect(screen.getByTestId("version-badge")).toHaveTextContent("v1");
+  });
+
   it("a plain Save without an agent context writes only the workflow", async () => {
     let agentWrites = 0;
     server.use(
@@ -256,13 +290,30 @@ describe("WorkflowDetailPage — leaving with unsaved edits", () => {
   // Changing the address during the save would make the router drop the
   // navigation it holds, and "Save & leave" would save but stay.
   it("Save & leave saves and then leaves", async () => {
+    const saved: { kind: string; body: { workflowSteps?: unknown[]; workflows?: string[] } }[] = [];
+    server.use(
+      http.put("*/workflowstore/workflows/:id", async ({ request, params }) => {
+        saved.push({ kind: "workflow", body: (await request.json()) as object });
+        return new HttpResponse(null, {
+          status: 200,
+          headers: { Location: `eddi://ai.labs.workflow/workflowstore/workflows/${params.id}?version=3` },
+        });
+      }),
+      http.put("*/agentstore/agents/:id", async ({ request, params }) => {
+        saved.push({ kind: "agent", body: (await request.json()) as object });
+        return new HttpResponse(null, {
+          status: 200,
+          headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${params.id}?version=4` },
+        });
+      }),
+    );
     const router = createMemoryRouter(
       [
         {
           element: (
             <>
               <NavigationGuardDialog />
-              <Link to="/elsewhere">leave</Link>
+              <Link to="/elsewhere" data-testid="leave-link">leave</Link>
               <Probe />
               <Outlet />
             </>
@@ -284,9 +335,13 @@ describe("WorkflowDetailPage — leaving with unsaved edits", () => {
     );
     await removeFirstStep();
     const user = userEvent.setup();
-    await user.click(screen.getByText("leave"));
-    await user.click(await screen.findByRole("button", { name: "Save & leave" }));
+    await user.click(screen.getByTestId("leave-link"));
+    await user.click(await screen.findByTestId("unsaved-save"));
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/elsewhere$/));
+    // Leaving without the edit would end on the same page.
+    expect(saved.map((s) => s.kind)).toEqual(["workflow", "agent"]);
+    expect(saved[0]!.body.workflowSteps).toHaveLength(5);
+    expect(saved[1]!.body.workflows).toEqual(["eddi://ai.labs.workflow/workflowstore/workflows/wf1?version=3"]);
   });
 });
 

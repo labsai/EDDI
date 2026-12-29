@@ -840,7 +840,6 @@
       "noTools": "Aucun outil",
       "builtIn": "Outils intégrés : {{n}} sur {{total}}",
       "builtInAll": "Tous les outils intégrés",
-      "apiTools": "Outils API : {{n}}",
       "a2a": "Agents distants : {{n}}",
       "workflowApi": "Les appels d’API du workflow",
       "workflowMcp": "Les outils MCP du workflow"

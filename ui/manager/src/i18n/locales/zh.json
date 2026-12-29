@@ -839,7 +839,6 @@
       "noTools": "没有工具",
       "builtIn": "内置工具：{{n}} / {{total}}",
       "builtInAll": "全部内置工具",
-      "apiTools": "API 工具：{{n}}",
       "a2a": "远程智能体：{{n}}",
       "workflowApi": "工作流的 API 调用",
       "workflowMcp": "工作流的 MCP 工具"

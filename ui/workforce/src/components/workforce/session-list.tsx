@@ -60,17 +60,18 @@ export function SessionList() {
   const allGroups = useMemo(() => groupSessions(sessions, Date.now()), [sessions]);
   // Pinned, waiting and open conversations are listed however old they are.
   let recent = 0;
-  const groups = showAll
-    ? allGroups
-    : allGroups
-        .map((group) => ({
-          ...group,
-          sessions: group.sessions.filter(
-            (s) => s.pinned || recent++ < SIDEBAR_SESSION_LIMIT || pausedIds.has(s.id) || isOpenSession(s),
-          ),
-        }))
-        .filter((group) => group.sessions.length > 0);
-  const hasMore = sessions.filter((s) => !s.pinned).length > SIDEBAR_SESSION_LIMIT;
+  let hidden = 0;
+  const shortGroups = allGroups
+    .map((group) => ({
+      ...group,
+      sessions: group.sessions.filter((s) => {
+        const listed = s.pinned || recent++ < SIDEBAR_SESSION_LIMIT || pausedIds.has(s.id) || isOpenSession(s);
+        if (!listed) hidden++;
+        return listed;
+      }),
+    }))
+    .filter((group) => group.sessions.length > 0);
+  const groups = showAll ? allGroups : shortGroups;
   // A long history can be folded away so agents and teams stay close.
   const [open, toggleOpen] = useStoredFlag("workforce-sidebar-open-conversations", true);
 
@@ -196,7 +197,7 @@ export function SessionList() {
           </div>
         ))
       )}
-      {hasMore && (
+      {hidden > 0 && (
         <Button
           variant="ghost"
           size="sm"

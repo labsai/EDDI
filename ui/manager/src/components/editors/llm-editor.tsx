@@ -386,6 +386,7 @@ function TaskEditor({
       <div className="flex flex-wrap items-center gap-2 p-3">
         <button
           type="button"
+          data-testid="llm-task-toggle"
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
           aria-label={t("llmEditor.toggleTask", "Show or hide task details")}
@@ -1869,6 +1870,7 @@ function TaskEditor({
                   {t("llmEditor.maxBudget", "Max Budget ($)")}
                 </label>
                 <input id={`${uid}-f4`}
+                  data-testid="llm-max-budget"
                   type="number"
                   step="0.1"
                   value={task.maxBudgetPerConversation ?? ""}

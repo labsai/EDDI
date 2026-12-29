@@ -143,7 +143,7 @@ describe("agent page tabs — edits across tabs", () => {
     renderAt("/manage/agentview/agent1");
     await ready();
     await openTab("behavior");
-    await userEvent.click(screen.getByRole("button", { name: /^Limits/ }));
+    await userEvent.click(screen.getByTestId("limits-toggle"));
     fireEvent.change(screen.getByTestId("max-cost-per-conversation"), { target: { value: "-1" } });
     expect(screen.getByTestId("agent-tab-behavior-invalid")).toBeInTheDocument();
     await openTab("memory");
@@ -167,7 +167,7 @@ describe("agent page tabs — edits across tabs", () => {
     renderAt("/manage/agentview/agent1");
     await ready();
     await openTab("behavior");
-    await userEvent.click(screen.getByRole("button", { name: /^Limits/ }));
+    await userEvent.click(screen.getByTestId("limits-toggle"));
     fireEvent.change(screen.getByTestId("max-cost-per-conversation"), { target: { value: "-1" } });
     await openTab("memory");
     await userEvent.click(screen.getByTestId("auto-snapshot-enabled"));

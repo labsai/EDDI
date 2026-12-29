@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { renderPage } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -50,7 +50,8 @@ describe("Prompt & model card", () => {
     expect(task).toHaveTextContent("gpt-x");
     expect(task).toHaveTextContent("Be kind.");
     expect(task).toHaveTextContent("Built-in tools: 1");
-    expect(task).toHaveTextContent("API tools: 1");
+    // A legacy `tools` entry is not resolved by the server, so it is no tool.
+    expect(task).not.toHaveTextContent("API tools");
     expect(task).toHaveTextContent("workflow’s API calls");
     expect(screen.queryByText(/sk-live-secret/)).not.toBeInTheDocument();
 
@@ -67,11 +68,35 @@ describe("Prompt & model card", () => {
     expect(screen.getByTestId("prompt-model-edit")).toHaveTextContent("View prompt & model");
   });
 
+  it("counts API calls and MCP tools of the agent's other workflows, and respects the task's switches", async () => {
+    server.use(
+      http.get("*/workflowstore/workflows/:id", ({ params }) =>
+        HttpResponse.json({
+          workflowSteps:
+            params.id === "wfA"
+              ? [llmStep]
+              : [
+                  { type: "eddi://ai.labs.apicalls", extensions: {}, config: {} },
+                  { type: "eddi://ai.labs.mcpcalls", extensions: {}, config: {} },
+                ],
+        }),
+      ),
+    );
+    llm([{ type: "openai", enableMcpCallTools: false }]);
+    renderCard({
+      workflowUris: ["wfA", "wfB"].map((id) => `eddi://ai.labs.workflow/workflowstore/workflows/${id}?version=3`),
+    });
+    const task = await screen.findByTestId("prompt-model-task");
+    expect(task).toHaveTextContent("workflow’s API calls");
+    expect(task).not.toHaveTextContent("MCP tools");
+  });
+
   it("lists every task and step of a multi-step workflow", async () => {
     workflow([llmStep, { ...llmStep, config: { uri: "eddi://ai.labs.llm/llmstore/llms/llmB?version=1" } }]);
     llm([{ type: "openai" }, { type: "anthropic" }]);
     renderCard();
-    expect(await screen.findAllByTestId("prompt-model-task")).toHaveLength(4);
+    // Each configuration loads on its own.
+    await waitFor(() => expect(screen.getAllByTestId("prompt-model-task")).toHaveLength(4));
     expect(screen.getAllByTestId("prompt-model-step")).toHaveLength(2);
     expect(screen.getAllByTestId("prompt-model-edit")).toHaveLength(2);
   });

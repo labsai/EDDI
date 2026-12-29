@@ -20,9 +20,6 @@ interface LlmStep {
   step: WorkflowExtension;
   /** Undefined for a step that carries its configuration inline. */
   ref: { id: string; version: number } | null;
-  /** The workflow has API-call / MCP steps whose calls become tools by default. */
-  hasApiCalls: boolean;
-  hasMcpCalls: boolean;
 }
 
 function stepSlug(step: WorkflowExtension): string | undefined {
@@ -71,10 +68,12 @@ export function PromptModelCard({
         workflowVersion: refs[i]!.version,
         step,
         ref: stepResourceRef(step.config?.uri),
-        hasApiCalls: steps.some((s) => stepSlug(s) === "apicalls"),
-        hasMcpCalls: steps.some((s) => stepSlug(s) === "mcpcalls"),
       }));
   });
+
+  // API-call and MCP steps become tools by default, and the server looks for them
+  // in every workflow of the agent, not only the one with the LLM step.
+  const stepKinds = new Set(workflows.flatMap((q) => (q.data?.workflowSteps ?? []).map(stepSlug)));
 
   const llmType = getResourceType("llm")!;
   const configs = useQueries({
@@ -195,7 +194,12 @@ export function PromptModelCard({
                 />
               )}
               {tasks.map((task, n) => (
-                <TaskSummary key={task.id ?? n} task={task} workflow={llm} />
+                <TaskSummary
+                  key={task.id ?? n}
+                  task={task}
+                  hasApiCalls={stepKinds.has("apicalls")}
+                  hasMcpCalls={stepKinds.has("mcpcalls")}
+                />
               ))}
             </div>
           );
@@ -224,7 +228,7 @@ function Problem({ text, onRetry, testId }: { text: string; onRetry?: () => void
  * One task of an LLM step. Only the provider, model and system prompt are read
  * from the parameters: the rest can hold credentials.
  */
-function TaskSummary({ task, workflow }: { task: LlmTask; workflow: LlmStep }) {
+function TaskSummary({ task, hasApiCalls, hasMcpCalls }: { task: LlmTask; hasApiCalls: boolean; hasMcpCalls: boolean }) {
   const { t } = useTranslation();
   const model = task.parameters?.[modelParamSpec(task.type).modelKey];
   const prompt = task.parameters?.systemMessage?.trim();
@@ -239,16 +243,14 @@ function TaskSummary({ task, workflow }: { task: LlmTask; workflow: LlmStep }) {
         : t("agentDetail.promptModel.builtInAll", "All built-in tools"),
     );
   }
-  if (task.tools?.length) {
-    tools.push(t("agentDetail.promptModel.apiTools", { n: task.tools.length, defaultValue: "API tools: {{n}}" }));
-  }
+  // `task.tools` is left out: the server no longer resolves those legacy entries.
   if (task.a2aAgents?.length) {
     tools.push(t("agentDetail.promptModel.a2a", { n: task.a2aAgents.length, defaultValue: "Remote agents: {{n}}" }));
   }
-  if (workflow.hasApiCalls && task.enableHttpCallTools !== false) {
+  if (hasApiCalls && task.enableHttpCallTools !== false) {
     tools.push(t("agentDetail.promptModel.workflowApi", "The workflow's API calls"));
   }
-  if (workflow.hasMcpCalls && task.enableMcpCallTools !== false) {
+  if (hasMcpCalls && task.enableMcpCallTools !== false) {
     tools.push(t("agentDetail.promptModel.workflowMcp", "The workflow's MCP tools"));
   }
 

@@ -343,14 +343,14 @@ export function DashboardPage() {
               the vault); an editor creates agents from the Agents page instead. */}
           {mayGuidedSetup && (
             <Button variant="outline" asChild>
-              <Link to="/manage/agents/wizard">
+              <Link to="/manage/agents/wizard" data-testid="quick-action-new-agent">
                 <Wand2 className="h-4 w-4" />
                 {t("wizard.title")}
               </Link>
             </Button>
           )}
           <Button variant="outline" asChild>
-            <Link to="/manage/chat">
+            <Link to="/manage/chat" data-testid="quick-action-chat">
               <MessageCircle className="h-4 w-4" />
               {t("nav.chat")}
             </Link>
@@ -381,7 +381,7 @@ export function DashboardPage() {
             </Button>
           )}
           <Button variant="outline" asChild>
-            <Link to="/manage/groups/wizard">
+            <Link to="/manage/groups/wizard" data-testid="quick-action-new-team">
               <Users className="h-4 w-4" />
               {t("dashboard.createGroup", "New agent team")}
             </Link>

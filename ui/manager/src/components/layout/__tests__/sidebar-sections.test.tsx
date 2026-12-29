@@ -39,11 +39,11 @@ describe("Sidebar — collapsible sections", () => {
   it("starts with System collapsed and every other section open", () => {
     render();
 
-    expect(screen.getByText("Dashboard")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-dashboard")).toBeInTheDocument();
     expect(screen.getByText("Building blocks")).toBeInTheDocument();
-    expect(screen.getByText("Secrets")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-secrets")).toBeInTheDocument();
     expect(header("system")).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("Logs")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("nav-logs")).not.toBeInTheDocument();
   });
 
   it("hides section items when the header is clicked", () => {
@@ -51,8 +51,8 @@ describe("Sidebar — collapsible sections", () => {
 
     fireEvent.click(header("access"));
 
-    expect(screen.queryByText("Secrets")).not.toBeInTheDocument();
-    expect(screen.getByText("Dashboard")).toBeInTheDocument();
+    expect(screen.queryByTestId("nav-secrets")).not.toBeInTheDocument();
+    expect(screen.getByTestId("nav-dashboard")).toBeInTheDocument();
   });
 
   it("remembers that the user expanded System", () => {
@@ -62,7 +62,7 @@ describe("Sidebar — collapsible sections", () => {
     unmount();
 
     render();
-    expect(screen.getByText("Logs")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-logs")).toBeInTheDocument();
   });
 
   it("persists collapsed state in localStorage by section id", () => {
@@ -83,9 +83,9 @@ describe("Sidebar — collapsible sections", () => {
 
     render();
 
-    expect(screen.queryByText("Secrets")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("nav-secrets")).not.toBeInTheDocument();
     expect(header("system")).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByText("Dashboard")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-dashboard")).toBeInTheDocument();
   });
 
   it("collapses System once for a user whose old state said nothing about it", () => {
@@ -103,7 +103,7 @@ describe("Sidebar — collapsible sections", () => {
     });
 
     expect(header("system")).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByRole("link", { name: "Logs" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("nav-logs")).toHaveAttribute("aria-current", "page");
     expect(screen.queryByText("Audit trail")).not.toBeInTheDocument();
     expect(localStorage.getItem("eddi-sidebar-sections")).toBeNull();
   });
@@ -111,9 +111,9 @@ describe("Sidebar — collapsible sections", () => {
   it("shows all items in icon mode even when sections are collapsed", () => {
     renderWithProviders(<Sidebar collapsed={true} onToggle={() => {}} />);
 
-    expect(screen.getByLabelText("Logs")).toBeInTheDocument();
-    expect(screen.getByLabelText("Secrets")).toBeInTheDocument();
-    expect(screen.getByLabelText("Dashboard")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-logs")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-secrets")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-dashboard")).toBeInTheDocument();
   });
 
   it("has one User data & privacy entry instead of the separate user pages", () => {

@@ -166,7 +166,7 @@ describe("Workforce Pages", () => {
         screen.queryByRole("link", { name: /view history/i }),
       ).not.toBeInTheDocument();
       // The Sessions slide-over toggle is the single remaining entry point.
-      expect(screen.getByRole("button", { name: "Discussions" })).toBeInTheDocument();
+      expect(screen.getByTestId("sessions-toggle")).toBeInTheDocument();
     });
 
     // Reloading mid-discussion used to land on an empty board with no sign the
@@ -219,7 +219,7 @@ describe("Workforce Pages", () => {
       // query has resolved — a bare absence check could pass before the data
       // that would contradict it ever arrives.
       expect(
-        await screen.findByRole("button", { name: /view past discussions/i }),
+        await screen.findByTestId("board-view-past"),
       ).toBeInTheDocument();
       expect(screen.queryByTestId("board-live-badge")).not.toBeInTheDocument();
     });
@@ -234,7 +234,7 @@ describe("Workforce Pages", () => {
       expect(await screen.findByText(/Choose a Template|Advisory Board/i)).toBeInTheDocument();
 
       // Find the Next button
-      const nextBtn = screen.getByRole("button", { name: /next/i });
+      const nextBtn = screen.getByTestId("workforce-wizard-next");
       expect(nextBtn).toBeDisabled(); // Disabled until template is selected
 
       // Select a template (e.g. Brainstorming or Custom)
@@ -251,7 +251,7 @@ describe("Workforce Pages", () => {
       expect(await screen.findByText(/Team name/i)).toBeInTheDocument();
 
       // Back button should work
-      const backBtn = screen.getByRole("button", { name: /back/i });
+      const backBtn = screen.getByTestId("workforce-wizard-back");
       await user.click(backBtn);
 
       // Back to Step 1

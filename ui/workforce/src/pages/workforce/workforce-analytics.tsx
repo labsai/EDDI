@@ -276,6 +276,7 @@ function WorkforceAnalytics() {
           </p>
           <Link
             to="/workforce/new"
+            data-testid="analytics-new-team"
             className="inline-flex items-center gap-2 rounded-lg bg-primary ps-4 pe-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
           >
             {t("analyticsPage.createFirst", "New agent team")}

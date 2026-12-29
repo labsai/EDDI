@@ -156,7 +156,7 @@ describe("LlmEditor groups", () => {
     expect(report).toHaveBeenCalledWith(expect.any(String), expect.any(String));
     const second = screen.getAllByTestId("llm-task-editor")[1]!;
     expect(within(second).getByTestId("llm-task-problem")).toBeVisible();
-    await user.click(within(second).getAllByRole("button")[0]!);
+    await user.click(within(second).getByTestId("llm-task-toggle"));
     const safety = within(second).getByTestId("llm-group-safety-toggle");
     expect(safety).toHaveAttribute("aria-expanded", "true");
     await user.click(safety);
@@ -176,7 +176,7 @@ describe("LlmEditor groups", () => {
     render([fresh]);
     await user.type(screen.getByTestId("llm-find-setting"), "maxBudgetPerConversation");
     expect(toggle("cost")).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByLabelText(/max budget/i)).toBeVisible();
+    expect(screen.getByTestId("llm-max-budget")).toBeVisible();
     expect(screen.getByTestId("llm-group-safety")).not.toBeVisible();
     await user.clear(screen.getByTestId("llm-find-setting"));
     expect(toggle("cost")).toHaveAttribute("aria-expanded", "false");

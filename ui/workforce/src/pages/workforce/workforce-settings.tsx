@@ -202,6 +202,7 @@ function AddMemberForm({
         handleSubmit();
       }}
       className="rounded-xl border border-primary/20 bg-primary/5 p-4 space-y-3 animate-in fade-in-0 slide-in-from-top-2 duration-200"
+      data-testid="settings-add-member-form"
     >
       <p className="text-sm font-medium text-foreground">
         {t("Workforce.settings.addMemberTitle", "Add member")}
@@ -727,6 +728,7 @@ function WorkforceSettings() {
       <AppLink
         to={`/workforce/${boardId}?version=${version}`}
         className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors mb-6 group"
+        data-testid="settings-back"
       >
         <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
         {t("Workforce.settings.backToBoard", "Back to team")}
@@ -767,6 +769,7 @@ function WorkforceSettings() {
           >
             <input
               id="settings-name"
+              data-testid="settings-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -1084,6 +1087,7 @@ function WorkforceSettings() {
             <button
               type="button"
               onClick={() => setShowAddMember(true)}
+              data-testid="settings-add-member"
               className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-border py-3 text-sm font-medium text-muted-foreground transition-all hover:border-primary/40 hover:text-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Plus className="h-4 w-4" />
@@ -1740,6 +1744,7 @@ function WorkforceSettings() {
                 setShowDeleteDialog(true);
               }}
               className="shrink-0"
+              data-testid="settings-delete-team"
             >
               <Trash2 className="h-3.5 w-3.5" />
               {t("Workforce.settings.deleteBoard", "Delete team only")}

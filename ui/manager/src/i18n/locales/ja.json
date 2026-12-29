@@ -839,7 +839,6 @@
       "noTools": "ツールなし",
       "builtIn": "組み込みツール: {{total}} 件中 {{n}} 件",
       "builtInAll": "すべての組み込みツール",
-      "apiTools": "API ツール: {{n}}",
       "a2a": "リモートエージェント: {{n}}",
       "workflowApi": "ワークフローの API 呼び出し",
       "workflowMcp": "ワークフローの MCP ツール"

@@ -839,7 +839,6 @@
       "noTools": "कोई टूल नहीं",
       "builtIn": "अंतर्निहित टूल: {{total}} में से {{n}}",
       "builtInAll": "सभी अंतर्निहित टूल",
-      "apiTools": "API टूल: {{n}}",
       "a2a": "दूरस्थ एजेंट: {{n}}",
       "workflowApi": "वर्कफ़्लो की API कॉल",
       "workflowMcp": "वर्कफ़्लो के MCP टूल"

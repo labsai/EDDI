@@ -328,29 +328,27 @@ export function WorkflowDetailPage() {
   );
 
 
-  const mounted = useRef(false);
+  // What the address shows right now, for a save that ends later; null once left.
+  const shown = useRef<{ id: string | undefined; params: URLSearchParams } | null>(null);
   useEffect(() => {
-    mounted.current = true;
+    shown.current = { id, params: searchParams };
     return () => {
-      mounted.current = false;
+      shown.current = null;
     };
-  }, []);
+  }, [id, searchParams]);
 
   // After a save, a reload has to open what was saved. A link that names no
-  // version keeps naming none: it means the latest.
+  // version keeps naming none: it means the latest. What the user opened while
+  // the save was running (`from` is the address it started at) is left alone.
   const followSavedVersions = useCallback(
-    (saved: { version: number; agentVer?: number }) => {
-      // Left while the agent was being written: the address is another page's now.
-      if (!mounted.current) return;
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          if (next.has("version")) next.set("version", String(saved.version));
-          if (saved.agentVer !== undefined) next.set("agentVer", String(saved.agentVer));
-          return next;
-        },
-        { replace: true },
-      );
+    (from: typeof shown.current, saved: { version: number; agentVer?: number }) => {
+      const now = shown.current;
+      if (!from || !now || now.id !== from.id) return;
+      const same = (key: string) => now.params.get(key) === from.params.get(key);
+      const next = new URLSearchParams(now.params);
+      if (next.has("version") && same("version")) next.set("version", String(saved.version));
+      if (saved.agentVer !== undefined && same("agentId") && same("agentVer")) next.set("agentVer", String(saved.agentVer));
+      setSearchParams(next, { replace: true });
     },
     [setSearchParams],
   );
@@ -369,6 +367,7 @@ export function WorkflowDetailPage() {
     newAgentVersion?: number;
   }> => {
     if (!localExtensions) throw new Error("Nothing to save");
+    const from = shown.current;
     if (!changeNote.check()) throw new Error(changeNoteProblemText(t, changeNote) ?? "");
     let agent: Agent | undefined;
     let refIndex = -1;
@@ -419,7 +418,7 @@ export function WorkflowDetailPage() {
     setCreatedResources([]);
 
     if (!agent || !agentId || !currentAgentVer) {
-      if (followUrl) followSavedVersions({ version: newWorkflowVersion });
+      if (followUrl) followSavedVersions(from, { version: newWorkflowVersion });
       return { newWorkflowVersion };
     }
 
@@ -439,13 +438,13 @@ export function WorkflowDetailPage() {
       }
       setAgentCompatible(false);
       setCurrentAgentVer(newAgentVersion);
-      if (followUrl) followSavedVersions({ version: newWorkflowVersion, agentVer: newAgentVersion });
+      if (followUrl) followSavedVersions(from, { version: newWorkflowVersion, agentVer: newAgentVersion });
       queryClient.invalidateQueries({ queryKey: ["agents"] });
       return { newWorkflowVersion, newAgentVersion };
     } catch (err) {
       // The workflow is written; only the agent still points at the old one.
       // The mismatch banner offers the way forward.
-      if (followUrl) followSavedVersions({ version: newWorkflowVersion });
+      if (followUrl) followSavedVersions(from, { version: newWorkflowVersion });
       throw new AgentReferenceError(
         t(
           "packageEditor.agentUpdateFailed",
@@ -537,6 +536,7 @@ export function WorkflowDetailPage() {
   // repoint it, as a new (not yet live) agent version.
   const handlePointAgent = useCallback(async () => {
     if (!agentId || !currentAgentVer) return;
+    const from = shown.current;
     try {
       const agent = await getAgent(agentId, currentAgentVer);
       const newWfUri = `eddi://ai.labs.workflow/workflowstore/workflows/${id}?version=${resolvedVersion}`;
@@ -572,7 +572,7 @@ export function WorkflowDetailPage() {
       setAgentCompatible(false);
       if (newAgentVersion !== null) {
         setCurrentAgentVer(newAgentVersion);
-        followSavedVersions({ version: resolvedVersion, agentVer: newAgentVersion });
+        followSavedVersions(from, { version: resolvedVersion, agentVer: newAgentVersion });
       }
       queryClient.invalidateQueries({ queryKey: ["agents"] });
       showSavedNotLiveToast({ t, queryClient, agentId, newAgentVersion });

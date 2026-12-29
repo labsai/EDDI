@@ -1394,6 +1394,7 @@ export const LimitsSection = memo(function LimitsSection({
   return (
     <EditorSection
       label={t("agentDetail.limits", "Limits")}
+      toggleTestId="limits-toggle"
       icon={Gauge}
       accent="text-sky-500"
       variant="card"

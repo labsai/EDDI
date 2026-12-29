@@ -1383,6 +1383,7 @@ function WorkforceBoard() {
                     variant="ghost"
                     size="sm"
                     className="mt-3 text-primary"
+                    data-testid="board-view-past"
                     onClick={() => setShowHistory(true)}
                   >
                     {/* Opens the Sessions panel — label it as such now that the

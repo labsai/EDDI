@@ -839,7 +839,6 @@
       "noTools": "도구 없음",
       "builtIn": "기본 제공 도구: {{total}}개 중 {{n}}개",
       "builtInAll": "모든 기본 제공 도구",
-      "apiTools": "API 도구: {{n}}",
       "a2a": "원격 에이전트: {{n}}",
       "workflowApi": "워크플로의 API 호출",
       "workflowMcp": "워크플로의 MCP 도구"

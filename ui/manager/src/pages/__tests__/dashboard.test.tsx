@@ -196,19 +196,19 @@ describe("DashboardPage", () => {
 
   it("quick action links navigate to correct routes", () => {
     renderWithProviders(<DashboardPage />);
-    const wizardLink = screen.getByText("New agent").closest("a");
+    const wizardLink = screen.getByTestId("quick-action-new-agent");
     expect(wizardLink).toHaveAttribute("href", "/manage/agents/wizard");
 
-    const logsLink = screen.getByText("View Logs").closest("a");
+    const logsLink = screen.getByTestId("quick-action-logs");
     expect(logsLink).toHaveAttribute("href", "/manage/logs");
 
-    const auditLink = screen.getByText("Audit trail").closest("a");
+    const auditLink = screen.getByTestId("quick-action-audit");
     expect(auditLink).toHaveAttribute("href", "/manage/audit");
 
-    const vaultLink = screen.getByText("Secrets").closest("a");
+    const vaultLink = screen.getByTestId("quick-action-secrets");
     expect(vaultLink).toHaveAttribute("href", "/manage/secrets");
 
-    const groupLink = screen.getByText("New agent team").closest("a");
+    const groupLink = screen.getByTestId("quick-action-new-team");
     expect(groupLink).toHaveAttribute("href", "/manage/groups/wizard");
   });
 
@@ -330,7 +330,7 @@ describe("DashboardPage", () => {
 
   it("renders chat quick action with correct link", () => {
     renderWithProviders(<DashboardPage />);
-    const chatLink = screen.getByText("Test chat").closest("a");
+    const chatLink = screen.getByTestId("quick-action-chat");
     expect(chatLink).toHaveAttribute("href", "/manage/chat");
   });
 
