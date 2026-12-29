@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "チャネル",
-      "subtitle": "エージェントとグループを Slack などのメッセージングプラットフォームに接続"
+      "subtitle": "エージェントとグループをメッセージングサービス、Webhook、メール、ソースフィードに接続"
     },
     "groups": {
       "title": "グループ",
@@ -2836,7 +2836,7 @@
     },
     "totalCappedHint": "サーバーが 1 ページ分すべてを返したため、ここに表示されている以上のスケジュールが存在する可能性があります。",
     "systemManaged": "システム",
-    "systemManagedHint": "{{productName}} が管理しています（ナレッジベースの取り込み、メモリ統合、またはチームのケイデンス）。ここではなく、定義されている場所で変更してください。",
+    "systemManagedHint": "{{productName}}が管理しています（ナレッジベースの取り込み、メモリ統合、チームの定期実行、チャンネルのポーリング）。定義元で変更してください。",
     "persistentConversationIdLocked": "スケジュール作成時に設定されます。サーバーは、実行が追記されてきた会話を保持します。",
     "failedScheduleGone": "スケジュールはもう存在しません",
     "disabledByPerson": "人が無効化しました。サーバーバージョン 6.6 より前のアンデプロイで停止したスケジュールもこう表示されます。一度手動で有効にしてください。",
@@ -2853,7 +2853,9 @@
     "openKnowledgeBase": "ナレッジベースを開く",
     "serverOwnedHint": "{{productName}} 自身が実行します（アラートの再試行、ダイジェスト、保持期間の管理）。変更、無効化、削除はできません。",
     "typeFollowUp": "エージェントのフォローアップ",
-    "maxCostMustBePositive": "0 ドルより大きい金額を入力するか、「無制限」を選択してください。0 ドルの上限は上限なしとして扱われます。"
+    "maxCostMustBePositive": "0 ドルより大きい金額を入力するか、「無制限」を選択してください。0 ドルの上限は上限なしとして扱われます。",
+    "openWatch": "ソース監視のポーリング：監視を開く",
+    "openMailbox": "メールボックスのポーリング：チャンネルを開く"
   },
   "promptPreview": {
     "preview": "プレビュー",
@@ -4224,7 +4226,7 @@
     "defaultAgentId": "デフォルトエージェント ID",
     "defaultTargetHint": "デフォルトターゲットはトリガーキーワードに一致しないすべてのメッセージを処理します。作成後にターゲットを追加できます。",
     "empty": "チャネルはまだありません",
-    "emptyDesc": "チャネル統合を作成してエージェントを Slack に接続します。",
+    "emptyDesc": "チャンネル連携を作成して、エージェントをメッセージングサービス、Webhook、メールボックス、フィードに接続します。",
     "name": "名前",
     "namePlaceholder": "例: Engineering AI Hub",
     "openSlackApps": "Slack アプリダッシュボードを開く",
@@ -4243,7 +4245,8 @@
     "warning": {
       "slackWorkspaceFromToken": "保存しました。ワークスペースはボットトークンから判別されます。Slack が確認すると、メッセージを受信できるようになります。ワークスペース ID（T で始まります）も入力できますが、いずれの場合もボットトークンは有効である必要があります。",
       "slackWorkspaceUnconfirmed": "保存しましたが、この Slack 連携はまだメッセージを受信できません。Slack がボットトークンに対応するワークスペースを確認しませんでした。ボットトークンを修正して、もう一度保存してください。ワークスペース ID（T で始まります）も入力できますが、有効なトークンの代わりにはなりません。"
-    }
+    },
+    "otherTypes": "他のサービス、Webhook、メールボックス、ソースフィードも同じ方法で設定します。チャンネル作成時に種類を選んでください。"
   },
   "channelDetail": {
     "saveSuccess": "チャンネルを保存しました",
@@ -7471,7 +7474,23 @@
       "BURN_RATE": "失敗がエラーバジェットを消費している",
       "CRITICAL_TREND": "重要な指標が有意に悪化する"
     },
-    "healthStatusesHint": "次への変化を通知（未選択時：両方）"
+    "healthStatusesHint": "次への変化を通知（未選択時：両方）",
+    "sourceWatch": "ソース監視に対応が必要",
+    "sourceWatchShort": "ソース監視",
+    "watches": "監視",
+    "watchesHint": "通知する監視（未選択ならすべて）",
+    "noWatches": "ソース監視はまだありません。",
+    "watchEventsLabel": "イベント",
+    "watchCount": "監視：{{n}}",
+    "allWatches": "すべての監視",
+    "watchEvent": {
+      "deliveryLimit": "1日の配信上限に到達",
+      "costBudget": "1日の費用予算に到達",
+      "sourceFailing": "ソースが失敗し続けている",
+      "sourceStopped": "ソースが停止された",
+      "itemsFailed": "配信できなかった項目がある",
+      "waitingOverflow": "待機中の項目が多すぎる"
+    }
   },
   "groupLearning": {
     "betToggle": "ベットとして登録",
@@ -7785,9 +7804,7 @@
     "removeSource": "ソース {{number}} を削除",
     "remove": "削除",
     "addSource": "ソースを追加",
-    "intro": "EDDI はスケジュールに従ってこれらのフィードを読み取り、新着があればターンや議論を開始するか、チームのタスクを登録します。フィードの本文は信頼できません。扱う側には必要なツールだけを与えてください。",
-    "pollSeconds": "ポーリング間隔（秒）",
-    "pollHint": "300～86400。空欄は 900。",
+    "intro": "{{productName}} はスケジュールに従ってこれらのフィードを読み取り、新着があればターンや議論を開始するか、チームのタスクを登録します。フィードの本文は信頼できません。扱う側には必要なツールだけを与えてください。",
     "events": "配信対象",
     "eventsNew": "新規項目のみ",
     "eventsChanged": "新規と変更された項目",
@@ -7807,7 +7824,7 @@
     "maxItemsPerPoll": "1 回のポーリングの項目数",
     "maxDeliveries": "1 日あたりの開始数またはチームタスク数（UTC）",
     "budget": "1 日の費用予算（USD）",
-    "budgetHint": "エージェントのターンのみを数えます。グループ議論は含みません。",
+    "budgetHint": "エージェントのターン、グループ討議、承認後の作業を含みます。チームバックログのタスクはチームの予算から支払われます。",
     "inputTemplate": "入力テンプレート",
     "inputTemplateHint": "空欄の場合は、エージェントにもグループにもタイトルとリンクの一覧が送られます。項目は {event.data.items} にあります。",
     "previewing": "フィードを読み込み中…",
@@ -7883,7 +7900,11 @@
       "budget": "1 日の予算は正の金額か空欄にしてください。",
       "templateTooLong": "入力テンプレートが 4000 文字を超えています。",
       "backlogDigest": "チームバックログの宛先は項目ごとに配信します。「項目ごとに 1 回開始」を選択してください。",
-      "backlogTemplate": "すべての宛先がチームバックログの場合、入力テンプレートは適用されません。空にしてください。"
+      "backlogTemplate": "すべての宛先がチームバックログの場合、入力テンプレートは適用されません。空にしてください。",
+      "cronAndPoll": "間隔か固定時刻のどちらか一方を使ってください。",
+      "cron": "5フィールドのcron式を入力してください。",
+      "cronGap": "時刻の間隔は5分以上必要です。",
+      "interval": "間隔は5～1440分にしてください。"
     },
     "triggerLabel": "イベントタイプ",
     "triggerHint": "配信は種類で振り分けます（例：ai.labs.eddi.watch.items、ai.labs.eddi.watch.item.* は前方一致）。一致がなければ既定のターゲットになります。",
@@ -7891,24 +7912,27 @@
     "itemsTitle": "項目",
     "createHint": "読み取るフィードを追加します。スケジュール、フィルター、配信は作成後に変更できます。",
     "defaultTargetHint": "他のターゲットのイベントタイプに一致しない配信はすべて既定のターゲットが処理します。作成後にターゲットを追加できます。",
-    "backlogDeliveryHint": "チームバックログの宛先は項目ごとに配信し、タスク本文は EDDI が作成します。入力テンプレートは他の宛先にのみ適用されます。",
+    "backlogDeliveryHint": "チームバックログの宛先は項目ごとに配信し、タスク本文は {{productName}} が作成します。入力テンプレートは他の宛先にのみ適用されます。",
     "backlogOnlyWatch": "チームバックログの宛先はソース監視でのみ使用できます。",
     "taskReference": "参照 {{id}}",
     "acceptTitle": "チームがこの監視を受け入れる必要があります",
     "acceptHint": "チームのチーム間引き継ぎ設定（受け入れ元、先にレビュー）にこのソースを追加してください。それまで項目は not_accepted で失敗します。追加後に再配信してください。",
-    "openTeam": "チーム {{id}} を開く"
-  },
-  "evidence": {
-    "title": "エビデンスシート",
-    "note": "出典が記載されていても確認済みではありません。エンジンは出典の内容を検証しません。",
-    "claimCount": "主張: {{claims}}",
-    "closed": "終了",
-    "unverified": "未検証",
-    "confirmed": "確認済み",
-    "disputed": "異議あり",
-    "retracted": "撤回済み",
-    "claimNote": "メモ: {{note}}",
-    "usedBy": "記録された利用: {{uses}}",
-    "unnamedSource": "（名称のない出典）"
+    "openTeam": "チーム {{id}} を開く",
+    "seeAlerts": "ソース監視のアラートを見る",
+    "newAlert": "この監視のアラートを設定",
+    "scheduleMode": "頻度",
+    "scheduleInterval": "N分ごと",
+    "scheduleCron": "決まった時刻",
+    "pollMinutes": "取得の間隔（分）",
+    "pollMinutesHint": "5～1440。空欄は15。",
+    "cron": "cron式",
+    "timeZone": "タイムゾーン",
+    "nextRuns": "次の実行（ローカル時刻）：{{times}}",
+    "maxAttempts": "項目ごとの配信試行回数",
+    "maxWaitingItems": "待機できる項目の上限",
+    "maxItemsFirstRun": "初回実行で配信する最新項目数",
+    "acceptedTitle": "チームはこの監視を受け付けています",
+    "accepted": "受付済み",
+    "notAccepted": "未受付"
   }
 }

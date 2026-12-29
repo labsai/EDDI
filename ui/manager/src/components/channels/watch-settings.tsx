@@ -6,6 +6,7 @@ import { Input } from "@eddi/app-kit/components/ui/input";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useWatchPreview } from "@/hooks/use-watch";
 import { WatchPreviewResult } from "./watch-preview";
+import { WatchScheduleFields } from "./watch-schedule";
 import {
   WATCH_DEFAULTS,
   WATCH_LIMITS,
@@ -202,19 +203,12 @@ export function WatchSettingsFields({
   return (
     <div className="space-y-5" data-testid="watch-settings">
       <p className="text-xs text-muted-foreground">
-        {t("sourceWatch.intro", "EDDI reads these feeds on a schedule and, for what is new, starts a turn or a discussion, or files a task for a team. Feed text is untrusted: give whoever works on it only the tools they need.")}
+        {t("sourceWatch.intro", "{{productName}} reads these feeds on a schedule and, for what is new, starts a turn or a discussion, or files a task for a team. Feed text is untrusted: give whoever works on it only the tools they need.")}
       </p>
       <WatchSourcesFields watch={watch} onChange={onChange} />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <NumberField
-          label={t("sourceWatch.pollSeconds", "Poll interval (seconds)")}
-          testId="watch-poll-seconds"
-          value={watch.pollSeconds}
-          placeholder={String(WATCH_DEFAULTS.pollSeconds)}
-          hint={t("sourceWatch.pollHint", "300 to 86400. Empty uses 900.")}
-          onChange={(pollSeconds) => set({ pollSeconds })}
-        />
+        <WatchScheduleFields watch={watch} onChange={set} />
         <div className="space-y-1">
           <label htmlFor={`${uid}-events`} className="text-xs font-medium">{t("sourceWatch.events", "Deliver")}</label>
           <select id={`${uid}-events`} data-testid="watch-events" className={selectClass} value={deliversChanges(watch) ? "changed" : "new"} onChange={(e) => set({ events: e.target.value === "changed" ? ["NEW", "CHANGED"] : ["NEW"] })}>
@@ -258,7 +252,16 @@ export function WatchSettingsFields({
               {!["DIGEST", "PER_ITEM"].includes(mode) && <option value={mode}>{delivery?.mode}</option>}
             </select>
           </div>
-          <NumberField label={t("sourceWatch.maxItems", "Items per digest")} testId="watch-max-items" value={delivery?.maxItems} placeholder={String(WATCH_DEFAULTS.maxItems)} onChange={(maxItems) => setBlock("delivery", { maxItems })} />
+          {/* Per item, `maxItems` only limits what a first run with LATEST delivers. */}
+          {(mode !== "PER_ITEM" || firstRun === "LATEST" || delivery?.maxItems != null) && (
+            <NumberField
+              label={mode === "PER_ITEM" ? t("sourceWatch.maxItemsFirstRun", "Newest items delivered on the first run") : t("sourceWatch.maxItems", "Items per digest")}
+              testId="watch-max-items"
+              value={delivery?.maxItems}
+              placeholder={String(WATCH_DEFAULTS.maxItems)}
+              onChange={(maxItems) => setBlock("delivery", { maxItems })}
+            />
+          )}
           <NumberField label={t("sourceWatch.maxItemsPerPoll", "Items per poll")} testId="watch-max-items-per-poll" value={limits?.maxItemsPerPoll} placeholder={String(WATCH_DEFAULTS.maxItemsPerPoll)} onChange={(maxItemsPerPoll) => setBlock("limits", { maxItemsPerPoll })} />
           <NumberField label={t("sourceWatch.maxDeliveries", "Starts or team tasks per day (UTC)")} testId="watch-max-deliveries" value={limits?.maxDeliveriesPerDay} placeholder={String(WATCH_DEFAULTS.maxDeliveriesPerDay)} onChange={(maxDeliveriesPerDay) => setBlock("limits", { maxDeliveriesPerDay })} />
           <NumberField
@@ -267,15 +270,17 @@ export function WatchSettingsFields({
             step="any"
             value={limits?.dailyCostBudgetUsd}
             placeholder={t("sourceWatch.noLimit", "No limit")}
-            hint={t("sourceWatch.budgetHint", "Counts agent turns only, not group discussions.")}
+            hint={t("sourceWatch.budgetHint", "Counts agent turns, group discussions and work after an approval. Team backlog tasks are paid from the team's budget.")}
             onChange={(dailyCostBudgetUsd) => setBlock("limits", { dailyCostBudgetUsd })}
           />
+          <NumberField label={t("sourceWatch.maxAttempts", "Delivery attempts per item")} testId="watch-max-attempts" value={limits?.maxAttempts} placeholder={String(WATCH_DEFAULTS.maxAttempts)} onChange={(maxAttempts) => setBlock("limits", { maxAttempts })} />
+          <NumberField label={t("sourceWatch.maxWaitingItems", "Most items waiting")} testId="watch-max-waiting" value={limits?.maxWaitingItems} placeholder={String(WATCH_DEFAULTS.maxWaitingItems)} onChange={(maxWaitingItems) => setBlock("limits", { maxWaitingItems })} />
         </div>
         <div className="space-y-1">
           <label htmlFor={`${uid}-template`} className="text-xs font-medium">{t("sourceWatch.inputTemplate", "Input template")}</label>
           <textarea id={`${uid}-template`} data-testid="watch-input-template" className={`${areaClass} font-mono text-xs`} rows={4} disabled={allBacklog && watch.inputTemplate == null} value={watch.inputTemplate ?? ""} placeholder="{event.data.items}" onChange={(e) => set({ inputTemplate: e.target.value || undefined })} />
           {hasBacklog && (
-            <p className="text-[10px] text-muted-foreground" data-testid="watch-backlog-hint">{t("sourceWatch.backlogDeliveryHint", "A team backlog target delivers item by item, and EDDI writes the task text itself: the input template applies to other targets only.")}</p>
+            <p className="text-[10px] text-muted-foreground" data-testid="watch-backlog-hint">{t("sourceWatch.backlogDeliveryHint", "A team backlog target delivers item by item, and {{productName}} writes the task text itself: the input template applies to other targets only.")}</p>
           )}
           <p className="text-[10px] text-muted-foreground">{t("sourceWatch.inputTemplateHint", "Empty sends a list of titles and links, to an agent as well as to a group. The items are at {event.data.items}.")}</p>
         </div>

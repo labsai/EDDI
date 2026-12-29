@@ -176,7 +176,7 @@
     },
     "channels": {
       "title": "Channels",
-      "subtitle": "Connect agents and groups to messaging platforms like Slack"
+      "subtitle": "Connect agents and groups to messaging platforms, webhooks, mail and source feeds"
     },
     "approvals": "Pending Approvals",
     "approvalsSubtitle": "Review and decide on conversations awaiting human input",
@@ -2919,7 +2919,7 @@
     },
     "totalCappedHint": "The server returned a full page, so there may be more schedules than this.",
     "systemManaged": "System",
-    "systemManagedHint": "Managed by {{productName}} (knowledge-base ingestion, memory consolidation or a team cadence). Change it where it is defined, not here.",
+    "systemManagedHint": "Managed by {{productName}} (knowledge-base ingestion, memory consolidation, a team cadence or a channel poll). Change it where it is defined, not here.",
     "persistentConversationIdLocked": "Set when the schedule is created. The server keeps the conversation the fires have been appending to.",
     "failedScheduleGone": "Schedule no longer exists",
     "disabledByPerson": "Disabled by a person. A schedule an undeploy switched off before server version 6.6 also shows this: enable it once by hand.",
@@ -2936,7 +2936,9 @@
     "openKnowledgeBase": "Open the knowledge base",
     "serverOwnedHint": "Run by {{productName}} itself (alert retries, digests and retention). It cannot be changed, disabled or deleted.",
     "typeFollowUp": "Agent check-back",
-    "maxCostMustBePositive": "Enter an amount above $0, or tick Unlimited. A cap of $0 is read as no cap at all."
+    "maxCostMustBePositive": "Enter an amount above $0, or tick Unlimited. A cap of $0 is read as no cap at all.",
+    "openWatch": "Source watch poll: open the watch",
+    "openMailbox": "Mailbox poll: open the channel"
   },
   "promptPreview": {
     "preview": "Preview",
@@ -4265,7 +4267,7 @@
     "defaultAgentId": "Default Agent ID",
     "defaultTargetHint": "The default target handles all messages that don't match a trigger keyword. You can add more targets after creation.",
     "empty": "No channels yet",
-    "emptyDesc": "Create a channel integration to connect agents to Slack.",
+    "emptyDesc": "Create a channel integration to connect agents to a messaging platform, a webhook, a mailbox or a feed.",
     "name": "Name",
     "namePlaceholder": "e.g. Engineering AI Hub",
     "openSlackApps": "Open Slack App Dashboard",
@@ -4284,7 +4286,8 @@
     "warning": {
       "slackWorkspaceFromToken": "Saved. The workspace is taken from the bot token: messages arrive once Slack confirms it. You can also enter the workspace ID (it starts with T); the bot token has to be valid either way.",
       "slackWorkspaceUnconfirmed": "Saved, but this Slack integration cannot receive messages yet: Slack did not confirm a workspace for its bot token. Correct the bot token and save again. A workspace ID (it starts with T) can be entered as well, but does not replace a working token."
-    }
+    },
+    "otherTypes": "Other platforms, webhooks, mailboxes and source feeds are set up the same way: choose the type when you create a channel."
   },
   "channelDetail": {
     "saveSuccess": "Channel saved",
@@ -7471,7 +7474,23 @@
       "BURN_RATE": "Failures burn the error budget",
       "CRITICAL_TREND": "A critical measure gets significantly worse"
     },
-    "healthStatusesHint": "Report a status change into (none chosen: both)"
+    "healthStatusesHint": "Report a status change into (none chosen: both)",
+    "sourceWatch": "A source watch needs attention",
+    "sourceWatchShort": "Source watches",
+    "watches": "Watches",
+    "watchesHint": "Watches to report (none chosen: all)",
+    "noWatches": "No source watches yet.",
+    "watchEventsLabel": "Events",
+    "watchCount": "Watches: {{n}}",
+    "allWatches": "Every watch",
+    "watchEvent": {
+      "deliveryLimit": "Daily delivery limit reached",
+      "costBudget": "Daily cost budget reached",
+      "sourceFailing": "A source keeps failing",
+      "sourceStopped": "A source was stopped",
+      "itemsFailed": "Items failed to deliver",
+      "waitingOverflow": "Too many items are waiting"
+    }
   },
   "groupLearning": {
     "betToggle": "File as a bet",
@@ -7785,9 +7804,7 @@
     "removeSource": "Remove source {{number}}",
     "remove": "Remove",
     "addSource": "Add source",
-    "intro": "EDDI reads these feeds on a schedule and, for what is new, starts a turn or a discussion, or files a task for a team. Feed text is untrusted: give whoever works on it only the tools they need.",
-    "pollSeconds": "Poll interval (seconds)",
-    "pollHint": "300 to 86400. Empty uses 900.",
+    "intro": "{{productName}} reads these feeds on a schedule and, for what is new, starts a turn or a discussion, or files a task for a team. Feed text is untrusted: give whoever works on it only the tools they need.",
     "events": "Deliver",
     "eventsNew": "New items only",
     "eventsChanged": "New and changed items",
@@ -7807,7 +7824,7 @@
     "maxItemsPerPoll": "Items per poll",
     "maxDeliveries": "Starts or team tasks per day (UTC)",
     "budget": "Daily cost budget (USD)",
-    "budgetHint": "Counts agent turns only, not group discussions.",
+    "budgetHint": "Counts agent turns, group discussions and work after an approval. Team backlog tasks are paid from the team's budget.",
     "inputTemplate": "Input template",
     "inputTemplateHint": "Empty sends a list of titles and links, to an agent as well as to a group. The items are at {event.data.items}.",
     "previewing": "Reading feeds…",
@@ -7883,7 +7900,11 @@
       "budget": "The daily budget must be a positive amount, or empty.",
       "templateTooLong": "The input template is longer than 4000 characters.",
       "backlogDigest": "A team backlog target delivers item by item: choose one start per item.",
-      "backlogTemplate": "The input template does not apply when every target is a team backlog. Clear it."
+      "backlogTemplate": "The input template does not apply when every target is a team backlog. Clear it.",
+      "cronAndPoll": "Use either an interval or fixed times, not both.",
+      "cron": "Enter a 5-field cron expression.",
+      "cronGap": "The times must be at least 5 minutes apart.",
+      "interval": "The interval must be from 5 to 1440 minutes."
     },
     "triggerLabel": "Event types",
     "triggerHint": "Deliveries are routed by type, such as ai.labs.eddi.watch.items or ai.labs.eddi.watch.item.* (prefix). No match goes to the default target.",
@@ -7891,24 +7912,27 @@
     "itemsTitle": "Items",
     "createHint": "Add the feeds to read. Schedule, filter and delivery settings can be changed after creation.",
     "defaultTargetHint": "The default target handles every delivery that no other target's event type matches. You can add more targets after creation.",
-    "backlogDeliveryHint": "A team backlog target delivers item by item, and EDDI writes the task text itself: the input template applies to other targets only.",
+    "backlogDeliveryHint": "A team backlog target delivers item by item, and {{productName}} writes the task text itself: the input template applies to other targets only.",
     "backlogOnlyWatch": "A team backlog target works for source watches only.",
     "taskReference": "Reference {{id}}",
     "acceptTitle": "The team must accept this watch",
     "acceptHint": "Add this source to the team's cross-team handoff settings (accepted sources, review first). Until then items fail as not_accepted; redeliver them afterwards.",
-    "openTeam": "Open team {{id}}"
-  },
-  "evidence": {
-    "title": "Evidence sheets",
-    "note": "A named source is not a checked one: the engine does not verify what a source says.",
-    "claimCount": "Claims: {{claims}}",
-    "closed": "Closed",
-    "unverified": "Unverified",
-    "confirmed": "Confirmed",
-    "disputed": "Disputed",
-    "retracted": "Retracted",
-    "claimNote": "Note: {{note}}",
-    "usedBy": "Recorded uses: {{uses}}",
-    "unnamedSource": "(unnamed source)"
+    "openTeam": "Open team {{id}}",
+    "seeAlerts": "See source watch alerts",
+    "newAlert": "Alert me about this watch",
+    "scheduleMode": "How often",
+    "scheduleInterval": "Every N minutes",
+    "scheduleCron": "At fixed times",
+    "pollMinutes": "Minutes between polls",
+    "pollMinutesHint": "5 to 1440. Empty uses 15.",
+    "cron": "Cron expression",
+    "timeZone": "Time zone",
+    "nextRuns": "Next runs (your local time): {{times}}",
+    "maxAttempts": "Delivery attempts per item",
+    "maxWaitingItems": "Most items waiting",
+    "maxItemsFirstRun": "Newest items delivered on the first run",
+    "acceptedTitle": "The team accepts this watch",
+    "accepted": "Accepted",
+    "notAccepted": "Not accepted"
   }
 }

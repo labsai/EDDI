@@ -28,6 +28,7 @@ export * from "./structured-turn-card";
 export * from "./structured-entry-body";
 export * from "./decision-record-card";
 export * from "./task-board";
+export * from "./origin-badge";
 export * from "./negotiation-ledger";
 export * from "./artifacts-panel";
 export * from "./artifact-content";

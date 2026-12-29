@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { useQueries } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { Check, Copy } from "lucide-react";
-import { Button } from "@eddi/ui";
+import { getGroup, getGroupCurrentVersion } from "@eddi/app-kit/lib/api/groups";
+import { Badge, Button } from "@eddi/ui";
 import { copyToClipboard } from "@eddi/app-kit/lib/copy-to-clipboard";
 import type { ChannelTarget } from "@/lib/api/channels";
 
@@ -19,12 +21,29 @@ export function WatchBacklogAccept({ integrationId, targets }: { integrationId: 
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const groupIds = [...new Set(targets.filter((target) => target.type === "BACKLOG" && target.targetId).map((target) => target.targetId))];
+  // Each team's current configuration says whether it accepts the watch; `null` when it cannot be read.
+  const teams = useQueries({
+    queries: groupIds.map((groupId) => ({
+      queryKey: ["watch-accept", groupId, integrationId],
+      retry: false,
+      queryFn: async () => {
+        const version = await getGroupCurrentVersion(groupId);
+        const group = await getGroup(groupId, version);
+        return (group.handoffConfig?.accept?.from ?? []).some((rule) => rule.source === `watch:${integrationId}`);
+      },
+    })),
+  });
   if (groupIds.length === 0) return null;
   const entry = watchAcceptEntry(integrationId);
+  const allAccepted = teams.every((team) => team.data === true);
 
   return (
     <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3" data-testid="watch-backlog-accept">
-      <h2 className="text-sm font-semibold">{t("sourceWatch.acceptTitle", "The team must accept this watch")}</h2>
+      <h2 className="text-sm font-semibold">
+        {allAccepted ? t("sourceWatch.acceptedTitle", "The team accepts this watch") : t("sourceWatch.acceptTitle", "The team must accept this watch")}
+      </h2>
+      {!allAccepted && (
+      <>
       <p className="text-xs text-muted-foreground">
         {t("sourceWatch.acceptHint", "Add this source to the team's cross-team handoff settings (accepted sources, review first). Until then items fail as not_accepted; redeliver them afterwards.")}
       </p>
@@ -42,9 +61,13 @@ export function WatchBacklogAccept({ integrationId, targets }: { integrationId: 
           {copied ? t("common.copied") : t("common.copy")}
         </Button>
       </div>
+      </>
+      )}
       <ul className="space-y-1 text-xs">
-        {groupIds.map((groupId) => (
-          <li key={groupId}>
+        {groupIds.map((groupId, i) => (
+          <li key={groupId} className="flex flex-wrap items-center gap-2">
+            {teams[i]?.data === true && <Badge variant="secondary" data-testid={`watch-accept-state-${groupId}`}>{t("sourceWatch.accepted", "Accepted")}</Badge>}
+            {teams[i]?.data === false && <Badge variant="warning" data-testid={`watch-accept-state-${groupId}`}>{t("sourceWatch.notAccepted", "Not accepted")}</Badge>}
             <Link className="break-all text-primary hover:underline" to={`/manage/groups/${encodeURIComponent(groupId)}`}>
               {t("sourceWatch.openTeam", "Open team {{id}}", { id: groupId })}
             </Link>

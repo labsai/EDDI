@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "频道",
-      "subtitle": "将代理和组连接到 Slack 等消息平台"
+      "subtitle": "将智能体和群组连接到消息平台、Webhook、邮件和订阅源"
     },
     "groups": {
       "title": "群组",
@@ -2836,7 +2836,7 @@
     },
     "totalCappedHint": "服务器返回了完整的一页，因此实际计划任务可能多于此处显示的数量。",
     "systemManaged": "系统",
-    "systemManagedHint": "由 {{productName}} 管理（知识库摄取、记忆整合或团队节奏）。请在其定义处修改，而不是在这里。",
+    "systemManagedHint": "由 {{productName}} 管理（知识库摄取、记忆整合、团队节奏或渠道轮询）。请在定义处修改，而不是这里。",
     "persistentConversationIdLocked": "在创建计划时设置。服务器会保留各次触发一直追加到的那个对话。",
     "failedScheduleGone": "该计划已不存在",
     "disabledByPerson": "由人工停用。在 服务器版本 6.6 之前因取消部署而关闭的计划也会显示为此状态：请手动启用一次。",
@@ -2853,7 +2853,9 @@
     "openKnowledgeBase": "打开知识库",
     "serverOwnedHint": "由 {{productName}} 自身运行（告警重试、汇总和保留清理）。无法修改、停用或删除。",
     "typeFollowUp": "智能体回访",
-    "maxCostMustBePositive": "请输入大于 0 美元的金额，或勾选“无限制”。0 美元的上限会被视为没有上限。"
+    "maxCostMustBePositive": "请输入大于 0 美元的金额，或勾选“无限制”。0 美元的上限会被视为没有上限。",
+    "openWatch": "来源监控轮询：打开监控",
+    "openMailbox": "邮箱轮询：打开渠道"
   },
   "promptPreview": {
     "preview": "预览",
@@ -4224,7 +4226,7 @@
     "defaultAgentId": "默认代理 ID",
     "defaultTargetHint": "默认目标处理所有不匹配触发关键词的消息。创建后可添加更多目标。",
     "empty": "暂无频道",
-    "emptyDesc": "创建频道集成以将代理连接到 Slack。",
+    "emptyDesc": "创建渠道集成，将智能体连接到消息平台、Webhook、邮箱或订阅源。",
     "name": "名称",
     "namePlaceholder": "例如 Engineering AI Hub",
     "openSlackApps": "打开 Slack 应用仪表板",
@@ -4243,7 +4245,8 @@
     "warning": {
       "slackWorkspaceFromToken": "已保存。工作区取自机器人令牌：Slack 确认后即可接收消息。您也可以输入工作区 ID（以 T 开头）；无论如何，机器人令牌都必须有效。",
       "slackWorkspaceUnconfirmed": "已保存，但此 Slack 集成尚不能接收消息：Slack 未确认其机器人令牌所属的工作区。请更正机器人令牌，然后重新保存。也可以输入工作区 ID（以 T 开头），但它不能代替有效的令牌。"
-    }
+    },
+    "otherTypes": "其他平台、Webhook、邮箱和订阅源的设置方式相同：创建渠道时选择类型即可。"
   },
   "channelDetail": {
     "saveSuccess": "频道已保存",
@@ -7471,7 +7474,23 @@
       "BURN_RATE": "失败正在消耗错误预算",
       "CRITICAL_TREND": "关键指标显著变差"
     },
-    "healthStatusesHint": "报告状态变为（未选择时：两者）"
+    "healthStatusesHint": "报告状态变为（未选择时：两者）",
+    "sourceWatch": "某个来源监控需要处理",
+    "sourceWatchShort": "来源监控",
+    "watches": "监控",
+    "watchesHint": "要上报的监控（不选则全部）",
+    "noWatches": "还没有来源监控。",
+    "watchEventsLabel": "事件",
+    "watchCount": "监控：{{n}}",
+    "allWatches": "所有监控",
+    "watchEvent": {
+      "deliveryLimit": "已达到每日投递上限",
+      "costBudget": "已达到每日费用预算",
+      "sourceFailing": "某个来源持续失败",
+      "sourceStopped": "某个来源已停止",
+      "itemsFailed": "有条目投递失败",
+      "waitingOverflow": "等待中的条目过多"
+    }
   },
   "groupLearning": {
     "betToggle": "作为押注创建",
@@ -7785,9 +7804,7 @@
     "removeSource": "删除来源 {{number}}",
     "remove": "删除",
     "addSource": "添加来源",
-    "intro": "EDDI 按计划读取这些订阅源，并为新内容启动一次回合或讨论，或为团队创建任务。订阅源文本不可信：只给处理它的一方必要的工具。",
-    "pollSeconds": "轮询间隔（秒）",
-    "pollHint": "300 至 86400。留空为 900。",
+    "intro": "{{productName}} 按计划读取这些订阅源，并为新内容启动一次回合或讨论，或为团队创建任务。订阅源文本不可信：只给处理它的一方必要的工具。",
     "events": "投递内容",
     "eventsNew": "仅新条目",
     "eventsChanged": "新条目和已更改条目",
@@ -7807,7 +7824,7 @@
     "maxItemsPerPoll": "每次轮询的条目数",
     "maxDeliveries": "每天启动次数或团队任务数（UTC）",
     "budget": "每日费用预算（美元）",
-    "budgetHint": "仅统计智能体回合，不含群组讨论。",
+    "budgetHint": "计入智能体回合、群组讨论以及审批之后的工作。团队待办任务从团队预算中支付。",
     "inputTemplate": "输入模板",
     "inputTemplateHint": "留空时，向智能体和群组都发送标题和链接列表。条目位于 {event.data.items}。",
     "previewing": "正在读取订阅源…",
@@ -7883,7 +7900,11 @@
       "budget": "每日预算必须为正数或留空。",
       "templateTooLong": "输入模板超过 4000 个字符。",
       "backlogDigest": "团队待办目标按条目逐个投递：请选择每个条目启动一次。",
-      "backlogTemplate": "当所有目标都是团队待办时，输入模板不适用。请清空它。"
+      "backlogTemplate": "当所有目标都是团队待办时，输入模板不适用。请清空它。",
+      "cronAndPoll": "间隔和固定时间只能选其一。",
+      "cron": "请输入 5 段的 cron 表达式。",
+      "cronGap": "两次时间至少间隔 5 分钟。",
+      "interval": "间隔须在 5 到 1440 分钟之间。"
     },
     "triggerLabel": "事件类型",
     "triggerHint": "投递按类型路由，例如 ai.labs.eddi.watch.items 或 ai.labs.eddi.watch.item.*（前缀）。无匹配时发送到默认目标。",
@@ -7891,24 +7912,27 @@
     "itemsTitle": "条目",
     "createHint": "添加要读取的订阅源。创建后可以修改计划、过滤和投递设置。",
     "defaultTargetHint": "事件类型不匹配其他目标的投递都由默认目标处理。创建后可以添加更多目标。",
-    "backlogDeliveryHint": "团队待办目标按条目逐个投递，任务文本由 EDDI 生成：输入模板仅适用于其他目标。",
+    "backlogDeliveryHint": "团队待办目标按条目逐个投递，任务文本由 {{productName}} 生成：输入模板仅适用于其他目标。",
     "backlogOnlyWatch": "团队待办目标仅适用于来源监视。",
     "taskReference": "参考编号 {{id}}",
     "acceptTitle": "团队必须接受此监视",
     "acceptHint": "请将此来源添加到团队的跨团队交接设置中（接受的来源，先审核）。在此之前条目会以 not_accepted 失败；之后请重新投递。",
-    "openTeam": "打开团队 {{id}}"
-  },
-  "evidence": {
-    "title": "证据表",
-    "note": "列出来源不等于已核实：引擎不会验证来源的内容。",
-    "claimCount": "主张：{{claims}}",
-    "closed": "已关闭",
-    "unverified": "未核实",
-    "confirmed": "已确认",
-    "disputed": "有争议",
-    "retracted": "已撤回",
-    "claimNote": "备注：{{note}}",
-    "usedBy": "已记录的使用次数：{{uses}}",
-    "unnamedSource": "（未命名来源）"
+    "openTeam": "打开团队 {{id}}",
+    "seeAlerts": "查看来源监控告警",
+    "newAlert": "为此监控设置告警",
+    "scheduleMode": "频率",
+    "scheduleInterval": "每 N 分钟",
+    "scheduleCron": "固定时间",
+    "pollMinutes": "两次抓取间隔（分钟）",
+    "pollMinutesHint": "5 到 1440。留空则为 15。",
+    "cron": "Cron 表达式",
+    "timeZone": "时区",
+    "nextRuns": "下次运行（您的本地时间）：{{times}}",
+    "maxAttempts": "每个条目的投递尝试次数",
+    "maxWaitingItems": "等待条目上限",
+    "maxItemsFirstRun": "首次运行时投递的最新条目数",
+    "acceptedTitle": "团队已接受此监控",
+    "accepted": "已接受",
+    "notAccepted": "未接受"
   }
 }

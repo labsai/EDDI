@@ -42,10 +42,12 @@ export function useEnrichedChannelDescriptors(
   limit = 20,
   index = 0,
   filter = "",
+  enabled = true,
 ) {
   return useQuery({
     queryKey: [...CHANNELS_KEY, "enriched", { limit, index, filter }],
     queryFn: () => getEnrichedChannelDescriptors(limit, index, filter),
+    enabled,
   });
 }
 

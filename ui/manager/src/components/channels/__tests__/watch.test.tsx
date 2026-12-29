@@ -83,6 +83,7 @@ describe("watch status", () => {
     renderWithProviders(<WatchStatusPanel integrationId="ch-watch" canEdit dirty={false} />);
     const panel = await screen.findByTestId("watch-status");
     expect(screen.getByTestId("watch-deliveries")).toHaveTextContent("4 of 100");
+    expect(screen.getByRole("progressbar", { name: "Starts today" })).toHaveAttribute("aria-valuenow", "4");
     expect(screen.getByTestId("watch-pending")).toHaveTextContent("2");
     const police = within(panel).getByTestId("watch-status-source-police");
     expect(police).toHaveTextContent("410");
@@ -270,5 +271,32 @@ describe("watch answers with omitted null fields", () => {
     expect(row).toHaveTextContent("(no title)");
     expect(row.textContent).not.toMatch(/undefined|Last error|Reference|Open conversation|Discussion/);
     expect(screen.queryByTestId("watch-items-more")).not.toBeInTheDocument();
+  });
+});
+
+describe("watch schedule", () => {
+  it("switches between an interval and fixed times, clearing the other", async () => {
+    const onChange = vi.fn();
+    renderWithProviders(<Editor initial={{ ...oneSource, pollSeconds: 600 }} onChange={onChange} />);
+    const user = userEvent.setup();
+    expect(screen.getByTestId("watch-poll-minutes")).toHaveValue(10);
+    await user.selectOptions(screen.getByTestId("watch-schedule-mode"), "cron");
+    let last = onChange.mock.lastCall![0];
+    expect(last.cron).toBe("0 8 * * *");
+    expect(last.timeZone).toBe("UTC");
+    expect(last).not.toHaveProperty("pollSeconds");
+    expect(screen.getByTestId("watch-cron-next")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("watch-cron"), { target: { value: "* * * * *" } });
+    expect(screen.getByTestId("watch-problems")).toHaveTextContent("at least 5 minutes apart");
+    fireEvent.change(screen.getByTestId("watch-cron"), { target: { value: "" } });
+    expect(screen.getByTestId("watch-problems")).toHaveTextContent("5-field cron");
+    await user.selectOptions(screen.getByTestId("watch-schedule-mode"), "interval");
+    last = onChange.mock.lastCall![0];
+    expect(last).not.toHaveProperty("cron");
+    expect(last).not.toHaveProperty("timeZone");
+    fireEvent.change(screen.getByTestId("watch-poll-minutes"), { target: { value: "30" } });
+    expect(onChange.mock.lastCall![0].pollSeconds).toBe(1800);
+    fireEvent.change(screen.getByTestId("watch-max-attempts"), { target: { value: "21" } });
+    expect(screen.getByTestId("watch-problems")).toHaveTextContent("limits.maxAttempts");
   });
 });

@@ -24,7 +24,8 @@ export interface WatchSourceStatus {
 
 export interface WatchStatus {
   integrationId: string;
-  pollSeconds: number;
+  /** Absent when the watch runs at fixed times. */
+  pollSeconds?: number | null;
   nextPollAt?: string | null;
   lastPollAt?: string | null;
   pendingItems: number;

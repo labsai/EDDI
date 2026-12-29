@@ -1,0 +1,53 @@
+import { describe, it, expect, vi } from "vitest";
+import { screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { server } from "@eddi/app-kit/test/mocks/server";
+import { renderPage, renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
+import { blankRule, WATCH_ALERT_EVENTS } from "@eddi/app-kit/lib/api/alerts";
+import { AlertRuleEditor } from "@/components/alerts/alert-rule-editor";
+import { AlertsPage } from "@/pages/alerts";
+import { ruleProblems } from "@/lib/alert-rules";
+
+describe("WATCH alert rules", () => {
+  it("names no agent and needs at least one event", () => {
+    const rule = { ...blankRule("WATCH", "agent1"), name: "Feeds" };
+    expect(rule.scope).toEqual({ allAgents: true, agentIds: [] });
+    expect(rule.condition).toEqual({ watchIds: [], watchEvents: WATCH_ALERT_EVENTS });
+    expect(ruleProblems(rule)).toEqual([]);
+    expect(ruleProblems({ ...rule, scope: { allAgents: false, agentIds: [] } })).toEqual([]);
+    expect(ruleProblems({ ...rule, condition: { watchEvents: [] } })).toEqual(["condition"]);
+  });
+
+  it("edits watches and events, without an agent scope, and saves them", async () => {
+    let saved: unknown;
+    server.use(
+      http.get("*/channelstore/channels/descriptors", () =>
+        HttpResponse.json([{ resource: "eddi://ai.labs.channel/channelstore/channels/ch-watch?version=1", name: "City feeds", createdOn: 1, lastModifiedOn: 1 }]),
+      ),
+      http.post("*/alerts/rules", async ({ request }) => {
+        saved = await request.json();
+        return HttpResponse.json(saved as object, { status: 201 });
+      }),
+    );
+    const onDone = vi.fn();
+    renderWithProviders(<AlertRuleEditor initial={{ ...blankRule("RATING", ""), name: "Feeds" }} isAdmin onDone={onDone} />);
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByTestId("alert-rule-source"), "WATCH");
+    expect(screen.queryByTestId("alert-rule-all-agents")).not.toBeInTheDocument();
+    await user.click(await screen.findByTestId("alert-rule-watch-id-ch-watch"));
+    await user.click(screen.getByTestId("alert-rule-watch-event-WAITING_OVERFLOW"));
+    await user.click(screen.getByTestId("alert-rule-save"));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(saved).toMatchObject({
+      source: "WATCH",
+      scope: { allAgents: true, agentIds: [] },
+      condition: { watchIds: ["ch-watch"], watchEvents: WATCH_ALERT_EVENTS.filter((e) => e !== "WAITING_OVERFLOW") },
+    });
+  });
+
+  it("opens a new rule for the watch named in the link", async () => {
+    renderPage("/manage/alerts?tab=rules&newWatch=gone-watch", <AlertsPage />, "/manage/alerts");
+    expect(await screen.findByTestId("alert-rule-watch-id-gone-watch")).toBeChecked();
+    expect(screen.getByTestId("alert-rule-source")).toHaveValue("WATCH");
+  });
+});

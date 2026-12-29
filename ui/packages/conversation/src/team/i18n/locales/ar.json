@@ -274,6 +274,10 @@
       "SKIPPED": "تم التخطي",
       "FAILED": "فشل",
       "TIMED_OUT": "انتهت المهلة"
+    },
+    "turnOrigin": {
+      "email": "من البريد",
+      "feed": "من خلاصة"
     }
   },
   "taskBoard": {

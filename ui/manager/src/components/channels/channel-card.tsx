@@ -61,12 +61,12 @@ export function ChannelCard({ channel, onDelete, onDuplicate }: ChannelCardProps
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
             {TYPE_ICONS[channel.channelType] ?? <Cable className="h-5 w-5" />}
           </div>
-          <div className="min-w-0">
-            <h3 className="font-semibold text-foreground truncate leading-tight">
+          <div className="min-w-0 flex-1">
+            <h3 className="font-semibold text-foreground line-clamp-2 break-words leading-tight" title={channel.name || undefined}>
               {channel.name || t("channels.unnamed", "Unnamed Channel")}
             </h3>
             {channel.channelId && (
@@ -76,21 +76,6 @@ export function ChannelCard({ channel, onDelete, onDuplicate }: ChannelCardProps
               </div>
             )}
           </div>
-        </div>
-        {/* `focus-within` alongside `group-hover`: revealing these on hover
-            alone left a keyboard user tabbing into a button they could not
-            see. */}
-        <div className="reveal-on-touch flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-          <Button variant="ghost" size="icon" className="h-7 w-7"
-            onClick={(e) => { e.stopPropagation(); onDuplicate(channel.id, channel.version); }}
-            title={t("common.duplicate")} data-testid={`duplicate-channel-${channel.id}`}>
-            <Copy className="h-3.5 w-3.5" />
-          </Button>
-          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive"
-            onClick={(e) => { e.stopPropagation(); onDelete(channel.id, channel.version); }}
-            title={t("common.delete")}>
-            <Trash2 className="h-3.5 w-3.5" />
-          </Button>
         </div>
       </div>
 
@@ -107,6 +92,21 @@ export function ChannelCard({ channel, onDelete, onDuplicate }: ChannelCardProps
           {channel.targetCount}{" "}
           {channel.targetCount === 1 ? t("channels.target", "target") : t("channels.targets", "targets")}
         </Badge>
+        {/* `focus-within` alongside `group-hover`: revealing these on hover
+            alone left a keyboard user tabbing into a button they could not
+            see. */}
+        <div className="reveal-on-touch ms-auto flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          <Button variant="ghost" size="icon" className="h-7 w-7"
+            onClick={(e) => { e.stopPropagation(); onDuplicate(channel.id, channel.version); }}
+            title={t("common.duplicate")} data-testid={`duplicate-channel-${channel.id}`}>
+            <Copy className="h-3.5 w-3.5" />
+          </Button>
+          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive"
+            onClick={(e) => { e.stopPropagation(); onDelete(channel.id, channel.version); }}
+            title={t("common.delete")}>
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+        </div>
       </div>
 
       {/* Footer */}

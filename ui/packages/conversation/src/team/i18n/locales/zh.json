@@ -242,6 +242,10 @@
       "SKIPPED": "已跳过",
       "FAILED": "失败",
       "TIMED_OUT": "已超时"
+    },
+    "turnOrigin": {
+      "email": "来自邮件",
+      "feed": "来自订阅源"
     }
   },
   "taskBoard": {

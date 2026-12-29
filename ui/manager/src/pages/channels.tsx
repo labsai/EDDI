@@ -121,7 +121,7 @@ export function ChannelsPage() {
           <p className="text-sm text-muted-foreground mt-1">
             {t(
               "pages.channels.subtitle",
-              "Connect agents and groups to messaging platforms like Slack",
+              "Connect agents and groups to messaging platforms, webhooks, mail and source feeds",
             )}
           </p>
         </div>
@@ -152,6 +152,9 @@ export function ChannelsPage() {
                 "channels.slackSetupSummary",
                 "Create a Slack App, configure Bot Token Scopes (app_mentions:read, chat:write, im:history, channels:history, groups:history), then paste credentials here.",
               )}
+            </p>
+            <p className="text-xs text-muted-foreground mt-1">
+              {t("channels.otherTypes", "Other platforms, webhooks, mailboxes and source feeds are set up the same way: choose the type when you create a channel.")}
             </p>
             <a
               href="https://api.slack.com/apps"
@@ -217,7 +220,7 @@ export function ChannelsPage() {
             !search
               ? t(
                   "channels.emptyDesc",
-                  "Create a channel integration to connect agents to Slack.",
+                  "Create a channel integration to connect agents to a messaging platform, a webhook, a mailbox or a feed.",
                 )
               : undefined
           }

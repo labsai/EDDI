@@ -112,12 +112,12 @@ export interface WorkspaceHandoffs {
   origins: Record<string, HandoffOrigin>;
 }
 
-/** What the source of a handoff is called on screen: the agent's name when we know it, else its id. */
+/** What the source of a handoff is called on screen: the agent's or watch's name when we know it, else its id. */
 export function describeHandoffSource(
   origin: Pick<HandoffOrigin, "sourceKind" | "sourceId">,
   nameOf?: (id: string) => string,
 ): string {
-  if (origin.sourceKind === "AGENT" && nameOf) return nameOf(origin.sourceId);
+  if ((origin.sourceKind === "AGENT" || origin.sourceKind === "WATCH") && nameOf) return nameOf(origin.sourceId);
   return origin.sourceId;
 }
 

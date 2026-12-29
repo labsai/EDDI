@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "Kanäle",
-      "subtitle": "Verbinden Sie Agenten und Gruppen mit Messaging-Plattformen wie Slack"
+      "subtitle": "Agenten und Gruppen mit Messaging-Plattformen, Webhooks, E-Mail und Quellen-Feeds verbinden"
     },
     "groups": {
       "title": "Gruppen",
@@ -2836,7 +2836,7 @@
     },
     "totalCappedHint": "Der Server hat eine volle Seite zurückgegeben, es kann also mehr Zeitpläne geben als hier angezeigt.",
     "systemManaged": "System",
-    "systemManagedHint": "Von {{productName}} verwaltet (Wissensbasis-Ingestion, Gedächtniskonsolidierung oder Team-Kadenz). Ändern Sie ihn dort, wo er definiert ist, nicht hier.",
+    "systemManagedHint": "Von {{productName}} verwaltet (Wissensdatenbank-Import, Speicherkonsolidierung, Team-Rhythmus oder Kanal-Abruf). Ändern Sie es dort, wo es definiert ist, nicht hier.",
     "persistentConversationIdLocked": "Wird beim Anlegen des Zeitplans festgelegt. Der Server behält die Konversation bei, an die die Ausführungen bisher angehängt wurden.",
     "failedScheduleGone": "Zeitplan existiert nicht mehr",
     "disabledByPerson": "Von einer Person deaktiviert. Ein Zeitplan, den ein Undeploy vor Serverversion 6.6 ausgeschaltet hat, erscheint ebenfalls so: Aktiviere ihn einmal von Hand.",
@@ -2853,7 +2853,9 @@
     "openKnowledgeBase": "Wissensbasis öffnen",
     "serverOwnedHint": "Wird von {{productName}} selbst ausgeführt (Alarm-Wiederholungen, Sammelmeldungen und Aufbewahrung). Er kann nicht geändert, deaktiviert oder gelöscht werden.",
     "typeFollowUp": "Wiedervorlage des Agenten",
-    "maxCostMustBePositive": "Geben Sie einen Betrag über 0 $ ein oder wählen Sie Unbegrenzt. Eine Grenze von 0 $ gilt als gar keine Grenze."
+    "maxCostMustBePositive": "Geben Sie einen Betrag über 0 $ ein oder wählen Sie Unbegrenzt. Eine Grenze von 0 $ gilt als gar keine Grenze.",
+    "openWatch": "Abruf einer Quellenüberwachung: Überwachung öffnen",
+    "openMailbox": "Postfach-Abruf: Kanal öffnen"
   },
   "promptPreview": {
     "preview": "Vorschau",
@@ -4224,7 +4226,7 @@
     "defaultAgentId": "Standard-Agenten-ID",
     "defaultTargetHint": "Das Standardziel verarbeitet alle Nachrichten, die keinem Trigger-Schlüsselwort entsprechen. Nach der Erstellung können weitere Ziele hinzugefügt werden.",
     "empty": "Noch keine Kanäle",
-    "emptyDesc": "Erstellen Sie eine Kanalintegration, um Agenten mit Slack zu verbinden.",
+    "emptyDesc": "Erstellen Sie eine Kanalintegration, um Agenten mit einer Messaging-Plattform, einem Webhook, einem Postfach oder einem Feed zu verbinden.",
     "name": "Name",
     "namePlaceholder": "z. B. Engineering AI Hub",
     "openSlackApps": "Slack-App-Dashboard öffnen",
@@ -4243,7 +4245,8 @@
     "warning": {
       "slackWorkspaceFromToken": "Gespeichert. Der Workspace wird aus dem Bot-Token übernommen: Nachrichten kommen an, sobald Slack ihn bestätigt. Sie können auch die Workspace-ID angeben (sie beginnt mit T); das Bot-Token muss in jedem Fall gültig sein.",
       "slackWorkspaceUnconfirmed": "Gespeichert, aber diese Slack-Integration kann noch keine Nachrichten empfangen: Slack hat zu ihrem Bot-Token keinen Workspace bestätigt. Korrigieren Sie das Bot-Token und speichern Sie erneut. Eine Workspace-ID (sie beginnt mit T) kann zusätzlich angegeben werden, ersetzt aber kein funktionierendes Token."
-    }
+    },
+    "otherTypes": "Andere Plattformen, Webhooks, Postfächer und Quellen-Feeds werden genauso eingerichtet: Wählen Sie beim Erstellen eines Kanals den Typ."
   },
   "channelDetail": {
     "saveSuccess": "Kanal gespeichert",
@@ -7471,7 +7474,23 @@
       "BURN_RATE": "Fehler verbrauchen das Fehlerbudget",
       "CRITICAL_TREND": "Eine kritische Kennzahl verschlechtert sich deutlich"
     },
-    "healthStatusesHint": "Statuswechsel melden nach (keiner gewählt: beide)"
+    "healthStatusesHint": "Statuswechsel melden nach (keiner gewählt: beide)",
+    "sourceWatch": "Eine Quellenüberwachung braucht Aufmerksamkeit",
+    "sourceWatchShort": "Quellenüberwachungen",
+    "watches": "Überwachungen",
+    "watchesHint": "Zu meldende Überwachungen (keine gewählt: alle)",
+    "noWatches": "Noch keine Quellenüberwachungen.",
+    "watchEventsLabel": "Ereignisse",
+    "watchCount": "Überwachungen: {{n}}",
+    "allWatches": "Jede Überwachung",
+    "watchEvent": {
+      "deliveryLimit": "Tageslimit für Zustellungen erreicht",
+      "costBudget": "Tägliches Kostenbudget erreicht",
+      "sourceFailing": "Eine Quelle schlägt wiederholt fehl",
+      "sourceStopped": "Eine Quelle wurde gestoppt",
+      "itemsFailed": "Einträge konnten nicht zugestellt werden",
+      "waitingOverflow": "Zu viele Einträge warten"
+    }
   },
   "groupLearning": {
     "betToggle": "Als Wette anlegen",
@@ -7785,9 +7804,7 @@
     "removeSource": "Quelle {{number}} entfernen",
     "remove": "Entfernen",
     "addSource": "Quelle hinzufügen",
-    "intro": "EDDI liest diese Feeds nach Zeitplan und startet für Neues eine Antwortrunde oder eine Diskussion oder legt eine Aufgabe für ein Team an. Feed-Text ist nicht vertrauenswürdig: Geben Sie allen, die damit arbeiten, nur die nötigen Werkzeuge.",
-    "pollSeconds": "Abfrageintervall (Sekunden)",
-    "pollHint": "300 bis 86400. Leer bedeutet 900.",
+    "intro": "{{productName}} liest diese Feeds nach Zeitplan und startet für Neues eine Antwortrunde oder eine Diskussion oder legt eine Aufgabe für ein Team an. Feed-Text ist nicht vertrauenswürdig: Geben Sie allen, die damit arbeiten, nur die nötigen Werkzeuge.",
     "events": "Zustellen",
     "eventsNew": "Nur neue Einträge",
     "eventsChanged": "Neue und geänderte Einträge",
@@ -7807,7 +7824,7 @@
     "maxItemsPerPoll": "Einträge pro Abfrage",
     "maxDeliveries": "Starts oder Team-Aufgaben pro Tag (UTC)",
     "budget": "Tageskostenbudget (USD)",
-    "budgetHint": "Zählt nur Agenten-Turns, keine Gruppendiskussionen.",
+    "budgetHint": "Zählt Agenten-Antwortrunden, Gruppendiskussionen und Arbeit nach einer Freigabe. Aufgaben im Team-Backlog gehen auf das Budget des Teams.",
     "inputTemplate": "Eingabevorlage",
     "inputTemplateHint": "Leer gelassen wird eine Liste aus Titeln und Links gesendet, an einen Agenten ebenso wie an eine Gruppe. Die Einträge stehen unter {event.data.items}.",
     "previewing": "Feeds werden gelesen…",
@@ -7883,7 +7900,11 @@
       "budget": "Das Tagesbudget muss ein positiver Betrag oder leer sein.",
       "templateTooLong": "Die Eingabevorlage ist länger als 4000 Zeichen.",
       "backlogDigest": "Ein Team-Backlog-Ziel liefert Eintrag für Eintrag: Wählen Sie einen Start pro Eintrag.",
-      "backlogTemplate": "Die Eingabevorlage gilt nicht, wenn jedes Ziel ein Team-Backlog ist. Leeren Sie sie."
+      "backlogTemplate": "Die Eingabevorlage gilt nicht, wenn jedes Ziel ein Team-Backlog ist. Leeren Sie sie.",
+      "cronAndPoll": "Verwenden Sie entweder ein Intervall oder feste Zeiten, nicht beides.",
+      "cron": "Geben Sie einen Cron-Ausdruck mit 5 Feldern ein.",
+      "cronGap": "Zwischen den Zeiten müssen mindestens 5 Minuten liegen.",
+      "interval": "Das Intervall muss zwischen 5 und 1440 Minuten liegen."
     },
     "triggerLabel": "Ereignistypen",
     "triggerHint": "Zustellungen werden nach Typ geleitet, etwa ai.labs.eddi.watch.items oder ai.labs.eddi.watch.item.* (Präfix). Ohne Treffer gilt das Standardziel.",
@@ -7891,24 +7912,27 @@
     "itemsTitle": "Einträge",
     "createHint": "Fügen Sie die zu lesenden Feeds hinzu. Zeitplan, Filter und Zustellung können nach dem Anlegen geändert werden.",
     "defaultTargetHint": "Das Standardziel verarbeitet jede Zustellung, zu der kein Ereignistyp eines anderen Ziels passt. Weitere Ziele können nach dem Anlegen hinzugefügt werden.",
-    "backlogDeliveryHint": "Ein Team-Backlog-Ziel liefert Eintrag für Eintrag, und EDDI verfasst den Aufgabentext selbst: Die Eingabevorlage gilt nur für andere Ziele.",
+    "backlogDeliveryHint": "Ein Team-Backlog-Ziel liefert Eintrag für Eintrag, und {{productName}} verfasst den Aufgabentext selbst: Die Eingabevorlage gilt nur für andere Ziele.",
     "backlogOnlyWatch": "Ein Team-Backlog-Ziel funktioniert nur bei Quellenüberwachungen.",
     "taskReference": "Referenz {{id}}",
     "acceptTitle": "Das Team muss diese Überwachung annehmen",
     "acceptHint": "Fügen Sie diese Quelle den teamübergreifenden Übergabe-Einstellungen des Teams hinzu (akzeptierte Quellen, zuerst prüfen). Bis dahin scheitern Einträge mit not_accepted; stellen Sie sie danach erneut zu.",
-    "openTeam": "Team {{id}} öffnen"
-  },
-  "evidence": {
-    "title": "Beleglisten",
-    "note": "Eine genannte Quelle ist keine geprüfte: Die Engine überprüft nicht, was eine Quelle aussagt.",
-    "claimCount": "Behauptungen: {{claims}}",
-    "closed": "Geschlossen",
-    "unverified": "Ungeprüft",
-    "confirmed": "Bestätigt",
-    "disputed": "Strittig",
-    "retracted": "Zurückgezogen",
-    "claimNote": "Anmerkung: {{note}}",
-    "usedBy": "Erfasste Verwendungen: {{uses}}",
-    "unnamedSource": "(unbenannte Quelle)"
+    "openTeam": "Team {{id}} öffnen",
+    "seeAlerts": "Meldungen der Quellenüberwachungen ansehen",
+    "newAlert": "Bei dieser Überwachung benachrichtigen",
+    "scheduleMode": "Wie oft",
+    "scheduleInterval": "Alle N Minuten",
+    "scheduleCron": "Zu festen Zeiten",
+    "pollMinutes": "Minuten zwischen den Abrufen",
+    "pollMinutesHint": "5 bis 1440. Leer bedeutet 15.",
+    "cron": "Cron-Ausdruck",
+    "timeZone": "Zeitzone",
+    "nextRuns": "Nächste Läufe (Ihre Ortszeit): {{times}}",
+    "maxAttempts": "Zustellversuche je Eintrag",
+    "maxWaitingItems": "Höchstzahl wartender Einträge",
+    "maxItemsFirstRun": "Beim ersten Lauf zugestellte neueste Einträge",
+    "acceptedTitle": "Das Team nimmt diese Überwachung an",
+    "accepted": "Angenommen",
+    "notAccepted": "Nicht angenommen"
   }
 }

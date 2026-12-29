@@ -242,6 +242,10 @@
       "SKIPPED": "スキップ",
       "FAILED": "失敗",
       "TIMED_OUT": "タイムアウト"
+    },
+    "turnOrigin": {
+      "email": "メールから",
+      "feed": "フィードから"
     }
   },
   "taskBoard": {

@@ -107,7 +107,10 @@
       "artifactsPanel": "Bereich für geteilte Artefakte",
       "artifactsTitle": "Geteilte Artefakte",
       "artifactsClose": "Geteilte Artefakte schließen",
-      "artifactsHint": "Die Mitglieder des Teams schreiben sie mit ihren Werkzeugen. Du kannst jede Version lesen, die der Server noch aufbewahrt."
+      "artifactsHint": "Die Mitglieder des Teams schreiben sie mit ihren Werkzeugen. Du kannst jede Version lesen, die der Server noch aufbewahrt.",
+      "evidence": "Belegblätter ({{n}})",
+      "evidencePanel": "Bereich mit Belegblättern",
+      "evidenceClose": "Belegblätter schließen"
     },
     "olderWork": {
       "add": "Zu meinen hinzufügen",

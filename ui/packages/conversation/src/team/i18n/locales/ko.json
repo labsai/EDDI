@@ -242,6 +242,10 @@
       "SKIPPED": "건너뜀",
       "FAILED": "실패",
       "TIMED_OUT": "시간 초과"
+    },
+    "turnOrigin": {
+      "email": "메일에서",
+      "feed": "피드에서"
     }
   },
   "taskBoard": {

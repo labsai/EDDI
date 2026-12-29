@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "Canaux",
-      "subtitle": "Connectez des agents et des groupes à des plateformes de messagerie comme Slack"
+      "subtitle": "Connectez agents et groupes aux messageries, aux webhooks, à la messagerie électronique et aux flux de sources"
     },
     "groups": {
       "title": "Groupes",
@@ -2864,7 +2864,7 @@
     },
     "totalCappedHint": "Le serveur a renvoyé une page complète : il peut donc y avoir plus de planifications que celles-ci.",
     "systemManaged": "Système",
-    "systemManagedHint": "Géré par {{productName}} (ingestion de base de connaissances, consolidation de la mémoire ou cadence d'équipe). Modifiez-le là où il est défini, pas ici.",
+    "systemManagedHint": "Géré par {{productName}} (ingestion de base de connaissances, consolidation de la mémoire, cadence d'équipe ou relevé d'un canal). Modifiez-le là où il est défini, pas ici.",
     "persistentConversationIdLocked": "Défini à la création de la planification. Le serveur conserve la conversation à laquelle les déclenchements ont été ajoutés.",
     "failedScheduleGone": "La planification n'existe plus",
     "disabledByPerson": "Désactivée par une personne. Une planification qu'un retrait de déploiement a coupée avant la version serveur 6.6 apparaît aussi ainsi : réactivez-la une fois à la main.",
@@ -2881,7 +2881,9 @@
     "openKnowledgeBase": "Ouvrir la base de connaissances",
     "serverOwnedHint": "Exécutée par {{productName}} lui-même (nouvelles tentatives d'alerte, récapitulatifs et rétention). Elle ne peut être ni modifiée, ni désactivée, ni supprimée.",
     "typeFollowUp": "Rappel de l'agent",
-    "maxCostMustBePositive": "Saisissez un montant supérieur à 0 $, ou cochez Illimité. Un plafond de 0 $ est interprété comme aucun plafond."
+    "maxCostMustBePositive": "Saisissez un montant supérieur à 0 $, ou cochez Illimité. Un plafond de 0 $ est interprété comme aucun plafond.",
+    "openWatch": "Relevé d'une surveillance : ouvrir la surveillance",
+    "openMailbox": "Relevé d'une boîte : ouvrir le canal"
   },
   "promptPreview": {
     "preview": "Aperçu",
@@ -4256,7 +4258,7 @@
     "defaultAgentId": "ID de l’agent par défaut",
     "defaultTargetHint": "La cible par défaut traite tous les messages ne correspondant à aucun mot-clé déclencheur. Vous pouvez ajouter d’autres cibles après la création.",
     "empty": "Aucun canal",
-    "emptyDesc": "Créez une intégration de canal pour connecter des agents à Slack.",
+    "emptyDesc": "Créez une intégration de canal pour relier des agents à une messagerie, un webhook, une boîte aux lettres ou un flux.",
     "name": "Nom",
     "namePlaceholder": "ex. Engineering AI Hub",
     "openSlackApps": "Ouvrir le tableau de bord Slack App",
@@ -4275,7 +4277,8 @@
     "warning": {
       "slackWorkspaceFromToken": "Enregistré. L'espace de travail est déduit du jeton de bot : les messages arriveront dès que Slack l'aura confirmé. Vous pouvez aussi saisir l'identifiant de l'espace de travail (il commence par T) ; dans tous les cas, le jeton de bot doit être valide.",
       "slackWorkspaceUnconfirmed": "Enregistré, mais cette intégration Slack ne peut pas encore recevoir de messages : Slack n'a confirmé aucun espace de travail pour son jeton de bot. Corrigez le jeton de bot, puis enregistrez de nouveau. L'identifiant de l'espace de travail (il commence par T) peut aussi être saisi, mais il ne remplace pas un jeton valide."
-    }
+    },
+    "otherTypes": "Les autres plateformes, webhooks, boîtes aux lettres et flux de sources se configurent de la même façon : choisissez le type à la création du canal."
   },
   "channelDetail": {
     "saveSuccess": "Canal enregistré",
@@ -7527,7 +7530,23 @@
       "BURN_RATE": "Les échecs consomment le budget d'erreurs",
       "CRITICAL_TREND": "Une mesure critique se dégrade nettement"
     },
-    "healthStatusesHint": "Signaler un changement de statut vers (aucun choisi : les deux)"
+    "healthStatusesHint": "Signaler un changement de statut vers (aucun choisi : les deux)",
+    "sourceWatch": "Une surveillance de sources demande votre attention",
+    "sourceWatchShort": "Surveillances de sources",
+    "watches": "Surveillances",
+    "watchesHint": "Surveillances à signaler (aucune choisie : toutes)",
+    "noWatches": "Aucune surveillance de sources pour l'instant.",
+    "watchEventsLabel": "Événements",
+    "watchCount": "Surveillances : {{n}}",
+    "allWatches": "Toutes les surveillances",
+    "watchEvent": {
+      "deliveryLimit": "Limite quotidienne de livraisons atteinte",
+      "costBudget": "Budget quotidien atteint",
+      "sourceFailing": "Une source échoue à répétition",
+      "sourceStopped": "Une source a été arrêtée",
+      "itemsFailed": "Des éléments n'ont pas pu être livrés",
+      "waitingOverflow": "Trop d'éléments en attente"
+    }
   },
   "groupLearning": {
     "betToggle": "Enregistrer comme pari",
@@ -7841,9 +7860,7 @@
     "removeSource": "Supprimer la source {{number}}",
     "remove": "Supprimer",
     "addSource": "Ajouter une source",
-    "intro": "EDDI lit ces flux selon une planification et, pour les nouveautés, démarre un tour ou une discussion, ou crée une tâche pour une équipe. Le texte des flux n'est pas fiable : ne donnez à ceux qui le traitent que les outils nécessaires.",
-    "pollSeconds": "Intervalle d'interrogation (secondes)",
-    "pollHint": "De 300 à 86400. Vide : 900.",
+    "intro": "{{productName}} lit ces flux selon une planification et, pour les nouveautés, démarre un tour ou une discussion, ou crée une tâche pour une équipe. Le texte des flux n'est pas fiable : ne donnez à ceux qui le traitent que les outils nécessaires.",
     "events": "Livrer",
     "eventsNew": "Nouveaux éléments uniquement",
     "eventsChanged": "Éléments nouveaux et modifiés",
@@ -7863,7 +7880,7 @@
     "maxItemsPerPoll": "Éléments par interrogation",
     "maxDeliveries": "Démarrages ou tâches d'équipe par jour (UTC)",
     "budget": "Budget de coût quotidien (USD)",
-    "budgetHint": "Compte uniquement les tours d'agent, pas les discussions de groupe.",
+    "budgetHint": "Compte les tours des agents, les discussions de groupe et le travail après une approbation. Les tâches du backlog d'équipe sont payées sur le budget de l'équipe.",
     "inputTemplate": "Modèle d'entrée",
     "inputTemplateHint": "Si vide, une liste de titres et de liens est envoyée, à un agent comme à un groupe. Les éléments se trouvent dans {event.data.items}.",
     "previewing": "Lecture des flux…",
@@ -7939,7 +7956,11 @@
       "budget": "Le budget quotidien doit être un montant positif ou vide.",
       "templateTooLong": "Le modèle d'entrée dépasse 4000 caractères.",
       "backlogDigest": "Une cible « backlog d'équipe » livre élément par élément : choisissez un démarrage par élément.",
-      "backlogTemplate": "Le modèle d'entrée ne s'applique pas quand toutes les cibles sont des backlogs d'équipe. Videz-le."
+      "backlogTemplate": "Le modèle d'entrée ne s'applique pas quand toutes les cibles sont des backlogs d'équipe. Videz-le.",
+      "cronAndPoll": "Utilisez un intervalle ou des heures fixes, pas les deux.",
+      "cron": "Saisissez une expression cron à 5 champs.",
+      "cronGap": "Les heures doivent être espacées d'au moins 5 minutes.",
+      "interval": "L'intervalle doit être compris entre 5 et 1440 minutes."
     },
     "triggerLabel": "Types d'événement",
     "triggerHint": "Les livraisons sont acheminées par type, par ex. ai.labs.eddi.watch.items ou ai.labs.eddi.watch.item.* (préfixe). Sans correspondance, la cible par défaut s'applique.",
@@ -7947,24 +7968,27 @@
     "itemsTitle": "Éléments",
     "createHint": "Ajoutez les flux à lire. La planification, le filtre et la livraison se modifient après la création.",
     "defaultTargetHint": "La cible par défaut traite chaque livraison dont le type d'événement ne correspond à aucune autre cible. D'autres cibles peuvent être ajoutées après la création.",
-    "backlogDeliveryHint": "Une cible « backlog d'équipe » livre élément par élément et EDDI rédige lui-même le texte de la tâche : le modèle d'entrée ne vaut que pour les autres cibles.",
+    "backlogDeliveryHint": "Une cible « backlog d'équipe » livre élément par élément et {{productName}} rédige lui-même le texte de la tâche : le modèle d'entrée ne vaut que pour les autres cibles.",
     "backlogOnlyWatch": "Une cible « backlog d'équipe » ne fonctionne que pour la veille de sources.",
     "taskReference": "Référence {{id}}",
     "acceptTitle": "L'équipe doit accepter cette veille",
     "acceptHint": "Ajoutez cette source aux réglages de transmission entre équipes (sources acceptées, révision d'abord). D'ici là, les éléments échouent avec not_accepted ; relivrez-les ensuite.",
-    "openTeam": "Ouvrir l'équipe {{id}}"
-  },
-  "evidence": {
-    "title": "Fiches de preuves",
-    "note": "Une source citée n'est pas une source vérifiée : le moteur ne contrôle pas ce qu'elle dit.",
-    "claimCount": "Affirmations : {{claims}}",
-    "closed": "Fermée",
-    "unverified": "Non vérifiée",
-    "confirmed": "Confirmée",
-    "disputed": "Contestée",
-    "retracted": "Rétractée",
-    "claimNote": "Remarque : {{note}}",
-    "usedBy": "Utilisations enregistrées : {{uses}}",
-    "unnamedSource": "(source sans nom)"
+    "openTeam": "Ouvrir l'équipe {{id}}",
+    "seeAlerts": "Voir les alertes des surveillances de sources",
+    "newAlert": "M'alerter pour cette surveillance",
+    "scheduleMode": "Fréquence",
+    "scheduleInterval": "Toutes les N minutes",
+    "scheduleCron": "À heures fixes",
+    "pollMinutes": "Minutes entre deux relevés",
+    "pollMinutesHint": "De 5 à 1440. Vide : 15.",
+    "cron": "Expression cron",
+    "timeZone": "Fuseau horaire",
+    "nextRuns": "Prochaines exécutions (votre heure locale) : {{times}}",
+    "maxAttempts": "Tentatives de livraison par élément",
+    "maxWaitingItems": "Nombre maximal d'éléments en attente",
+    "maxItemsFirstRun": "Éléments les plus récents livrés à la première exécution",
+    "acceptedTitle": "L'équipe accepte cette surveillance",
+    "accepted": "Acceptée",
+    "notAccepted": "Non acceptée"
   }
 }

@@ -58,6 +58,18 @@ describe("watch with a backlog target", () => {
     expect(screen.getByTestId("watch-input-template")).toBeDisabled();
   });
 
+  it("says when the team already accepts the watch, and when it does not", async () => {
+    storeWatch({ sources }, [target("BACKLOG", "team", "g1"), target("BACKLOG", "other", "g2")]);
+    server.use(
+      http.get("*/groupstore/groups/g1", () => HttpResponse.json({ name: "A", members: [], handoffConfig: { targets: [], accept: { from: [{ source: "watch:ch-watch" }] } } })),
+      http.get("*/groupstore/groups/g2", () => HttpResponse.json({ name: "B", members: [] })),
+    );
+    renderDetail();
+    expect(await screen.findByTestId("watch-accept-state-g1")).toHaveTextContent("Accepted");
+    expect(await screen.findByTestId("watch-accept-state-g2")).toHaveTextContent("Not accepted");
+    expect(screen.getByTestId("watch-accept-entry")).toBeInTheDocument();
+  });
+
   it("offers the backlog type for watches and keeps the group id from a group target", async () => {
     const sent = storeWatch({ sources, delivery: { mode: "PER_ITEM" } }, [target("GROUP", "team", "g1")]);
     renderDetail();

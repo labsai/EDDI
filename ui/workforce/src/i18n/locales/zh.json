@@ -107,7 +107,10 @@
       "artifactsPanel": "共享成果面板",
       "artifactsTitle": "共享成果",
       "artifactsClose": "关闭共享成果",
-      "artifactsHint": "这些由团队成员用工具撰写。你可以查看服务器仍保留的每个版本。"
+      "artifactsHint": "这些由团队成员用工具撰写。你可以查看服务器仍保留的每个版本。",
+      "evidence": "证据表（{{n}}）",
+      "evidencePanel": "证据表面板",
+      "evidenceClose": "关闭证据表"
     },
     "olderWork": {
       "add": "添加到我的",

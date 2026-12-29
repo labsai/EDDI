@@ -107,7 +107,10 @@
       "artifactsPanel": "共有アーティファクトパネル",
       "artifactsTitle": "共有アーティファクト",
       "artifactsClose": "共有アーティファクトを閉じる",
-      "artifactsHint": "チームのメンバーがツールで作成します。サーバーに残っているすべてのバージョンを読めます。"
+      "artifactsHint": "チームのメンバーがツールで作成します。サーバーに残っているすべてのバージョンを読めます。",
+      "evidence": "根拠シート（{{n}}）",
+      "evidencePanel": "根拠シートのパネル",
+      "evidenceClose": "根拠シートを閉じる"
     },
     "olderWork": {
       "add": "自分のものに追加",

@@ -107,7 +107,10 @@
       "artifactsPanel": "Panneau des artefacts partagés",
       "artifactsTitle": "Artefacts partagés",
       "artifactsClose": "Fermer les artefacts partagés",
-      "artifactsHint": "Les membres de l’équipe les rédigent avec leurs outils. Vous pouvez lire chaque version que le serveur conserve encore."
+      "artifactsHint": "Les membres de l’équipe les rédigent avec leurs outils. Vous pouvez lire chaque version que le serveur conserve encore.",
+      "evidence": "Fiches de preuves ({{n}})",
+      "evidencePanel": "Panneau des fiches de preuves",
+      "evidenceClose": "Fermer les fiches de preuves"
     },
     "olderWork": {
       "add": "Ajouter aux miens",

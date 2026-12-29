@@ -23,7 +23,12 @@ export function watchProblemText(t: TFunction, problem: WatchProblem): string {
     case "labelTooLong": return t("sourceWatch.problem.labelTooLong", "Source {{source}}: the label is longer than 200 characters.", { source: problem.source });
     case "tags": return t("sourceWatch.problem.tags", "Source {{source}}: at most 10 tags of 50 characters each.", { source: problem.source });
     case "terms": return t("sourceWatch.problem.terms", "Filter terms: at most 100 per list, each up to 200 characters.");
-    case "range": return t("sourceWatch.problem.range", "{{field}} must be a whole number from {{min}} to {{max}}.", { field: problem.field, min: problem.min, max: problem.max });
+    case "cronAndPoll": return t("sourceWatch.problem.cronAndPoll", "Use either an interval or fixed times, not both.");
+    case "cron": return t("sourceWatch.problem.cron", "Enter a 5-field cron expression.");
+    case "cronGap": return t("sourceWatch.problem.cronGap", "The times must be at least 5 minutes apart.");
+    case "range":
+      if (problem.field === "pollSeconds") return t("sourceWatch.problem.interval", "The interval must be from 5 to 1440 minutes.");
+      return t("sourceWatch.problem.range", "{{field}} must be a whole number from {{min}} to {{max}}.", { field: problem.field, min: problem.min, max: problem.max });
     case "events": return t("sourceWatch.problem.events", "The events must include new items, and may add changed ones.");
     case "firstRun": return t("sourceWatch.problem.firstRun", "The first run must be baseline or latest.");
     case "mode": return t("sourceWatch.problem.mode", "The delivery mode must be digest or per item.");

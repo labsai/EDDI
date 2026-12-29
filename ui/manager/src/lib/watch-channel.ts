@@ -5,6 +5,8 @@
  * Unknown fields are carried through every edit.
  */
 
+import { cronMinIntervalSeconds, DEFAULT_TIME_ZONE, isValidCron } from "@eddi/app-kit/lib/api/schedules";
+
 export const WATCH_LIMITS = {
   minPollSeconds: 300,
   maxPollSeconds: 86_400,
@@ -19,6 +21,10 @@ export const WATCH_LIMITS = {
   maxItems: 50,
   maxItemsPerPoll: 200,
   maxDeliveriesPerDay: 1000,
+  minCronGapSeconds: 300,
+  maxAttempts: 20,
+  minWaitingItems: 50,
+  maxWaitingItems: 5000,
   maxInputTemplateLength: 4000,
 } as const;
 
@@ -27,6 +33,8 @@ export const WATCH_DEFAULTS = {
   maxItems: 20,
   maxItemsPerPoll: 50,
   maxDeliveriesPerDay: 100,
+  maxAttempts: 5,
+  maxWaitingItems: 1000,
 } as const;
 
 export interface WatchSource {
@@ -40,12 +48,22 @@ export interface WatchSource {
 
 export interface WatchSettings {
   pollSeconds?: number;
+  /** 5-field cron, in `timeZone`; exclusive with `pollSeconds`. */
+  cron?: string;
+  timeZone?: string;
   sources?: WatchSource[];
   filter?: { includeAny?: string[]; excludeAny?: string[]; maxAgeHours?: number; [key: string]: unknown };
   events?: string[];
   firstRun?: string;
   delivery?: { mode?: string; maxItems?: number; [key: string]: unknown };
-  limits?: { maxItemsPerPoll?: number; maxDeliveriesPerDay?: number; dailyCostBudgetUsd?: number; [key: string]: unknown };
+  limits?: {
+    maxItemsPerPoll?: number;
+    maxDeliveriesPerDay?: number;
+    dailyCostBudgetUsd?: number;
+    maxAttempts?: number;
+    maxWaitingItems?: number;
+    [key: string]: unknown;
+  };
   inputTemplate?: string;
   [key: string]: unknown;
 }
@@ -108,7 +126,7 @@ export function watchUrlProblem(value: string | undefined): WatchUrlProblem | nu
 }
 
 export type WatchProblem =
-  | { code: "noSources" | "tooManySources" | "events" | "firstRun" | "mode" | "budget" | "templateTooLong" | "backlogDigest" | "backlogTemplate" }
+  | { code: "noSources" | "tooManySources" | "cronAndPoll" | "cron" | "cronGap" | "events" | "firstRun" | "mode" | "budget" | "templateTooLong" | "backlogDigest" | "backlogTemplate" }
   | { code: "sourceId" | "sourceIdTwice" | "sourceType" | "labelTooLong" | "tags"; source: string }
   | { code: "sourceUrl"; source: string; url: WatchUrlProblem }
   | { code: "terms"; field: string }
@@ -139,6 +157,14 @@ export function watchProblems(watch: WatchSettings): WatchProblem[] {
     }
   };
   range("pollSeconds", watch.pollSeconds, WATCH_LIMITS.minPollSeconds, WATCH_LIMITS.maxPollSeconds);
+  if (watch.cron != null) {
+    if (watch.pollSeconds != null) problems.push({ code: "cronAndPoll" });
+    if (!isValidCron(watch.cron)) problems.push({ code: "cron" });
+    else {
+      const gap = cronMinIntervalSeconds(watch.cron, watch.timeZone || DEFAULT_TIME_ZONE);
+      if (gap != null && gap < WATCH_LIMITS.minCronGapSeconds) problems.push({ code: "cronGap" });
+    }
+  }
 
   const sources = watch.sources ?? [];
   if (sources.length === 0) problems.push({ code: "noSources" });
@@ -179,6 +205,8 @@ export function watchProblems(watch: WatchSettings): WatchProblem[] {
   range("delivery.maxItems", watch.delivery?.maxItems, 1, WATCH_LIMITS.maxItems);
   range("limits.maxItemsPerPoll", watch.limits?.maxItemsPerPoll, 1, WATCH_LIMITS.maxItemsPerPoll);
   range("limits.maxDeliveriesPerDay", watch.limits?.maxDeliveriesPerDay, 1, WATCH_LIMITS.maxDeliveriesPerDay);
+  range("limits.maxAttempts", watch.limits?.maxAttempts, 1, WATCH_LIMITS.maxAttempts);
+  range("limits.maxWaitingItems", watch.limits?.maxWaitingItems, WATCH_LIMITS.minWaitingItems, WATCH_LIMITS.maxWaitingItems);
   const budget = watch.limits?.dailyCostBudgetUsd;
   if (budget != null && !(Number.isFinite(budget) && budget > 0)) problems.push({ code: "budget" });
   if ((watch.inputTemplate?.length ?? 0) > WATCH_LIMITS.maxInputTemplateLength) problems.push({ code: "templateTooLong" });

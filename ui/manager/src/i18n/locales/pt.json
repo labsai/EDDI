@@ -172,7 +172,7 @@
     },
     "channels": {
       "title": "Canais",
-      "subtitle": "Conecte agentes e grupos a plataformas de mensagens como o Slack"
+      "subtitle": "Conecte agentes e grupos a plataformas de mensagens, webhooks, e-mail e feeds de fontes"
     },
     "groups": {
       "title": "Grupos",
@@ -2864,7 +2864,7 @@
     },
     "totalCappedHint": "O servidor devolveu uma página completa, por isso pode haver mais agendamentos do que os apresentados.",
     "systemManaged": "Sistema",
-    "systemManagedHint": "Gerido pelo {{productName}} (ingestão da base de conhecimento, consolidação de memória ou cadência da equipa). Altere-o onde está definido, não aqui.",
+    "systemManagedHint": "Gerenciado pelo {{productName}} (ingestão de base de conhecimento, consolidação de memória, cadência de equipe ou coleta de um canal). Altere onde foi definido, não aqui.",
     "persistentConversationIdLocked": "Definido quando o agendamento é criado. O servidor mantém a conversa à qual as execuções têm sido acrescentadas.",
     "failedScheduleGone": "O agendamento já não existe",
     "disabledByPerson": "Desativado por uma pessoa. Um agendamento que um undeploy desligou antes da versão do servidor 6.6 também aparece assim: ative-o uma vez manualmente.",
@@ -2881,7 +2881,9 @@
     "openKnowledgeBase": "Abrir a base de conhecimento",
     "serverOwnedHint": "Executada pelo próprio {{productName}} (novas tentativas de alertas, resumos e retenção). Não pode ser alterada, desativada nem excluída.",
     "typeFollowUp": "Acompanhamento do agente",
-    "maxCostMustBePositive": "Introduza um valor acima de 0 $ ou marque Ilimitado. Um limite de 0 $ é lido como nenhum limite."
+    "maxCostMustBePositive": "Introduza um valor acima de 0 $ ou marque Ilimitado. Um limite de 0 $ é lido como nenhum limite.",
+    "openWatch": "Coleta de monitoramento: abrir o monitoramento",
+    "openMailbox": "Coleta de caixa de correio: abrir o canal"
   },
   "promptPreview": {
     "preview": "Pré-visualização",
@@ -4256,7 +4258,7 @@
     "defaultAgentId": "ID do agente padrão",
     "defaultTargetHint": "O destino padrão processa todas as mensagens que não correspondem a uma palavra-chave de ativação. Você pode adicionar mais destinos após a criação.",
     "empty": "Nenhum canal ainda",
-    "emptyDesc": "Crie uma integração de canal para conectar agentes ao Slack.",
+    "emptyDesc": "Crie uma integração de canal para conectar agentes a uma plataforma de mensagens, um webhook, uma caixa de correio ou um feed.",
     "name": "Nome",
     "namePlaceholder": "ex. Engineering AI Hub",
     "openSlackApps": "Abrir painel do Slack App",
@@ -4275,7 +4277,8 @@
     "warning": {
       "slackWorkspaceFromToken": "Salvo. O workspace é obtido do token do bot: as mensagens chegam assim que o Slack o confirmar. Você também pode informar o ID do workspace (começa com T); de qualquer forma, o token do bot precisa ser válido.",
       "slackWorkspaceUnconfirmed": "Salvo, mas esta integração do Slack ainda não pode receber mensagens: o Slack não confirmou nenhum workspace para o token do bot. Corrija o token do bot e salve novamente. O ID do workspace (começa com T) também pode ser informado, mas não substitui um token válido."
-    }
+    },
+    "otherTypes": "Outras plataformas, webhooks, caixas de correio e feeds de fontes são configurados do mesmo modo: escolha o tipo ao criar o canal."
   },
   "channelDetail": {
     "saveSuccess": "Canal salvo",
@@ -7527,7 +7530,23 @@
       "BURN_RATE": "As falhas consomem o orçamento de erros",
       "CRITICAL_TREND": "Uma medida crítica piora de forma significativa"
     },
-    "healthStatusesHint": "Avisar uma mudança de estado para (nenhum escolhido: ambos)"
+    "healthStatusesHint": "Avisar uma mudança de estado para (nenhum escolhido: ambos)",
+    "sourceWatch": "Um monitoramento de fontes precisa de atenção",
+    "sourceWatchShort": "Monitoramentos de fontes",
+    "watches": "Monitoramentos",
+    "watchesHint": "Monitoramentos a avisar (nenhum escolhido: todos)",
+    "noWatches": "Ainda não há monitoramentos de fontes.",
+    "watchEventsLabel": "Eventos",
+    "watchCount": "Monitoramentos: {{n}}",
+    "allWatches": "Todos os monitoramentos",
+    "watchEvent": {
+      "deliveryLimit": "Limite diário de entregas atingido",
+      "costBudget": "Orçamento diário de custo atingido",
+      "sourceFailing": "Uma fonte falha repetidamente",
+      "sourceStopped": "Uma fonte foi interrompida",
+      "itemsFailed": "Houve itens não entregues",
+      "waitingOverflow": "Há itens demais em espera"
+    }
   },
   "groupLearning": {
     "betToggle": "Registrar como aposta",
@@ -7841,9 +7860,7 @@
     "removeSource": "Remover a fonte {{number}}",
     "remove": "Remover",
     "addSource": "Adicionar fonte",
-    "intro": "O EDDI lê estes feeds segundo um agendamento e, para o que é novo, inicia um turno ou uma discussão, ou regista uma tarefa para uma equipa. O texto dos feeds não é fiável: dê a quem trabalha com ele apenas as ferramentas necessárias.",
-    "pollSeconds": "Intervalo de consulta (segundos)",
-    "pollHint": "De 300 a 86400. Vazio usa 900.",
+    "intro": "O {{productName}} lê estes feeds segundo um agendamento e, para o que é novo, inicia um turno ou uma discussão, ou regista uma tarefa para uma equipa. O texto dos feeds não é fiável: dê a quem trabalha com ele apenas as ferramentas necessárias.",
     "events": "Entregar",
     "eventsNew": "Apenas itens novos",
     "eventsChanged": "Itens novos e alterados",
@@ -7863,7 +7880,7 @@
     "maxItemsPerPoll": "Itens por consulta",
     "maxDeliveries": "Arranques ou tarefas de equipa por dia (UTC)",
     "budget": "Orçamento diário de custo (USD)",
-    "budgetHint": "Conta apenas turnos de agente, não discussões em grupo.",
+    "budgetHint": "Conta turnos de agentes, discussões em grupo e trabalho após uma aprovação. As tarefas do backlog da equipe são pagas pelo orçamento da equipe.",
     "inputTemplate": "Modelo de entrada",
     "inputTemplateHint": "Se ficar vazio, é enviada uma lista de títulos e links, tanto a um agente como a um grupo. Os itens estão em {event.data.items}.",
     "previewing": "A ler feeds…",
@@ -7939,7 +7956,11 @@
       "budget": "O orçamento diário tem de ser um valor positivo ou ficar vazio.",
       "templateTooLong": "O modelo de entrada tem mais de 4000 caracteres.",
       "backlogDigest": "Um destino de backlog de equipa entrega item a item: escolha um arranque por item.",
-      "backlogTemplate": "O modelo de entrada não se aplica quando todos os destinos são backlogs de equipa. Limpe-o."
+      "backlogTemplate": "O modelo de entrada não se aplica quando todos os destinos são backlogs de equipa. Limpe-o.",
+      "cronAndPoll": "Use um intervalo ou horários fixos, não ambos.",
+      "cron": "Informe uma expressão cron de 5 campos.",
+      "cronGap": "Os horários devem ter pelo menos 5 minutos de intervalo.",
+      "interval": "O intervalo deve ser de 5 a 1440 minutos."
     },
     "triggerLabel": "Tipos de evento",
     "triggerHint": "As entregas são encaminhadas por tipo, como ai.labs.eddi.watch.items ou ai.labs.eddi.watch.item.* (prefixo). Sem correspondência, vai para o destino padrão.",
@@ -7947,24 +7968,27 @@
     "itemsTitle": "Itens",
     "createHint": "Adicione os feeds a ler. O agendamento, o filtro e a entrega podem ser alterados após a criação.",
     "defaultTargetHint": "O destino padrão trata cada entrega cujo tipo de evento não corresponda a outro destino. É possível adicionar mais destinos após a criação.",
-    "backlogDeliveryHint": "Um destino de backlog de equipa entrega item a item e o EDDI escreve o texto da tarefa: o modelo de entrada só se aplica aos outros destinos.",
+    "backlogDeliveryHint": "Um destino de backlog de equipa entrega item a item e o {{productName}} escreve o texto da tarefa: o modelo de entrada só se aplica aos outros destinos.",
     "backlogOnlyWatch": "Um destino de backlog de equipa só funciona na vigilância de fontes.",
     "taskReference": "Referência {{id}}",
     "acceptTitle": "A equipa tem de aceitar esta vigilância",
     "acceptHint": "Adicione esta fonte às definições de passagem entre equipas (fontes aceites, rever primeiro). Até lá os itens falham com not_accepted; volte a entregá-los depois.",
-    "openTeam": "Abrir a equipa {{id}}"
-  },
-  "evidence": {
-    "title": "Fichas de evidências",
-    "note": "Uma fonte indicada não é uma fonte verificada: o motor não confirma o que a fonte diz.",
-    "claimCount": "Afirmações: {{claims}}",
-    "closed": "Fechada",
-    "unverified": "Não verificada",
-    "confirmed": "Confirmada",
-    "disputed": "Contestada",
-    "retracted": "Retirada",
-    "claimNote": "Nota: {{note}}",
-    "usedBy": "Utilizações registadas: {{uses}}",
-    "unnamedSource": "(fonte sem nome)"
+    "openTeam": "Abrir a equipa {{id}}",
+    "seeAlerts": "Ver alertas dos monitoramentos de fontes",
+    "newAlert": "Avisar-me sobre este monitoramento",
+    "scheduleMode": "Com que frequência",
+    "scheduleInterval": "A cada N minutos",
+    "scheduleCron": "Em horários fixos",
+    "pollMinutes": "Minutos entre coletas",
+    "pollMinutesHint": "De 5 a 1440. Vazio usa 15.",
+    "cron": "Expressão cron",
+    "timeZone": "Fuso horário",
+    "nextRuns": "Próximas execuções (seu horário local): {{times}}",
+    "maxAttempts": "Tentativas de entrega por item",
+    "maxWaitingItems": "Máximo de itens em espera",
+    "maxItemsFirstRun": "Itens mais recentes entregues na primeira execução",
+    "acceptedTitle": "A equipe aceita este monitoramento",
+    "accepted": "Aceito",
+    "notAccepted": "Não aceito"
   }
 }
