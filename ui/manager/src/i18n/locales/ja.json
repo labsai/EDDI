@@ -7934,18 +7934,5 @@
     "acceptedTitle": "チームはこの監視を受け付けています",
     "accepted": "受付済み",
     "notAccepted": "未受付"
-  },
-  "evidence": {
-    "title": "エビデンスシート",
-    "note": "出典が記載されていても確認済みではありません。エンジンは出典の内容を検証しません。",
-    "claimCount": "主張: {{claims}}",
-    "closed": "終了",
-    "unverified": "未検証",
-    "confirmed": "確認済み",
-    "disputed": "異議あり",
-    "retracted": "撤回済み",
-    "claimNote": "メモ: {{note}}",
-    "usedBy": "記録された利用: {{uses}}",
-    "unnamedSource": "（名称のない出典）"
   }
 }

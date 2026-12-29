@@ -4,7 +4,7 @@ import { http, HttpResponse } from "msw";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { evidenceProblem } from "@eddi/app-kit/lib/group-evidence";
-import { EvidenceSheetsCard } from "@/components/groups/evidence-sheets";
+import { EvidenceSheetsCard } from "@eddi/app-kit/components/groups/evidence-sheets";
 
 const mockMutate = vi.fn();
 vi.mock("@eddi/app-kit/hooks/use-groups", () => ({

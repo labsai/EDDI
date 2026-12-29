@@ -18,7 +18,7 @@ import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { cn, formatUsd } from "@eddi/app-kit/lib/utils";
 import { TeamBudgetCard } from "@eddi/app-kit/components/workforce/team-budget-card";
 import { useGroup, useGroupDescriptors, useResolvedGroupVersion } from "@eddi/app-kit/hooks/use-groups";
-import { EvidenceSheetsCard } from "@/components/groups/evidence-sheets";
+import { EvidenceSheetsCard } from "@eddi/app-kit/components/groups/evidence-sheets";
 import { useSpaces } from "@/hooks/use-spaces";
 import { accessForDetail } from "@/lib/access";
 import { useSchedules } from "@/hooks/use-schedules";

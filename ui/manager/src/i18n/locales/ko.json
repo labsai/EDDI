@@ -7934,18 +7934,5 @@
     "acceptedTitle": "팀이 이 감시를 수락합니다",
     "accepted": "수락됨",
     "notAccepted": "수락되지 않음"
-  },
-  "evidence": {
-    "title": "근거 시트",
-    "note": "출처가 적혀 있다고 검증된 것은 아닙니다. 엔진은 출처의 내용을 확인하지 않습니다.",
-    "claimCount": "주장: {{claims}}",
-    "closed": "닫힘",
-    "unverified": "미확인",
-    "confirmed": "확인됨",
-    "disputed": "이의 있음",
-    "retracted": "철회됨",
-    "claimNote": "메모: {{note}}",
-    "usedBy": "기록된 사용: {{uses}}",
-    "unnamedSource": "(이름 없는 출처)"
   }
 }

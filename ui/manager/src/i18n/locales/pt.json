@@ -7990,18 +7990,5 @@
     "acceptedTitle": "A equipe aceita este monitoramento",
     "accepted": "Aceito",
     "notAccepted": "Não aceito"
-  },
-  "evidence": {
-    "title": "Fichas de evidências",
-    "note": "Uma fonte indicada não é uma fonte verificada: o motor não confirma o que a fonte diz.",
-    "claimCount": "Afirmações: {{claims}}",
-    "closed": "Fechada",
-    "unverified": "Não verificada",
-    "confirmed": "Confirmada",
-    "disputed": "Contestada",
-    "retracted": "Retirada",
-    "claimNote": "Nota: {{note}}",
-    "usedBy": "Utilizações registadas: {{uses}}",
-    "unnamedSource": "(fonte sem nome)"
   }
 }

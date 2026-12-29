@@ -7934,18 +7934,5 @@
     "acceptedTitle": "The team accepts this watch",
     "accepted": "Accepted",
     "notAccepted": "Not accepted"
-  },
-  "evidence": {
-    "title": "Evidence sheets",
-    "note": "A named source is not a checked one: the engine does not verify what a source says.",
-    "claimCount": "Claims: {{claims}}",
-    "closed": "Closed",
-    "unverified": "Unverified",
-    "confirmed": "Confirmed",
-    "disputed": "Disputed",
-    "retracted": "Retracted",
-    "claimNote": "Note: {{note}}",
-    "usedBy": "Recorded uses: {{uses}}",
-    "unnamedSource": "(unnamed source)"
   }
 }

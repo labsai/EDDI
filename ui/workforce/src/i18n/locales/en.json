@@ -107,7 +107,10 @@
       "artifactsPanel": "Shared artifacts panel",
       "artifactsTitle": "Shared artifacts",
       "artifactsClose": "Close shared artifacts",
-      "artifactsHint": "The team's members write these with their tools. You can read every version the server still keeps."
+      "artifactsHint": "The team's members write these with their tools. You can read every version the server still keeps.",
+      "evidence": "Evidence sheets ({{n}})",
+      "evidencePanel": "Evidence sheets panel",
+      "evidenceClose": "Close evidence sheets"
     },
     "olderWork": {
       "add": "Add to mine",

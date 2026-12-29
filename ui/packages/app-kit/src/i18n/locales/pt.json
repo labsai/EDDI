@@ -1580,5 +1580,18 @@
     "deployUnapproved": "Implantar sem aprovação",
     "approve": "Aprovar esta versão",
     "notRead": "Não foi possível carregar o que você aprovaria, por isso ainda não é possível aprovar."
+  },
+  "evidence": {
+    "title": "Fichas de evidências",
+    "note": "Uma fonte indicada não é uma fonte verificada: o motor não confirma o que a fonte diz.",
+    "claimCount": "Afirmações: {{claims}}",
+    "closed": "Fechada",
+    "unverified": "Não verificada",
+    "confirmed": "Confirmada",
+    "disputed": "Contestada",
+    "retracted": "Retirada",
+    "claimNote": "Nota: {{note}}",
+    "usedBy": "Utilizações registadas: {{uses}}",
+    "unnamedSource": "(fonte sem nome)"
   }
 }

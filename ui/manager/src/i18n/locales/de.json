@@ -7934,18 +7934,5 @@
     "acceptedTitle": "Das Team nimmt diese Überwachung an",
     "accepted": "Angenommen",
     "notAccepted": "Nicht angenommen"
-  },
-  "evidence": {
-    "title": "Beleglisten",
-    "note": "Eine genannte Quelle ist keine geprüfte: Die Engine überprüft nicht, was eine Quelle aussagt.",
-    "claimCount": "Behauptungen: {{claims}}",
-    "closed": "Geschlossen",
-    "unverified": "Ungeprüft",
-    "confirmed": "Bestätigt",
-    "disputed": "Strittig",
-    "retracted": "Zurückgezogen",
-    "claimNote": "Anmerkung: {{note}}",
-    "usedBy": "Erfasste Verwendungen: {{uses}}",
-    "unnamedSource": "(unbenannte Quelle)"
   }
 }

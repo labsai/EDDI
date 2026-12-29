@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Badge } from "@eddi/ui";
 import type { WatchPreview } from "@/lib/api/watch";
-import { safeHttpUrl } from "@/lib/safe-url";
+import { safeHttpUrl } from "@eddi/app-kit/lib/safe-url";
 import { formatWatchTime } from "@/lib/watch-format";
 
 /** A feed title or URL: text, linked only when it is an http(s) address. */

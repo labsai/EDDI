@@ -7,7 +7,7 @@ import {
   watchUrlProblem,
   type WatchSettings,
 } from "@/lib/watch-channel";
-import { safeHttpUrl } from "@/lib/safe-url";
+import { safeHttpUrl } from "@eddi/app-kit/lib/safe-url";
 
 const valid: WatchSettings = { sources: [{ id: "a", url: "https://example.org/feed" }] };
 

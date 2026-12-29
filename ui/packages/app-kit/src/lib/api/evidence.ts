@@ -1,6 +1,6 @@
 /** Read side of `IRestGroupEvidence`; the shapes are the backend's `EvidenceSheet`. */
-import { api } from "@eddi/app-kit/lib/api-client";
-import { seg } from "@eddi/app-kit/lib/api/path-segment";
+import { api } from "../api-client";
+import { seg } from "./path-segment";
 
 export interface EvidenceSource {
   url?: string | null;

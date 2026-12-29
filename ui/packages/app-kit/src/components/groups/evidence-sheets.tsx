@@ -1,9 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@eddi/ui";
-import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
-import { getEvidenceSheets, type EvidenceSource } from "@/lib/api/evidence";
-import { safeHttpUrl } from "@/lib/safe-url";
+import { getErrorMessage, isApiError } from "../../lib/api-client";
+import type { EvidenceSource } from "../../lib/api/evidence";
+import { safeHttpUrl } from "../../lib/safe-url";
+import { useEvidenceSheets } from "../../hooks/use-evidence";
 
 /** Claim texts, titles and excerpts were written by agents or outside sources: text only. */
 function Source({ source }: { source: EvidenceSource }) {
@@ -30,12 +30,7 @@ function Source({ source }: { source: EvidenceSource }) {
  */
 export function EvidenceSheetsCard({ groupId }: { groupId: string }) {
   const { t } = useTranslation();
-  const sheets = useQuery({
-    queryKey: ["evidence-sheets", groupId],
-    queryFn: () => getEvidenceSheets(groupId),
-    enabled: !!groupId,
-    retry: false,
-  });
+  const sheets = useEvidenceSheets(groupId);
   if (sheets.isError) {
     const status = isApiError(sheets.error) ? sheets.error.status : 0;
     if (status === 403 || status === 404) return null;
