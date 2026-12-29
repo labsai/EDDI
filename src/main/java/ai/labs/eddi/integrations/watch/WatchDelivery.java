@@ -194,7 +194,7 @@ public class WatchDelivery {
         Runnable requeue = () -> requeue(id, items);
         Outcome outcome;
         try {
-            String fallback = group ? question(integration, items, settings) : "event:" + type;
+            String fallback = question(integration, items, settings);
             String input = dispatcher.renderInput(settings.inputTemplate(), event, fallback, e -> LOGGER
                     .warnf("Watch %s: inputTemplate could not be rendered, using the default: %s", sanitize(id), sanitize(e.getMessage())));
             outcome = group
@@ -459,7 +459,8 @@ public class WatchDelivery {
     }
 
     /**
-     * A discussion takes a question and no context map, so without a template its
+     * Without a template the agent or the members see this list; an agent's model
+     * does not read the context map by itself. A discussion has no context map, so
      * members see this list. Titles and links only, to stay within input limits.
      */
     private static String question(WatchIntegration integration, List<WatchItem> items, WatchSettings settings) {

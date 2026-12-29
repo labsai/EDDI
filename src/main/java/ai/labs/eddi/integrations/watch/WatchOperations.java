@@ -66,7 +66,7 @@ public class WatchOperations {
         Optional<ScheduleConfiguration> schedule = schedule(integrationId);
         return new Status(integrationId, settings.effectivePollSeconds(), schedule.map(ScheduleConfiguration::getNextFire).orElse(null),
                 schedule.map(ScheduleConfiguration::getLastFired).orElse(null), ledger.countPending(integrationId),
-                new Usage(today, usage.deliveries(), settings.maxDeliveriesPerDay(), usage.spentUsd(), settings.dailyCostBudgetUsd()),
+                new Usage(today.toString(), usage.deliveries(), settings.maxDeliveriesPerDay(), usage.spentUsd(), settings.dailyCostBudgetUsd()),
                 sources);
     }
 

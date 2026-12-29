@@ -5,7 +5,6 @@
 package ai.labs.eddi.integrations.watch;
 
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -23,7 +22,7 @@ public final class WatchViews {
     }
 
     /** What the watch used today (UTC). {@code budgetUsd} is null without one. */
-    public record Usage(LocalDate day, int deliveries, int maxDeliveries, double spentUsd, Double budgetUsd) {
+    public record Usage(String day, int deliveries, int maxDeliveries, double spentUsd, Double budgetUsd) {
     }
 
     public record Status(String integrationId, int pollSeconds, Instant nextPollAt, Instant lastPollAt, long pendingItems, Usage today,
