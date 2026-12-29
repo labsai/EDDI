@@ -923,16 +923,24 @@ old key while it is set. See [Open WebUI integration](open-webui-integration.md)
 
 ### Some LLM providers can only be set up by an administrator
 
-*Affects deployments with authorization on that use `bedrock`, `gemini-vertex`, `oracle-genai` or `jlama`, or
-`bedrock` or `vertex` embeddings.* Editors can no longer add or re-point these. A configuration that names such a
-`type` only through `${vars:…}` now fails when the model is built: write the type literally. See
-[Security](security.md#llm-provider-settings-only-an-administrator-may-author).
+*Affects deployments that use `bedrock`, `gemini-vertex`, `oracle-genai` or `jlama`, or `bedrock` or `vertex`
+embeddings.*
+
+- **With authorization on**, only an administrator can add or re-point one of these. Editors get `403`.
+- **With authorization on or off**, a model is no longer built when its `type` names one of these four providers only
+  through `${vars:…}`. The same goes for a model, region, endpoint, profile, deployment or credential parameter of
+  such a provider that comes from a variable editors can write. Write these values literally, and check the judges of
+  your model cascades too.
+
+See [Security](security.md#llm-provider-settings-only-an-administrator-may-author).
 
 ### Values a model puts into an HTTP call body are escaped
 
-*Affects `httpcalls` that agents use as tools with a JSON, form or XML body.* Templates that encode these values by
-hand now encode them twice: remove the hand encoding, or set `"escapeToolArguments": false` on the call and keep
-it. See [Arguments the model supplies](httpcalls.md#exception-arguments-the-model-supplies-as-an-llm-tool).
+*Affects `httpcalls` that agents use as tools with a JSON, form or XML body.* A template or prompt that already
+escapes or percent-encodes these values now encodes them twice: remove that encoding, or set
+`"escapeToolArguments": false` on the call and keep it. Leave `{json:serialize(…)}` as it is: it reads the original
+value and is not encoded twice. See
+[Arguments the model supplies](httpcalls.md#exception-arguments-the-model-supplies-as-an-llm-tool).
 
 ### Client context has size limits
 
