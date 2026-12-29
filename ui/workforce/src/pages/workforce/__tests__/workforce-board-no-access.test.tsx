@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { renderAs } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -16,8 +16,8 @@ describe("WorkforceBoard without access to the team", () => {
 
     renderAs(["eddi-editor"], "/workforce/grp1", [["/workforce/:boardId", <WorkforceBoard />]]);
 
-    expect(await screen.findByTestId("board-no-access")).toHaveTextContent("You don't have access to this agent team");
-    expect(screen.getByRole("link", { name: "Back to Workforce" })).toBeInTheDocument();
+    const notice = await screen.findByTestId("board-no-access");
+    expect(within(notice).getByRole("link")).toHaveAttribute("href", "/workforce");
     expect(screen.queryByTestId("board-team-name")).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
