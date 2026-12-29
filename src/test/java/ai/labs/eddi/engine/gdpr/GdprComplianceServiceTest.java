@@ -70,6 +70,7 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 
 /**
@@ -2110,6 +2111,7 @@ class GdprComplianceServiceTest {
             service.erasedSubjects = erasedSubjects;
             var participant = mock(IGdprParticipant.class);
             when(participant.name()).thenReturn("hitlOversight");
+            when(participant.eraseReporting(anyString())).thenCallRealMethod();
             @SuppressWarnings("unchecked")
             Instance<IGdprParticipant> instance = mock(Instance.class);
             doAnswer(invocation -> {
@@ -2152,6 +2154,7 @@ class GdprComplianceServiceTest {
             var participant = mock(IGdprParticipant.class);
             when(participant.name()).thenReturn(name);
             when(participant.erase(anyString())).thenReturn(erased);
+            when(participant.eraseReporting(anyString())).thenCallRealMethod();
             when(participant.export(anyString())).thenReturn(exported);
             return participant;
         }
@@ -2224,6 +2227,61 @@ class GdprComplianceServiceTest {
             verify(directory).erase("alice");
             assertEquals(1L, result.additionalDeleted().get("userDirectory"));
             assertTrue(result.complete());
+        }
+
+        @Test
+        @DisplayName("data a participant still owes makes the erasure incomplete and is named, and the rest of the cascade runs")
+        void outstandingDataIsNotCompletion() throws Exception {
+            var knowledgeBases = participant("personalKnowledgeBases", 1, null);
+            doReturn(new IGdprParticipant.Erased(1, List.of("vectors of knowledge base kb-1"))).when(knowledgeBases).eraseReporting("alice");
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(knowledgeBases, directory);
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertFalse(result.complete());
+            assertEquals("personalKnowledgeBases: vectors of knowledge base kb-1", result.outstanding().getFirst());
+            assertTrue(result.failedSteps().isEmpty(), result.failedSteps().toString());
+        }
+
+        @Test
+        @DisplayName("the directory entry stays while a removal is outstanding, the answer says so, and the repeated erasure removes it")
+        void directoryEntryStaysWhileSomethingIsOutstanding() throws Exception {
+            var knowledgeBases = participant("personalKnowledgeBases", 1, null);
+            doReturn(new IGdprParticipant.Erased(1, List.of("vectors of knowledge base kb-1")))
+                    .doReturn(new IGdprParticipant.Erased(0, List.of())).when(knowledgeBases).eraseReporting("alice");
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(knowledgeBases, directory);
+
+            GdprDeletionResult first = service.deleteUserData("alice");
+
+            verify(directory, never()).erase(anyString());
+            assertFalse(first.additionalDeleted().containsKey("userDirectory"));
+            assertEquals(2, first.outstanding().size(), first.outstanding().toString());
+            assertTrue(first.outstanding().get(1).startsWith("userDirectory: kept") && first.outstanding().get(1).contains("Repeat the erasure"),
+                    first.outstanding().toString());
+
+            GdprDeletionResult repeated = service.deleteUserData("alice");
+
+            verify(directory).erase("alice");
+            assertTrue(repeated.complete(), repeated.outstanding().toString());
+        }
+
+        @Test
+        @DisplayName("a participant that fails for one part and owes another is reported for both")
+        void partlyErasedIsFailedAndOutstanding() throws Exception {
+            var knowledgeBases = participant("personalKnowledgeBases", 1, null);
+            doThrow(new IGdprParticipant.PartlyErasedException("kb-2 failed", List.of("vectors of knowledge base kb-1"), null))
+                    .when(knowledgeBases).eraseReporting("alice");
+            register(knowledgeBases);
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertFalse(result.complete());
+            assertEquals(List.of("personalKnowledgeBases: vectors of knowledge base kb-1"), result.outstanding());
+            assertTrue(result.failedSteps().contains("personalKnowledgeBases"), result.failedSteps().toString());
         }
 
         @Test

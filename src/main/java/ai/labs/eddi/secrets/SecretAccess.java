@@ -4,9 +4,11 @@
  */
 package ai.labs.eddi.secrets;
 
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * On whose behalf a {@code ${vault:…}} reference is resolved: the identity a
@@ -52,8 +54,11 @@ import java.util.List;
  * @param purpose
  *            what the value is resolved for, for messages and logs; never a
  *            secret
+ * @param configuredVariables
+ *            the {@code ${vars:…}} references the credential was configured
+ *            with ({@link #configuredAs}); no part of the grant rule
  */
-public record SecretAccess(Kind kind, String agentId, String purpose) {
+public record SecretAccess(Kind kind, String agentId, String purpose, Set<String> configuredVariables) {
 
     /** See the class comment. */
     public enum Kind {
@@ -65,6 +70,19 @@ public record SecretAccess(Kind kind, String agentId, String purpose) {
             throw new IllegalArgumentException("A secret access needs a kind");
         }
         agentId = agentId == null || agentId.isBlank() ? null : agentId;
+        configuredVariables = configuredVariables == null ? Set.of() : Set.copyOf(configuredVariables);
+    }
+
+    /**
+     * This access for a credential whose configuration reads {@code configured}. An
+     * MCP or A2A credential is expanded when a turn's tools are assembled and used
+     * by its later calls, so the variables it came from travel with it: whether a
+     * person's own account may be used depends on them, whatever they hold by the
+     * time of the call ({@code CallerTokenChainPolicy}).
+     */
+    public SecretAccess configuredAs(String configured) {
+        Set<String> variables = GlobalVariableResolver.variableReferences(configured);
+        return variables.isEmpty() ? this : new SecretAccess(kind, agentId, purpose, variables);
     }
 
     /**
@@ -72,7 +90,7 @@ public record SecretAccess(Kind kind, String agentId, String purpose) {
      * accepted and fails closed: only secrets open to every agent resolve.
      */
     public static SecretAccess agent(String agentId) {
-        return new SecretAccess(Kind.AGENT, agentId, null);
+        return new SecretAccess(Kind.AGENT, agentId, null, null);
     }
 
     /**
@@ -83,7 +101,7 @@ public record SecretAccess(Kind kind, String agentId, String purpose) {
      *            e.g. {@code "knowledge base ingestion"}
      */
     public static SecretAccess withoutAgent(String purpose) {
-        return new SecretAccess(Kind.WITHOUT_AGENT, null, purpose);
+        return new SecretAccess(Kind.WITHOUT_AGENT, null, purpose, null);
     }
 
     /**
@@ -94,7 +112,7 @@ public record SecretAccess(Kind kind, String agentId, String purpose) {
      *            e.g. {@code "outbound proxy credentials"}
      */
     public static SecretAccess outsideAgentGrants(String purpose) {
-        return new SecretAccess(Kind.OUTSIDE_AGENT_GRANTS, null, purpose);
+        return new SecretAccess(Kind.OUTSIDE_AGENT_GRANTS, null, purpose, null);
     }
 
     /** Whether the secret's agent grant is consulted at all. */

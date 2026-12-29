@@ -46,6 +46,16 @@ class AttachmentTextExtractorTest {
 
     private final AttachmentTextExtractor extractor = new AttachmentTextExtractor(10_000);
 
+    @Test
+    void shouldRefuseAPageTreeNestedTooDeeplyWithAReason() {
+        byte[] pdf = PdfFixtures.deepPageTree(20_000);
+        for (Executable read : List.<Executable>of(() -> extractor.extractPdfText(pdf, 100), () -> extractor.extractPdfText(pdf, 1, 1, 100),
+                () -> extractor.extractPdfInfo(pdf))) {
+            var refused = assertThrows(AttachmentExtractionException.class, read);
+            assertTrue(refused.getMessage().contains("page tree is nested"), refused.getMessage());
+        }
+    }
+
     // ==================== canExtractText ====================
 
     @Nested

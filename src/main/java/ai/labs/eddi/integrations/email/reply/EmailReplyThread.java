@@ -18,21 +18,38 @@ import java.util.Map;
  * have been sent (email plan §12).
  * <p>
  * A mail's step is the output whose {@code context.mail.messageId} is the
- * mail's Message-ID: the inbound processor puts the mail map into the turn's
- * context, so the step carries, in conversation memory, the facts the reply
- * needs — subject, threading ids, the authentication verdict — and the ledger
- * never stores any of them.
+ * mail's Message-ID (or, for a mail the ledger keys otherwise, the output whose
+ * {@code context.mail.ledgerKey} is that key): the inbound processor puts the
+ * mail map into the turn's context, so the step carries, in conversation
+ * memory, the facts the reply needs — subject, threading ids, the
+ * authentication verdict — and the ledger never stores any of them.
  */
 public final class EmailReplyThread {
 
     /** The context key the inbound processor writes the mail map under. */
     static final String MAIL_KEY = "mail";
 
+    /**
+     * In the mail map of a mail whose ledger row is not keyed on its Message-ID:
+     * the row's key.
+     */
+    public static final String LEDGER_KEY = "ledgerKey";
+
     private EmailReplyThread() {
     }
 
     /**
-     * The index of the last output that carries the mail {@code messageId}, or -1.
+     * Whether {@code mail}, a step's mail map, is the mail of the ledger row keyed
+     * {@code key} ({@code LedgerEntry#messageId}).
+     */
+    public static boolean isMail(Map<String, Object> mail, String key) {
+        Object ledgerKey = mail == null ? null : mail.get(LEDGER_KEY);
+        return mail != null && key != null && key.equals(ledgerKey != null ? ledgerKey : mail.get("messageId"));
+    }
+
+    /**
+     * The index of the last output that carries the mail of the ledger row keyed
+     * {@code messageId}, or -1.
      */
     public static int mailStep(List<? extends Map<String, Object>> outputs, String messageId) {
         if (outputs == null || messageId == null) {
@@ -40,7 +57,7 @@ public final class EmailReplyThread {
         }
         for (int i = outputs.size() - 1; i >= 0; i--) {
             Map<String, Object> mail = mailOf(outputs.get(i));
-            if (mail != null && messageId.equals(mail.get("messageId"))) {
+            if (isMail(mail, messageId)) {
                 return i;
             }
         }

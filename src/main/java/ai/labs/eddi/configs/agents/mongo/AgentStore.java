@@ -177,10 +177,15 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
     private void applyCallerTokenChainPolicy(AgentConfiguration previous, AgentConfiguration agentConfiguration) {
         if (callerTokenChainPolicy == null) {
             agentConfiguration.setCallerTokenAuthor(Boolean.FALSE);
+            agentConfiguration.setSavedBy(null);
             return;
         }
         callerTokenChainPolicy.requireMayAssembleAgent(agentConfiguration);
+        // The saver before the mark: both compare this version with the previous one,
+        // and neither field is part of what they compare.
+        String savedBy = callerTokenChainPolicy.agentSaver(previous, agentConfiguration);
         agentConfiguration.setCallerTokenAuthor(callerTokenChainPolicy.agentMark(previous, agentConfiguration));
+        agentConfiguration.setSavedBy(savedBy);
     }
 
     /**

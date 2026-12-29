@@ -1201,7 +1201,9 @@ public class GdprComplianceService {
         // between the run and its retry: with the account gone, the retry would read
         // the id as an address the operator named and reach that address's email
         // ledger, suppression entries and email identities, which the first run kept
-        // because an account had that id.
+        // because an account had that id. The same holds while a removal is still
+        // outstanding: the erasure is repeated to see whether anything is left, so
+        // they are kept then too, and named in `outstanding` rather than as failed.
         // 8a. Record the erasure again, now, before the participants pseudonymise the
         // stored rows: a decision made while the cascade ran is covered by this time,
         // and a projection that inserts such a row either re-checks after this write
@@ -1213,6 +1215,7 @@ public class GdprComplianceService {
         Map<String, Object> participantBases = new LinkedHashMap<>();
         List<String> notices = new ArrayList<>();
         List<String> reviewItems = new ArrayList<>();
+        List<String> outstanding = new ArrayList<>();
         boolean finalRecordWritten = false;
         for (IGdprParticipant participant : participants()) {
             if (participant.order() >= IGdprParticipant.LAST && !finalRecordWritten) {
@@ -1229,16 +1232,26 @@ public class GdprComplianceService {
                         new IllegalStateException("kept until " + List.copyOf(failedSteps) + " succeed; retry the erasure"), pseudonym);
                 continue;
             }
+            if (participant.order() >= IGdprParticipant.LAST && !outstanding.isEmpty()) {
+                outstanding.add(participant.name() + KEPT_WHILE_OUTSTANDING);
+                continue;
+            }
             // Read before the erase: the basis may come from a record the erase removes.
             collectAuditBasis(participant, userId, participantBases, pseudonym);
             collectNotices(participant, userId, IGdprParticipant.Operation.ERASURE, notices, pseudonym);
             try {
-                long removed = participant.erase(userId);
+                IGdprParticipant.Erased erased = participant.eraseReporting(userId);
+                long removed = erased.removed();
                 additionalDeleted.put(participant.name(), removed);
+                erased.outstanding().forEach(item -> outstanding.add(participant.name() + ": " + item));
                 if (removed > 0) {
                     LOGGER.infof("[GDPR] %s: %d records [%s]", participant.name(), removed, pseudonym);
                 }
             } catch (Exception e) {
+                if (e instanceof IGdprParticipant.PartlyErasedException partly) {
+                    // Both are true: the step has to be repeated, and this is owed as well.
+                    partly.outstanding().forEach(item -> outstanding.add(participant.name() + ": " + item));
+                }
                 recordFailure(failedSteps, participant.name(), e, pseudonym);
                 continue;
             }
@@ -1278,7 +1291,7 @@ public class GdprComplianceService {
                 auditPseudonymized, attachmentsDeleted, journalEntriesDeleted,
                 checkpointsDeleted, groupConversationsDeleted, sharedArtifactsDeleted,
                 schedulesDeleted, connectionGrantsDeleted, autoVaultedSecretsDeleted, failedSteps, Instant.now(), additionalDeleted,
-                auditRedacted, notices, reviewItems);
+                auditRedacted, notices, reviewItems, outstanding);
 
         if (result.complete()) {
             LOGGER.infof("[GDPR] Erasure cascade complete [%s]: "
@@ -1288,10 +1301,10 @@ public class GdprComplianceService {
                     mappingsDeleted, groupConversationsDeleted, sharedArtifactsDeleted, schedulesDeleted,
                     connectionGrantsDeleted, logsPseudonymized, auditPseudonymized);
         } else {
-            LOGGER.errorf("[GDPR] Erasure cascade INCOMPLETE [%s] — failed steps: %s. "
+            LOGGER.errorf("[GDPR] Erasure cascade INCOMPLETE [%s] — failed steps: %s, outstanding: %s. "
                     + "memories=%d, conversations=%d, checkpoints=%d, mappings=%d, "
                     + "groupConversations=%d, sharedArtifacts=%d, schedules=%d, connectionGrants=%d, logs=%d, audit=%d",
-                    pseudonym, result.failedSteps(), memoriesDeleted, conversationsDeleted, checkpointsDeleted,
+                    pseudonym, result.failedSteps(), result.outstanding(), memoriesDeleted, conversationsDeleted, checkpointsDeleted,
                     mappingsDeleted, groupConversationsDeleted, sharedArtifactsDeleted, schedulesDeleted,
                     connectionGrantsDeleted, logsPseudonymized, auditPseudonymized);
         }
@@ -1324,6 +1337,9 @@ public class GdprComplianceService {
             // and a ledger entry cannot be corrected later.
             auditDetails.put("reviewItemsCount", reviewItems.size());
         }
+        if (!outstanding.isEmpty()) {
+            auditDetails.put("outstandingCount", outstanding.size());
+        }
         auditDetails.put("complete", result.complete());
         auditDetails.put("failedSteps", result.failedSteps());
         // The record ErasedSubjects falls back on for an erasure it holds no row of.
@@ -1331,6 +1347,13 @@ public class GdprComplianceService {
 
         return result;
     }
+
+    /**
+     * Follows the name of a participant kept because removals are still
+     * outstanding.
+     */
+    static final String KEPT_WHILE_OUTSTANDING = ": kept on purpose until the removals listed here are made, because a repeated "
+            + "erasure decides by it which mail data belongs to this account. Repeat the erasure once they are made; that removes it.";
 
     /** Appended to a participant's name when its review items cannot be read. */
     static final String REVIEW_ITEMS_STEP = "ReviewItems";

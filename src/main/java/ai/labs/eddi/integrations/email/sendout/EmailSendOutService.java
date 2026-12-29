@@ -99,6 +99,11 @@ public class EmailSendOutService {
      */
     static final String OTHER_RUN = "sendout:other_run";
 
+    /** The {@code lastError}s of a send dropped right before its submission. */
+    static final String RECIPIENT_STOPPED = "sendout:recipient_stopped";
+    static final String RECIPIENT_BOUNCED = "sendout:recipient_bounced";
+    static final String STOP_UNREADABLE = "sendout:stop_unreadable";
+
     /** Bidirectional format characters: shown escaped, never sent, in a subject. */
     private static final Pattern BIDI = Pattern.compile("[\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F]");
 
@@ -150,6 +155,15 @@ public class EmailSendOutService {
     }
 
     RacePause racePause = () -> Thread.sleep(100);
+
+    /** How often, and how long, a stop that cannot be read is read again. */
+    private static final int STOP_READS = 4;
+    private static final Duration STOP_READ_TIME = Duration.ofSeconds(10);
+
+    RacePause stopPause = () -> Thread.sleep(1_000);
+
+    /** How often a call whose recipient's stop was not readable is tried. */
+    private static final int MAX_UNREADABLE = 3;
 
     /** The parsed arguments of one call. */
     record Request(String recipient, String subject, String body) {
@@ -229,7 +243,12 @@ public class EmailSendOutService {
         }
         boolean repeated;
         try {
-            if (suppressions.isSuppressed(grant.integrationId(), request.recipient())) {
+            Stop stop = stopOf(grant.integrationId(), request.recipient());
+            if (stop == Stop.BY_HAND) {
+                return Decision.refused("Mail from this integration to the recipient was stopped by hand; nothing was sent and nobody was "
+                        + "asked. " + whereToLift(grant.integrationId()));
+            }
+            if (stop == Stop.BOUNCED) {
                 return Decision.refused("The recipient is on this integration's suppression list (an earlier mail bounced); nothing was "
                         + "sent.");
             }
@@ -242,6 +261,9 @@ public class EmailSendOutService {
         } catch (RuntimeException e) {
             return Decision.refused("The send-out limits could not be checked; nothing was sent. Try again later.");
         }
+        // Asked apart: a stop that cannot be read leaves out the copy, not the mail.
+        boolean copy = settings.copyRequester() && !grant.requester().equals(request.recipient())
+                && copyRefusal(grant, request.recipient(), settings, false) == null;
         boolean internal = EmailSendOut.isInternal(settings.internalDomains(), request.recipient());
         Need need = Need.APPROVAL;
         if (internal && !repeated) {
@@ -252,8 +274,82 @@ public class EmailSendOutService {
             }
         }
         return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal,
-                settings.copyRequester() && !grant.requester().equals(request.recipient()),
-                repeated);
+                copy, repeated);
+    }
+
+    /** Whether, and why, no mail goes from an integration to an address. */
+    private enum Stop {
+        NONE, BOUNCED, BY_HAND
+    }
+
+    private Stop stopOf(String integrationId, String address) {
+        long start = System.nanoTime();
+        for (int reads = 1;; reads++) {
+            try {
+                return readStop(integrationId, address);
+            } catch (RuntimeException e) {
+                if (reads >= STOP_READS || System.nanoTime() - start > STOP_READ_TIME.toNanos()) {
+                    throw e;
+                }
+            }
+            try {
+                stopPause.pause();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while a stop was read", e);
+            }
+        }
+    }
+
+    private Stop readStop(String integrationId, String address) {
+        if (!suppressions.isSuppressed(integrationId, address)) {
+            return Stop.NONE;
+        }
+        return suppressions.findByAddress(address).stream()
+                .anyMatch(entry -> integrationId.equals(entry.integrationId()) && IEmailSuppressionStore.REASON_MANUAL.equals(entry.reason()))
+                        ? Stop.BY_HAND
+                        : Stop.BOUNCED;
+    }
+
+    /** The ledger note why {@code recipient} gets no mail now, or null. */
+    private String recipientStopped(String integrationId, String recipient) {
+        try {
+            return switch (stopOf(integrationId, recipient)) {
+                case NONE -> null;
+                case BOUNCED -> RECIPIENT_BOUNCED;
+                case BY_HAND -> RECIPIENT_STOPPED;
+            };
+        } catch (RuntimeException e) {
+            return STOP_UNREADABLE;
+        }
+    }
+
+    private static String whereToLift(String integrationId) {
+        return "Somebody with edit access to the integration can lift that: POST /channelstore/channels/" + integrationId
+                + "/email-suppressions/clear with the address in the body.";
+    }
+
+    /**
+     * Why the requester gets no copy of a mail that is sent now, or null when
+     * nothing stands against one. Asked again at the send: what was checked, and
+     * shown to an approver, may have changed since.
+     */
+    private String copyRefusal(SendOutGrant.Grant grant, String recipient, EmailSendOut.Effective sendOut, boolean copyShown) {
+        if (!sendOut.copyRequester()) {
+            return copyShown ? "copies to the requester have been switched off since." : null;
+        }
+        if (grant.requester().equals(recipient)) {
+            return null;
+        }
+        try {
+            return switch (stopOf(grant.integrationId(), grant.requester())) {
+                case NONE -> null;
+                case BOUNCED -> "the requester is on this integration's suppression list (an earlier mail bounced).";
+                case BY_HAND -> "mail from this integration to the requester was stopped by hand. " + whereToLift(grant.integrationId());
+            };
+        } catch (RuntimeException e) {
+            return "whether mail to the requester is stopped could not be checked.";
+        }
     }
 
     /**
@@ -276,11 +372,11 @@ public class EmailSendOutService {
      * attempt for {@code recipient}.
      * <p>
      * That alone keeps two runs from both sending: each writes its row before it
-     * looks, and a run that may send never becomes {@code SUPPRESSED}, so the one
-     * that looks last sees it. The order of the run ids decides only who gives up
-     * at once and who waits a moment for the other to give up, so that two runs
-     * that see each other do not both give up. A run that waited in vain gives up
-     * too.
+     * looks, and a run that goes on to submit never becomes {@code SUPPRESSED}, so
+     * the one that looks last sees it. The order of the run ids decides only who
+     * gives up at once and who waits a moment for the other to give up, so that two
+     * runs that see each other do not both give up. A run that waited in vain gives
+     * up too.
      */
     private boolean mayStillSend(SendOutGrant.Grant grant, String recipient) {
         for (int check = 0; check < RACE_CHECKS; check++) {
@@ -341,7 +437,7 @@ public class EmailSendOutService {
      * @return the tool result (JSON)
      */
     public String send(SendOutGrant.Grant grant, String agentId, String conversationId, String callId, Decision decision) {
-        return send(grant, agentId, conversationId, callId, decision, false);
+        return send(grant, agentId, conversationId, callId, decision, false, false);
     }
 
     /**
@@ -350,9 +446,11 @@ public class EmailSendOutService {
      * run of the inbound mail may have mailed the recipient. What that run did
      * under the same call id then does not stop this send. The approval is stored
      * with the paused call, so every attempt of the call is keyed alike and it
-     * sends at most once.
+     * sends at most once. {@code copyShown} when that person was shown a copy to
+     * the requester: the result then says if none is sent.
      */
-    String send(SendOutGrant.Grant grant, String agentId, String conversationId, String callId, Decision decision, boolean approvedRepeat) {
+    String send(SendOutGrant.Grant grant, String agentId, String conversationId, String callId, Decision decision, boolean approvedRepeat,
+                boolean copyShown) {
         Optional<EmailIntegrationDirectory.EmailIntegration> found = directory.find(grant.integrationId());
         if (found.isEmpty()) {
             return result("REFUSED", "The email integration no longer exists; nothing was sent.");
@@ -368,15 +466,16 @@ public class EmailSendOutService {
         if (ownKey) {
             // The other run's row does not count. One of this run, or one that names no
             // run (written by an older release), does.
-            earlier = ledger.findByIdempotencyKey(keyOf(callName, decision))
+            earlier = attemptOf(callName, decision).earlier()
                     .filter(row -> source.equals(row.sourceRef()) || row.sourceRef() == null
                             || !row.sourceRef().contains(IEmailMessageLedger.sendOutMail(grant.mailRowId())));
             callName += "\nrun=" + grant.run();
         }
         String call = digest(callName);
-        String key = keyOf(callName, decision);
+        Attempt attempt = attemptOf(callName, decision);
+        String key = attempt.key();
         if (earlier.isEmpty()) {
-            earlier = ledger.findByIdempotencyKey(key);
+            earlier = attempt.earlier();
         }
         if (earlier.isPresent()) {
             return switch (earlier.get().state()) {
@@ -398,12 +497,11 @@ public class EmailSendOutService {
         Instant now = clock.instant();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
         // The decision says what may be copied; a copy switched off since is not sent.
-        String copy = decision.copyRequester() && sendOut.copyRequester() ? grant.requester() : null;
+        String copyRefusal = copyRefusal(grant, decision.recipient(), sendOut, copyShown);
+        String copy = (decision.copyRequester() || copyShown) && sendOut.copyRequester() && copyRefusal == null ? grant.requester() : null;
         PlainTextMailRenderer.RenderedMail mail;
         try {
-            mail = PlainTextMailRenderer.render(new OutboundMail(new MailAddress(settings.address(), settings.fromName()),
-                    List.of(new MailAddress(decision.recipient(), null)), copy == null ? List.of() : List.of(new MailAddress(copy, null)),
-                    decision.subject(), decision.body(), messageId, null, List.of(), OutboundMail.Kind.AUTO_GENERATED, null));
+            mail = render(settings, decision, copy, messageId);
         } catch (IllegalArgumentException | IllegalStateException e) {
             return result("REFUSED", "The mail could not be built: " + e.getMessage());
         }
@@ -426,6 +524,30 @@ public class EmailSendOutService {
         if (!approvedRepeat && !mayStillSend(grant, decision.recipient())) {
             complete(grant.integrationId(), row, State.SUPPRESSED, null, OTHER_RUN);
             return result("NOT_SENT", "Another run of this request is mailing this recipient or already tried to; this mail was not sent.");
+        }
+        // And the recipient's stop, which may have come in since the check.
+        String stopped = recipientStopped(grant.integrationId(), decision.recipient());
+        if (stopped != null) {
+            try {
+                complete(grant.integrationId(), row, State.SUPPRESSED, null, stopped);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Email integration %s: send-out %s was not sent, but its ledger row could not be completed: %s",
+                        sanitize(grant.integrationId()), row.id(), e.getClass().getSimpleName());
+            }
+            return result("REFUSED", switch (stopped) {
+                case RECIPIENT_STOPPED -> "Mail from this integration to the recipient was stopped by hand; nothing was sent. "
+                        + whereToLift(grant.integrationId());
+                case RECIPIENT_BOUNCED -> "The recipient is on this integration's suppression list (an earlier mail bounced); nothing was sent.";
+                default -> "Whether mail to the recipient is stopped could not be checked; nothing was sent. Try again later.";
+            });
+        }
+        // And the requester's: the mail then goes out without the copy.
+        if (copy != null) {
+            copyRefusal = copyRefusal(grant, decision.recipient(), sendOut, copyShown);
+            if (copyRefusal != null) {
+                copy = null;
+                mail = render(settings, decision, null, messageId);
+            }
         }
         // Graph delivers to every address the headers name, in one submission: the
         // requester's Cc goes out with it, and a second one would deliver both again.
@@ -457,6 +579,11 @@ public class EmailSendOutService {
                 sanitize(conversationId));
         boolean copied = copyWithSend;
         if (copy != null && !copyWithSend) {
+            // Submitting the mail may have taken a while.
+            copyRefusal = copyRefusal(grant, decision.recipient(), sendOut, copyShown);
+            copy = copyRefusal == null ? copy : null;
+        }
+        if (copy != null && !copyWithSend) {
             // The requester's copy: the same message, delivered to the one address the
             // engine adds. Its failure does not undo the send.
             try {
@@ -468,12 +595,38 @@ public class EmailSendOutService {
             }
         }
         return result("SENT", copy == null
-                ? "The mail was sent."
+                ? copyRefusal == null
+                        ? "The mail was sent."
+                        : "The mail was sent, but without the requester's copy" + (copyShown ? " that the approver was shown" : "") + ": "
+                                + copyRefusal
                 : copied ? "The mail was sent; the requester got a copy." : "The mail was sent; the requester's copy could not be delivered.");
     }
 
-    private static String keyOf(String callName, Decision decision) {
-        return IEmailMessageLedger.sendOutKey(digest(callName), digest(callName + "\n" + decision.hash()));
+    private static PlainTextMailRenderer.RenderedMail render(EmailChannelSettings settings, Decision decision, String copy, String messageId) {
+        return PlainTextMailRenderer.render(new OutboundMail(new MailAddress(settings.address(), settings.fromName()),
+                List.of(new MailAddress(decision.recipient(), null)), copy == null ? List.of() : List.of(new MailAddress(copy, null)),
+                decision.subject(), decision.body(), messageId, null, List.of(), OutboundMail.Kind.AUTO_GENERATED, null));
+    }
+
+    /** The row's key, and the row that stands against a send, if there is one. */
+    private record Attempt(String key, Optional<LedgerEntry> earlier) {
+    }
+
+    /**
+     * The attempt a call is at. One dropped because the recipient's stop could not
+     * be read never reached the mail server, so it does not stand against another,
+     * {@link #MAX_UNREADABLE} times at most.
+     */
+    private Attempt attemptOf(String callName, Decision decision) {
+        String mail = callName + "\n" + decision.hash();
+        for (int unreadable = 1;; unreadable++) {
+            String key = IEmailMessageLedger.sendOutKey(digest(callName), digest(unreadable == 1 ? mail : mail + "\nattempt=" + unreadable));
+            Optional<LedgerEntry> earlier = ledger.findByIdempotencyKey(key);
+            if (unreadable >= MAX_UNREADABLE
+                    || earlier.filter(row -> row.state() == State.SUPPRESSED && STOP_UNREADABLE.equals(row.lastError())).isEmpty()) {
+                return new Attempt(key, earlier);
+            }
+        }
     }
 
     /**

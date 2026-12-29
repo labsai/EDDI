@@ -44,7 +44,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.LongSupplier;
-import java.util.function.Predicate;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.utils.RestUtilities.extractResourceId;
@@ -907,17 +906,17 @@ public class ChannelTargetRouter {
     }
 
     /**
-     * The deployed agents with a legacy Slack connector whose settings, as stored,
-     * match {@code settings}. Read live, like {@link #isServedByLegacyConnector}
-     * and for the same reason.
+     * The deployed agents with a legacy Slack connector that {@code connectors}
+     * accepts: it is given the agent's id and the connector's settings as stored.
+     * Read live, like {@link #isServedByLegacyConnector} and for the same reason.
      *
      * @throws IllegalStateException
      *             when the deployments or a deployed agent cannot be read
      */
-    public Set<String> agentsWithLegacySlackConnector(Predicate<Map<String, String>> settings) {
+    public Set<String> agentsWithLegacySlackConnector(BiPredicate<String, Map<String, String>> connectors) {
         var agentIds = new LinkedHashSet<String>();
         anyLegacySlackConnector((agentId, config) -> {
-            if (settings.test(config)) {
+            if (connectors.test(agentId, config)) {
                 agentIds.add(agentId);
             }
             return false; // go on with the other agents
@@ -1029,6 +1028,15 @@ public class ChannelTargetRouter {
             return null;
         }
 
+        return threadRoute(channelType, platformChannelId, locked);
+    }
+
+    /**
+     * {@code target} with the credentials of whoever serves the channel now — the
+     * route a thread locked to {@code target} takes ({@link #resolveThreadTarget}).
+     */
+    public ResolvedTarget threadRoute(String channelType, String platformChannelId, ChannelTarget target) {
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
         refreshIfNeeded();
         String key = normalizedType + ":" + platformChannelId;
         ChannelIntegrationConfiguration integration = byChannel(key);
@@ -1043,7 +1051,7 @@ public class ChannelTargetRouter {
                 legacySigningSecret = legacy.signingSecret();
             }
         }
-        return new ResolvedTarget(locked, null, integration, legacyBotToken, legacySigningSecret);
+        return new ResolvedTarget(target, null, integration, legacyBotToken, legacySigningSecret);
     }
 
     /**

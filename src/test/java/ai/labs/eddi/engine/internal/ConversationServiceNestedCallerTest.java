@@ -15,6 +15,7 @@ import java.util.concurrent.Callable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -40,7 +41,7 @@ class ConversationServiceNestedCallerTest {
         var approver = new CallerIdentity("approver-token", "approver", ORIGIN);
 
         Callable<CallerIdentity> resumedTurn = context.withIdentity(null,
-                context.withApprover(approver, () -> context.callAsApprover(service::callerForTurn)));
+                context.withApprover(approver, () -> context.callAsApprover(() -> service.callerForTurn(false))));
 
         assertNull(resumedTurn.call(), "the approver's identity covers the approved call, not a turn it starts");
     }
@@ -50,7 +51,7 @@ class ConversationServiceNestedCallerTest {
     void turnStartedBesideTheApprovedCallHasNoCaller() throws Exception {
         var approver = new CallerIdentity("approver-token", "approver", ORIGIN);
 
-        assertNull(context.withIdentity(null, context.withApprover(approver, service::callerForTurn)).call());
+        assertNull(context.withIdentity(null, context.withApprover(approver, () -> service.callerForTurn(false))).call());
     }
 
     @Test
@@ -58,8 +59,25 @@ class ConversationServiceNestedCallerTest {
     void turnStartedByOwnerApprovalRunsAsOwner() throws Exception {
         var owner = new CallerIdentity("owner-token", "owner", ORIGIN);
 
-        CallerIdentity seen = context.withIdentity(owner, () -> context.callAsApprover(service::callerForTurn)).call();
+        CallerIdentity seen = context.withIdentity(owner, () -> context.callAsApprover(() -> service.callerForTurn(false))).call();
 
         assertEquals(owner, seen);
+    }
+
+    @Test
+    @DisplayName("a turn that runs withheld keeps its caller without credentials, and is withheld without a caller too")
+    void withheldTurn() throws Exception {
+        var owner = new CallerIdentity("owner-token", "owner", ORIGIN);
+        var approver = new CallerIdentity("approver-token", "approver", ORIGIN);
+
+        CallerIdentity seen = context.withIdentity(owner, () -> service.callerForTurn(true)).call();
+        assertEquals("owner", seen.userId());
+        assertNull(seen.token());
+
+        CallerIdentityContext.withCredentialsWithheldIf(true, context.withIdentity(null, context.withApprover(approver, () -> {
+            assertTrue(service.turnRunsWithheld(), "judged apart from whether the turn has a caller");
+            assertNull(service.callerForTurn(service.turnRunsWithheld()));
+            return null;
+        }))::call);
     }
 }

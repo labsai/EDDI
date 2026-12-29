@@ -43,6 +43,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -185,6 +188,20 @@ class KnowledgeBaseOwnerGuardTest {
         signIn("bob");
         assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy("alice")));
         assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy("bob")));
+        verify(ragStore, never()).update(anyString(), anyInt(), any());
+    }
+
+    @ParameterizedTest(name = "owner \"{0}\"")
+    @NullSource
+    @ValueSource(strings = {"", "erasure-pending:alice"})
+    @DisplayName("an erased knowledge base takes no new settings from anybody, and the answer says to create a new one")
+    void erasedIsNeverSavedAgain(String owner) throws Exception {
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> PersonalKnowledgeBases.ownedBy(owner));
+        var saved = PersonalKnowledgeBases.ownedBy(null);
+
+        var refused = assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, saved));
+        assertTrue(refused.getMessage().contains("Create a new knowledge base"), refused.getMessage());
+        assertThrows(ForbiddenException.class, () -> RestRagStore.updateOlderConfig(rest, KB, 1, saved), "the lenient save as well");
         verify(ragStore, never()).update(anyString(), anyInt(), any());
     }
 
@@ -501,7 +518,7 @@ class KnowledgeBaseOwnerGuardTest {
             return null;
         }).when(ragStore).delete(KB, 1);
         when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
-        doThrow(new IllegalStateException("down")).doNothing().when(sources).eraseContent(any(), any());
+        doThrow(new IllegalStateException("down")).doReturn(Set.of()).when(sources).eraseContent(any(), any(), any());
 
         assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
         assertTrue(deleted.get());
@@ -545,11 +562,11 @@ class KnowledgeBaseOwnerGuardTest {
     void permanentDeleteRemovesContentFirst() throws Exception {
         when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
         when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
-        doThrow(new IllegalStateException("down")).when(sources).eraseContent(any(), any());
+        doThrow(new IllegalStateException("down")).when(sources).eraseContent(any(), any(), any());
         assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
         verify(ragStore, never()).deleteAllPermanently(any());
 
-        doNothing().when(sources).eraseContent(any(), any());
+        doReturn(Set.of()).when(sources).eraseContent(any(), any(), any());
         rest.deleteRag(KB, 1, true, true);
         verify(ragStore).deleteAllPermanently(KB);
     }
@@ -573,7 +590,7 @@ class KnowledgeBaseOwnerGuardTest {
                     });
             assertThrows(WebApplicationException.class, () -> rest.deleteRag(KB, 1, true, false));
         }
-        verify(sources, never()).eraseContent(any(), any());
+        verify(sources, never()).eraseContent(any(), any(), any());
         verify(ragStore, never()).delete(anyString(), anyInt());
     }
 

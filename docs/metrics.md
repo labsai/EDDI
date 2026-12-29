@@ -1106,7 +1106,7 @@ eddi_autonomy_suspension_gated_total        # Calls the suspension overlay gated
 **Email notifications** ([hitl.md → Email notifications](hitl.md#email-notifications)):
 
 ```text
-eddi_email_outbound_total                   # Mail EDDI sends, by outcome; tags: kind (notify|notice|reply|self_test), outcome (sent|retry|failed|suppressed|not_allowed|rate_limited; for reply also throttled|refused|bounced|cc_bounced|no_output|held), signed (true only for a message that left S/MIME-signed)
+eddi_email_outbound_total                   # Mail EDDI sends, by outcome; tags: kind (notify|notice|reply|self_test), outcome (sent|retry|failed|suppressed|not_allowed|rate_limited; for reply also throttled|refused|bounced|bounce_unverified|cc_bounced|no_output|held), signed (true only for a message that left S/MIME-signed)
 eddi_email_ledger_pending                   # Email ledger rows not yet sent, failed or suppressed (gauge)
 ```
 
@@ -1184,12 +1184,13 @@ mail whose conversation was started but whose own turn never ran — it is found
 `outcome="reply_rebuilt"` is a conversation-mode reply the dead node had not queued, rebuilt from the conversation.
 
 Conversation-mode replies are `eddi_email_outbound_total{kind="reply"}`: `retry` a deferred attempt, `failed` a reply
-given up on (the owners get the `reply_failed` notice), `suppressed` a reply to an address on the suppression list
+given up on (the owners get the `reply_failed` notice, or `reply_unconfirmed` when no outcome of its submission was recorded), `suppressed` a reply to an address on the suppression list
 (or a pause decided before its notice went out), `throttled` a conversation over `maxRepliesPerThreadPerHour` — a
 sustained rise is usually a mail loop — `refused` a reply the recipient rules did not allow (for example an
-integration switched to trigger mode while a retry was pending), `bounced` a sent reply a delivery report failed, and
-`no_output` a turn that had nothing to say. `eddi_email_suppressions_total` rises with every permanent bounce; the
-list is read and cleared through `GET`/`POST /channelstore/channels/{id}/email-suppressions[/clear]`.
+integration switched to trigger mode while a retry was pending), `bounced` a sent reply a proven delivery report failed,
+`bounce_unverified` a recipient that a report nothing proves calls undeliverable (counted once per reply and recipient), and
+`no_output` a turn that had nothing to say. `eddi_email_suppressions_total` counts the addresses put on the suppression
+list: by a proven permanent bounce at once, for an unproven report only when an administrator confirms it. The list is read and cleared through `GET`/`POST /channelstore/channels/{id}/email-suppressions[/clear]`.
 
 **Microsoft Graph** (the shared Graph client: every call it makes, whichever feature makes it):
 
@@ -1684,6 +1685,7 @@ eddi_ingestion_cursor_held_total            # Partitions whose change cursor sta
 eddi_ingestion_throttled_total              # Throttles: documents left for later because the embedding provider or the source throttled, and listings a source throttled past its retry budget
 eddi_ingestion_budget_exhausted_total       # Runs stopped by a cost ceiling, by scope
 eddi_rag_vector_space_refused_total         # Retrievals, ingests and runs refused because the vector store holds another embedding space
+eddi_rag_approval_checks_total              # Checks of whether a personal knowledge base's owner approved the agent version, by result
 eddi_provider_throttle_wait_seconds         # Waits sat out on an embedding provider's rate limit (timer, tag provider)
 ```
 
@@ -1714,6 +1716,10 @@ rate is the signal. A `space` or `dimension` rate that does not fall means a kno
 `rebuilding: true` with no re-embed running means the last one did not finish, and it has to be started again.
 A re-embed removes the documents sent through `POST /ingest`, which EDDI keeps no copy of: send them again
 (the answer's `notReEmbedded` names them; see [Changing the embedding model](rag.md#changing-the-embedding-model)).
+
+`eddi_rag_approval_checks_total` carries `result`: `approved`, `not_approved` (the personal knowledge base
+was not searched; its owner has to [approve the agent](rag.md#approving-an-agent-for-a-personal-knowledge-base))
+or `unreadable` (part of the agent or the approvals could not be read, so nothing was searched; the log says what).
 
 `knowledgeBase` is the RAG configuration's name and `source` the ingestion source's name. For the
 first two, unchanged pages are not counted, so a scheduled re-crawl of a

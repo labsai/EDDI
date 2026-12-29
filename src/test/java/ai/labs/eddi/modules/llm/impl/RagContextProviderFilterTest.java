@@ -185,6 +185,21 @@ class RagContextProviderFilterTest {
     }
 
     @Test
+    @DisplayName("a value is rendered from the data the turn renders its prompts with, which an approval was judged by")
+    void rendersFromTheDataItIsGiven() throws Exception {
+        provider.memoryItemConverter = mock(IMemoryItemConverter.class);
+        provider.templatingEngine = mock(ITemplatingEngine.class);
+        Map<String, Object> given = Map.of("vars", Map.of("source", "blog"));
+        when(provider.templatingEngine.processTemplate("{vars.source}", given)).thenReturn("blog");
+
+        String context = provider.retrieveContext(memory, task("{vars.source}"), "q", given);
+
+        assertTrue(context.contains("BLOG-STORY"), context);
+        assertFalse(context.contains("WIRE-STORY"), context);
+        verifyNoInteractions(provider.memoryItemConverter);
+    }
+
+    @Test
     @DisplayName("an empty value searches nothing and embeds nothing")
     void emptyValueReturnsNothing() throws Exception {
         provider.memoryItemConverter = mock(IMemoryItemConverter.class);
@@ -196,6 +211,9 @@ class RagContextProviderFilterTest {
         verify(store, never()).search(any());
         verify(model, never()).embed(anyString());
         assertTrue(traces.toString().contains("filtered=emptyValue"), traces.toString());
+        // Without it, a resumed turn takes the entry for one of an older version and
+        // asks for approvals that nothing it read needs.
+        assertTrue(traces.toString().contains("personal=false"), traces.toString());
     }
 
     private static RagConfiguration idLayout() {

@@ -1221,7 +1221,7 @@ public class MongoScheduleStore implements IScheduleStore {
             if (result.getMatchedCount() == 0) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule " + scheduleId + " not found or not in DEAD_LETTERED state");
             }
-            LOGGER.infof("Requeued dead-lettered schedule %s", scheduleId);
+            LOGGER.infof("Requeued dead-lettered schedule %s", sanitize(scheduleId));
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw e;
         } catch (Exception e) {

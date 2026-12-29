@@ -189,6 +189,8 @@ What the filing answer does to an item:
 - A target that is busy, over quota or during a cluster outage leaves items waiting and
   counts no attempt. A target that does not exist or is not allowed fails them. Other
   errors are retried five times.
+- In the item list, `BASELINE` means the item was already there at the first read,
+  `FILTERED` that a term or the age limit kept it out, and `FAILED` comes with a last error.
 - More than 1000 waiting items per watch: the oldest are marked failed as
   `backlog_overflow`.
 

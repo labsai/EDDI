@@ -216,23 +216,34 @@ public class ConversationService implements IConversationService, UserErasurePar
      * The caller a turn starting now should run as: whatever
      * {@link CallerIdentityContext#callerForStartedTurn()} finds — nobody when the
      * turn is started by a tool call somebody other than the conversation's owner
-     * approved — without credentials when this turn is started from inside the
-     * pipeline of an agent no author assembled
-     * ({@link CallerTokenChainPolicy#forNestedTurn}) — an agent calling an agent
-     * passes the chatting user's token on only from an author's chain.
+     * approved — without credentials when the turn runs {@code withheld}.
+     *
+     * @param withheld
+     *            what {@link #turnRunsWithheld()} answered for this turn: asked
+     *            once, so the identity and the mark of the turn cannot differ
      */
-    CallerIdentity callerForTurn() {
+    CallerIdentity callerForTurn(boolean withheld) {
         if (callerIdentityContext == null) {
             return null;
         }
         CallerIdentity identity = callerIdentityContext.callerForStartedTurn();
-        return callerTokenChainPolicy == null ? identity : callerTokenChainPolicy.forNestedTurn(identity);
+        return withheld && identity != null ? identity.withoutCredentials() : identity;
+    }
+
+    /**
+     * Whether a turn starting now, on this thread, runs with credentials withheld:
+     * the other half of {@link #callerForTurn}, which has nothing to mark when the
+     * turn has no caller ({@link CallerTokenChainPolicy#withholdsHere}).
+     */
+    boolean turnRunsWithheld() {
+        return CallerTokenChainPolicy.withholdsHere(callerTokenChainPolicy);
     }
 
     /**
      * Whether a resume of this paused conversation must run without the deciding
-     * person's credentials: it is a member's conversation of a group whose member
-     * turns run with them withheld
+     * person's credentials: the paused turn itself ran withheld
+     * ({@link CallerTokenChainPolicy#recordWithheld}), or it is a member's
+     * conversation of a group whose member turns run with them withheld
      * ({@link CallerTokenChainPolicy#groupReleasesCallerTokens}).
      * <p>
      * A resume the group drives itself already runs withheld, because the group's
@@ -264,6 +275,9 @@ public class ConversationService implements IConversationService, UserErasurePar
         if (policy == null || memory == null || !policy.isActive()) {
             return false;
         }
+        if (CallerTokenChainPolicy.ranWithheld(memory)) {
+            return true;
+        }
         try {
             List<String> groupIds = ConversationGroups.resolveGroupIds(memory);
             if (groupIds.isEmpty()) {
@@ -285,7 +299,8 @@ public class ConversationService implements IConversationService, UserErasurePar
                 if (!groupId.equals(live.getGroupId())) {
                     return withheldUnjudged(memory, "its discussion belongs to another group");
                 }
-                return !policy.discussionReleasesCallerTokens(groupId, live.getGoverningConfig(), GroupConversationService.runtimeAgentIds(live));
+                return live.isCredentialsWithheld()
+                        || !policy.discussionReleasesCallerTokens(groupId, live.getGoverningConfig(), GroupConversationService.runtimeAgentIds(live));
             }
             IGroupConversationStore discussions = groupConversationStore;
             GroupConversation stored = discussions == null ? null : discussions.read(discussionId);
@@ -299,7 +314,8 @@ public class ConversationService implements IConversationService, UserErasurePar
                     || state == GroupConversation.GroupConversationState.SYNTHESIZING) {
                 return withheldUnjudged(memory, "its discussion is running, but not on this node, so who joined it is not known here");
             }
-            return !policy.groupReleasesCallerTokens(groupId, GroupConversationService.runtimeAgentIds(stored));
+            return stored.isCredentialsWithheld()
+                    || !policy.groupReleasesCallerTokens(groupId, GroupConversationService.runtimeAgentIds(stored));
         } catch (RuntimeException | ResourceNotFoundException | ResourceStoreException e) {
             LOGGER.warnf("Could not decide whether the resume of conversation %s carries the caller's credentials; they are withheld: %s",
                     sanitize(memory.getConversationId()), sanitize(e.getMessage()));
@@ -1034,7 +1050,8 @@ public class ConversationService implements IConversationService, UserErasurePar
             // with no caller bound at all — so ${caller:token} and every
             // CALLER_SUPPLIED connection failed closed on turn 0 with a message
             // blaming a "scheduled run".
-            CallerIdentity startCaller = callerForTurn();
+            final boolean startWithheld = turnRunsWithheld();
+            CallerIdentity startCaller = callerForTurn(startWithheld);
             ResolutionPrincipal resolutionPrincipal = deriveResolutionPrincipal(userId, startCaller, TurnOrigin.fromContext(context),
                     TurnToolCeiling.fromContext(context));
             // An A2A peer is no verified user for the document library: a conversation it
@@ -1057,7 +1074,8 @@ public class ConversationService implements IConversationService, UserErasurePar
             // tool call of another conversation starting this one: bound as a turn of
             // its own, so its requests never state that call's approval
             // (ApprovedCallScope#approvesHere).
-            try (ApprovedCallScope.TurnBinding startTurnBinding = ApprovedCallScope.enterTurn(null)) {
+            try (ApprovedCallScope.TurnBinding startTurnBinding = ApprovedCallScope.enterTurn(null);
+                    CallerIdentityContext.WithheldBinding withheldBinding = CallerIdentityContext.withholdIf(startWithheld)) {
                 conversation = latestAgent.startConversation(userId, context, createPropertiesHandler(userId,
                         latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled(), libraryUser ? resolutionPrincipal.provenance() : null),
                         null);
@@ -1073,6 +1091,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             conversationMemory.setResolutionProvenance(resolutionPrincipal.provenance());
             conversationMemory.setOrigin(resolutionPrincipal.origin());
             ConversationContinuations.recordBookingCaller(conversationMemory, startCaller, false, startedByAdminSchedule);
+            CallerTokenChainPolicy.recordWithheld(conversationMemory, startWithheld);
             conversationMemory.setToolCeiling(resolutionPrincipal.toolCeiling());
             conversationMemory.setA2aPeer(a2aPeer);
             // Settle point of the CONVERSATION_START turn, which runs inline and never
@@ -1685,7 +1704,7 @@ public class ConversationService implements IConversationService, UserErasurePar
         var inFlightMemory = inFlightConversations.get(conversationId);
         if (inFlightMemory != null) {
             inFlightMemory.setCancelled(true);
-            LOGGER.infof("Signalled in-flight resume to abort — conversation %s is being ended", conversationId);
+            LOGGER.infof("Signalled in-flight resume to abort — conversation %s is being ended", sanitize(conversationId));
         } else {
             // Cluster mode: the turn may be running on the node that holds the lease.
             // Its sub-agents are not torn down there before ENDED is stored; this end's
@@ -2037,13 +2056,61 @@ public class ConversationService implements IConversationService, UserErasurePar
      * {@code bookedByAdmin}
      * ({@code ConversationContinuations#recordBookingCaller}). Runs inside the
      * identity-bound execution: the arm itself runs from the completion callback,
-     * where the binding has already been restored. Never throws.
+     * where the binding has already been restored. Records there too whether the
+     * turn ran withheld, for what continues it later. Never throws.
      */
     void recordBookingCaller(IConversationMemory memory, InputData inputData) {
+        CallerTokenChainPolicy.recordWithheld(memory, CallerIdentityContext.isCredentialsWithheld());
         if (callerIdentityContext != null) {
             ConversationContinuations.recordBookingCaller(memory, callerIdentityContext.current(),
                     inputData != null && inputData.getContinuationNumber() != null, inputData != null && inputData.isStartedByAdminSchedule());
         }
+    }
+
+    /**
+     * A turn that failed can be rerun, so its step says how it ran too. A turn
+     * refused before it started has no step of its own to mark.
+     */
+    private static void recordWithheldOfFailedTurn(IConversationMemory memory, Exception failure) {
+        if (failure instanceof LifecycleException) {
+            CallerTokenChainPolicy.recordWithheld(memory, CallerIdentityContext.isCredentialsWithheld());
+        }
+    }
+
+    /**
+     * Whether a rerun of the memory's current step runs with credentials withheld:
+     * the step's input was written for a turn that ran that way, whoever asks for
+     * the rerun.
+     */
+    private boolean rerunRunsWithheld(IConversationMemory memory) {
+        return callerTokenChainPolicy != null && callerTokenChainPolicy.isActive() && CallerTokenChainPolicy.ranWithheld(memory);
+    }
+
+    /**
+     * Runs the current step again, on this thread, withheld as a resume of it would
+     * be ({@link #rerunRunsWithheld}).
+     */
+    private void rerunStep(IConversation conversation, IConversationMemory memory, InputData inputData) throws Exception {
+        Callable<Void> rerun = () -> {
+            conversation.rerun(inputData.getContext());
+            recordBookingCaller(memory, inputData);
+            return null;
+        };
+        if (!rerunRunsWithheld(memory)) {
+            rerun.call();
+            return;
+        }
+        callWithheld(rerun);
+    }
+
+    /**
+     * Runs {@code turn} here with the bound caller's credentials withheld, whatever
+     * the turn was dispatched with.
+     */
+    private void callWithheld(Callable<Void> turn) throws Exception {
+        CallerIdentity caller = callerIdentityContext.current();
+        callerIdentityContext.withIdentity(caller == null ? null : caller.withoutCredentials(),
+                () -> CallerIdentityContext.withCredentialsWithheldIf(true, turn::call)).call();
     }
 
     /**
@@ -2745,9 +2812,9 @@ public class ConversationService implements IConversationService, UserErasurePar
                     executeConversation = () -> {
                         try {
                             contextLogger.setLoggingContext(loggingContext);
-                            conversation.rerun(inputData.getContext());
-                            recordBookingCaller(memory, inputData);
+                            rerunStep(conversation, memory, inputData);
                         } catch (LifecycleException | IConversation.ConversationNotReadyException e) {
+                            recordWithheldOfFailedTurn(memory, e);
                             LOGGER.error(e.getLocalizedMessage(), e);
                             // After the (deferred) snapshot, as before the delivery waited for the write.
                             processingTurn.deferredDelivery.runAfterDelivery(() -> listener.pipelineFailed(e));
@@ -2761,6 +2828,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                             conversation.say(inputData.getInput(), inputData.getContext());
                             recordBookingCaller(memory, inputData);
                         } catch (LifecycleException | IConversation.ConversationNotReadyException e) {
+                            recordWithheldOfFailedTurn(memory, e);
                             LOGGER.error(e.getLocalizedMessage(), e);
                             // After the (deferred) snapshot, as before the delivery waited for the write.
                             processingTurn.deferredDelivery.runAfterDelivery(() -> listener.pipelineFailed(e));
@@ -4507,9 +4575,37 @@ public class ConversationService implements IConversationService, UserErasurePar
                                                      boolean rebuildWhenSuperseded, Consumer<IConversationMemory> skipNotifier,
                                                      ProcessingTurn processingTurn, InputData inputData, boolean rerun, IAgent agent)
             throws Exception {
-        return conversationStepRunner.processConversationStep(environment, conversationMemory, conversationId,
-                loggingContext, turnBuilder, rebuildWhenSuperseded, skipNotifier, processingTurn,
-                describeTurn(environment, conversationMemory, conversationId, inputData, rerun, agent));
+        // A continuation carries on the turn that asked for it, withheld if that one
+        // was.
+        Integer continuation = inputData == null ? null : inputData.getContinuationNumber();
+        boolean continuesWithheld = continuation != null && ConversationContinuations.decidedWithheld(conversationMemory, continuation);
+        return CallerIdentityContext.withCredentialsWithheldIf(continuesWithheld, () -> {
+            Map<String, Object> descriptor = describeTurn(environment, conversationMemory, conversationId, inputData, rerun, agent);
+            return conversationStepRunner.processConversationStep(environment, conversationMemory, conversationId, loggingContext,
+                    continuation == null ? turnBuilder : continuationBuilder(turnBuilder, continuation, descriptor),
+                    rebuildWhenSuperseded, skipNotifier, processingTurn, descriptor);
+        });
+    }
+
+    /**
+     * Decides again, over the memory each build is given, whether a continuation
+     * runs withheld: one that waited in the queue is rebuilt over a newer
+     * conversation, whose step for this number may have run differently. A turn
+     * already withheld when it was admitted stays so.
+     */
+    private ConversationStepRunner.TurnBuilder continuationBuilder(ConversationStepRunner.TurnBuilder turnBuilder, int continuation,
+                                                                   Map<String, Object> descriptor) {
+        return memory -> {
+            Callable<Void> turn = turnBuilder.build(memory);
+            if (!ConversationContinuations.decidedWithheld(memory, continuation)) {
+                return turn;
+            }
+            descriptor.put("credentialsWithheld", true);
+            return () -> {
+                callWithheld(turn);
+                return null;
+            };
+        };
     }
 
     /**
@@ -4562,6 +4658,10 @@ public class ConversationService implements IConversationService, UserErasurePar
         // turn may never have reached the builder that stores the mark.
         if (memory.isA2aPeer() || A2AConversations.isPeerContext(inputData == null ? null : inputData.getContext())) {
             turn.put(A2AConversations.CONTEXT_PEER, true);
+        }
+        // A turn that runs with credentials withheld is replayed that way.
+        if (turnRunsWithheld() || rerun && rerunRunsWithheld(memory)) {
+            turn.put("credentialsWithheld", true);
         }
         if (captureDeadLetterInput && inputData != null) {
             if (isSecretInput(inputData) || agent == null || agent.hasSecretPropertyInstructions()) {

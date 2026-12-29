@@ -23,6 +23,7 @@ import org.jboss.logging.Logger;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.AbstractMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -121,6 +122,18 @@ public final class BoundedPdfLoader {
      */
     public static PDDocument load(byte[] bytes, StreamCacheCreateFunction streamCache) throws IOException {
         return load(new RandomAccessReadBuffer(bytes), streamCache, DEFAULT_MAX_XREF_ENTRIES, true);
+    }
+
+    /**
+     * Refuses a page tree PDFBox could not walk, or not in a reasonable time. To be
+     * called before anything asks the document for its pages: PDFBox follows the
+     * tree by recursion.
+     *
+     * @throws UnreadableDocumentException
+     *             when the tree is nested too deeply or holds too many entries
+     */
+    public static void requireReadablePageTree(PDDocument document, Instant deadline) {
+        PdfStructureExtractor.requireReadablePageTree(document, deadline);
     }
 
     /**

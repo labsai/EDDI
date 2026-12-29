@@ -116,7 +116,7 @@ class TeamsHitlResumeObserverTest {
     }
 
     private void conversation(String userTenant, String teamsConversationId) throws Exception {
-        mapping(TeamsUserIdentity.eddiUserId(userTenant, OBJECT_ID), TeamsHitlResumeObserver.intent(APP, teamsConversationId, "agent-1"));
+        mapping(TeamsUserIdentity.eddiUserId(APP, userTenant, OBJECT_ID), TeamsHitlResumeObserver.intent(APP, teamsConversationId, "agent-1"));
     }
 
     private void reference(String teamsConversationId, String tenant) {

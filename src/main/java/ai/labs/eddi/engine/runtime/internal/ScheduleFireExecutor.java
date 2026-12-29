@@ -31,6 +31,7 @@ import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -290,10 +291,11 @@ public class ScheduleFireExecutor {
         // discussion and the conversation strategies alike — on top of whatever taint
         // the thread already has (a manual fire from a tainted request).
         String origin = TurnOrigin.fromMetadata(schedule.getMetadata());
-        if (origin == null) {
-            return fireBound(schedule, instanceId, attemptNumber);
-        }
-        try {
+        // So does the withholding of the turn that booked a check-back.
+        try (CallerIdentityContext.WithheldBinding withheldBinding = CallerIdentityContext.withholdIf(FollowUpTools.bookedWithheld(schedule))) {
+            if (origin == null) {
+                return fireBound(schedule, instanceId, attemptNumber);
+            }
             return TurnOrigin.callWith(origin, () -> fireBound(schedule, instanceId, attemptNumber));
         } catch (RuntimeException e) {
             throw e;

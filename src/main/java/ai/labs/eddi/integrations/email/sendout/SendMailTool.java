@@ -147,7 +147,7 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
             decision = decision.withoutCopy();
         }
         return service.send(grant, memory.getAgentId(), memory.getConversationId(), request.id(), decision,
-                approved != null && approved.showed(HEADER_REPEAT));
+                approved != null && approved.showed(HEADER_REPEAT), approved != null && approved.showed(HEADER_COPY));
     }
 
     /** The approved call {@code request} runs as, or null when it runs as none. */

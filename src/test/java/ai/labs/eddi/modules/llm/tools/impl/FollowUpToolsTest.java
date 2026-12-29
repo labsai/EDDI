@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
@@ -371,6 +372,20 @@ class FollowUpToolsTest {
 
         assertFalse(refused.get("booked").asBoolean(), refused.toString());
         assertTrue(stored.isEmpty());
+    }
+
+    @Test
+    void aCheckBackBookedByAWithheldTurnSaysSo_andAnEditCannotClearIt() throws Exception {
+        assertTrue(CallerIdentityContext.withCredentialsWithheldIf(true,
+                () -> parse(tools().scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean()));
+        assertTrue(FollowUpTools.bookedWithheld(stored.get(0)));
+        assertTrue(parse(tools().scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
+        assertFalse(FollowUpTools.bookedWithheld(stored.get(1)), "an ordinary booking carries nothing");
+
+        ScheduleConfiguration body = new ScheduleConfiguration();
+        body.setMetadata(new LinkedHashMap<>());
+        FollowUpTools.carryCheckBackMarkers(stored.get(0), body);
+        assertTrue(FollowUpTools.bookedWithheld(body));
     }
 
     @Test

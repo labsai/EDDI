@@ -668,6 +668,29 @@ class ClusterAdminServiceTest {
         }
 
         @Test
+        @DisplayName("a dead letter of a turn that ran with credentials withheld is replayed that way; others are not")
+        void replayKeepsTheWithholding() throws Exception {
+            Map<String, Object> withheldTurn = turn("a1", "hi");
+            withheldTurn.put("credentialsWithheld", true);
+            when(coordinator.getDeadLetter("w")).thenReturn(Optional.of(entry("w", "failed", "n1", withheldTurn)));
+            when(coordinator.getDeadLetter("o")).thenReturn(Optional.of(entry("o", "failed", "n1", turn("a1", "hi"))));
+            AtomicLong revision = new AtomicLong(3);
+            when(memoryStore.getRevision(anyString())).thenAnswer(i -> revision.get());
+            Map<String, Boolean> withheld = new LinkedHashMap<>();
+            doAnswer(i -> {
+                withheld.put(i.getArgument(0), CallerIdentityContext.isCredentialsWithheld());
+                revision.incrementAndGet();
+                ConversationResponseHandler handler = i.getArgument(6);
+                handler.onComplete(new SimpleConversationMemorySnapshot());
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+            service.replay(List.of("w", "o"), "admin-1");
+
+            assertEquals(Map.of("conv-w", true, "conv-o", false), withheld);
+        }
+
+        @Test
         @DisplayName("a replayed turn runs with no caller identity, never the replaying administrator's")
         void replayRunsWithoutTheAdministratorsIdentity() throws Exception {
             when(coordinator.getDeadLetter("u1")).thenReturn(Optional.of(entry("u1", "failed", "n1", turn("a1", "hi"))));

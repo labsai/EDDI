@@ -5,7 +5,9 @@
 package ai.labs.eddi.engine.mail;
 
 import ai.labs.eddi.engine.runtime.RedactedThrowable;
+import ai.labs.eddi.modules.ingestion.HiddenContentUndecidedException;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
+import ai.labs.eddi.modules.ingestion.HtmlWork;
 import jakarta.activation.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -168,6 +170,11 @@ public class MimeMessageParser {
      */
     public InboundMail parse(byte[] raw, MailLimits limits, boolean stripQuotedHistory, boolean forwardSubjectKeepsHistory)
             throws MailParseException {
+        return parse(raw, limits, stripQuotedHistory, forwardSubjectKeepsHistory, false);
+    }
+
+    private InboundMail parse(byte[] raw, MailLimits limits, boolean stripQuotedHistory, boolean forwardSubjectKeepsHistory, boolean headersOnly)
+            throws MailParseException {
         MailLimits bounds = limits == null ? MailLimits.defaults() : limits;
         if (raw == null || raw.length == 0) {
             throw new MailParseException(MailParseException.Reason.MALFORMED, "The message is empty.");
@@ -178,7 +185,9 @@ public class MimeMessageParser {
         }
         requireHeaderBlockWithinLimit(raw, bounds.maxHeaderBytes());
         try {
-            return parseWithinLimits(raw, bounds, stripQuotedHistory, forwardSubjectKeepsHistory);
+            return parseWithinLimits(raw, bounds, stripQuotedHistory, forwardSubjectKeepsHistory, headersOnly);
+        } catch (HiddenContentUndecidedException e) {
+            throw new MailParseException(MailParseException.Reason.TOO_COMPLEX, e.getMessage(), e);
         } catch (RuntimeException | StackOverflowError e) {
             // Whatever the message holds, the caller gets a refusal it records, never an
             // exception type it does not expect from a parser. The error is the last resort
@@ -191,7 +200,16 @@ public class MimeMessageParser {
         }
     }
 
-    private InboundMail parseWithinLimits(byte[] raw, MailLimits bounds, boolean stripQuotedHistory, boolean forwardSubjectKeepsHistory)
+    /**
+     * Reads the header fields only: enough for {@link SenderAuthenticator}, and
+     * cheap however large the body is. The body is empty and has no attachments.
+     */
+    public InboundMail parseHeaders(byte[] raw, MailLimits limits) throws MailParseException {
+        return parse(raw, limits, false, false, true);
+    }
+
+    private InboundMail parseWithinLimits(byte[] raw, MailLimits bounds, boolean stripQuotedHistory, boolean forwardSubjectKeepsHistory,
+                                          boolean headersOnly)
             throws MailParseException {
         MimeMessage message;
         try {
@@ -227,7 +245,9 @@ public class MimeMessageParser {
         Instant date = parseDate(message, anomalies);
 
         Walk walk = new Walk(bounds, anomalies, htmlConverter);
-        walk.visit(message, 0, walk.root);
+        if (!headersOnly) {
+            walk.visit(message, 0, walk.root);
+        }
 
         LoopSignals signals = new LoopSignals(signal(message, "Auto-Submitted"), signal(message, "X-Autoreply"),
                 signal(message, "X-Autorespond"), signal(message, "Precedence"), signal(message, "List-Id"),
@@ -236,7 +256,7 @@ public class MimeMessageParser {
         // A forward's "history" is the content being passed on, and Outlook marks it
         // exactly as it marks a reply's — so a forward is never stripped.
         Body body = body(walk.root, bounds,
-                stripQuotedHistory && !(forwardSubjectKeepsHistory && QuoteStripper.isForwardSubject(subject)));
+                stripQuotedHistory && !(forwardSubjectKeepsHistory && QuoteStripper.isForwardSubject(subject)), walk.htmlWork);
         DeliveryReport report = walk.reportType == null || walk.deliveryRecipients == null
                 ? null
                 : new DeliveryReport(walk.reportType, walk.reportingMta, walk.originalMessageId, walk.deliveryRecipients);
@@ -443,6 +463,7 @@ public class MimeMessageParser {
         List<DeliveryReport.Recipient> deliveryRecipients;
 
         final HtmlToMarkdownConverter htmlConverter;
+        final HtmlWork htmlWork = new HtmlWork();
 
         Walk(MailLimits limits, Set<MailAnomaly> anomalies, HtmlToMarkdownConverter htmlConverter) {
             this.limits = limits;
@@ -666,7 +687,7 @@ public class MimeMessageParser {
                 // The agent reads the plain part; a person checking the mail sees the
                 // HTML. Compare what each audience gets — the HTML as rendered, hidden
                 // content removed.
-                String visible = htmlConverter.convertMail(String.join("\n", htmlSide.html), Integer.MAX_VALUE);
+                String visible = htmlConverter.convertMail(document(htmlSide.html, htmlWork), markdownCap(limits), htmlWork);
                 String plain = String.join("\n\n", plainSide.plain);
                 if (plainSide.plainTruncated ? AlternativeComparison.plainAdds(plain, visible) : AlternativeComparison.diverge(plain, visible)) {
                     anomalies.add(MailAnomaly.ALTERNATIVES_DIVERGE);
@@ -1157,7 +1178,7 @@ public class MimeMessageParser {
     private record Body(String text, InboundMail.BodySource source, boolean quotedRemoved, boolean truncated) {
     }
 
-    private Body body(Collected collected, MailLimits limits, boolean stripQuotedHistory) {
+    private Body body(Collected collected, MailLimits limits, boolean stripQuotedHistory, HtmlWork work) {
         String text;
         InboundMail.BodySource source;
         boolean quotedRemoved = false;
@@ -1172,7 +1193,7 @@ public class MimeMessageParser {
                 quotedRemoved = stripped.removed();
             }
         } else if (!collected.html.isEmpty()) {
-            Document doc = Jsoup.parse(String.join("\n", collected.html));
+            Document doc = document(collected.html, work);
             if (stripQuotedHistory) {
                 quotedRemoved = QuoteStripper.stripHtml(doc);
             }
@@ -1180,13 +1201,28 @@ public class MimeMessageParser {
             // once, the same way for both sources.
             // A damaged or cut plain text that left nothing still cut the mail.
             cut = collected.htmlTruncated || collected.plainTruncated;
-            text = normalizeText(htmlConverter.convertMail(doc, Integer.MAX_VALUE));
+            text = normalizeText(htmlConverter.convertMail(doc, markdownCap(limits), work));
             source = InboundMail.BodySource.HTML;
         } else {
             return new Body("", InboundMail.BodySource.NONE, false, collected.plainTruncated);
         }
         boolean tooLong = text.length() > limits.maxOutputCharacters();
         return new Body(tooLong ? truncate(text, limits.maxOutputCharacters()) : text, source, quotedRemoved, tooLong || cut);
+    }
+
+    /** Read again for each alternative around it, so its length is charged. */
+    private static Document document(List<String> html, HtmlWork work) {
+        String joined = String.join("\n", html);
+        work.spend(joined.length());
+        return Jsoup.parse(joined);
+    }
+
+    /**
+     * Characters of Markdown made of the HTML: more than the HTML itself can hold,
+     * and enough that a cut is always made, and reported, by {@link #body}.
+     */
+    private static int markdownCap(MailLimits limits) {
+        return Math.max(limits.maxHtmlCharacters(), 2 * Math.min(limits.maxOutputCharacters(), Integer.MAX_VALUE / 8));
     }
 
     /**

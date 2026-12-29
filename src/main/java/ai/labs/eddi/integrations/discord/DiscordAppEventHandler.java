@@ -181,8 +181,10 @@ public class DiscordAppEventHandler {
             GdprDeletionResult result = gdpr.get().deleteUserData(DiscordUserIdentity.eddiUserId(userId));
             if (result == null || !result.complete()) {
                 // The cascade records a failed step and carries on; data may remain.
-                LOGGER.errorf("[DISCORD] Erasure after a deauthorization of application %s is incomplete (user %s); failed steps: %s",
-                        sanitize(applicationId), sanitize(userId), result == null ? "unknown" : result.failedSteps());
+                LOGGER.errorf("[DISCORD] Erasure after a deauthorization of application %s is incomplete (user %s); failed steps: %s, "
+                        + "outstanding: %s",
+                        sanitize(applicationId), sanitize(userId), result == null ? "unknown" : result.failedSteps(),
+                        result == null ? "unknown" : result.outstanding());
                 metrics.appEvent("application_deauthorized", "erasure_failed");
                 return;
             }

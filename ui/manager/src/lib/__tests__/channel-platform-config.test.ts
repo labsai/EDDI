@@ -60,7 +60,10 @@ describe("platformConfigForType", () => {
   });
 
   it("keeps a new-type key a legacy document already carried", () => {
-    expect(platformConfigForType("slack", "webhook", { ...WEBHOOK, channelId: "C42" })).toEqual({ channelId: "C42" });
+    expect(platformConfigForType("slack", "webhook", { ...WEBHOOK, channelId: "C42", teamId: "T42" })).toEqual({
+      channelId: "C42",
+      teamId: "T42",
+    });
   });
 
   it("does not resurrect stale keys across a round trip", () => {

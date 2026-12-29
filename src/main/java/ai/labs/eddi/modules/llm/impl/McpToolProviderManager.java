@@ -781,6 +781,7 @@ public class McpToolProviderManager {
                         e.getMessage()));
                 continue;
             }
+            SecretAccess calling = access == null ? null : access.configuredAs(configured.getApiKey());
             String url = serverConfig.getUrl();
             String serverName = serverConfig.getName() != null ? serverConfig.getName() : url;
 
@@ -850,7 +851,7 @@ public class McpToolProviderManager {
                 clientCache.getIfPresent(circuitKey);
                 LOGGER.debugf("Serving %d cached tools for MCP server '%s'", cached.toolSpecs().size(), sanitize(serverName));
                 count("cache_hit");
-                mergeServerTools(allSpecs, allExecutors, cached.toolSpecs(), grantChecked(cached.executors(), serverConfig, access),
+                mergeServerTools(allSpecs, allExecutors, cached.toolSpecs(), grantChecked(cached.executors(), serverConfig, calling),
                         serverName);
                 continue;
             }
@@ -926,7 +927,7 @@ public class McpToolProviderManager {
                     toolCache.compute(toolCacheKey,
                             (key, previous) -> clientEvictions.getOrDefault(key, 0L) == evictionsBefore ? discovered : previous);
                 }
-                mergeServerTools(allSpecs, allExecutors, serverSpecs, grantChecked(serverExecutors, serverConfig, access), serverName);
+                mergeServerTools(allSpecs, allExecutors, serverSpecs, grantChecked(serverExecutors, serverConfig, calling), serverName);
 
                 // Success — clear failure history for this server
                 recordSuccess(circuitKey);
@@ -1509,7 +1510,8 @@ public class McpToolProviderManager {
         });
 
         return new McpResourceBridge(List.of(listSpec, readSpec),
-                grantChecked(Map.of(listName, listExecutor, readName, readExecutor), serverConfig, access));
+                grantChecked(Map.of(listName, listExecutor, readName, readExecutor), serverConfig,
+                        access == null ? null : access.configuredAs(configured.getApiKey())));
     }
 
     /**

@@ -8,6 +8,15 @@ import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.HttpPreRequest;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.configs.properties.model.Property;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.approvals.ChainFixture;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import ai.labs.eddi.configs.rag.approvals.IKnowledgeBaseApprovalStore;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.ResolvedCredential;
@@ -28,6 +37,7 @@ import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.modules.templating.impl.CallerNamespaceResolver;
 import ai.labs.eddi.modules.templating.impl.ConfigReferenceNamespaceResolvers;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
+import ai.labs.eddi.modules.templating.impl.extensions.TemplateHelperStandIns;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.qute.Engine;
@@ -35,6 +45,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -45,6 +57,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -64,6 +77,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -778,5 +793,202 @@ class ApiCallExecutorConfigReferenceTest {
         }
         assertTrue(failure.getMessage().contains("TemplateEngineException"), failure.getMessage());
         verify(request, never()).send();
+    }
+
+    /**
+     * Whose owner approved it with the variables it names; no other one is
+     * resolved.
+     */
+    @Nested
+    @DisplayName("an agent that searches a personal knowledge base")
+    class PersonalKnowledgeBase {
+
+        private final ChainFixture chain = new ChainFixture();
+        private final IKnowledgeBaseApprovalStore store = mock(IKnowledgeBaseApprovalStore.class);
+        private static final String TYPED = "see ${vars:host}";
+
+        @BeforeEach
+        void setUp() {
+            executor.knowledgeBaseApprovals = new KnowledgeBaseApprovals(store, chain.reader, chain.namedValues,
+                    mock(IRagStore.class), mock(KnowledgeBaseOwnerGuard.class), mock(IDocumentDescriptorStore.class), () -> chain.workflowStore,
+                    () -> chain.agentStore, () -> null, mock(ResourceAccessGuard.class), mock(SpaceReferenceGuard.class), new SimpleMeterRegistry());
+            when(memory.getAgentId()).thenReturn(ChainFixture.AGENT);
+            when(memory.getAgentVersion()).thenReturn(1);
+            when(memory.getUserId()).thenReturn("alice");
+            when(request.toMap()).thenReturn(storedRequestRecord("{}", Map.of()));
+        }
+
+        private void send(String body, Map<String, Object> data) throws LifecycleException {
+            executor.execute(call(Map.of(), body), memory, data, SERVER);
+        }
+
+        private String refused(String body, Map<String, Object> data) throws Exception {
+            var failure = assertThrows(LifecycleException.class, () -> send(body, data));
+            assertInstanceOf(ConfigReferenceRefusedException.class, failure.getCause());
+            verify(request, never()).send();
+            verify(globalVariableResolver, never()).resolveValue(contains("see "));
+            return failure.getMessage();
+        }
+
+        private Map<String, Object> dataWith(Map<String, Object> properties, String output) {
+            var data = data("hi");
+            data.put("properties", properties);
+            data.put("memory", Map.of("current", Map.of("input", "hi", "output", output), "last", Map.of("input", TYPED)));
+            return data;
+        }
+
+        private void name(String text) {
+            chain.put(ChainFixture.LLM, 1, ChainFixture.llmWith("systemMessage", text));
+        }
+
+        @Test
+        @DisplayName("sends nothing when the person wrote the reference, and says what to do")
+        void typed() throws Exception {
+            String message = refused("{memory.current.input}", data(TYPED));
+            assertTrue(message.contains("a request body contains the variable reference ${vars:host}"), message);
+            assertTrue(message.contains("personal knowledge base") && message.contains("approve the new version"), message);
+        }
+
+        @Test
+        @DisplayName("nor when the model wrote it, or an earlier turn")
+        void written() throws Exception {
+            refused("{memory.current.output}", dataWith(Map.of(), TYPED));
+            refused("{memory.last.input}", dataWith(Map.of(), ""));
+        }
+
+        @Test
+        @DisplayName("nor when two properties make one together")
+        void putTogether() throws Exception {
+            refused("see {properties.a}{properties.b}", dataWith(Map.of("a", "$", "b", "{vars:host}"), ""));
+        }
+
+        @ParameterizedTest
+        @DisplayName("nor when the functions of a template make one")
+        @ValueSource(strings = {"see ${json:serialize(context).charAt(0)}vars:host}", "see ${json:serialize(context).substring(0,1)}vars:host}",
+                "see ${str:concat('{va','rs:host}')}", "see ${str:fmt('%cvars:host}',123)}", "see ${json:deserialize('\"\\u007bvars:host}\"')}",
+                "see ${properties.a.replace('(','{')}vars:host}"})
+        void madeByFunctions(String body) throws Exception {
+            var templating = new TemplatingEngine(
+                    TemplateHelperStandIns.source().addNamespaceResolver(new ConfigReferenceNamespaceResolvers.GlobalVariable()).build());
+            when(prePostUtils.templateValues(any(), any())).thenAnswer(inv -> templating.processTemplate(inv.getArgument(0), inv.getArgument(1)));
+            var data = dataWith(Map.of("a", "("), "");
+            data.put("context", Map.of("k", "v"));
+            String message = refused(body, data);
+            assertTrue(message.contains("${vars:host}"), message);
+        }
+
+        @Test
+        @DisplayName("in a header, a query parameter and a preview alike")
+        void everywhere() {
+            ApiCall query = call(Map.of(), "{}");
+            query.getRequest().setQueryParams(new LinkedHashMap<>(Map.of("q", "{memory.current.input}")));
+            for (ApiCall call : List.of(query, call(Map.of("X-Q", "{memory.current.input}"), "{}"))) {
+                var failure = assertThrows(LifecycleException.class, () -> executor.execute(call, memory, data(TYPED), SERVER));
+                assertInstanceOf(ConfigReferenceRefusedException.class, failure.getCause());
+            }
+            // The preview for an approval card says so before anybody is asked.
+            assertThrows(ConfigReferenceRefusedException.class,
+                    () -> executor.resolve(query, memory, data(TYPED), SERVER));
+        }
+
+        @Test
+        @DisplayName("sends a variable that its configuration names")
+        void named() throws Exception {
+            name("Talk about {vars.host}.");
+            send("{memory.current.input}", data(TYPED));
+            verify(request).setBodyEntity(eq("see vars.example.com"), any(), any());
+        }
+
+        @Test
+        @DisplayName("and one that the value of a named variable names")
+        void namedByAValue() throws Exception {
+            name("Talk about {vars.where}.");
+            chain.variables.put("where", "at ${vars:host}");
+            send("{memory.current.input}", data(TYPED));
+            verify(request).setBodyEntity(eq("see vars.example.com"), any(), any());
+        }
+
+        @Test
+        @DisplayName("sends what the configuration of the call itself writes, without reading anything")
+        void configured() throws Exception {
+            send("see ${vars:host} {memory.current.input}", data("hi"));
+            verify(request).setBodyEntity(eq("see vars.example.com hi"), any(), any());
+            verifyNoInteractions(chain.agentStore);
+        }
+
+        @Test
+        @DisplayName("sends nothing while the agent cannot be read")
+        void unreadable() throws Exception {
+            chain.put(ChainFixture.AGENT, 1, new IllegalStateException("no connection"));
+            String message = refused("{memory.current.input}", data(TYPED));
+            assertTrue(message.contains("Try again in a moment"), message);
+        }
+
+        @Test
+        @DisplayName("any other agent sends it as before and is read once")
+        void withoutOne() throws Exception {
+            var shared = ChainFixture.personal();
+            shared.setAudience(null);
+            chain.put(ChainFixture.KB, 1, shared);
+            send("{memory.current.input}", data(TYPED));
+            send("{memory.current.input}", data(TYPED));
+            verify(request, times(2)).setBodyEntity(eq("see vars.example.com"), any(), any());
+            verify(chain.agentStore, times(1)).read(ChainFixture.AGENT, 1);
+            verifyNoInteractions(store);
+        }
+
+        @Test
+        @DisplayName("sends nothing once the knowledge base it names without a version is deleted, whether an approval is left or not")
+        void deleted() throws Exception {
+            var workflow = ChainFixture.workflow(1, 1, 1);
+            workflow.getWorkflowSteps().set(0, ChainFixture.step("ai.labs.rag", ChainFixture.uri("ai.labs.rag", ChainFixture.KB, 0)));
+            chain.put(ChainFixture.WORKFLOW, 1, workflow);
+            chain.documents.remove(ChainFixture.KB + "#1");
+            refused("{memory.current.input}", data(TYPED));
+            when(store.hasApproval(ChainFixture.AGENT)).thenReturn(true);
+            refused("{memory.current.input}", data(TYPED));
+        }
+
+        @Test
+        @DisplayName("nor when a version was approved and the agent cannot be read as it is written")
+        void approvedBefore() throws Exception {
+            chain.put(ChainFixture.AGENT, 1, new IllegalArgumentException("not readable"));
+            when(store.hasApproval(ChainFixture.AGENT)).thenReturn(true);
+            refused("{memory.current.input}", data(TYPED));
+            refused("{memory.current.input}", data(TYPED));
+            verify(chain.agentStore, times(1)).read(ChainFixture.AGENT, 1);
+        }
+
+        @Test
+        @DisplayName("nor when nobody can tell whether one was")
+        void approvalsUnknown() throws Exception {
+            chain.put(ChainFixture.AGENT, 1, new IllegalArgumentException("not readable"));
+            when(store.hasApproval(ChainFixture.AGENT)).thenThrow(new IllegalStateException("no connection"));
+            String message = refused("{memory.current.input}", data(TYPED));
+            assertTrue(message.contains("Try again in a moment"), message);
+        }
+
+        @Test
+        @DisplayName("the newest version of a knowledge base named without one is as personal")
+        void newerVersion() throws Exception {
+            var workflow = ChainFixture.workflow(1, 1, 1);
+            workflow.getWorkflowSteps().set(0, ChainFixture.step("ai.labs.rag", ChainFixture.uri("ai.labs.rag", ChainFixture.KB, 0)));
+            chain.put(ChainFixture.WORKFLOW, 1, workflow);
+            chain.put(ChainFixture.KB, 2, ChainFixture.personal());
+            refused("{memory.current.input}", data(TYPED));
+        }
+
+        @Test
+        @DisplayName("so does one that can never be approved as it is written")
+        void neverApproved() throws Exception {
+            var agent = ChainFixture.agent(1);
+            agent.setWorkflows(new ArrayList<>(List.of(URI.create("eddi://ai.labs.somethingelse/x"))));
+            chain.put(ChainFixture.AGENT, 1, agent);
+            send("{memory.current.input}", data(TYPED));
+            chain.put(ChainFixture.AGENT, 2, new IllegalArgumentException("not readable"));
+            when(memory.getAgentVersion()).thenReturn(2);
+            send("{memory.current.input}", data(TYPED));
+            verify(request, times(2)).setBodyEntity(eq("see vars.example.com"), any(), any());
+        }
     }
 }

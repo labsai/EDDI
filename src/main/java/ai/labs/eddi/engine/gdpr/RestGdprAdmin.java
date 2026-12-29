@@ -52,7 +52,7 @@ public class RestGdprAdmin implements IRestGdprAdmin {
         LOGGER.info("GDPR erasure request received");
         GdprDeletionResult result = gdprComplianceService.deleteUserData(userId);
         if (!result.complete()) {
-            LOGGER.warnf("GDPR erasure incomplete — failed steps: %s", result.failedSteps());
+            LOGGER.warnf("GDPR erasure incomplete — failed steps: %s, outstanding: %s", result.failedSteps(), result.outstanding());
         }
         return Response.status(result.complete() ? Response.Status.OK.getStatusCode() : MULTI_STATUS)
                 .entity(result)

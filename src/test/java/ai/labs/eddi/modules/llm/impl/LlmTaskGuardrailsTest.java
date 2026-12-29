@@ -330,7 +330,7 @@ class LlmTaskGuardrailsTest {
 
         run(task);
 
-        verify(ragContextProvider, never()).retrieveContext(any(), any(), any());
+        verify(ragContextProvider, never()).retrieveContext(any(), any(), any(), any());
         verify(chatModelRegistry, never()).getOrCreate(anyString(), any(), any());
     }
 
@@ -345,7 +345,7 @@ class LlmTaskGuardrailsTest {
 
         run(task);
 
-        verify(ragContextProvider).retrieveContext(any(), any(), eq("my mail is [REDACTED:email]"));
+        verify(ragContextProvider).retrieveContext(any(), any(), eq("my mail is [REDACTED:email]"), any());
         assertEquals("my mail is [REDACTED:email]", lastUserText(model.requests().get(0).messages()));
         verify(dataFactory, times(1)).createData(eq("audit:guardrail:input:pii-redaction"), any());
         assertEquals(1.0, meterRegistry.counter(GuardrailService.METRIC_TRIGGERED, "phase", "input", "type", "pii-redaction", "action", "redact")
@@ -819,7 +819,7 @@ class LlmTaskGuardrailsTest {
             return null;
         }).when(currentStep).storeData(any());
         when(currentStep.getData(anyString())).thenAnswer(inv -> stored.get(inv.<String>getArgument(0)));
-        when(ragContextProvider.retrieveContext(any(), any(), anyString())).thenReturn(PAGE);
+        when(ragContextProvider.retrieveContext(any(), any(), anyString(), any())).thenReturn(PAGE);
         when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text(PAGE)));
         var task = task();
         task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
@@ -853,7 +853,7 @@ class LlmTaskGuardrailsTest {
             return List.of(new SourceText(SourceText.KIND_CONTRIBUTED, "evidence", PAGE));
         };
         llmTask.turnSourceCollector = new TurnSourceCollector(List.of(contributor));
-        when(ragContextProvider.retrieveContext(any(), any(), anyString())).thenReturn(PAGE);
+        when(ragContextProvider.retrieveContext(any(), any(), anyString(), any())).thenReturn(PAGE);
         when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text(PAGE), Step.text(PAGE)));
         var task = task();
         task.setOutputGuardrails(List.of(guardrail("pii-redaction", "redact")));
@@ -1262,7 +1262,7 @@ class LlmTaskGuardrailsTest {
 
         verify(chatModelRegistry, never()).getOrCreate(eq("ollama"), any(), any());
         verify(chatModelRegistry, never()).getOrCreate(eq("openai"), any(), any());
-        verify(ragContextProvider, never()).retrieveContext(any(), any(), any());
+        verify(ragContextProvider, never()).retrieveContext(any(), any(), any(), any());
         verify(gate, times(1)).check(memory);
         assertEquals(Boolean.TRUE, outputItem().getFallback());
         // never classified — and the classifier does not re-screen history: withheld
@@ -1430,7 +1430,7 @@ class LlmTaskGuardrailsTest {
     void classifierOutput_seesRetrievedContext() throws Exception {
         useClassifier();
         userSays("When does the shop open?");
-        when(ragContextProvider.retrieveContext(any(), any(), anyString())).thenReturn("Opening hours: 9-17");
+        when(ragContextProvider.retrieveContext(any(), any(), anyString(), any())).thenReturn("Opening hours: 9-17");
         var classifierModel = new ClassifierModel("No", null);
         when(chatModelRegistry.getOrCreate(eq("ollama"), any(), any())).thenReturn(classifierModel);
         var model = FaultInjectingChatModel.script(Step.text("At 9."));

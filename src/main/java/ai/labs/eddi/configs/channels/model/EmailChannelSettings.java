@@ -83,7 +83,11 @@ public record EmailChannelSettings(
         List<String> listAddresses,
         EmailControl emailControl,
         String mailbox,
-        String canaryMailbox) {
+        String canaryMailbox,
+        List<String> trustedBounceDomains,
+        boolean requireSignedRecipient,
+        List<String> acceptedRecipients,
+        int maxTurnsPerDay) {
 
     /** The channel type this applies to. */
     public static final String CHANNEL_TYPE = "email";
@@ -139,12 +143,33 @@ public record EmailChannelSettings(
      */
     public static final String KEY_CANARY_MAILBOX = "canaryMailbox";
 
+    /**
+     * Domains whose delivery reports are believed, besides the recipient's own and
+     * the mailbox's provider: a relay or a filtering service that writes the
+     * reports itself.
+     */
+    public static final String KEY_TRUSTED_BOUNCE_DOMAINS = "trustedBounceDomains";
+    /**
+     * Whether an authenticated mail runs only when the {@code To} or {@code Cc} its
+     * signature covers names this integration (or one of
+     * {@link #KEY_ACCEPTED_RECIPIENTS}).
+     */
+    public static final String KEY_REQUIRE_SIGNED_RECIPIENT = "requireSignedRecipient";
+    /**
+     * Addresses that stand for this integration in {@code To} or {@code Cc} without
+     * being its own: a mailing list or a forwarding address that delivers here.
+     */
+    public static final String KEY_ACCEPTED_RECIPIENTS = "acceptedRecipients";
+    /** Turns all senders together may start per UTC day; 0 is no limit. */
+    public static final String KEY_MAX_TURNS_PER_DAY = "maxTurnsPerDay";
+
     /** Every key both modes read. */
     public static final Set<String> COMMON_KEYS = Set.of(KEY_MODE, KEY_TRANSPORT, KEY_CONNECTION, KEY_HOST, KEY_PORT, KEY_ADDRESS, KEY_FOLDER,
             KEY_PROCESSED_ACTION, KEY_POLL_SECONDS, KEY_REQUIRE_AUTHENTICATION, KEY_SENDER_ALLOWLIST, KEY_SENDER_BLOCKLIST, KEY_IDENTITY_MODE,
             KEY_ATTACHMENTS, KEY_ATTACHMENT_MIME_TYPES, KEY_MAX_MESSAGE_BYTES, KEY_STRIP_QUOTED_HISTORY, KEY_INPUT_TEMPLATE,
             KEY_MAX_TURNS_PER_SENDER_PER_DAY, KEY_DAILY_COST_BUDGET_USD, KEY_OWNER_NOTIFY_ADDRESSES, KEY_OWNER_DIGEST, KEY_SMTP_HOST, KEY_SMTP_PORT,
-            KEY_FROM_NAME, KEY_ACT_WHEN, KEY_ALIASES, KEY_MAILBOX, KEY_CANARY_MAILBOX);
+            KEY_FROM_NAME, KEY_ACT_WHEN, KEY_ALIASES, KEY_MAILBOX, KEY_CANARY_MAILBOX, KEY_TRUSTED_BOUNCE_DOMAINS, KEY_REQUIRE_SIGNED_RECIPIENT,
+            KEY_ACCEPTED_RECIPIENTS, KEY_MAX_TURNS_PER_DAY);
 
     /**
      * Keys only the IMAP transport reads: refused with a value on a Graph
@@ -224,6 +249,15 @@ public record EmailChannelSettings(
     public static final long MAX_MAX_MESSAGE_BYTES = 50L * 1024 * 1024;
     public static final int DEFAULT_MAX_TURNS_PER_SENDER_PER_DAY = 50;
     public static final int MAX_MAX_TURNS_PER_SENDER_PER_DAY = 100_000;
+    /**
+     * {@code maxTurnsPerDay} of a conversation-mode integration that answers any
+     * sender (an empty allowlist) and names none: the per-sender cap alone bounds
+     * nothing there, since senders are free to make.
+     */
+    public static final int DEFAULT_OPEN_MAX_TURNS_PER_DAY = 1000;
+    public static final int MAX_MAX_TURNS_PER_DAY = 1_000_000;
+    public static final int MAX_TRUSTED_BOUNCE_DOMAINS = 20;
+    public static final int MAX_ACCEPTED_RECIPIENTS = 50;
     public static final int MAX_INPUT_TEMPLATE_LENGTH = 4000;
     public static final int MAX_FOLDER_LENGTH = 200;
     public static final int MAX_LIST_ENTRIES = 200;
@@ -809,7 +843,32 @@ public record EmailChannelSettings(
                 (int) Math.max(1, Math.min(MAX_MAX_REPLY_RECIPIENTS, longValue(pc.get(KEY_MAX_REPLY_RECIPIENTS), DEFAULT_MAX_REPLY_RECIPIENTS))),
                 list(pc.get(KEY_LIST_ADDRESSES)),
                 emailControl == null ? new EmailControl() : emailControl, mailboxValue(pc.get(KEY_MAILBOX)),
-                mailboxValue(pc.get(KEY_CANARY_MAILBOX)));
+                mailboxValue(pc.get(KEY_CANARY_MAILBOX)), bounceDomains(list(pc.get(KEY_TRUSTED_BOUNCE_DOMAINS))),
+                bool(pc.get(KEY_REQUIRE_SIGNED_RECIPIENT), false),
+                normalizedAddresses(list(pc.get(KEY_ACCEPTED_RECIPIENTS)), normalizedAddress),
+                (int) Math.max(0, longValue(pc.get(KEY_MAX_TURNS_PER_DAY),
+                        conversation && list(pc.get(KEY_SENDER_ALLOWLIST)).isEmpty() ? DEFAULT_OPEN_MAX_TURNS_PER_DAY : 0)));
+    }
+
+    private static List<String> bounceDomains(List<String> entries) {
+        List<String> domains = new ArrayList<>();
+        for (String entry : entries) {
+            try {
+                domains.add(AddressNormalizer.normalizeDomain(entry));
+            } catch (IllegalArgumentException e) {
+                // validate() reports it; read as absent, which believes fewer reports.
+            }
+        }
+        return List.copyOf(domains);
+    }
+
+    /**
+     * Whether {@link #maxTurnsPerDay()} is the default an open mailbox gets rather
+     * than a number an author wrote.
+     */
+    public static boolean usesDefaultMaxTurnsPerDay(Map<String, String> platformConfig) {
+        return platformConfig != null && blankToNull(platformConfig.get(KEY_MAX_TURNS_PER_DAY)) == null
+                && from(platformConfig).maxTurnsPerDay() > 0;
     }
 
     /**
@@ -1060,6 +1119,15 @@ public record EmailChannelSettings(
             errors.add("platformConfig.inputTemplate is longer than " + MAX_INPUT_TEMPLATE_LENGTH + " characters.");
         }
         rangeCheck(errors, pc, KEY_MAX_TURNS_PER_SENDER_PER_DAY, 0, MAX_MAX_TURNS_PER_SENDER_PER_DAY);
+        rangeCheck(errors, pc, KEY_MAX_TURNS_PER_DAY, 0, MAX_MAX_TURNS_PER_DAY);
+        validateSignedRecipient(errors, pc, conversation);
+        List<String> bounceDomains = list(pc.get(KEY_TRUSTED_BOUNCE_DOMAINS));
+        if (bounceDomains.size() > MAX_TRUSTED_BOUNCE_DOMAINS) {
+            errors.add("platformConfig.trustedBounceDomains holds at most " + MAX_TRUSTED_BOUNCE_DOMAINS + " domains.");
+        }
+        if (bounceDomains(bounceDomains).size() != bounceDomains.size()) {
+            errors.add("platformConfig.trustedBounceDomains entries must be domain names, e.g. relay.example.com.");
+        }
         String budget = blankToNull(pc.get(KEY_DAILY_COST_BUDGET_USD));
         if (budget != null) {
             try {
@@ -1351,6 +1419,23 @@ public record EmailChannelSettings(
         }
     }
 
+    private static void validateSignedRecipient(List<String> errors, Map<String, String> pc, boolean conversation) {
+        booleanCheck(errors, pc, KEY_REQUIRE_SIGNED_RECIPIENT);
+        if (!conversation && bool(pc.get(KEY_REQUIRE_SIGNED_RECIPIENT), false) && !bool(pc.get(KEY_REQUIRE_AUTHENTICATION), true)) {
+            errors.add("platformConfig.requireSignedRecipient needs requireAuthentication: without a signature there is no signed To or Cc "
+                    + "to look at. Switch requireAuthentication on, or requireSignedRecipient off.");
+        }
+        List<String> accepted = list(pc.get(KEY_ACCEPTED_RECIPIENTS));
+        if (accepted.size() > MAX_ACCEPTED_RECIPIENTS) {
+            errors.add("platformConfig.acceptedRecipients holds at most " + MAX_ACCEPTED_RECIPIENTS + " addresses.");
+        }
+        for (int i = 0; i < accepted.size(); i++) {
+            if (accepted.get(i).indexOf('*') >= 0 || AddressNormalizer.tryNormalize(accepted.get(i)).isEmpty()) {
+                errors.add("platformConfig.acceptedRecipients entry " + (i + 1) + " is not a plain email address (no wildcards).");
+            }
+        }
+    }
+
     private static boolean hasControl(String value) {
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
@@ -1380,6 +1465,9 @@ public record EmailChannelSettings(
             warnings.add(WARNING_ALLOWLIST_BROAD);
         }
         if (settings.mode() == Mode.CONVERSATION) {
+            if (settings.senderAllowlist().isEmpty() && settings.maxTurnsPerDay() == 0 && settings.dailyCostBudgetUsd() == null) {
+                warnings.add(WARNING_OPEN_WITHOUT_DAILY_LIMIT);
+            }
             if (settings.aiDisclosure() == null || settings.aiDisclosure().isBlank()) {
                 warnings.add(WARNING_AI_DISCLOSURE_DISABLED);
             }
@@ -1441,6 +1529,12 @@ public record EmailChannelSettings(
      * {@code emailControl.smime.minimumKey: "strong"} refuses such a key instead.
      */
     public static final String WARNING_SMIME_WEAK_KEY = "email.smime-weak-key";
+
+    /**
+     * Any sender may start conversations and neither {@code maxTurnsPerDay} nor
+     * {@code dailyCostBudgetUsd} bounds what that costs in a day.
+     */
+    public static final String WARNING_OPEN_WITHOUT_DAILY_LIMIT = "email.open-without-daily-limit";
 
     /**
      * Replies no longer say an AI wrote them ({@code aiDisclosure} emptied) — see

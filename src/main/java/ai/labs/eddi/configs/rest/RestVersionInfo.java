@@ -405,7 +405,7 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
      * the current resource URI, when the resource is live at a different version.
      * </p>
      */
-    private void requireCurrentVersion(String id, Integer version) {
+    public void requireCurrentVersion(String id, Integer version) {
         IResourceStore.IResourceId current;
         try {
             current = resourceStore.getCurrentResourceId(id);

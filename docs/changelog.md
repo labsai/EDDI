@@ -66,7 +66,8 @@ which neither a reader nor an agent's context window could usefully hold.
 | [March 2026](changelog/2026-03.md) | 59 | 183 KB |
 
 The two running registers — **Decision Log** and **Regression Notes** — live at the
-bottom of this file and are never archived.
+bottom of this file. Only their newest rows stay here: rotation moves older ones
+into the same monthly archives, under headings of the same names.
 
 ---
 

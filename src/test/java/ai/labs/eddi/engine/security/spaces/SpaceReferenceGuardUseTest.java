@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -93,6 +94,20 @@ class SpaceReferenceGuardUseTest {
         when(accessGuard.isAdmin()).thenReturn(true);
         assertDoesNotThrow(() -> asAdmin.requireMayUse(new RagConfiguration(), "knowledge base"));
         verifyNoInteractions(adminChecker);
+    }
+
+    @Test
+    @DisplayName("of tenants already known, the spaces the caller is not a member of")
+    void spacesClosedToCaller() {
+        String foreign = SpaceTenants.tenantFor(FOREIGN_SPACE);
+        Set<String> tenants = Set.of(foreign, SpaceTenants.tenantFor(OWN_SPACE), "default");
+        assertEquals(List.of(foreign), guard.spacesClosedToCaller(tenants));
+
+        when(accessGuard.isAdmin()).thenReturn(true);
+        assertEquals(List.of(), guard.spacesClosedToCaller(tenants));
+        when(accessGuard.isAdmin()).thenReturn(false);
+        when(settings.isEnforcing()).thenReturn(false);
+        assertEquals(List.of(), guard.spacesClosedToCaller(tenants));
     }
 
     @Nested

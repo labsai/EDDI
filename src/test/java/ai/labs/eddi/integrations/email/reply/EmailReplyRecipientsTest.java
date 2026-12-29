@@ -134,6 +134,18 @@ class EmailReplyRecipientsTest {
     }
 
     @Test
+    @DisplayName("a conversation stored under a quoted spelling of the sender is the sender's, another one is not")
+    void identityStoredQuoted() {
+        String local = SENDER.substring(0, SENDER.indexOf('@'));
+        String domain = SENDER.substring(SENDER.indexOf('@'));
+        assertTrue(decide(settings(), inbound(State.DONE), mail(), EmailUserIdentity.perSender(INTEGRATION, '"' + local + '"' + domain)).allowed());
+        assertTrue(decide(settings(), inbound(State.DONE), mail(),
+                EmailUserIdentity.perSender(INTEGRATION, "\"\\" + local + '"' + domain)).allowed());
+        assertEquals("identity_mismatch", decide(settings(), inbound(State.DONE), mail(),
+                EmailUserIdentity.perSender(INTEGRATION, "\"" + local + " \"" + domain)).refusal());
+    }
+
+    @Test
     @DisplayName("perSender + originalSenderOnly: the conversation runs as that very address")
     void identityMismatch() {
         assertEquals("identity_mismatch",

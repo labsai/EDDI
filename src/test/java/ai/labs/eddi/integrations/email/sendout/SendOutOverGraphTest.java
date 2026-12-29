@@ -8,15 +8,20 @@ import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
 import ai.labs.eddi.integrations.email.transport.MailTransports;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -87,6 +92,42 @@ class SendOutOverGraphTest {
                 eq(List.of(SendOutTestSupport.JANE, SendOutTestSupport.REQUESTER)));
         verifyNoMoreInteractions(graph);
         verifyNoInteractions(imap);
+    }
+
+    @Test
+    void aStoppedRequesterIsNotInTheGraphSubmission() throws Exception {
+        overGraph();
+        support.suppressions.suppress(SendOutTestSupport.INTEGRATION, SendOutTestSupport.REQUESTER, "manual", Instant.now());
+        String result = send();
+        assertTrue(result.contains("SENT") && result.contains("without the requester's copy"), result);
+        verify(graph).send(eq(SendOutTestSupport.INTEGRATION), any(), any(), eq(SendOutTestSupport.JANE));
+        verifyNoMoreInteractions(graph);
+        verifyNoInteractions(imap);
+    }
+
+    @Test
+    void aRequesterStoppedRightBeforeTheSubmissionIsNotInIt() throws Exception {
+        overGraph();
+        var ledger = new InMemoryEmailMessageLedger() {
+            @Override
+            public synchronized boolean insertIfAbsent(LedgerEntry entry) {
+                support.suppressions.suppress(SendOutTestSupport.INTEGRATION, SendOutTestSupport.REQUESTER, "manual", Instant.now());
+                return super.insertIfAbsent(entry);
+            }
+        };
+        service = new EmailSendOutService(support.directory, ledger, support.suppressions, new MailTransports(List.of(imap, graph)),
+                Duration.ofDays(30));
+        clearInvocations(imap, graph);
+
+        String result = send();
+
+        assertTrue(result.contains("SENT") && result.contains("without the requester's copy"), result);
+        var mime = ArgumentCaptor.forClass(byte[].class);
+        verify(graph).send(eq(SendOutTestSupport.INTEGRATION), any(), mime.capture(), eq(SendOutTestSupport.JANE));
+        String mail = new String(mime.getValue(), StandardCharsets.UTF_8);
+        assertFalse(mail.contains(SendOutTestSupport.REQUESTER), mail);
+        assertTrue(mail.contains(ledger.all().get(0).messageId()), "the mail the row names");
+        verifyNoMoreInteractions(graph);
     }
 
     @Test

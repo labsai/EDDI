@@ -4234,6 +4234,12 @@
     "inboxReason": "Esperando a que {{member}} decida la votación"
   },
   "channels": {
+    "workspaceId": "ID del espacio de trabajo (opcional)",
+    "workspaceIdHint": "El ID de su espacio de trabajo de Slack; empieza por T. Para encontrarlo, abra Slack en un navegador: es la parte de la dirección que sigue a app.slack.com/client/. Solo tiene que introducirlo si se le pide; de lo contrario, el espacio de trabajo se toma del token de bot.",
+    "workspaceIdNeeded": "Introduzca el ID del espacio de trabajo. Es necesario porque hay otras integraciones de Slack que usted no puede editar, y esta no debe atender el mismo espacio de trabajo. Aún no se ha guardado nada.",
+    "slackIdentityNotYours": "El espacio de trabajo de Slack, el token de bot o el secreto de firma ya pertenece a otra integración de Slack o a un agente que usted no puede editar. Pida a su propietario que lo comparta con usted para editarlo, o a un administrador que guarde esta integración.",
+    "duplicateNeedsWorkspaceId": "No se ha duplicado: la copia necesita un ID de espacio de trabajo y el original no tiene ninguno. Abra el original, introduzca su ID de espacio de trabajo, guárdelo y vuelva a duplicarlo.",
+    "openOriginal": "Abrir el original",
     "agentIdPlaceholder": "ID del agente para gestionar mensajes",
     "botToken": "Token del bot",
     "botTokenHint": "Token OAuth del bot. Use una referencia de bóveda para mayor seguridad.",
@@ -4265,7 +4271,11 @@
     "type": "Tipo",
     "unnamed": "Canal sin nombre",
     "version": "Versión",
-    "duplicated": "Canal duplicado"
+    "duplicated": "Canal duplicado",
+    "warning": {
+      "slackWorkspaceFromToken": "Guardado. El espacio de trabajo se toma del token de bot: los mensajes llegarán en cuanto Slack lo confirme. También puede introducir el ID del espacio de trabajo (empieza por T); en cualquier caso, el token de bot debe ser válido.",
+      "slackWorkspaceUnconfirmed": "Guardado, pero esta integración de Slack aún no puede recibir mensajes: Slack no confirmó ningún espacio de trabajo para su token de bot. Corrija el token de bot y guarde de nuevo. También puede introducir el ID del espacio de trabajo (empieza por T), pero no sustituye a un token que funcione."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Canal guardado",
@@ -4890,6 +4900,7 @@
     "noDataFoundToast": "No se encontraron datos para este ID de usuario; no se eliminó nada.",
     "noDataFoundTitle": "No se encontraron datos para este ID de usuario",
     "noDataFoundBody": "No se eliminó nada para «{{userId}}». Revisa el ID por si hay errores tipográficos e inténtalo de nuevo.",
+    "outstandingBody": "Estos datos siguen almacenados. No comunique la supresión como cumplida mientras existan. Haga lo que indica cada entrada a continuación y repita después la supresión para completarla.",
     "reviewTitle": "Hay documentos pendientes de revisión",
     "reviewBody": "Estos documentos se han conservado y aún pueden contener datos de este usuario. Revisa cada uno antes de dar el borrado por cumplido.",
     "reviewToast": "Borrado terminado, pero los documentos conservados aún requieren revisión.",
@@ -6755,6 +6766,14 @@
     }
   },
   "emailChannel": {
+    "maxTurnsPerDay": "Turnos por día, todos los remitentes",
+    "maxTurnsPerDayHint": "El correo que lo supera espera en el buzón hasta el siguiente día UTC y se avisa a los responsables. 0 significa sin límite. Vacío: 1000 en modo conversación sin lista de permitidos; si no, sin límite.",
+    "requireSignedRecipient": "Solo correo escrito a este buzón",
+    "requireSignedRecipientHint": "Activado: un correo solo se ejecuta si el Para o Cc firmado por su remitente nombra este buzón, uno de sus alias o una dirección de abajo. Déjelo desactivado si el correo llega por Cco o mediante una lista que no ha indicado. Desactivado: ese correo se ejecuta, pero sin los derechos adicionales de un rol de remitente.",
+    "acceptedRecipients": "Otras direcciones que entregan aquí",
+    "acceptedRecipientsHint": "Separadas por comas: listas de correo o direcciones de reenvío cuyo correo llega a este buzón. Cuentan como este buzón en Para y Cc.",
+    "trustedBounceDomains": "Dominios de confianza para informes de entrega",
+    "trustedBounceDomainsHint": "Separados por comas, por ejemplo el dominio de un relé de correo. Siempre se aceptan los informes del dominio del destinatario, del de este buzón y del dominio propio de su proveedor SMTP; añada el dominio de un relé cuyos informes lleguen de otros servidores.",
     "modeNote": "Modo disparador: el correo inicia turnos del agente; nunca se envía una respuesta.",
     "openTriggerWarning": "Cualquiera en internet puede hacer que este agente se ejecute: no hay lista de remitentes permitidos y se procesa el correo que no supera la alineación DKIM/DMARC. Añada remitentes permitidos o exija autenticación.",
     "connection": "Conexión",
@@ -6803,6 +6822,10 @@
     "noteExchange": "Exchange Online: use una conexión OAUTH2_CLIENT_CREDENTIALS con el ámbito https://outlook.office365.com/.default y la lista permitida imaps://outlook.office365.com, y conceda a la entidad de servicio de la aplicación acceso solo a este buzón (Add-MailboxPermission). El permiso IMAP.AccessAsApp por sí solo no limita qué buzones puede abrir la aplicación; la restricción es el permiso por buzón. Otros hosts: una conexión BASIC con contraseña de aplicación.",
     "noteToolApprovals": "El contenido del correo es entrada no fiable. Si el agente de destino tiene herramientas que cambian cosas, exija aprobación para ellas (hitlConfig.toolApprovals).",
     "problem": {
+      "maxTurnsPerDay": "El límite diario debe ser un número entero de 0 a 1000000.",
+      "acceptedRecipientsInvalid": "Como máximo 50 entradas, cada una una dirección de correo simple.",
+      "trustedBounceDomainsInvalid": "Como máximo 20 entradas, cada una un nombre de dominio como relay.example.com.",
+      "signedRecipientNeedsAuthentication": "\"Solo correo escrito a este buzón\" necesita la autenticación del remitente: actívela primero.",
       "connectionRequired": "Indique la conexión que guarda la credencial del buzón.",
       "connectionReference": "Introduzca solo el nombre de la conexión, no una referencia ${…}.",
       "hostRequired": "Introduzca el nombre de host del servidor IMAP.",
@@ -6862,6 +6885,7 @@
       "canarySameMailbox": "El canario debe ser otro buzón: uno que la aplicación no debe poder leer."
     },
     "warning": {
+      "openWithoutDailyLimit": "Guardado, pero cualquier remitente puede iniciar conversaciones y nada limita lo que cuesta al día. Defina los turnos por día o un presupuesto diario, o indique los remitentes permitidos.",
       "openTrigger": "Guardado, pero cualquiera en internet puede hacer que este agente se ejecute: no hay lista de remitentes permitidos y se procesa el correo no autenticado.",
       "toolsWithoutApprovals": "Guardado, pero un agente al que apunta esta integración tiene herramientas sin aprobaciones. El contenido del correo es entrada no fiable: añada hitlConfig.toolApprovals para las herramientas que cambian cosas.",
       "aiDisclosureDisabled": "Guardado, pero las respuestas ya no dicen que las escribió una IA. Normas de transparencia como la Ley de IA de la UE esperan que las personas sepan que hablan con una IA.",
@@ -7614,6 +7638,19 @@
     "registerPartial": "El registro falló en {{failed}} de {{total}} servidores"
   },
   "emailLog": {
+    "stopMail": "Detener el correo a esta dirección",
+    "stopMailDone": "Se detuvo el correo a esta dirección. Un administrador puede volver a permitirlo quitando la supresión.",
+    "stopMailDecided": "No se detuvo nada: ya se había decidido. El registro se ha actualizado.",
+    "stopMailFailed": "No se pudo detener el correo a esta dirección.",
+    "why": {
+      "tooComplex": "El formato del correo es demasiado complejo para distinguir el texto oculto del visible, así que no se leyó. Pida al remitente que lo envíe de nuevo como texto sin formato.",
+      "bounceUnverifiedReport": "Un informe de entrega dice que no se pudo entregar una respuesta, pero nada demuestra quién lo escribió. El correo a esa dirección continúa. Para detenerlo, busque la respuesta en este registro y elija \"Detener el correo a esta dirección\".",
+      "bounceUnverifiedReply": "Un informe de entrega dice que no se pudo entregar este correo, pero nada demuestra quién lo escribió. El correo a esa dirección continúa hasta que lo detenga.",
+      "notARecipient": "El Para y Cc firmados por el remitente no nombran este buzón. Si llegó por una lista o una dirección de reenvío, añádala en \"Otras direcciones que entregan aquí\".",
+      "dailyLimit": "Se alcanzó el límite diario de todos los remitentes juntos. El correo espera y se ejecuta el siguiente día UTC, o antes si aumenta el límite.",
+      "throttled": "Este remitente alcanzó su límite diario. El correo espera y se ejecuta el siguiente día UTC.",
+      "roleWithheld": "Se ejecutó sin los derechos adicionales del rol {{role}}: el Para y Cc firmados por el remitente no nombran este buzón. Si llegó por una lista o una dirección de reenvío, añádala en \"Otras direcciones que entregan aquí\"."
+    },
     "title": "Registro de correo",
     "description": "Cada correo que esta integración recibió o envió dentro del periodo de retención del registro (30 días, salvo que el despliegue lo haya cambiado), y por qué no se atendió un correo. El registro de correo no guarda asuntos ni cuerpos.",
     "lookupLabel": "Buscar Message-ID",

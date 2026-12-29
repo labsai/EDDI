@@ -58,6 +58,13 @@ class EmailAddressCaseTest {
     }
 
     @Test
+    @DisplayName("a sender list entry stored in quotes names the same address")
+    void listedInQuotes() {
+        assertTrue(SenderPatterns.matchesAny("alice@example.com", List.of("\"Alice\"@Example.com")));
+        assertFalse(SenderPatterns.matchesAny("bob@example.com", List.of("\"alice\"@example.com")));
+    }
+
+    @Test
     @DisplayName("an erasure request finds what was recorded for the other spelling")
     void erasure() {
         Instant now = Instant.now();

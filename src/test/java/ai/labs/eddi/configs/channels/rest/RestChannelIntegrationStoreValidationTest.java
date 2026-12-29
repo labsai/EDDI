@@ -575,7 +575,9 @@ class RestChannelIntegrationStoreValidationTest {
             when(resolver.resolveValue(eq("${vault:short}"), any())).thenReturn("a".repeat(15));
             when(resolver.resolveValue(eq("${vault:ok}"), any())).thenReturn("a".repeat(16));
             when(resolver.resolveValue(eq("${vault:later}"), any())).thenReturn("${vault:later}");
-            var strict = new RestChannelIntegrationStore(null, null, mock(ResourceAccessGuard.class), resolver);
+            var guard = mock(ResourceAccessGuard.class);
+            when(guard.isAdmin()).thenReturn(true);
+            var strict = new RestChannelIntegrationStore(null, null, guard, resolver);
 
             var ex = assertThrows(BadRequestException.class,
                     () -> strict.validateConfiguration(webhook(Map.of("signingSecret", "${vault:short}"))));
@@ -589,6 +591,19 @@ class RestChannelIntegrationStoreValidationTest {
             when(resolver.resolveValue(eq("${vault:other/short}"), any())).thenReturn("a".repeat(3));
             assertDoesNotThrow(() -> strict.validateConfiguration(webhook(Map.of("signingSecret", "${vault:other/short}"))));
             verify(resolver, never()).resolveValue(eq("${vault:other/short}"), any());
+        }
+
+        @Test
+        @DisplayName("for a caller who does not manage the vault the secret is not measured: the save answers the same for a short one, a long one and none")
+        void secretIsMeasuredForAdministratorsOnly() {
+            var resolver = mock(SecretResolver.class);
+            when(resolver.resolveValue(eq("${vault:short}"), any())).thenReturn("a".repeat(15));
+            var editor = new RestChannelIntegrationStore(null, null, mock(ResourceAccessGuard.class), resolver);
+
+            assertDoesNotThrow(() -> editor.validateConfiguration(webhook(Map.of("signingSecret", "${vault:short}"))));
+            assertDoesNotThrow(() -> editor.validateConfiguration(webhook(Map.of("signingSecret", "${vault:no-such}"))));
+
+            verify(resolver, never()).resolveValue(any(), any());
         }
 
         @Test

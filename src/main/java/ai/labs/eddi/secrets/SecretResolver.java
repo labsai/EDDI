@@ -1455,14 +1455,17 @@ public class SecretResolver {
     /**
      * @param unavailable
      *            the grant could not be read at all (a provider outage), which says
-     *            nothing about what it allows: still refused, but as a temporary
-     *            condition ({@link SecretChangingException}: 503, not counted as a
-     *            refusal, retried by background work instead of dead-lettered)
+     *            nothing about what it allows: still refused, but as a condition
+     *            that may pass ({@link SecretChangingException}: 503, not counted
+     *            as a refusal, retried by background work instead of dead-lettered)
      */
     private boolean refuse(SecretReference ref, SecretAccess access, String usedFor, String why, boolean unavailable) {
         String message = "Vault secret " + ref.toReferenceString() + " is not resolved for " + access.describe()
-                + (usedFor != null ? " (" + usedFor + ")" : "") + ": " + why + ". The grant is checked whenever a secret is resolved, "
-                + "not only when an agent is deployed. " + fixFor(ref, access);
+                + (usedFor != null ? " (" + usedFor + ")" : "") + ": " + why + ". " + (unavailable
+                        // Says nothing about what the grant allows, so nobody is told to widen it.
+                        ? "Try again later. If it stays so, an administrator checks the vault and this secret's access list; the server "
+                                + "log has the reason."
+                        : "The grant is checked whenever a secret is resolved, not only when an agent is deployed. " + fixFor(ref, access));
         if (grantEnforcement == VaultGrantGate.Mode.WARN) {
             String warnedKey = cacheKey(ref) + "|" + access.kind() + "|" + access.agentId() + "|" + access.purpose();
             if (grantWarnings.asMap().putIfAbsent(warnedKey, Boolean.TRUE) == null) {
@@ -1472,7 +1475,7 @@ public class SecretResolver {
         }
         if (unavailable) {
             LOGGER.warn(sanitize(message));
-            throw new SecretChangingException(message + " This is temporary: retry shortly.");
+            throw new SecretChangingException(message);
         }
         grantRefusalCounter.increment();
         LOGGER.warn(sanitize(message));
@@ -1635,7 +1638,7 @@ public class SecretResolver {
             finishInvalidationOf(cacheKey);
             intervalsFinished(intervals);
         }
-        LOGGER.infof("Cache invalidated for: %s", cacheKey);
+        LOGGER.infof("Cache invalidated for: %s", sanitize(cacheKey));
         fireInvalidationListeners(reference);
     }
 

@@ -1,3 +1,7 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 package ai.labs.eddi.utils;
 
 import java.util.ArrayList;
@@ -251,6 +255,9 @@ public class PathNavigator {
         }
 
         String[] segments = path.split("\\.");
+        if (segments.length == 0) {
+            return; // dots only: names nothing
+        }
         Object current = root;
 
         // Navigate to the parent of the target
@@ -289,6 +296,9 @@ public class PathNavigator {
     private static Object navigatePath(String path, Object root) {
         Object current = root;
         String[] segments = path.split("\\.");
+        if (segments.length == 0) {
+            return null; // dots only: names nothing, and never the root itself
+        }
 
         for (String segment : segments) {
             if (current == null) {

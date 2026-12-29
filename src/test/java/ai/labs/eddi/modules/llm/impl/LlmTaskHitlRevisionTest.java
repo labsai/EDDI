@@ -87,6 +87,7 @@ class LlmTaskHitlRevisionTest {
     private AgentOrchestrator agentOrchestrator;
     private PrePostUtils prePostUtils;
     private ChatModel chatModel;
+    private final RagContextProvider ragContextProvider = mock(RagContextProvider.class);
     private ConversationMemory memory;
     private LlmTask llmTask;
     private final ChatTranscriptCodec codec = new ChatTranscriptCodec();
@@ -114,7 +115,7 @@ class LlmTaskHitlRevisionTest {
 
         llmTask = new LlmTask(mock(IResourceClientLibrary.class), new DataFactory(), memoryItemConverter, templatingEngine,
                 new JsonSerialization(new ObjectMapper()), prePostUtils, chatModelRegistry, mock(IApiCallExecutor.class), mock(IAgentStore.class),
-                mock(IWorkflowStore.class), mock(RagContextProvider.class), new TokenCounterFactory(), mock(ConversationSummarizer.class),
+                mock(IWorkflowStore.class), ragContextProvider, new TokenCounterFactory(), mock(ConversationSummarizer.class),
                 promptSnippetService, globalVariableResolver, counterweightService, identityMaskingService, agentOrchestrator,
                 new ConversationHistoryBuilder(), new SimpleMeterRegistry(), new CallerIdentityContext(null, null));
 
@@ -179,6 +180,17 @@ class LlmTaskHitlRevisionTest {
     void revisionStopsWhenGrantsCannotBeChecked() throws Exception {
         llmTask.teamGrantPruner = mock(TeamGrantPruner.class);
         when(llmTask.teamGrantPruner.beforeTurn(memory.getConversationId(), "user-1")).thenReturn(false);
+        modelAnswers("revised");
+
+        assertFalse(llmTask.reviseAnswer(memory, config(false), new HitlRevisionRequest(candidate("the draft", false, 0), NOTE, 1)));
+
+        verifyNoInteractions(chatModel, chatModelRegistry);
+    }
+
+    @Test
+    @DisplayName("an answer from a personal knowledge base is not revised once the agent is no longer approved for it")
+    void revisionAsksForTheApprovalAgain() throws Exception {
+        when(ragContextProvider.noLongerApproved(any(), any())).thenReturn(List.of("Notes"));
         modelAnswers("revised");
 
         assertFalse(llmTask.reviseAnswer(memory, config(false), new HitlRevisionRequest(candidate("the draft", false, 0), NOTE, 1)));

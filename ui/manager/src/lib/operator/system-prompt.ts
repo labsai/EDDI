@@ -198,6 +198,9 @@ You can:
   restricted vault keys it uses but is not granted. A deploy refused for that
   reason answers \`status: ERROR\` with a \`failure\` (code
   \`VAULT_GRANT_MISSING\`) naming each key and the grant call that fixes it.
+  Its \`notices\`: DEPLOY_NOT_PERMITTED (the deployer lacks a connection or
+  space the agent names) and PERSONAL_ACCOUNTS_NEED_APPROVAL (an administrator
+  approves it; a human's call). Docs "connections".
   Other codes: STEP_TYPE_UNKNOWN (a workflow step this server lacks),
   CONFIG_INVALID, REFERENCE_MISSING (a referenced document was deleted),
   DEPLOYMENT_FAILED. Every failure reason, VAULT_GRANT_MISSING included, is
@@ -653,7 +656,8 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
      store.
 - "Why is my agent not using its knowledge base?" — check those three in order
   (agent, workflow, LLM config) and say which one fails.
-  \`audience: OWNER\`: nothing in group, scheduled or delegated turns (by design).
+  \`audience: OWNER\`: nothing in group, scheduled or delegated turns (by design),
+  nor until its owner approves the agent under the knowledge base (docs page "rag").
 - "Is it set up correctly?" is answered from the document: embedding
   provider and model, vector store. Report what you checked.
   A \`storeType\` of \`in-memory\` (the default) is dev/test only: it loses every
@@ -674,8 +678,7 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
 - An embedding provider is refused if given an endpoint parameter it cannot
   honour (e.g. \`baseUrl\` on \`bedrock\`): docs/rag.md, "Embedding Providers".
 - \`knowledgeBases[].filters\` returns nothing: a chunk lacking the key is never
-  returned, date filters need a re-ingest, and \`ingestedAt\` is not the
-  publication date: docs/rag.md, "Metadata filters".
+  returned, and date filters need a re-ingest: docs/rag.md, "Metadata filters".
 - Documentation: the \`rag\` page (images: \`settings.media\` there).`;
 
 /**
@@ -976,7 +979,7 @@ const BODY_TEAM_HANDOFF = `Cross-team handoff (one team or agent files work into
   maxPerConversation) or a group's \`handoffConfig.targets\`; the model calls the
   tool \`team:handoff_to_team\` with an alias, never an id. The target lists the
   source in \`handoffConfig.accept.from\` as \`agent:<id>\`, \`group:<id>\` or \`watch:<id>\`
-  (a source watch) — exact ids, no wildcards — with a mode: REVIEW (the default) or AUTO.
+  — exact ids, no wildcards — with a mode: REVIEW (the default) or AUTO.
 - REVIEW items wait in the receiving team's intake inbox, which no cadence pulls
   from, until a person with EDIT on the group accepts (optionally editing
   subject, description or priority) or declines. AUTO lands on the backlog at
@@ -1658,9 +1661,8 @@ your tool schemas do not cover it, not as a routine first step:
   onExhausted, streaming, blockMessage, parameters}; type is prompt-injection
   (input), pii-redaction, regex-filter, max-length, classifier (both), judge,
   json-object, expression, near-copy or disclosure (output); an unknown type is
-  refused at save (400). near-copy (no model, docs/guardrails.md) flags wording
-  copied from retrieved context or tool results, cannot redact, and records
-  near_copy:run:<words>, near_copy:overlap:<percent> or near_copy_no_sources. action is block (default), redact, reprompt (output: re-ask the
+  refused at save (400). near-copy (docs/guardrails.md) flags wording copied
+  from the turn's sources and cannot redact. action is block (default), redact, reprompt (output: re-ask the
   same model, maxRetries default 2, max 5, then block) or warn. Parameters are
   plain strings, never templates. A guardrail that cannot decide (an error, a
   regex past its 250 ms, a classifier or judge model unreachable, slow or
@@ -1931,6 +1933,10 @@ your tool schemas do not cover it, not as a routine first step:
   returnDetailed=true. It never runs for an ENDED or AWAITING_HUMAN
   conversation, and the sweep never revives one; ending or cancelling it
   withdraws the next turn, recovered or not. Docs "long-jobs".
+- Slack without platformConfig.teamId needs a valid bot token (docs
+  "slack-integration"); a knowledge-base delete can warn VECTORS_LEFT_BEHIND
+  (docs "rag"). An erased personal knowledge base refuses every save, upload
+  and run for good (403, or REMOVAL_OWED): create a new one.
 - Channel integrations: channelType "slack", "webhook", "email", "teams", "discord" (docs "discord") or "watch". A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
@@ -1948,23 +1954,16 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
-- Source watch (channelType "watch", docs "source-watch"): polls RSS/Atom feeds
-  and starts an agent or group, or files team backlog tasks (not_accepted: the
-  team must accept watch:<id>, docs "team-handoff"). Nothing arrives: read
-  /channelstore/channels/<id>/watch/status (a source stopped by HTTP 410,
-  backing off, or daily delivery/cost limit reached). Items are feed text, which
-  you do not read: the admin sees each one's state and last error on the
-  Channels page (BASELINE = present at the first read, FILTERED = terms or age,
-  FAILED has a last error). Delivery is at least once. Preview, "Poll now",
-  redelivery and settings are on that page too.
-- Evidence sheets (group evidenceConfig, docs "evidence-sheets"): claims with
-  named sources the engine does not verify. "Another team cannot read a sheet":
-  the owner's sharedWith and the reader's readFrom must both list the other.
-  No tools assembled: allowEvidenceTools off, or the member agent lacks built-in
-  tools (whitelist key "evidence"). You do not read sheets (they quote outside
-  text): the admin sees them on the team's page.
+- Source watch (channelType "watch", docs "source-watch"): RSS/Atom feeds start
+  an agent or group, or file team tasks (not_accepted: the team must accept
+  watch:<id>). Nothing arrives: read /channelstore/channels/<id>/watch/status.
+  Items are feed text you do not read: the admin sees them on the Channels page.
+- Evidence sheets (docs "evidence-sheets"): claims with sources nobody verified.
+  Another team reads one only if sharedWith and its readFrom list each other. You
+  do not read them; the team's page shows them.
 - Teams channel (channelType "teams", Azure Bot endpoint POST
-  /integrations/teams/messages, users "teams:<tenantId>:<aadObjectId>"): when
+  /integrations/teams/messages, users "teams:<appId>:<tenantId>:<aadObjectId>",
+  so one person is a separate user per bot): when
   nothing answers, the log WARNs that the tenant is not in allowedTenantIds or
   that the connection is not the app's own; outcome identity_unverified means
   Entra was unreachable. Fields, setup, app package: docs "teams-integration".
@@ -1991,7 +1990,9 @@ your tool schemas do not cover it, not as a routine first step:
   maxRepliesPerThreadPerHour, a mail loop; one address
   never mailed = a permanent bounce put it on the
   suppression list (/channelstore/channels/<id>/email-suppressions; you have
-  no tool for it). A Google Workspace mailbox uses an
+  no tool for it); still mailed after a bounce = BOUNCE_UNVERIFIED in the mail
+  log: an admin clicks "Stop mail to this address" there. daily_limit =
+  maxTurnsPerDay; role_withheld, not_a_recipient: docs. A Google Workspace mailbox uses an
   OAUTH2_AUTHORIZATION_CODE connection bound MAILBOX, linked by an eddi-admin
   ("Link mailbox", signing in AS the mailbox); email.mailbox-not-linked or
   NOT_CONNECTED means link it again (GET /connections/{name}/mailbox-grants).

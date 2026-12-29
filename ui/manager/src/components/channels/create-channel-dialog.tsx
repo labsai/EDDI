@@ -1,11 +1,11 @@
 import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 import { useState, useCallback } from "react";
 import { toast } from "sonner";
-import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, ChevronLeft, AlertCircle } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
+import { SlackWorkspaceField } from "./slack-settings";
 import { SchemeHint } from "./webhook-settings";
 import { EmailPlatformFields } from "./email-settings";
 import { DiscordPlatformFields } from "./discord-settings";
@@ -22,7 +22,7 @@ import {
   withEmailFixedKeys,
   type EmailControlLike,
 } from "@/lib/email-channel";
-import { toastChannelWarnings } from "@/lib/email-channel-messages";
+import { channelErrorMessage, isSlackWorkspaceNeeded, toastChannelWarnings } from "@/lib/email-channel-messages";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
 import { isEmptyOrReference } from "@/lib/channel-secrets";
 import { StepDots } from "@/components/shared/step-dots";
@@ -57,6 +57,9 @@ export function CreateChannelDialog({
   const [name, setName] = useState("");
   const [channelType, setChannelType] = useState("slack");
   const [channelId, setChannelId] = useState("");
+  const [teamId, setTeamId] = useState("");
+  // The last attempt was refused because the workspace ID is missing.
+  const [teamIdNeeded, setTeamIdNeeded] = useState(false);
   const [botToken, setBotToken] = useState("");
   const [signingSecret, setSigningSecret] = useState("");
   const [signatureScheme, setSignatureScheme] = useState("eddi-v1");
@@ -72,6 +75,8 @@ export function CreateChannelDialog({
     setName("");
     setChannelType("slack");
     setChannelId("");
+    setTeamId("");
+    setTeamIdNeeded(false);
     setBotToken("");
     setSigningSecret("");
     setSignatureScheme("eddi-v1");
@@ -130,6 +135,7 @@ export function CreateChannelDialog({
         ? { signingSecret: signingSecret.trim(), signatureScheme }
         : {
             channelId: channelId.trim(),
+            ...(teamId ? { teamId } : {}),
             botToken: botToken.trim(),
             signingSecret: signingSecret.trim(),
           },
@@ -141,6 +147,7 @@ export function CreateChannelDialog({
       defaultTargetName: "default",
     };
 
+    setTeamIdNeeded(false);
     try {
       const result = await createMutation.mutateAsync(config);
       const location = result?.location ?? "";
@@ -151,7 +158,13 @@ export function CreateChannelDialog({
       onOpenChange(false);
       reset();
     } catch (err) {
-      toast.error(getErrorMessage(err));
+      if (isSlackWorkspaceNeeded(err)) {
+        // Asked for at its field; everything entered stays.
+        setTeamIdNeeded(true);
+        setStep("credentials");
+        return;
+      }
+      toast.error(channelErrorMessage(err, t));
     }
   };
 
@@ -265,6 +278,7 @@ export function CreateChannelDialog({
                 <Input id="create-channel-id" data-testid="create-channel-id" value={channelId} onChange={(e) => setChannelId(e.target.value)} placeholder="C0123ABCDEF" autoFocus />
                 <p className="text-xs text-muted-foreground">{t("channels.channelIdHint", "Right-click a Slack channel → View channel details → copy the Channel ID")}</p>
               </div>
+              <SlackWorkspaceField testId="create-channel-workspace-id" value={teamId} onChange={setTeamId} needed={teamIdNeeded} />
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-foreground">{t("channels.botToken", "Bot Token")}</label>
                 <SecretKeyPicker referenceOnly usage="channel" testId="create-channel-bot-token" value={botToken} onChange={setBotToken} placeholder="${vault:slack-bot-token}" />

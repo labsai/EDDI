@@ -10,6 +10,8 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.approvals.ApprovalOverview;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
@@ -25,9 +27,12 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.IngestionBudgets;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.PinnedDestination;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Announced;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.OwedAt;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
@@ -39,11 +44,15 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
+import ai.labs.eddi.secrets.SecretResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import jakarta.ws.rs.BadRequestException;
+import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -52,7 +61,9 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -61,6 +72,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -95,6 +107,89 @@ public class RestRagStore implements IRestRagStore {
     }
 
     /**
+     * Whether the caller belongs to the spaces whose secrets and variables a
+     * knowledge base names. Null when built outside the container, where the check
+     * is skipped.
+     */
+    private SpaceReferenceGuard spaceReferenceGuard;
+
+    @Inject
+    void useSpaceReferenceGuard(SpaceReferenceGuard guard) {
+        this.spaceReferenceGuard = guard;
+    }
+
+    /**
+     * Writes the audit record of vectors a deletion left in a store it did not
+     * open. Null when built outside the container, where nothing is recorded.
+     */
+    private AdminActionRecorder adminActions;
+
+    @Inject
+    void useAdminActions(AdminActionRecorder recorder) {
+        this.adminActions = recorder;
+    }
+
+    /**
+     * Saving a knowledge base is using what it names: the server opens its vector
+     * store later, for maintenance and for its deletion, with no caller to ask. So
+     * whoever saves it must belong to every space whose secret or variable it names
+     * — the rule ingestion and search apply when they run it.
+     */
+    private void requireSpaceMember(RagConfiguration configuration) {
+        if (spaceReferenceGuard != null) {
+            spaceReferenceGuard.requireSpaceMember(configuration, "knowledge base");
+        }
+    }
+
+    /**
+     * Whether this request may open the vector store of a knowledge base that is
+     * already stored: its caller belongs to every space the stored document names.
+     * A stored one may predate the rule, or its saver may have left the space.
+     */
+    private boolean mayOpenStoreOf(RagConfiguration stored) {
+        return stored == null || spaceReferenceGuard == null || spaceReferenceGuard.isSpaceMember(stored, "knowledge base");
+    }
+
+    /**
+     * Whether a removal may open the store, and the store parameters it was decided
+     * for.
+     *
+     * @param pinned
+     *            what the removal, or the record of what is left, has to use;
+     *            {@code null} where no membership is asked for (the removal then
+     *            expands the parameters itself) or the parameters could not be
+     *            expanded, which is not allowed
+     */
+    private record StoreAccess(boolean allowed, PinnedDestination pinned) {
+
+        /** Without the store parameters. */
+        @Override
+        public String toString() {
+            return "StoreAccess[allowed=" + allowed + "]";
+        }
+    }
+
+    /**
+     * {@link #mayOpenStoreOf} for a removal: the store parameters are expanded
+     * once, judged, and handed on, so a variable changed in between cannot make the
+     * removal use a secret the caller was not judged by.
+     */
+    private StoreAccess storeAccessOf(String id, RagConfiguration stored) {
+        boolean allowed = mayOpenStoreOf(stored);
+        if (allowed && (stored == null || spaceReferenceGuard == null || !spaceReferenceGuard.isEnforcing())) {
+            return new StoreAccess(true, null);
+        }
+        try {
+            PinnedDestination pinned = sourceIngestionService.pinStore(id, stored);
+            return new StoreAccess(allowed && spaceReferenceGuard.isSpaceMember(pinned.binding(), "knowledge base"), pinned);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The store parameters of knowledge base %s could not be expanded, so its store is not opened: %s",
+                    LogSanitizer.sanitize(id), LogSanitizer.sanitize(e.getMessage()));
+            return new StoreAccess(false, null);
+        }
+    }
+
+    /**
      * The rules of a knowledge base with audience {@code OWNER}. Without the
      * container it knows no caller and refuses every one of them.
      */
@@ -103,6 +198,80 @@ public class RestRagStore implements IRestRagStore {
     @Inject
     void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
         this.ownerGuard = guard;
+    }
+
+    /**
+     * Which agents a personal knowledge base's owner lets answer from it. Null when
+     * built outside the container, where the endpoints answer 503.
+     */
+    private KnowledgeBaseApprovals approvals;
+
+    @Inject
+    void useApprovals(KnowledgeBaseApprovals knowledgeBaseApprovals) {
+        this.approvals = knowledgeBaseApprovals;
+    }
+
+    private KnowledgeBaseApprovals approvalsOf(String id) {
+        if (approvals == null) {
+            throw new ServiceUnavailableException("The approvals of this knowledge base cannot be read right now.");
+        }
+        restVersionInfo.requireViewAccess(id);
+        return approvals;
+    }
+
+    @Override
+    public ApprovalOverview readApprovals(String id, String agentId, Integer agentVersion) {
+        try {
+            return approvalsOf(id).overview(id, agentId, agentVersion);
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw sneakyThrow(e);
+        }
+    }
+
+    @Override
+    public ApprovalOverview.AgentApproval approveAgent(String id, String agentId, Integer agentVersion, String seen) {
+        return approvalsOf(id).approve(id, agentId, agentVersion, seen);
+    }
+
+    @Override
+    public Response revokeAgentApproval(String id, String agentId, Integer agentVersion) {
+        approvalsOf(id).revoke(id, agentId, agentVersion);
+        return Response.noContent().build();
+    }
+
+    /**
+     * Before a permanent delete removes anything: afterwards nobody could repeat it
+     * for an approval that is left.
+     */
+    private void forgetApprovalsFirst(String id) {
+        if (approvals == null) {
+            return;
+        }
+        try {
+            approvals.forgetKnowledgeBase(id);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Knowledge base %s is not deleted: its approvals could not be removed: %s", LogSanitizer.sanitize(id),
+                    LogSanitizer.sanitize(e.getMessage()));
+            throw new ServiceUnavailableException("Nothing was deleted, because the approvals of agents for this knowledge base could not be "
+                    + "removed just now. Repeat the permanent delete in a moment.");
+        }
+    }
+
+    /**
+     * Again after the delete, for an approval given meanwhile. One stored after
+     * this is removed by the approving request, which finds the knowledge base
+     * gone.
+     */
+    private void forgetApprovals(String id) {
+        if (approvals == null) {
+            return;
+        }
+        try {
+            approvals.forgetKnowledgeBase(id);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Could not remove the approvals of deleted knowledge base %s: %s", LogSanitizer.sanitize(id),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
     }
 
     /**
@@ -317,6 +486,7 @@ public class RestRagStore implements IRestRagStore {
         // change — and the 400s would also confirm the resource exists.
         restVersionInfo.requireEditAccess(id);
         prepareForWrite(ragConfiguration, interactive);
+        requireSpaceMember(ragConfiguration);
         requireMayUseSourceConnections(ragConfiguration);
         // Read before writing: a source removed from sources[] must lose its
         // schedule, and afterwards there is nothing left to say which ones existed.
@@ -369,12 +539,15 @@ public class RestRagStore implements IRestRagStore {
             vectorSpaceGuard.adoptPreviousIfAbsent(id, previous);
         }
         Set<String> previousSourceIds = sourceIdsOf(previous);
+        // Before the write, and before anything is announced. The store parameters the
+        // caller was judged by are the ones everything below uses.
+        PinnedDestination removeAt = requireMayRemoveSources(id, previous, ragConfiguration);
         // Before the write: a removal whose cleanup the vault grant would refuse is
         // refused here (403), rather than saved with its content left retrievable.
-        sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
+        sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration, removeAt);
         // On record before the write, so that no run of a source that takes a removed
         // one's place can write what the removal is about to take.
-        List<Announced> announced = sourceIngestionService.announceRemovals(id, version, previous, ragConfiguration);
+        List<Announced> announced = sourceIngestionService.announceRemovals(id, version, previous, ragConfiguration, removeAt);
         Response response;
         try {
             response = restVersionInfo.update(id, version, ragConfiguration);
@@ -393,9 +566,36 @@ public class RestRagStore implements IRestRagStore {
         forgetIngestionStateOnMove(id, previous, ragConfiguration);
         // Before the schedules, and only once the write succeeded: a source that is
         // gone from the document must not leave its documents answering questions.
-        discardRemovedSources(id, previous, ragConfiguration, announced);
+        discardRemovedSources(id, previous, ragConfiguration, announced, removeAt);
         syncIngestionSchedules(response, id, ragConfiguration, previousSourceIds);
         return withEmbeddingSpaceWarning(response, id, previous, ragConfiguration);
+    }
+
+    /**
+     * Removing a source empties it at the store the previous version names, and a
+     * caller who is no member of a space that version uses may not make the server
+     * connect there. Refused rather than saved with the content left behind: unlike
+     * a deletion, the update can simply be made by someone who may.
+     *
+     * @return the store parameters the removal has to use, as
+     *         {@link StoreAccess#pinned}; {@code null} also when no source goes
+     */
+    private PinnedDestination requireMayRemoveSources(String id, RagConfiguration previous, RagConfiguration updated) {
+        if (!sourceIngestionService.removesSourceContent(previous, updated)) {
+            return null;
+        }
+        StoreAccess access = storeAccessOf(id, previous);
+        if (access.allowed()) {
+            return access.pinned();
+        }
+        if (access.pinned() == null) {
+            throw new ServiceUnavailableException("This update removes a source, but the parameters of the vector store that holds what it "
+                    + "ingested could not be determined, so nothing was changed. The server log has the reason. Keep the source, or repeat "
+                    + "the update once every variable those parameters name can be read.");
+        }
+        throw new ForbiddenException("This update removes a source, and what it ingested is in a vector store that uses secrets or "
+                + "variables of a space you are not a member of, so it cannot be removed for you. Keep the source, or ask a member "
+                + "of that space or an administrator to remove it.");
     }
 
     /**
@@ -414,12 +614,28 @@ public class RestRagStore implements IRestRagStore {
         }
     }
 
-    private void removeVectorsQuietly(String id, RagConfiguration knowledgeBase) {
+    /**
+     * @return empty when they are gone; {@link OwedAt#ITS_STORE} when the vault
+     *         grant refused the removal, so nothing was opened;
+     *         {@link OwedAt#UNKNOWN} when it failed otherwise, or the grant could
+     *         not be checked, which is logged
+     */
+    private Set<OwedAt> removeVectorsQuietly(String id, RagConfiguration knowledgeBase, PinnedDestination pinned) {
         try {
-            embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase);
+            if (pinned == null) {
+                embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase);
+            } else {
+                embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase, pinned.binding());
+            }
+            return Set.of();
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            LOGGER.errorf("The vectors of personal knowledge base %s were not removed: %s", LogSanitizer.sanitize(id),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return Set.of(RagSourceIngestionService.grantUnchecked(e) ? OwedAt.UNKNOWN : OwedAt.ITS_STORE);
         } catch (RuntimeException e) {
             LOGGER.errorf("Could not remove the vectors of personal knowledge base %s: %s", LogSanitizer.sanitize(id),
                     e.getClass().getSimpleName());
+            return Set.of(OwedAt.UNKNOWN);
         }
     }
 
@@ -590,9 +806,10 @@ public class RestRagStore implements IRestRagStore {
      * has to be visible — what is left behind is content the operator believes is
      * gone.
      */
-    private void discardRemovedSources(String id, RagConfiguration previous, RagConfiguration updated, List<Announced> announced) {
+    private void discardRemovedSources(String id, RagConfiguration previous, RagConfiguration updated, List<Announced> announced,
+                                       PinnedDestination removeAt) {
         try {
-            sourceIngestionService.discardRemovedSources(id, previous, updated, announced);
+            sourceIngestionService.discardRemovedSources(id, previous, updated, announced, removeAt);
         } catch (RuntimeException e) {
             LOGGER.errorf(e, "Could not remove what the sources dropped from knowledge base %s had ingested; "
                     + "their chunks stay retrievable and nothing lists them", LogSanitizer.sanitize(id));
@@ -602,6 +819,7 @@ public class RestRagStore implements IRestRagStore {
     @Override
     public Response createRag(RagConfiguration ragConfiguration) {
         prepareForWrite(ragConfiguration);
+        requireSpaceMember(ragConfiguration);
         requireMayUseSourceConnections(ragConfiguration);
         requireMayAuthorProvider(ragConfiguration, null);
         ownerGuard.prepareCreate(ragConfiguration);
@@ -1049,25 +1267,79 @@ public class RestRagStore implements IRestRagStore {
         // schedules belonged to this knowledge base, and an orphaned schedule keeps
         // crawling a third-party site on behalf of a config that no longer exists.
         RagConfiguration deleted = readQuietly(id, version);
+        // There, but not readable: what it holds is then not removed by this delete.
+        boolean unreadable = deleted == null && hasCurrentVersion(id);
+        List<String> leftBehind = new ArrayList<>();
+        // Whether the answer already covers every removal on record.
+        boolean recordsAnswered = false;
         if (Boolean.TRUE.equals(permanent)) {
-            removePersonalContentFirst(id, version, Boolean.TRUE.equals(force));
+            recordsAnswered = removePersonalContentFirst(id, version, Boolean.TRUE.equals(force), leftBehind);
         }
         Response response = restVersionInfo.delete(id, version, permanent, Boolean.TRUE.equals(force));
+
+        if (Boolean.TRUE.equals(permanent)) {
+            forgetApprovals(id);
+        }
 
         // Only once no readable version is left. Deleting an OLD version of a
         // knowledge base that is still deployed at a newer one used to remove the
         // live version's schedules, so it silently stopped crawling.
-        if (deleted != null && !hasCurrentVersion(id)) {
+        boolean gone = Boolean.TRUE.equals(permanent) || isGone(id, leftBehind);
+        if (deleted != null && gone) {
+            // A stored knowledge base may name a space its deleter is no member of. The
+            // deletion still completes, but opens nothing: the schedules, the ingestion
+            // state and the uploaded files go, the store is left as it is, and the answer
+            // says what is left there.
+            StoreAccess access = storeAccessOf(id, deleted);
+            boolean mayOpenStore = access.allowed();
+            Set<OwedAt> owedAt = EnumSet.noneOf(OwedAt.class);
             try {
-                sourceIngestionService.removeSchedules(id, deleted);
+                if (mayOpenStore) {
+                    owedAt.addAll(sourceIngestionService.removeSchedules(id, deleted, access.pinned()));
+                } else {
+                    // What is EDDI's own (schedules, state, uploaded files) goes all the same.
+                    sourceIngestionService.eraseContentWithoutStore(id, deleted);
+                }
             } catch (RuntimeException e) {
+                owedAt.add(OwedAt.UNKNOWN);
                 LOGGER.errorf(e, "Could not remove ingestion schedules for knowledge base %s",
                         LogSanitizer.sanitize(id));
             }
-            if (KnowledgeBaseAudience.isOwnerOnly(deleted)) {
-                // Its sources' content went with the schedules; this is what was ingested
-                // directly. One person's documents must not outlive the knowledge base.
-                removeVectorsQuietly(id, deleted);
+            boolean personal = KnowledgeBaseAudience.isOwnerOnly(deleted);
+            boolean directUnknown = false;
+            if (!mayOpenStore) {
+                // Only where an ordinary delete would have removed something: what a
+                // shared knowledge base was handed directly is kept by every delete.
+                boolean hasSources = deleted.getSources() != null && !deleted.getSources().isEmpty();
+                if (leftBehind.isEmpty() && holdsVectorsElsewhere(deleted) && (personal || hasSources)) {
+                    leftBehind.add(leftInStore(id, deleted, null));
+                }
+            } else if (!recordsAnswered || leftBehind.isEmpty()) {
+                // Not after a permanent delete that already answered for the content.
+                if (personal && leftBehind.isEmpty()) {
+                    // Its sources' content went with the schedules; this is what was
+                    // ingested directly. One person's documents must not outlive the
+                    // knowledge base.
+                    Set<OwedAt> direct = removeVectorsQuietly(id, deleted, access.pinned());
+                    directUnknown = direct.contains(OwedAt.UNKNOWN);
+                    owedAt.addAll(direct);
+                }
+                if (owedAt.contains(OwedAt.ITS_STORE)) {
+                    leftBehind.add(owedUntilGranted(id, deleted, personal && !Boolean.TRUE.equals(permanent)));
+                }
+                if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
+                    leftBehind.add(OWED_AT_ANOTHER_STORE);
+                }
+                recordsAnswered = true;
+            }
+            if (owedAt.contains(OwedAt.UNKNOWN)) {
+                // Whatever else is said: no other sentence covers it, and it covers a
+                // removal on record.
+                String said = notChecked(id, directUnknown && !Boolean.TRUE.equals(permanent));
+                if (!leftBehind.contains(said)) {
+                    leftBehind.add(said);
+                }
+                recordsAnswered = true;
             }
             // Same rule as the schedules: deleting an old version of a knowledge base
             // that is still live at a newer one must not empty its in-memory store.
@@ -1077,8 +1349,203 @@ public class RestRagStore implements IRestRagStore {
                 LOGGER.errorf(e, "Could not release the in-memory vector store of deleted knowledge base %s",
                         LogSanitizer.sanitize(id));
             }
+        } else if (unreadable && !recordsAnswered && leftBehind.isEmpty() && gone) {
+            LOGGER.errorf("Knowledge base %s could not be read before it was deleted, so its schedules and its content were not removed",
+                    LogSanitizer.sanitize(id));
+            leftBehind.add(notChecked(id, false));
+            recordsAnswered = true;
         }
-        return response;
+        if (!recordsAnswered && gone) {
+            addStillOnRecord(id, leftBehind);
+        }
+        return withLeftBehind(response, leftBehind);
+    }
+
+    /**
+     * Whether an ordinary delete that has been made left no version in use. When
+     * that cannot be told, nothing may be cleaned up, because a newer version may
+     * be live, and the answer says so: the delete itself is done.
+     */
+    private boolean isGone(String id, List<String> leftBehind) {
+        try {
+            return !hasCurrentVersion(id);
+        } catch (Exception e) {
+            LOGGER.errorf(e, "Knowledge base %s was deleted, but it could not be read whether a newer version is in use, so its schedules, "
+                    + "its uploaded files and its vectors were not removed", LogSanitizer.sanitize(id));
+            leftBehind.add("The knowledge base is deleted, but it could not be checked whether a newer version of it is in use, so its "
+                    + "schedules, uploaded files and vectors were left in place, and nothing retries that. The server log has the reason.");
+            return false;
+        }
+    }
+
+    /**
+     * Says that a removal is still on record, for a deletion that judged none of
+     * them: its caller may not open the store, or nothing of the knowledge base was
+     * left to read. It names no store.
+     */
+    private void addStillOnRecord(String id, List<String> leftBehind) {
+        try {
+            if (sourceIngestionService.owesARemoval(id)) {
+                leftBehind.add("The knowledge base is deleted, but the removal of content it held is still on record from before. EDDI "
+                        + "retries it by itself; the server log says what it waits for.");
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the removals knowledge base %s is owed, so its deletion cannot say what is left",
+                    LogSanitizer.sanitize(id));
+            leftBehind.add(notChecked(id, false));
+        }
+    }
+
+    /** Whether the knowledge base keeps its vectors outside this process. */
+    private static boolean holdsVectorsElsewhere(RagConfiguration knowledgeBase) {
+        return knowledgeBase.getStoreType() != null && !"in-memory".equals(knowledgeBase.getStoreType());
+    }
+
+    /** Where a knowledge base's vectors are, for a person who has to find them. */
+    private static String whereVectorsAre(String id, RagConfiguration knowledgeBase) {
+        String parameter = KnowledgeBaseStorage.physicalNameParameter(knowledgeBase.getStoreType());
+        String place;
+        try {
+            place = parameter == null ? "" : " " + parameter + " '" + KnowledgeBaseStorage.physicalName(id, knowledgeBase) + "'";
+        } catch (RuntimeException e) {
+            place = "";
+        }
+        String tag;
+        try {
+            tag = KnowledgeBaseStorage.chunkKbId(id, knowledgeBase);
+        } catch (RuntimeException e) {
+            tag = id;
+        }
+        return "the " + knowledgeBase.getStoreType() + " store" + place + ", in the entries whose metadata '"
+                + KnowledgeBaseStorage.METADATA_KB_ID + "' is '" + tag + "'";
+    }
+
+    /**
+     * The sentence for vectors a deletion left because its caller may not make the
+     * server open the store; logged and put on the audit record as well, since no
+     * retry will ever remove them.
+     *
+     * @param permanentVersion
+     *            the version a permanent delete named: what is left is then on
+     *            record and the same delete by a permitted caller removes it.
+     *            {@code null} when nothing is on record
+     */
+    private String leftInStore(String id, RagConfiguration knowledgeBase, Integer permanentVersion) {
+        return "The knowledge base is deleted, but its vectors were not removed: its vector store uses secrets or variables of a space "
+                + "you are not a member of, or EDDI could not determine them, so it did not connect to it for you. They remain in "
+                + logLeftInStore(id, knowledgeBase, permanentVersion) + ". "
+                + (permanentVersion == null
+                        ? "Ask a member of that space or an administrator to delete those entries in the store"
+                        : "Ask an administrator, or a member of that space who may delete this knowledge base, to repeat this delete (DELETE "
+                                + "/ragstore/rags/" + id + "?version=" + permanentVersion + "&permanent=true), which removes them; until "
+                                + "then a data erasure of the owner names them as outstanding")
+                + "; this is also written to the server log and the audit ledger.";
+    }
+
+    /**
+     * {@link #leftInStore} for what an earlier permanent delete left. The store is
+     * then known from a record the caller cannot read, so the answer does not name
+     * it; the log and the audit record do.
+     */
+    private String leftByAnEarlierDelete(String id, RagConfiguration recorded, Integer version) {
+        logLeftInStore(id, recorded, version);
+        return "Vectors of this deleted knowledge base are still in a vector store it used. That store uses secrets or variables of a "
+                + "space you are not a member of, or EDDI could not determine them, so it did not connect to it for you. Ask an "
+                + "administrator, or a member of that space who may delete this knowledge base, to repeat this delete (DELETE "
+                + "/ragstore/rags/" + id + "?version=" + version + "&permanent=true), which removes them; the server log and the audit "
+                + "ledger name the store.";
+    }
+
+    /** @return {@link #whereVectorsAre} */
+    private String logLeftInStore(String id, RagConfiguration knowledgeBase, Integer permanentVersion) {
+        String where = whereVectorsAre(id, knowledgeBase);
+        LOGGER.errorf("Knowledge base %s was deleted by a caller who is not a member of a space its vector store's secrets or variables "
+                + "belong to, or for whom that could not be determined, so the store was not opened and its vectors were NOT removed. They remain in %s; nothing "
+                + "retries this. %s", LogSanitizer.sanitize(id), LogSanitizer.sanitize(where),
+                permanentVersion == null ? "They have to be removed by hand." : "An administrator repeats the permanent delete to remove them.");
+        if (adminActions != null) {
+            String place;
+            try {
+                place = KnowledgeBaseStorage.physicalName(id, knowledgeBase);
+            } catch (RuntimeException e) {
+                place = null;
+            }
+            adminActions.recordLeftBehind("ragstore/rags", Arrays.asList(id, "vectors", knowledgeBase.getStoreType(), place),
+                    "RestRagStore#deleteRag");
+        }
+        return where;
+    }
+
+    /**
+     * The sentence for a removal that waits for the vault grant at a store the
+     * deleted configuration does not name. It names no place: that is on a record
+     * the caller cannot read.
+     */
+    private static final String OWED_AT_ANOTHER_STORE = "The knowledge base is deleted, but vectors of content that was removed from it "
+            + "earlier are still in a vector store it used before: the vault secret of that store is granted to particular agents only, "
+            + "which does not cover knowledge-base maintenance. The server log names the secret. Ask an administrator to open its grant "
+            + "(allowedAgents [\"*\"]): EDDI then removes them by itself, without repeating anything."
+            + RagSourceIngestionService.NARROW_GRANT_AGAIN;
+
+    /**
+     * The sentence for a deletion that cannot tell whether it left anything.
+     *
+     * @param directlyIngested
+     *            what was handed to the knowledge base directly may be there too,
+     *            and is not on record
+     */
+    private static String notChecked(String id, boolean directlyIngested) {
+        return "The knowledge base is deleted, but it could not be checked whether vectors or uploaded files of it are left. The server "
+                + "log has the reason. A removal that is on record is retried by EDDI itself"
+                + (directlyIngested
+                        ? "; one of documents that were ingested directly is not on record: delete the knowledge base permanently (DELETE "
+                                + "/ragstore/rags/" + id + "?version=<version>&permanent=true), which fails while the store cannot be reached."
+                        : ".")
+                + RagSourceIngestionService.CHECK_ACCESS_LIST;
+    }
+
+    /**
+     * The sentence for vectors whose removal waits for the vault grant.
+     *
+     * @param directlyIngested
+     *            what was handed to the knowledge base directly is still there too,
+     *            and only a permanent delete has put its removal on record
+     */
+    private static String owedUntilGranted(String id, RagConfiguration knowledgeBase, boolean directlyIngested) {
+        return "The knowledge base is deleted, but its vectors (and the uploaded files they were made from) are still there: the vault "
+                + "secret of its vector store is granted to particular agents only, which does not cover knowledge-base maintenance. "
+                + "They remain in " + whereVectorsAre(id, knowledgeBase) + ". Ask an administrator to open that secret's grant "
+                + "(allowedAgents [\"*\"]): what its sources ingested is then removed by EDDI itself, without repeating anything"
+                + (directlyIngested
+                        ? "; documents that were ingested directly are removed when the knowledge base is then deleted permanently "
+                                + "(DELETE /ragstore/rags/" + id + "?version=<version>&permanent=true)."
+                        : ".")
+                + RagSourceIngestionService.NARROW_GRANT_AGAIN;
+    }
+
+    /**
+     * {@link #owedUntilGranted} after a permanent delete, which put everything on
+     * record.
+     */
+    private static String owedUntilGranted(String id, RagConfiguration knowledgeBase) {
+        return "The knowledge base is deleted, but its vectors (and the uploaded files they were made from) are still there: the vault "
+                + "secret of its vector store is granted to particular agents only, which does not cover knowledge-base maintenance. "
+                + "They remain in " + whereVectorsAre(id, knowledgeBase) + ". Ask an administrator to open that secret's grant "
+                + "(allowedAgents [\"*\"]): EDDI then removes them by itself, without repeating anything."
+                + RagSourceIngestionService.NARROW_GRANT_AGAIN;
+    }
+
+    /**
+     * A delete that left vectors behind says so in its answer: the status stays,
+     * and the body is {@code {"warnings": [...], "code": "VECTORS_LEFT_BEHIND"}},
+     * the shape an update's embedding-space warning has.
+     */
+    private static Response withLeftBehind(Response response, List<String> leftBehind) {
+        if (response == null || leftBehind.isEmpty()) {
+            return response;
+        }
+        return Response.fromResponse(response).type(MediaType.APPLICATION_JSON_TYPE)
+                .entity(Map.of("warnings", List.copyOf(leftBehind), "code", "VECTORS_LEFT_BEHIND")).build();
     }
 
     /**
@@ -1086,32 +1553,125 @@ public class RestRagStore implements IRestRagStore {
      * are stored, so it waits until they are gone. The knowledge base is deleted
      * the ordinary way first, which stops its sources; when the removal then fails,
      * the request fails and can be repeated.
+     *
+     * <p>
+     * Two cases do not fail it, because repeating would never help the caller: the
+     * vault grant refuses the removal (it is then on record and made once the grant
+     * allows it), or the caller may not make the server open the store at all (what
+     * is left is then on record until a permitted caller repeats the delete). Each
+     * adds a sentence to {@code leftBehind}, which the answer carries.
+     *
+     * @return whether that covers every removal on record that a retry makes
      */
-    private void removePersonalContentFirst(String id, Integer version, boolean force) {
+    private boolean removePersonalContentFirst(String id, Integer version, boolean force, List<String> leftBehind) {
         RagConfiguration newest;
         try {
             newest = ragStore.readNewestIncludingDeleted(id);
         } catch (IResourceStore.ResourceStoreException e) {
             throw new IllegalStateException("Could not read knowledge base " + id + " to remove its content", e);
         }
+        if (newest == null) {
+            // Deleted for good already: what an earlier permanent delete had to leave.
+            forgetApprovalsFirst(id);
+            removingContent(id, () -> settleOwedByHand(id, version, leftBehind));
+            return false;
+        }
         if (!KnowledgeBaseAudience.isOwnerOnly(newest)) {
-            return;
+            return false;
         }
         if (!force) {
             // Before anything goes: the permanent delete below refuses one that any
             // version of is in use, and its documents must still be there then.
             restVersionInfo.requireUnusedByAnyVersion(id, version);
         }
+        restVersionInfo.requireCurrentVersion(id, version);
+        forgetApprovalsFirst(id);
         if (hasCurrentVersion(id)) {
             restVersionInfo.delete(id, version, false, force);
         }
+        var recordsAnswered = new AtomicBoolean();
+        removingContent(id, () -> {
+            // What cannot be removed for want of a permission is not a reason to keep
+            // the request failing: nothing connects, the delete goes on, and the answer
+            // says what is left and who can remove it. A store that is unreachable
+            // still fails the request, which can then be repeated.
+            StoreAccess access = storeAccessOf(id, newest);
+            if (!access.allowed()) {
+                boolean leavesVectors = holdsVectorsElsewhere(newest);
+                if (leavesVectors && access.pinned() == null) {
+                    // Before the files go: without the store there is nothing to put on record.
+                    throw new IllegalStateException("The vector store of knowledge base " + id + " could not be determined");
+                }
+                sourceIngestionService.eraseContentWithoutStore(id, newest);
+                linkOwedToOwner(id, newest);
+                if (leavesVectors) {
+                    sourceIngestionService.oweRemovalByHand(id, newest, access.pinned());
+                    leftBehind.add(leftInStore(id, newest, version));
+                }
+                return;
+            }
+            Set<OwedAt> owedAt = sourceIngestionService.eraseContent(id, newest, access.pinned());
+            recordsAnswered.set(true);
+            if (!owedAt.isEmpty()) {
+                linkOwedToOwner(id, newest);
+            }
+            if (owedAt.contains(OwedAt.ITS_STORE)) {
+                leftBehind.add(owedUntilGranted(id, newest));
+            }
+            if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
+                leftBehind.add(OWED_AT_ANOTHER_STORE);
+            }
+            if (owedAt.contains(OwedAt.UNKNOWN)) {
+                leftBehind.add(notChecked(id, false));
+            }
+            // At another store than the one just emptied or refused.
+            settleOwedByHand(id, version, leftBehind);
+        });
+        return recordsAnswered.get();
+    }
+
+    /**
+     * The knowledge base is about to go; an erasure of its owner must still find
+     * what is owed.
+     */
+    private void linkOwedToOwner(String id, RagConfiguration knowledgeBase) {
+        String person = KnowledgeBaseAudience.personOf(knowledgeBase);
+        if (person != null) {
+            sourceIngestionService.linkOwedRemovalsTo(id, person);
+        }
+    }
+
+    /**
+     * Removes, for a caller who may open the store, what an earlier permanent
+     * delete had to leave there.
+     */
+    private void settleOwedByHand(String id, Integer version, List<String> leftBehind) {
+        for (StillByHand left : sourceIngestionService.settleOwedByHand(id, this::mayOpenStoreOf)) {
+            if (left.retried() && !leftBehind.isEmpty()) {
+                // Said already, for the retry that settles this one too.
+                continue;
+            }
+            String said = left.notGranted()
+                    ? "The vectors of this deleted knowledge base are still there: the vault secret of its vector store is granted to "
+                            + "particular agents only, which does not cover knowledge-base maintenance. They remain in "
+                            + whereVectorsAre(id, left.knowledgeBase()) + ". Open that secret's grant (allowedAgents [\"*\"]), then "
+                            + "repeat this delete." + RagSourceIngestionService.NARROW_GRANT_AGAIN
+                    : leftByAnEarlierDelete(id, left.knowledgeBase(), version);
+            if (!leftBehind.contains(said)) {
+                leftBehind.add(said);
+            }
+        }
+    }
+
+    /** Runs {@code removal}; a failure answers 503, and the delete is repeated. */
+    private static void removingContent(String id, Runnable removal) {
         try {
-            sourceIngestionService.eraseContent(id, newest);
+            removal.run();
         } catch (RuntimeException e) {
             LOGGER.errorf("Could not remove the content of personal knowledge base %s: %s", LogSanitizer.sanitize(id),
                     e.getClass().getSimpleName());
             throw new ServiceUnavailableException("The knowledge base is deleted, but its documents could not be removed from the vector "
-                    + "store or the file store. Repeat the permanent delete when they are reachable.");
+                    + "store or the file store. Repeat the permanent delete when they are reachable." + RagSourceIngestionService.CHECK_ACCESS_LIST);
         }
     }
 
@@ -1156,6 +1716,7 @@ public class RestRagStore implements IRestRagStore {
         RagConfiguration config = restVersionInfo.read(id, version);
         RedactionMarkerGuard.requireNone(config);
         // A copy is a new knowledge base authored by whoever duplicates it.
+        requireSpaceMember(config);
         requireMayAuthorProvider(config, null);
         // Not validated as a whole (see below), but a copy must not carry a vault
         // reference outside the embedding credential: that is how a secret is read

@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.regex.Pattern;
 
 /**
  * The email approval gate (email plan v3 §8.1): its own gate, applied to a turn
@@ -921,9 +922,10 @@ public final class EmailApprovalGate {
     public static final String HELD_MAIL_SOURCE = "email";
 
     /**
-     * The held mail as the approver reads it: sender, whether the sender was
-     * authenticated, subject, attachment names, then the start of the text. Data
-     * only — the values are never treated as a template.
+     * The held mail as the approver reads it: the sender's address, whether it was
+     * authenticated, then the name the sender gave, in quotes; subject, attachment
+     * names, then the start of the text. Each value stays on the line of its label.
+     * Data only — the values are never treated as a template.
      *
      * @return the text, or null when {@code mail} is null
      */
@@ -934,18 +936,18 @@ public final class EmailApprovalGate {
         StringBuilder text = new StringBuilder();
         Object fromName = mail.get("fromName");
         Object from = mail.get("from");
-        text.append("From: ");
+        text.append("From: <").append(from == null ? "unknown" : oneLine(from)).append('>');
+        text.append(Boolean.TRUE.equals(mail.get("authenticated")) ? " (authenticated)" : " (not authenticated)");
         if (fromName != null && !String.valueOf(fromName).isBlank()) {
-            text.append(fromName).append(' ');
+            text.append(", name given: \"").append(oneLine(fromName).replace('"', '\'')).append('"');
         }
-        text.append('<').append(from == null ? "unknown" : from).append('>');
-        text.append(Boolean.TRUE.equals(mail.get("authenticated")) ? " (authenticated)" : " (not authenticated)").append('\n');
+        text.append('\n');
         Object subject = mail.get("subject");
-        text.append("Subject: ").append(subject == null ? "" : subject).append('\n');
+        text.append("Subject: ").append(subject == null ? "" : oneLine(subject)).append('\n');
         if (mail.get("attachments") instanceof List<?> attachments && !attachments.isEmpty()) {
             text.append("Attachments: ");
             for (int i = 0; i < attachments.size(); i++) {
-                text.append(i > 0 ? ", " : "").append(attachments.get(i));
+                text.append(i > 0 ? ", " : "").append(oneLine(attachments.get(i)));
             }
             text.append('\n');
         }
@@ -958,6 +960,14 @@ public final class EmailApprovalGate {
         }
         return text.toString();
     }
+
+    /** Without line breaks, other control characters and marks that turn text. */
+    private static String oneLine(Object value) {
+        return NOT_ON_ONE_LINE.matcher(String.valueOf(value)).replaceAll(" ").strip();
+    }
+
+    private static final Pattern NOT_ON_ONE_LINE = Pattern
+            .compile("[\\p{Cc}\\p{Zl}\\p{Zp}\\x{061C}\\x{200E}\\x{200F}\\x{202A}-\\x{202E}\\x{2066}-\\x{2069}]+");
 
     /** The policies a gate can carry ({@code ChannelTarget.ApprovalPolicy}). */
     private static final Set<String> KNOWN_POLICIES = Set.of(POLICY_ACTIONS, "firstContact", POLICY_EVERY_TURN);

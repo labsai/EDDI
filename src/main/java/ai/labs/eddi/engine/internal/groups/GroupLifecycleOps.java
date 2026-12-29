@@ -754,6 +754,7 @@ public class GroupLifecycleOps {
             // A continuation from a tainted turn taints the discussion for good (email
             // plan v3 §5.3); every member turn of this round reads it from gc.
             gc.setOrigin(TurnOrigin.combine(gc.getOrigin(), TurnOrigin.current()));
+            gc.setCredentialsWithheld(groupConversationService.startsWithheld());
 
             // Increment round and append the new question. Persist the follow-up as the
             // run's resumeQuestion so that if a continuation round pauses at an HITL gate,

@@ -634,15 +634,28 @@ public class CallerIdentityContext {
      * a withholding an enclosing caller set.
      */
     public static <T, E extends Exception> T withCredentialsWithheldIf(boolean withhold, WithheldWork<T, E> work) throws E {
-        if (!withhold || isCredentialsWithheld()) {
+        try (WithheldBinding binding = withholdIf(withhold)) {
             return work.run();
+        }
+    }
+
+    /** Ends what {@link #withholdIf} began. */
+    public interface WithheldBinding extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    /**
+     * {@link #withCredentialsWithheldIf} for a try-with-resources around inline
+     * work.
+     */
+    public static WithheldBinding withholdIf(boolean withhold) {
+        if (!withhold || isCredentialsWithheld()) {
+            return () -> {
+            };
         }
         CREDENTIALS_WITHHELD.set(Boolean.TRUE);
-        try {
-            return work.run();
-        } finally {
-            CREDENTIALS_WITHHELD.remove();
-        }
+        return CREDENTIALS_WITHHELD::remove;
     }
 
     /**
@@ -657,9 +670,12 @@ public class CallerIdentityContext {
      * the creating thread's org and restores it where the work runs, through
      * {@link OrgPropagation}. Run inline on the creating thread, that is a no-op.
      * Every identity wrapper carries it, for the reason {@link #propagate} gives.
+     * So does the {@linkplain #isCredentialsWithheld() withholding} of the creating
+     * thread, which work without a caller has no identity to carry.
      */
     public <T> Callable<T> withIdentity(CallerIdentity identity, Callable<T> work) {
-        return OrgPropagation.wrap(() -> {
+        final boolean withheld = isCredentialsWithheld();
+        return OrgPropagation.wrap(() -> withCredentialsWithheldIf(withheld, () -> {
             final CallerIdentity previous = current();
             bind(identity);
             try {
@@ -667,20 +683,15 @@ public class CallerIdentityContext {
             } finally {
                 bind(previous);
             }
-        });
+        }));
     }
 
     /** {@link #withIdentity(CallerIdentity, Callable)} for a {@link Runnable}. */
     public Runnable withIdentity(CallerIdentity identity, Runnable work) {
-        return OrgPropagation.wrap(() -> {
-            final CallerIdentity previous = current();
-            bind(identity);
-            try {
-                work.run();
-            } finally {
-                bind(previous);
-            }
-        });
+        return withIdentitySupplying(identity, () -> {
+            work.run();
+            return null;
+        })::get;
     }
 
     /**
@@ -692,7 +703,8 @@ public class CallerIdentityContext {
      * so same-named overloads are ambiguous at every call site.
      */
     public <T> Supplier<T> withIdentitySupplying(CallerIdentity identity, Supplier<T> work) {
-        return OrgPropagation.wrapSupplier(() -> {
+        final boolean withheld = isCredentialsWithheld();
+        return OrgPropagation.wrapSupplier(() -> withCredentialsWithheldIf(withheld, () -> {
             final CallerIdentity previous = current();
             bind(identity);
             try {
@@ -700,6 +712,6 @@ public class CallerIdentityContext {
             } finally {
                 bind(previous);
             }
-        });
+        }));
     }
 }

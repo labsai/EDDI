@@ -234,7 +234,7 @@ public class RestScheduleStore implements IRestScheduleStore {
         } catch (ForbiddenException e) {
             throw e;
         } catch (Exception e) {
-            LOGGER.error("Failed to read schedule " + scheduleId, e);
+            LOGGER.error("Failed to read schedule " + sanitize(scheduleId), e);
             throw new InternalServerErrorException("Failed to read schedule");
         }
     }
@@ -553,7 +553,7 @@ public class RestScheduleStore implements IRestScheduleStore {
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found: " + scheduleId);
         } catch (IllegalArgumentException e) {
-            LOGGER.warn("Invalid schedule update for " + scheduleId + ": " + e.getMessage());
+            LOGGER.warn("Invalid schedule update for " + sanitize(scheduleId) + ": " + sanitize(e.getMessage()));
             return invalidSchedule(e);
         } catch (ForbiddenException e) {
             // The USE gate's refusal. Without this rethrow the generic catch below
@@ -561,7 +561,7 @@ public class RestScheduleStore implements IRestScheduleStore {
             // schedule that agent" from "the server broke".
             throw e;
         } catch (Exception e) {
-            LOGGER.error("Failed to update schedule " + scheduleId, e);
+            LOGGER.error("Failed to update schedule " + sanitize(scheduleId), e);
             throw new InternalServerErrorException("Failed to update schedule");
         }
     }
@@ -591,7 +591,7 @@ public class RestScheduleStore implements IRestScheduleStore {
             // flattening it into a 500 — the same rethrow the other mutation paths do.
             throw e;
         } catch (Exception e) {
-            LOGGER.error("Failed to delete schedule " + scheduleId, e);
+            LOGGER.error("Failed to delete schedule " + sanitize(scheduleId), e);
             throw new InternalServerErrorException("Failed to delete schedule");
         }
     }
@@ -810,7 +810,7 @@ public class RestScheduleStore implements IRestScheduleStore {
             // turn their clean 403 into a 500.
             throw e;
         } catch (Exception e) {
-            LOGGER.error("Failed to manually fire schedule " + scheduleId, e);
+            LOGGER.error("Failed to manually fire schedule " + sanitize(scheduleId), e);
             throw new InternalServerErrorException("Failed to fire schedule");
         }
     }
@@ -843,7 +843,7 @@ public class RestScheduleStore implements IRestScheduleStore {
             LOGGER.warn("Invalid fire log limit: " + e.getMessage());
             throw new BadRequestException(e.getMessage());
         } catch (Exception e) {
-            LOGGER.error("Failed to read fire logs for schedule " + scheduleId, e);
+            LOGGER.error("Failed to read fire logs for schedule " + sanitize(scheduleId), e);
             throw new InternalServerErrorException("Failed to read fire logs");
         }
     }
@@ -961,7 +961,7 @@ public class RestScheduleStore implements IRestScheduleStore {
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found or not dead-lettered: " + scheduleId);
         } catch (Exception e) {
-            LOGGER.error("Failed to retry dead-letter " + scheduleId, e);
+            LOGGER.error("Failed to retry dead-letter " + sanitize(scheduleId), e);
             throw new InternalServerErrorException("Failed to retry dead-letter");
         }
     }
@@ -1044,7 +1044,7 @@ public class RestScheduleStore implements IRestScheduleStore {
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found: " + scheduleId);
         } catch (Exception e) {
-            LOGGER.error("Failed to dismiss dead-letter " + scheduleId, e);
+            LOGGER.error("Failed to dismiss dead-letter " + sanitize(scheduleId), e);
             throw new InternalServerErrorException("Failed to dismiss dead-letter");
         }
     }
@@ -2076,7 +2076,7 @@ public class RestScheduleStore implements IRestScheduleStore {
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found: " + scheduleId);
         } catch (Exception e) {
-            LOGGER.error("Failed to set enabled=" + enabled + " for schedule " + scheduleId, e);
+            LOGGER.error("Failed to set enabled=" + enabled + " for schedule " + sanitize(scheduleId), e);
             throw new InternalServerErrorException("Failed to update schedule");
         }
     }

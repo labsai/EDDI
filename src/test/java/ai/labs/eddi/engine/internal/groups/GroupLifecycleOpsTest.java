@@ -1230,9 +1230,16 @@ class GroupLifecycleOpsTest {
     private GroupLifecycleOps continueOps(GroupConversation stored, AtomicInteger seededTurnCount,
                                           AtomicReference<String> seededFingerprint)
             throws Exception {
+        return continueOps(stored, seededTurnCount, seededFingerprint, false);
+    }
+
+    private GroupLifecycleOps continueOps(GroupConversation stored, AtomicInteger seededTurnCount,
+                                          AtomicReference<String> seededFingerprint, boolean withheld)
+            throws Exception {
         conversationStore = mock(IGroupConversationStore.class);
         continueGroupStore = mock(IAgentGroupStore.class);
         var facade = Mockito.mock(GroupConversationService.class);
+        when(facade.startsWithheld()).thenReturn(withheld);
         when(conversationStore.read("gc-1")).thenReturn(stored);
         when(conversationStore.compareAndSetState(eq("gc-1"), any(), any())).thenReturn(true);
         IResourceStore.IResourceId groupResource = mock(IResourceStore.IResourceId.class);
@@ -1294,6 +1301,23 @@ class GroupLifecycleOpsTest {
 
         assertEquals(0, seeded.get(), "the new round's turn counter must start at zero, not at the failed round's count");
         assertNull(fingerprint.get(), "the new round's no-progress guard must start clean");
+    }
+
+    @Test
+    void continueDiscussion_fromAWithheldTurn_marksTheDiscussionForGood() throws Exception {
+        var stored = completedGc();
+        var ops = continueOps(stored, new AtomicInteger(), new AtomicReference<String>());
+        ops.continueDiscussion("gc-1", "round two?", null);
+        assertFalse(stored.isCredentialsWithheld(), "an ordinary round is judged by the group");
+
+        stored.setState(GroupConversationState.COMPLETED);
+        continueOps(stored, new AtomicInteger(), new AtomicReference<String>(), true).continueDiscussion("gc-1", "round three?", null);
+        assertTrue(stored.isCredentialsWithheld());
+
+        stored.setState(GroupConversationState.COMPLETED);
+        ops = continueOps(stored, new AtomicInteger(), new AtomicReference<String>());
+        ops.continueDiscussion("gc-1", "round four?", null);
+        assertTrue(stored.isCredentialsWithheld(), "a later round does not clear it: it reads what the withheld one said");
     }
 
     @Test

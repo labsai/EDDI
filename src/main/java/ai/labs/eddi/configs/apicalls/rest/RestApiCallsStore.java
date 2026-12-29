@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.apicalls.rest;
 
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -40,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -74,6 +76,18 @@ public class RestApiCallsStore implements IRestApiCallsStore {
     // there, which skips the check.
     @Inject
     CallerTokenAuthorPolicy callerTokenAuthorPolicy;
+
+    /**
+     * Tells a saver without an author role that a personal-account connection this
+     * document names needs an approved agent. Field-injected like the policy above;
+     * null in tests built by hand, where nothing is said.
+     */
+    @Inject
+    PersonalAccountAgents personalAccountAgents;
+
+    private Response withSaveNotice(Response response, ApiCallsConfiguration saved) {
+        return personalAccountAgents == null ? response : personalAccountAgents.withSaveNotice(response, saved);
+    }
 
     private static final String KIND = "httpcalls";
 
@@ -146,7 +160,7 @@ public class RestApiCallsStore implements IRestApiCallsStore {
         if (invalid != null) {
             return invalid;
         }
-        return restVersionInfo.update(id, version, httpCallsConfiguration);
+        return withSaveNotice(restVersionInfo.update(id, version, httpCallsConfiguration), httpCallsConfiguration);
     }
 
     /**
@@ -166,10 +180,13 @@ public class RestApiCallsStore implements IRestApiCallsStore {
     @Override
     public Response patchApiCalls(String id, Integer version, String jsonPatch) {
         // The same pre-write check updateApiCalls runs.
-        return restVersionInfo.patch(id, version, jsonPatch, ApiCallsConfiguration.class, jsonPatcher, NOT_CONFIGURATION, patched -> {
+        AtomicReference<ApiCallsConfiguration> saved = new AtomicReference<>();
+        Response response = restVersionInfo.patch(id, version, jsonPatch, ApiCallsConfiguration.class, jsonPatcher, NOT_CONFIGURATION, patched -> {
             requireMayAuthorCallerToken(patched);
+            saved.set(patched);
             return validateBatchLimits(patched);
         });
+        return withSaveNotice(response, saved.get());
     }
 
     @Override
@@ -179,7 +196,7 @@ public class RestApiCallsStore implements IRestApiCallsStore {
         if (invalid != null) {
             return invalid;
         }
-        return restVersionInfo.create(httpCallsConfiguration);
+        return withSaveNotice(restVersionInfo.create(httpCallsConfiguration), httpCallsConfiguration);
     }
 
     /**

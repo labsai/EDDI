@@ -8,9 +8,12 @@ import ai.labs.eddi.modules.ingestion.crawl.WebCrawler.Sitemap;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -19,6 +22,7 @@ import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -247,6 +251,52 @@ class SitemapParsingTest {
         }
 
         @Test
+        @DisplayName("only the first part of a sitemap with very many tags is parsed, and it does not count as complete")
+        void tagCap() throws IOException {
+            String filler = "<a/>".repeat(WebCrawler.MAX_SITEMAP_TAGS);
+            String head = "<urlset><url><loc>" + BASE + "/first</loc></url>";
+            String tail = "<url><loc>" + BASE + "/last</loc></url></urlset>";
+
+            Sitemap sitemap = parse(head + filler + tail);
+            assertEquals(List.of(BASE + "/first"), sitemap.pageUrls());
+            assertFalse(sitemap.complete(), "the pages past the cut were never read, so none may be taken for removed");
+            assertTrue(parsedLength((head + filler + tail).getBytes(StandardCharsets.UTF_8)) < (head + filler).length());
+
+            Sitemap whole = parse(head + "<a/>".repeat(WebCrawler.MAX_SITEMAP_TAGS - 20) + tail);
+            assertEquals(List.of(BASE + "/first", BASE + "/last"), whole.pageUrls());
+            assertTrue(whole.complete());
+        }
+
+        private static int parsedLength(byte[] xml) throws IOException {
+            return WebCrawler.parsedLength(xml, XmlCharset.of(xml, null));
+        }
+
+        @Test
+        @DisplayName("the same for very many attributes; words between the tags are not attributes")
+        void attributeCap() throws IOException {
+            byte[] attributes = ("<urlset><url" + " a".repeat(WebCrawler.MAX_SITEMAP_ATTRIBUTES + 1) + "/></urlset>")
+                    .getBytes(StandardCharsets.UTF_8);
+            assertEquals("<urlset>".length(), parsedLength(attributes));
+
+            byte[] words = ("<urlset>" + " a".repeat(WebCrawler.MAX_SITEMAP_ATTRIBUTES + 1) + "</urlset>").getBytes(StandardCharsets.UTF_8);
+            assertEquals(words.length, parsedLength(words));
+        }
+
+        @Test
+        @DisplayName("text in a CDATA section, a comment or a quoted value is no attribute: what follows it is read")
+        void attributeCapSkipsText() throws IOException {
+            String words = "a ".repeat(WebCrawler.MAX_SITEMAP_ATTRIBUTES + 1);
+            for (String text : List.of("<description><![CDATA[" + words + "]]></description>", "<!-- " + words + "-->",
+                    "<media title=\"" + words + "\"/>")) {
+                Sitemap feed = parse("<rss><channel><item><link>" + BASE + "/one</link>" + text + "</item><item><link>" + BASE
+                        + "/two</link></item></channel></rss>");
+
+                assertEquals(List.of(BASE + "/one", BASE + "/two"), feed.pageUrls());
+                assertTrue(feed.complete());
+            }
+        }
+
+        @Test
         @DisplayName("something that is not a sitemap yields nothing, not an exception")
         void garbage() throws IOException {
             assertTrue(parse("<html><body><a href=\"" + BASE + "/a\">a</a></body></html>").pageUrls().isEmpty());
@@ -267,6 +317,17 @@ class SitemapParsingTest {
             assertEquals(List.of(BASE + "/a"), WebCrawler.parseSitemap(body, null, BASE + "/sitemap.xml").pageUrls());
         }
 
+        @ParameterizedTest(name = "{0}")
+        @DisplayName("a byte-order mark names the charset, of XML and of a plain list")
+        @ValueSource(strings = {"UTF-8", "UTF-16BE", "UTF-16LE", "UTF-32BE", "UTF-32LE"})
+        void byteOrderMarks(String charset) throws IOException {
+            for (String body : List.of(urlset(BASE + "/a"), BASE + "/a\n")) {
+                Sitemap sitemap = WebCrawler.parseSitemap(("\uFEFF" + body).getBytes(Charset.forName(charset)), null, BASE + "/sitemap.xml");
+                assertEquals(List.of(BASE + "/a"), sitemap.pageUrls(), body);
+                assertTrue(sitemap.complete(), body);
+            }
+        }
+
         @Test
         @DisplayName("UTF-16 with a byte-order mark")
         void utf16() throws IOException {
@@ -275,6 +336,45 @@ class SitemapParsingTest {
             Sitemap sitemap = WebCrawler.parseSitemap(body, null, BASE + "/sitemap.xml");
             assertEquals(List.of(BASE + "/a"), sitemap.pageUrls());
             assertTrue(sitemap.complete(), "the closing tag is found in the declared encoding");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"IBM037", "IBM1047", "IBM500"})
+        @DisplayName("a charset that is not compatible with ASCII is refused with the reason, however it is declared")
+        void notAsciiCompatible(String charset) {
+            byte[] declaration = ("<?xml version=\"1.0\" encoding=\"" + charset + "\"?>").getBytes(StandardCharsets.US_ASCII);
+            byte[] rest = ("<urlset>" + "<x/>".repeat(1000) + "</urlset>").getBytes(Charset.forName(charset));
+            byte[] body = Arrays.copyOf(declaration, declaration.length + rest.length);
+            System.arraycopy(rest, 0, body, declaration.length, rest.length);
+
+            for (byte[] sent : List.of(body, gzipped(body))) {
+                var refused = assertThrows(IOException.class, () -> WebCrawler.parseSitemap(sent, null, BASE + "/sitemap.xml"));
+                assertTrue(refused.getMessage().contains(charset) && refused.getMessage().contains("ASCII"), refused.getMessage());
+            }
+            assertThrows(IOException.class, () -> WebCrawler.parseSitemap("<urlset/>".getBytes(StandardCharsets.UTF_8), charset, BASE + "/s.xml"));
+        }
+
+        private static byte[] gzipped(byte[] body) {
+            try {
+                return gzip(body);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+
+        @Test
+        @DisplayName("the mark at the start decides, then the header, then the declaration; what each leaves open is UTF-8")
+        void whichCharset() throws IOException {
+            byte[] latin1 = urlset(BASE + "/\u00fcber").replace("UTF-8", "ISO-8859-1").getBytes(StandardCharsets.ISO_8859_1);
+            byte[] utf8 = urlset(BASE + "/\u00fcber").replace("UTF-8", "utf-16").getBytes(StandardCharsets.UTF_8);
+            byte[] utf16 = urlset(BASE + "/\u00fcber").getBytes(StandardCharsets.UTF_16LE);
+
+            for (Sitemap sitemap : List.of(WebCrawler.parseSitemap(latin1, null, BASE), WebCrawler.parseSitemap(latin1, "no-such-charset", BASE),
+                    WebCrawler.parseSitemap(utf8, null, BASE), WebCrawler.parseSitemap(utf8, "UTF-8", BASE),
+                    WebCrawler.parseSitemap(withUtf8Bom(utf8), "ISO-8859-1", BASE), WebCrawler.parseSitemap(utf16, "UTF-16LE", BASE))) {
+                assertEquals(List.of(BASE + "/\u00fcber"), sitemap.pageUrls());
+                assertTrue(sitemap.complete());
+            }
         }
 
         @Test
@@ -338,6 +438,32 @@ class SitemapParsingTest {
             Sitemap sitemap = parse(BASE + "/a\r\n\r\n  " + BASE + "/b  \n# a comment\nnot a url\n" + BASE + "/c");
 
             assertEquals(List.of(BASE + "/a", BASE + "/b", BASE + "/c"), sitemap.pageUrls());
+        }
+
+        @Test
+        @DisplayName("every character that ends a line ends one here")
+        void textSitemapLineEnds() throws IOException {
+            for (String end : List.of("\n", "\r", "\r\n", "\u000B", "\f", "\u0085", "\u2028", "\u2029")) {
+                Sitemap sitemap = parse("# generated" + end + BASE + "/a" + end + BASE + "/b");
+
+                assertEquals(List.of(BASE + "/a", BASE + "/b"), sitemap.pageUrls(), "U+%04X".formatted((int) end.charAt(0)));
+            }
+        }
+
+        @Test
+        @DisplayName("a text sitemap is read up to MAX_SITEMAP_URLS and then does not count as complete")
+        void textUrlCap() throws IOException {
+            var lines = new StringBuilder();
+            for (int i = 0; i < 5_001; i++) {
+                lines.append(BASE).append("/p").append(i).append('\n');
+            }
+            Sitemap capped = parse(lines.toString());
+            assertEquals(5_000, capped.pageUrls().size());
+            assertFalse(capped.complete());
+
+            Sitemap whole = parse(BASE + "/a\n" + "x\n".repeat(6_000) + BASE + "/b");
+            assertEquals(List.of(BASE + "/a", BASE + "/b"), whole.pageUrls());
+            assertTrue(whole.complete());
         }
 
         @Test

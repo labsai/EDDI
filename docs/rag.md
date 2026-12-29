@@ -293,6 +293,32 @@ Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM
 | `GET` | `/ragstore/rags/{id}/currentversion` | Current version number |
 | `POST` | `/ragstore/rags/{id}/currentversion` | `303` redirect to the latest version |
 
+**Who may save one, and what a delete leaves behind.** The server opens a knowledge base's vector store
+later — for ingestion runs, maintenance and its deletion — with no caller to ask. Two rules follow.
+
+- *Saving needs membership.* With workspaces enforced, creating, updating or duplicating a knowledge base that
+  names a space's secret or variable (`${vault:<tenant>/…}`, `${vars:<tenant>/…}`) needs membership of that
+  space (`403` otherwise, naming every space concerned). This is the rule ingestion and search already apply
+  when they run it. An administrator is exempt.
+- *A delete never connects where it may not.* A delete removes what the knowledge base's sources ingested, and
+  for a personal knowledge base everything it holds. When that is not permitted, the delete still completes
+  (the one exception is in the second row), opens nothing, and says so: the answer keeps its status and carries
+  `{"warnings": ["…"], "code": "VECTORS_LEFT_BEHIND"}`, naming the store, the table or collection and the
+  `kbId` tag of the entries that are left.
+
+| Why nothing was removed | What happens | Who acts |
+| --- | --- | --- |
+| The vault secret of the vector store is granted to particular agents only (`allowedAgents`), which does not cover knowledge-base work | The removal is put on record and retried by itself (at startup, every few minutes, on the next change). After a permanent delete or an erasure of a **personal** knowledge base the record covers everything in it, documents ingested directly included; after an erasure it holds a keyed token of the person, never their id. After an ordinary delete of one it covers only what its sources ingested. For a shared knowledge base it covers what its sources ingested: a delete never removes content ingested directly (`POST …/ingest`) from a shared one, so delete those entries in the store by their `kbId` tag | An administrator opens the grant (`allowedAgents ["*"]`; no shorter list covers this work) and narrows it again once the vectors are removed and nothing else waits for the same secret, because every agent that names the secret can use it while it is open. A removal is made only in the store it was recorded for: a global variable changed since has to lead there again. The delete is not repeated, while an [erasure](gdpr-compliance.md) is, to complete it. The exception is what a permanent delete by somebody who may not open the store left (next row): no retry removes it, so once the grant is open, a permitted caller repeats the permanent delete. Documents ingested directly into a personal knowledge base that was deleted the ordinary way need a permanent delete: with the grant open it removes them at once, otherwise it puts them on record and EDDI removes them once the grant is open. When the content is in a store the knowledge base used earlier, the answer says so without naming that store; the server log names the secret. An erased or permanently deleted personal knowledge base is never used again: saving it, uploading and running a source are refused (`403`; an ingestion accepted just before the erasure ends with `REMOVAL_OWED`). Create a new knowledge base instead |
+| The caller is no member of a space whose secret the store uses (a knowledge base stored before the rule above, or shared with someone outside the space), or what the store's parameters name could not be read | Schedules, ingestion state and uploaded files are removed; the store is not opened and **nothing retries** the vectors, because a retry has no caller to hold to the rule. Written to the server log (`ERROR`) and the audit ledger (`LEFT-BEHIND /ragstore/rags/{id}/vectors/…`). After a permanent delete of a **personal** knowledge base what is left is also on record, with a keyed token of the owner: a data erasure names it in `outstanding` until it is removed. **Exception:** a permanent delete of a personal knowledge base whose store parameters cannot be expanded (a global variable is missing, for example) answers `503`. The knowledge base is then deleted the ordinary way only: its vectors may still be there (an ordinary delete before may have removed them, and uploaded files too), and nothing is on record or in the audit ledger | After a permanent delete of a personal knowledge base, an administrator (or a member of the space who may delete it) repeats it: `DELETE /ragstore/rags/{id}?version=1&permanent=true` removes the vectors and drops the record, also when the entries were already deleted in the store. When the vault grant refuses that, the answer says so: open the grant and repeat it. After an ordinary delete of a personal one, such a caller can delete it permanently, with the same effect. After the `503`, restore the store parameters and repeat `DELETE /ragstore/rags/{id}?version=<version>&permanent=true`. For a shared one, a member of the space or an administrator deletes the entries in the store by hand |
+| The store cannot be reached | A permanent delete of a personal knowledge base answers `503` and can be repeated, as before. Any other delete that opens the store completes and answers as in the next row | Repeat when it is reachable |
+| It could not be checked whether anything is left: a removal failed, the vault or the grant of the store's secret could not be checked, the removals on record could not be read, the knowledge base itself could not be read before it was deleted, or it could not be read afterwards whether a newer version is in use (nothing it holds is removed in the last two cases, and nothing retries that) | The answer says so with the same code and names no place, beside any other sentence that applies; the server log has the reason. A removal on record is retried by itself. Documents ingested directly into a personal knowledge base are on no record after an ordinary delete | Read the server log. When it says that the grant of the store's secret could not be read and it stays so, an administrator looks at that secret's access list; opening the grant is not the remedy. For a personal knowledge base, delete it permanently: that fails until everything is removed or on record. For a shared one, delete in the store by hand what the log says is not on record |
+| A removal of earlier content is still on record, and this delete did not judge it: its caller may not open the store, or the knowledge base was deleted before | The answer says so with the same code and names no store. The removal is retried by itself | Read the server log, which says what the removal waits for |
+
+An update that removes a source from a stored knowledge base the caller may not open is refused (`403`) rather
+than saved with the source's content left behind; a member of the space or an administrator makes it. It is
+refused with `503`, and nothing changes, while the store parameters cannot be expanded. Removals
+already on record for a knowledge base saved before these rules are still retried without a caller.
+
 > **There is no retrieval endpoint for applications.** Agents retrieve from inside a conversation, through
 > the LLM task. `POST /ragstore/rags/{id}/search` runs the same retrieval for an editor who tests a
 > knowledge base: it needs EDIT on it and costs an embedding call. That also means `httpCallRag`
@@ -1069,8 +1095,10 @@ Every form the [sitemap protocol](https://www.sitemaps.org/protocol.html) allows
 | Plain text | one URL per line |
 | gzip | any of the above compressed (`.xml.gz`), recognised by its content rather than its name or Content-Type |
 
-Namespace prefixes (`<sm:urlset>`), entities, CDATA, surrounding whitespace, a byte-order mark and
-UTF-16 are all handled; only absolute `http(s)` URLs are taken. What a sitemap lists is held to the
+Namespace prefixes (`<sm:urlset>`), entities, CDATA, surrounding whitespace, a byte-order mark,
+UTF-16 and UTF-32 are all handled. The charset is the byte-order mark's, else the server's, else the one the XML declaration
+names, else UTF-8; an XML sitemap in one that is neither compatible with ASCII nor UTF-16 or UTF-32 (EBCDIC) is not read, and the
+run says so. Only absolute `http(s)` URLs are taken. What a sitemap lists is held to the
 same scope as a linked page — `pathPrefix`, `sameSiteOnly` and `excludePatterns` all apply — because a
 sitemap is written by the site, not by the operator.
 
@@ -1156,6 +1184,8 @@ their documents unchanged would leave files the new scope lists out of the store
 error naming the run. If the delete itself fails, it is recorded with the source as owed, and the
 source's next run removes the chunks before it does anything else. A source without a `cron` is woken
 for it about an hour later.
+If the knowledge base could not be read as the run ended, the changed scope is not noticed: what that run
+published stays retrievable until reconciliation removes it, like the chunks of earlier runs.
 In-place title and link updates the run made to chunks of **earlier** runs are not undone either:
 those chunks keep the old scope's citation until they are embedded again or reconciled away.
 
@@ -1268,7 +1298,9 @@ operator removes them from the vector store by hand.
   changing `docs` to `public.docs` there still compares as ambiguous. Qualify both names *before* a
   removal is recorded. For one already recorded, removing the chunks by hand does not clear the
   record either: it is settled by the retry, which needs the destination to compare as the same
-  one, or by deleting the record from the state store (`rag_ingestion_pending_cleanups`). A bare table name records the login
+  one, or by deleting the record from the state store (`rag_ingestion_pending_cleanups`): only after
+  somebody has verified that the chunks are gone, because an erasure is reported complete without the
+  record. A bare table name records the login
   it was written for, so changing a pgvector store's `user` also makes every source embed again on its
   next run; the default table name (`eddi_kbid_<id>`) carries no schema, so this applies to it too.
   Collection names of MongoDB Atlas and Qdrant are compared with their case (`Facts` and `facts` are
@@ -1282,8 +1314,13 @@ operator removes them from the vector store by hand.
   the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
   `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed, when the
   owed removal is at the same store or cannot be told apart from it; one owed at a store that is
-  certainly another does not block the run. The
-  run checks this again, under its claim, for the store it actually acquired, so a `${vars:…}`
+  certainly another does not block the run. Neither does what a single run left after its source was
+  removed, or when the knowledge base could not be read as it ended: beside a source of the other type
+  the retry removes only the chunks of that run, and that source embeds its documents again once,
+  however many retries it takes. The record names the store that run wrote to, whatever the store
+  parameters led to when it ended; when they lead elsewhere by then, what is left of a run
+  whose source got another scope meanwhile is recorded and removed in the same way. The run checks this again, under its claim, for the store it
+  actually acquired, so a `${vars:…}`
   repointed between the request and the run cannot let it write where the removal is owed. Uploaded
   files are deleted only in the version the retry listed, and the version check is part of the
   delete itself (one conditional `DELETE` on PostgreSQL; the listed GridFS copy by its own id on
@@ -1304,7 +1341,13 @@ operator removes them from the vector store by hand.
   minutes), the retry writes nothing more under it: no acknowledgment, no purge, no file deleted, and
   state for that destination embeds again. What no lease can do is recall a delete already sent: a
   node frozen, or cut off from the state store, for a whole lease while its delete still runs can
-  still race a run admitted after the claim was reaped. The same limit applies to the files: the
+  still race a run admitted after the claim was reaped. (The owed removal of a *whole* personal
+  knowledge base normally has nothing newer to meet: servers of this version accept no write to one
+  that was deleted or erased. A server of an earlier version can store it as an ordinary knowledge
+  base under the same id. The removal therefore reads the newest version first: if that is no
+  personal one, or cannot be read, nothing is removed and the record stays outstanding. An `ERROR` in
+  the log names the knowledge base; delete it permanently, and the next retry removes everything
+  under its id (a record that waits for a permitted caller: repeat the permanent delete).) The same limit applies to the files: the
   claim is checked before each uploaded file is deleted; on MongoDB there is a short window between
   that check and the delete itself (PostgreSQL does both in one transaction), so a claim that expires
   inside it can still lose one file's delete race, and an in-flight vector delete is not recalled.
@@ -1480,14 +1523,21 @@ every prompt that retrieves it. So an **uploaded** file is read the way a person
 
 | Format | Left out |
 | --- | --- |
-| Word | runs marked hidden (`w:vanish` or `w:webHidden`, unless switched off; `w:specVanish` alone hides nothing, as in Word) and runs set at one point or smaller (`w:sz` 2 or less). A paragraph whose *mark* is hidden keeps its text |
+| Word | runs marked hidden (`w:vanish` or `w:webHidden`, unless switched off; `w:specVanish` alone hides nothing, as in Word) and runs set at one point or smaller (`w:sz` 2 or less) — also when a paragraph, character or table style or the document defaults say so and the run itself does not (the conditional formats of a table style, such as its first row, are not read). A paragraph whose *mark* is hidden keeps its text |
 | Excel | sheets marked `hidden` or `veryHidden`, rows and columns hidden by hand (columns are kept as empty cells, so the others stay aligned). **Kept:** a hidden row that lies inside the sheet's `autoFilter` range (a filter can be the reason), and rows or columns collapsed by grouping (`outlineLevel`) — also when they are explicitly hidden as well, because a collapsed group is not the author hiding text. **Dropped:** a row or column hidden by hand that is neither grouped nor inside a filter's range; a row without a row number (`r`) is the one after the previous row, and a cell without a reference (`r`) the one after the previous cell. A workbook whose every sheet is hidden is refused at upload with a message saying so ("only hidden sheets"), not "unreadable" |
-| PowerPoint | slides marked "hide slide" (`show="0"`) and any shape marked hidden — text boxes, pictures, groups (with everything in them), connectors and any other shape kind; a hidden shape ends where it ends and never takes the next one's text with it |
-| HTML | elements the markup hides outright — the `hidden` attribute, `display:none`, zero `opacity`, off-screen or zero-size elements — on top of what the page converter always drops (comments, one-pixel text, transparent text, text the same colour as an explicitly set background) |
+| PowerPoint | slides marked "hide slide" (`show="0"`) and any shape marked hidden — text boxes, pictures, groups (with everything in them), connectors and any other shape kind; a hidden shape ends where it ends and never takes the next one's text with it. Text runs set at one point or smaller (`sz` 100 or less) are left out too |
+| HTML | elements the markup hides outright — the `hidden` attribute, `display:none`, zero `opacity`, off-screen or zero-size elements (a zero scale included), a `clip-path` that leaves nothing, `filter:opacity(0)`, `content-visibility:hidden` — on top of what the page converter always drops (comments, one-pixel text, transparent text, text the same colour as an explicitly set background; `-webkit-text-fill-color` counts before `color`, and text a gradient or picture shows through is kept; the content of `video`, `audio` and `object`, which a browser shows only when it cannot show the element itself). The list is fixed: where only a browser can tell, the text stays |
+
+**Which parts are read.** The parts of an Office file are found through its relationships, as Word, Excel and
+PowerPoint find them, whatever they are called: the slides the presentation lists, the sheets the workbook lists, and the
+styles the document names. Parts nothing refers to are not read. Only a file without that relationship part, as some
+generators write it, is read by the usual part names. Of alternative content (`mc:AlternateContent`) one version is
+read, so the text of a text box appears once, and an element the file marks as ignorable is left out unless EDDI
+knows its namespace. This holds with `visibleTextOnly` off as well.
 
 **Not covered, and why.** White-on-white and tiny-but-not-one-point text in Word cannot be told from
 legitimate styling without rendering the page (white text on a dark table cell is everywhere), and
-character styles that carry `vanish` are not resolved (only the run's own properties are read), and a row hidden by a filter is dropped like a hand-hidden one if the sheet's `autoFilter` element lies beyond the rows that are read (the row limit). **A PDF is not filtered**: its invisible text
+a row hidden by a filter is dropped like a hand-hidden one if the sheet's `autoFilter` element lies beyond the rows that are read (the row limit). **A PDF is not filtered**: its invisible text
 (render mode 3) is also the only text layer of an OCR'd scan, so dropping it would empty every
 searchable scan; a PDF is therefore only as trustworthy as whoever made it. HTML stylesheet rules
 (`<style>` blocks) are not read for an upload, as they are for an e-mail body.
@@ -2299,6 +2349,8 @@ files in somebody else's drive are not read.
 - **Retrieval answers only the owner**, sending the turn themselves, in a conversation of their own. An
   administrator writing in the owner's conversation gets nothing, nor does a scheduled turn, a group
   conversation, or a conversation another agent opened. The model is told that the knowledge base was not searched.
+- **Only an agent its owner approved answers from it**, see
+  [below](#approving-an-agent-for-a-personal-knowledge-base).
 - **It cannot be a document index**, and cannot use the `name` store layout or an explicit table or collection.
   Its embedding, store and caption-model (`multimodal.companionText`) parameters cannot use `${vars:…}`: any
   editor can change a variable, and with it the server the owner's documents go to. `${vault:…}` is fine.
@@ -2317,6 +2369,9 @@ files in somebody else's drive are not read.
   delete it (for a person who has left, say), without reading what it holds. Deleting removes its vectors. A
   permanent delete fails, and can be repeated, while the vector store or the file store cannot be reached. GDPR
   erasure of the owner removes the content and blanks every stored version; a failed one can be repeated.
+  Neither is held up by a permission that is missing: when the store's vault secret is not granted to
+  knowledge-base work, or the caller may not use it at all, the delete or erasure finishes without connecting
+  and reports what is left ([Configuration Management](#configuration-management)).
 - **Older servers** know neither `audience: "OWNER"` nor the folder scope of a SharePoint source, and ignore
   them: a 6.7 node on the same database answers **anybody** from a personal knowledge base that a workflow binds.
   Create personal knowledge bases and folder scopes only once every server runs this release, and remove or
@@ -2358,6 +2413,107 @@ Avoid it by letting running ingestions finish before the erasure.
 - the size of a real library's delta pages;
 - that the narrower grant breaks permission inheritance on the library, as Microsoft's selected
   permissions page says.
+
+##### Approving an agent for a personal knowledge base
+
+The agent decides what happens to the text it finds: which model reads it, and which tools are offered next to it.
+Whoever may edit the agent, or a workflow it runs, decides that. So the owner looks at an agent once and approves it.
+Until then the knowledge base is not searched, the model is told why, and everything else in the agent works.
+
+- **In the Manager**, open the knowledge base: it lists the agents that use it (their current and their deployed
+  versions), whether each is approved, waiting, or changed since the last approval, what changed, and
+  [where the text can go](#where-the-text-can-go). *Approve* and *Take back* count from the next question on. *Take
+  back* removes every approval the agent has for this knowledge base, whichever version it was given for. It is there
+  for an agent that changed since, too. Deploying an agent that uses your own knowledge base asks you there and then. Somebody else who deploys it is told that its owner has to approve.
+- **Over REST:**
+
+| Request | What it does | Who |
+| --- | --- | --- |
+| `GET /ragstore/rags/{id}/approvals` | The agents and the state of each, at most 50. With `?agentId=…&agentVersion=3` that version is among them even when it is neither current nor deployed, if you may open the agent and it uses the knowledge base | The owner, an administrator |
+| `PUT /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Approves that version. With `&seen=` and the `seen` of the list, it answers `409` when the agent does something else by then. `seen` is optional: without it, what the agent does at that moment is approved, and the answer lists where the text can go | The owner only |
+| `DELETE /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Takes it back; without `agentVersion`, every approval of the agent | The owner, an administrator |
+
+- **You are not asked again for something that did not change.** An approval holds for every version of the agent whose
+  configuration, workflows and their configurations are the same: raising a version number, a new description, or a
+  change of the knowledge base itself needs no new approval. A changed prompt, model, address, tool, workflow step or
+  other knowledge base does. A deployment, its preflight and an agent save name a missing approval
+  `KNOWLEDGE_BASE_NEEDS_APPROVAL`.
+- **Prompt snippets and global variables are part of what you approve**, by what they hold at that moment. Wherever
+  the agent names one (`{snippets.tone}`, `{vars.model ?: 'small'}`, `${vars:url}`), its value is compared at every
+  question, and so are the values of the variables it names in turn, and a snippet that replaces a built-in
+  [counterweight](langchain.md#behavioral-counterweight) text. When one is changed, added or removed, you are asked again and
+  told which one (its name, never its value: `vars['team/tone']` is a variable whose own name holds the slash,
+  `vars:team/tone` the variable `tone` of the workspace `team`); once it holds the approved text again, the approval counts again. One
+  that the agent does not name can change freely. Only digests of the values are stored. A variable in a model setting
+  or a server address is listed as the model or host it stands for.
+- **What cannot be approved.** A version that reads snippets or variables without naming them (`{#each snippets}`,
+  `{vars.get(context.x)}`, or everything a template is given: `{this}`); the answer quotes the expression. In a loop, write `{it}` for the element. A path without braces (`fromObjectPath`,
+  `valuePath`, `pathToTargetArray`) has to be names between single dots, joined by `+` or `-`: `.` or `context..a` cannot be approved. Nothing may be
+  stored under the names `vars` and `snippets` (`toObjectPath`, `responseObjectName`, `iterationObjectName`, the `id` of an LLM task). A reference such as
+  `${vars:model}` has to be written in one piece, not put together from expressions or passed through one (`${data:vars:model}`). Text that is
+  no template, such as `{color: red}`, is left alone. One that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
+  (`"baseUrl": "{context.url}"`), in anything but the prompt, where only a plain credential reference such as
+  `${vault:model-key}` or `{caller:token}` may stand; one that names a configuration without a version, which then follows every change,
+  also by its id alone, as `documents.large.summary.llm` and `documents.index.rag` allow; one that names a configuration in
+  another form than `eddi://<type>/<store>/<kind>/<id>?version=<version>` (more than one version, or a workflow that is
+  not written as one); one where more than 10 configurations name one the next, a workflow included, or that has more than 100
+  objects and lists inside one another in one configuration; one that names more than 2,000 configurations or whose
+  configurations hold more than 20 million characters; one that uses variables of a workspace you are not a member of,
+  because what it does cannot be shown to you then; and one with a part that cannot be read. The length of a reference makes no difference. The answer
+  (`400`) names the configuration and says what to change. An agent that could not be read is looked at again after
+  half a minute at the latest, and at once when you approve it. A server reads four agents at a time, two of them for one person. When more are
+  asked for, the list and an approval answer `503` after two seconds: try again in a moment. Questions that are being
+  answered do not fail because of it. Taking back one version while no read is free takes back every approval of the agent.
+- **Within one question** the values the prompts were rendered with and the current ones both have to be approved
+  before anything is searched. A variable or snippet that is changed after that, while the same question is still being
+  answered, is noticed at the next question.
+- **A question that waits for a person is checked again.** When a tool call waits for an
+  [approval](hitl.md) and the turn already holds passages of your knowledge base, your approval of the agent is asked
+  for again before the turn goes on, because the model would receive those passages once more. The agent has to be
+  approved as it is now, and the very approval the search went by must be stored still: one you replaced by approving
+  other text of a snippet or variable no longer counts for this turn. If either is missing, the waiting tool call is
+  not carried out and no model is asked.
+  The conversation says so and what became of the call; approve the agent again and repeat the question. An answer that
+  a reviewer sent back with a note is not revised then; the rejection applies as it is.
+  A question that already waited when EDDI was upgraded to the first release with approvals does not say which kind of
+  knowledge base it searched: it goes on when the agent uses no personal knowledge base, and otherwise when each of them
+  is approved. When the agent cannot be read, it does not go on: ask the question again.
+- **What an approval does not cover.** It holds for what the agent's own configurations say. It does not notice a
+  change of a [connection](connections.md)'s endpoint or credentials, of what an MCP server offers or does, or of an
+  agent this one calls or discusses with. And an approved agent's own tools can send out what the model gives them.
+  Approve agents whose tools you would hand the documents to. Built-in tools (web search, fetching pages, sending
+  mail and others) are such tools too; the list names the ones a task may use.
+- **Variables in API calls.** An agent version that searches a personal knowledge base resolves a `${vars:…}` that comes
+  from the conversation (what a person or the model writes, a property, an API response) only when its configuration
+  names that variable, or the value of a named one does. Otherwise the call is not sent and the answer says why: leave
+  the reference out, or write it in the configuration and approve the new version. The same holds while the agent cannot
+  be read. This goes by the agent version, also in a turn that searches nothing. Other agents resolve such a reference as before.
+- **An approval governs what is looked up, not what was already said.** Answers already given are part of the
+  conversation and are still sent to the agent's model on later turns, also after you took the approval back or the
+  model's address changed. To avoid that, start a new conversation or delete the old one.
+- Approvals are not part of an export or an import. They go with a permanent delete of the knowledge base and with a
+  GDPR erasure of its owner. A permanent delete removes them first: when that fails it answers `503`, nothing is
+  deleted, and you repeat it. An approval given while the knowledge base is erased or deleted is refused and not kept
+  (`503` when that could not be checked: try again). The owner's data export lists the newest 100,000 approvals and says
+  in `moreApprovedAgents` when there are more.
+
+###### Where the text can go
+
+`destinations` in the answers above, and the list in the Manager, name every model, server, agent and the built-in tools
+an agent version uses:
+
+- **Every model that can receive what was found or an answer based on it**: the tasks' models, the steps and the judge
+  of an enabled cascade, the model of the rolling summary, of tool-response summaries, of guardrails (for questions, answers and tool calls) and of attachments,
+  and of the agent itself the one that writes conversation titles and the one that condenses memories. What is switched
+  off is not listed.
+- **`address` is the host the provider really uses.** Azure OpenAI reads `endpoint`, most others `baseUrl`; without
+  either it is the provider's own host. A model that runs inside EDDI (`jlama`) has none. For Oracle it is not
+  known in advance; its region is listed instead.
+- **`settings`** holds what else decides where a request goes: a region, a project, a preferred upstream provider, and
+  the names (not the values) of custom headers and parameters.
+- **`ignored`** names parameters that look like an address or a model and that this provider does not use, such as
+  `baseUrl` with Azure OpenAI. They do not stand in the way of an approval; removing them avoids a misunderstanding.
+- Characters that a page would not show are written out, as in `\u{202e}`.
 
 ### Ingestion source endpoints
 
@@ -2513,15 +2669,16 @@ first, and it is marked gone after that.
   the list does not name; they stay until the document is embedded again under a list that no longer
   counts, or until the source is purged and its next complete runs have swept them. Such a node also
   starts a source that replaced a removed one without waiting for the removal, which can then take what
-  that run wrote; purge the source's state and run it to get it back. Upgrade every node before removing
-  sources or changing their type. A node of an earlier release also still gives up on a queued deletion
+  that run wrote; purge the source's state and run it to get it back. It can also drop the record of what
+  a run left whose source got another scope meanwhile. Upgrade every node before removing
+  sources or changing their type or scope. A node of an earlier release also still gives up on a queued deletion
   after `eddi.rag.ingestion.work.max-attempts` attempts. The source's next run on an upgraded node takes
   such a deletion up again by itself; a source that has no `cron` and nothing waking it needs **Run now**.
-- **A source removed and replaced while its run was still ending.** If that run ends when no source of
-  the id exists and its cleanup fails, the removal of everything under the id is recorded. A source of
-  another type that has taken the id at the same vector location, and has finished a run before the
-  removal is retried, loses its chunks to it. Its next run embeds its documents again; without a `cron`,
-  use **Run now**.
+- **A source removed and replaced while its run was still ending.** What that run left is recorded for
+  the run alone, so a source of another type that has taken the id keeps its chunks. A node of an
+  earlier release that retries the record removes everything under the id at that vector location, as
+  does a retry of a record such a node wrote. The next run embeds the documents again; without a
+  `cron`, use **Run now**.
 - **After a rollback**, the deletions recorded with a source wait until the new version runs again.
 - **A store that cannot delete by metadata** keeps the chunks. The run reports it
   (`replaceUnsupported`) and nothing is retried. The removal of a source counts as done there too: its
@@ -2884,7 +3041,10 @@ is refused where it is met — a Drive listing counts it as an unsupported type,
 image above 100 megapixels is refused, and so is one whose decode would take more than 128 MB,
 counted from the decoder's own sample depth — a 16-bit RGBA PNG takes eight bytes a pixel, an RGB
 JPEG three. A TIFF also needs its largest strip or tile in memory: a scan stored as one strip counts
-about twice, so a 600 dpi A4 page in RGB is refused (save it with smaller strips, or at 300 dpi). An
+about twice, so a 600 dpi A4 page in RGB is refused (save it with smaller strips, or at 300 dpi). A
+progressive JPEG needs its full-size data in memory while it is read: up to about 40 megapixels
+as cameras and phones store colour, fewer when colour is stored at full resolution. A larger one is refused with
+the way out — save it as a standard (baseline) JPEG or make it smaller. An
 image over 3,072 pixels on its long edge is decoded subsampled, then downscaled and sent as JPEG. At
 most half the CPUs' worth of decodes run at once per node; a decode that waits 30 s for a slot is
 released, not failed. Every image is re-encoded before it leaves the deployment — PNG as PNG, JPEG
@@ -3229,9 +3389,9 @@ RAG operations write audit traces to conversation memory:
 
 | Memory Key | Content |
 |---|---|
-| `rag:trace:{taskId}` | Per-KB retrieval metadata (provider, storeType, maxResults, minScore, retrievedCount) |
+| `rag:trace:{taskId}` | Per-KB retrieval metadata (provider, storeType, maxResults, minScore, retrievedCount, and `personal`: whether the knowledge base is a personal one. When a personal one answered, `personalKnowledgeBase` is its id and `approvedBy` the digests of the approvals the search went by; no value is in there) |
 | `rag:context:{taskId}` | Formatted context string injected into the LLM |
-| `rag:httpcall:trace:{taskId}` | httpCall RAG execution metadata (httpCall name, context length) |
+| `rag:httpcall:trace:{taskId}` | httpCall RAG execution metadata (httpCall name, context length, `personal`: always `false`) |
 
 All three are stored in the conversation document. `rag:context:{taskId}` is returned by a snapshot with `returnDetailed=true`; the two `:trace:` keys are withheld from that view and are read from the raw conversation (`GET /conversationstore/conversations/{conversationId}`, the conversation's owner or an admin). The audit ledger does not copy them, but its `llmDetail.compiledPrompt` contains the injected context.
 

@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.RunStore;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnector;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
@@ -63,6 +64,7 @@ class RagSourceScopeChangeCleanupTest {
     private RecordingEmbeddingStore chunks;
     private IRagStore ragStore;
     private RagSourceIngestionService service;
+    private IngestionPipeline pipeline;
     private EmbeddingStoreFactory storeFactory;
 
     @BeforeEach
@@ -72,10 +74,11 @@ class RagSourceScopeChangeCleanupTest {
         chunks = new RecordingEmbeddingStore();
         storeFactory = mock(EmbeddingStoreFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any(), any())).thenReturn(chunks);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
         var connector = mock(SourceConnector.class);
         when(connector.type()).thenReturn(IngestionSource.TYPE_GOOGLE_DRIVE);
-        var pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
+        pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
                 new DocumentExtractors(List.of(new PlainTextExtractor())), mock(EmbeddingModelFactory.class),
                 storeFactory, new SimpleMeterRegistry());
         ragStore = mock(IRagStore.class);
@@ -96,6 +99,14 @@ class RagSourceScopeChangeCleanupTest {
         source.setType(IngestionSource.TYPE_GOOGLE_DRIVE);
         source.setGoogleDrive(drive);
         return source;
+    }
+
+    /** The store of a run that wrote where {@code ranWith} leads now. */
+    private RunStore wroteWith(RagConfiguration ranWith) {
+        var runStore = new RunStore();
+        runStore.opened(pipeline.pinDestination(KB_ID, ranWith));
+        runStore.writing();
+        return runStore;
     }
 
     private static IngestionSource oldScope() {
@@ -157,7 +168,7 @@ class RagSourceScopeChangeCleanupTest {
         IngestionSource narrowed = driveSource(drive -> drive.setFolderIds(List.of("folderHandbooks")));
         String run = oldScopeRunOutlivesTheSave(narrowed);
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run, wroteWith(knowledgeBase(oldScope())));
 
         assertTrue(chunks.segmentsOf("policy-travel").isEmpty(),
                 "a file of the folder taken out of the source is no longer retrievable");
@@ -174,7 +185,7 @@ class RagSourceScopeChangeCleanupTest {
         String run = oldScopeRunOutlivesTheSave(narrowed);
         doThrow(new IllegalStateException("state store unavailable")).when(stateStore).invalidateContent(anyString());
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run, wroteWith(knowledgeBase(oldScope())));
 
         // Removing them under rows that still call handbook-2026 unchanged would leave
         // a file the new scope lists out of the store for good.
@@ -189,7 +200,7 @@ class RagSourceScopeChangeCleanupTest {
         IngestionSource redirected = driveSource(drive -> drive.setMimeTypes(List.of("pdf")));
         String run = oldScopeRunOutlivesTheSave(redirected);
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run, wroteWith(knowledgeBase(oldScope())));
 
         assertTrue(chunks.segmentsOf("policy-travel").isEmpty());
         assertTrue(chunks.segmentsOf("handbook-2026").isEmpty());
@@ -207,7 +218,7 @@ class RagSourceScopeChangeCleanupTest {
         rescheduled.setName("renamed drive");
         String run = oldScopeRunOutlivesTheSave(rescheduled);
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run, wroteWith(knowledgeBase(oldScope())));
 
         assertEquals(1, chunks.segmentsOf("policy-travel").size());
         assertEquals(1, chunks.segmentsOf("handbook-2026").size());

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.security.SendOutGrant;
 
 import java.nio.charset.StandardCharsets;
@@ -69,6 +70,15 @@ public final class EmailUserIdentity {
     /** {@code email:<integrationId>:<address>}. */
     public static String perSender(String integrationId, String normalizedAddress) {
         return PREFIX + integrationId + ":" + normalizedAddress;
+    }
+
+    /**
+     * Whether {@code userId} is the {@link #perSender} identity of this sender. An
+     * earlier version kept the quotes an address was written with.
+     */
+    public static boolean isPerSender(String userId, String integrationId, String normalizedAddress) {
+        String prefix = perSender(integrationId, "");
+        return userId != null && userId.startsWith(prefix) && AddressNormalizer.isSame(userId.substring(prefix.length()), normalizedAddress);
     }
 
     /** {@code email:<integrationId>}. */

@@ -67,6 +67,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Set;
@@ -143,7 +144,7 @@ public class McpAdminTools {
     }
 
     @Tool(name = "deploy_agent", description = "Deploy a Agent to an environment. The Agent must exist and have a valid configuration. "
-            + "Returns the deployment status.")
+            + "Returns the deployment status, and warnings when something in the deployed agent will not work yet.")
     @McpAudited(target = 0)
     public String deployAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number to deploy (required)") Integer version,
@@ -169,6 +170,8 @@ public class McpAdminTools {
             // Whether a maxBudgetPerConversation on this agent's LLM tasks refuses
             // calls when the task does not set enforceBudget (M8).
             result.put("toolBudgetEnforcedByDefault", ToolBudgetEnforcement.isEnforcedByDefault());
+
+            putDeploymentWarnings(result, response);
 
             if (httpStatus == 200) {
                 // Read actual deployment status from response body
@@ -232,6 +235,16 @@ public class McpAdminTools {
             }
             LOGGER.error("MCP deploy_agent failed for Agent " + agentId, e);
             return errorJson("Failed to deploy agent. Check server logs for details.");
+        }
+    }
+
+    /**
+     * What a deployment warns about, of an agent that is deployed too: a personal
+     * knowledge base that is not searched yet, for example.
+     */
+    private static void putDeploymentWarnings(Map<String, Object> result, Response response) {
+        if (response.getEntity() instanceof Map<?, ?> body && body.get("warnings") instanceof Collection<?> warnings && !warnings.isEmpty()) {
+            result.put("warnings", warnings);
         }
     }
 
@@ -482,6 +495,7 @@ public class McpAdminTools {
                     Response response = agentAdmin.deployAgent(env, agentId, ver, true, true);
                     result.put("redeployed", response.getStatus() == 200);
                     result.put("environment", env.name());
+                    putDeploymentWarnings(result, response);
                     if (response.getEntity() instanceof Map<?, ?> body && body.get("error") != null) {
                         result.put("deployError", body.get("error"));
                     }
@@ -1503,7 +1517,10 @@ public class McpAdminTools {
             + "DKIM/DMARC-aligned senders run turns; always true in conversation mode), senderAllowlist / senderBlocklist (user@domain, "
             + "*@domain, *@*.domain), identityMode (perSender | integration), attachments (drop | metadata | store), "
             + "attachmentMimeTypes (required for store), maxMessageBytes, stripQuotedHistory (true), inputTemplate, "
-            + "maxTurnsPerSenderPerDay (50), dailyCostBudgetUsd, ownerNotifyAddresses, ownerDigest (off | daily: a daily count of inbound mail by "
+            + "maxTurnsPerSenderPerDay (50), maxTurnsPerDay (all senders together; 0 = no limit; default 1000 in conversation mode with an empty "
+            + "senderAllowlist, else none), requireSignedRecipient (false; true refuses mail whose signed To/Cc does not name this mailbox), "
+            + "acceptedRecipients (list or forwarding addresses that deliver here), trustedBounceDomains (domains whose delivery reports are "
+            + "believed besides the recipient's, the mailbox's and its SMTP provider's), dailyCostBudgetUsd, ownerNotifyAddresses, ownerDigest (off | daily: a daily count of inbound mail by "
             + "outcome to ownerNotifyAddresses; sent only with a configured system mailer, to addresses that pass "
             + "eddi.mail.notify.allowed-recipient-domains, and not for a day without mail), smtpHost (required in conversation mode; in "
             + "trigger mode optional, used only by run_email_self_test), smtpPort (587 STARTTLS | 465 TLS), fromName, actWhen (always | "

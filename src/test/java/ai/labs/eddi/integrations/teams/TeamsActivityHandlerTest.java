@@ -173,7 +173,7 @@ class TeamsActivityHandlerTest {
     void personalChat() throws Exception {
         integration("dm", APP, null, "agent-dm");
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
-        verify(threads).open(eq("agent-dm"), eq("teams:" + TENANT + ":" + USER), anyString());
+        verify(threads).open(eq("agent-dm"), eq("teams:" + APP + ":" + TENANT + ":" + USER), anyString());
         verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"));
         verify(references).upsert(any());
     }

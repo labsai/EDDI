@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
+import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.mail.PlainTextMailRenderer;
@@ -37,6 +38,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -59,6 +62,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -212,8 +216,14 @@ class EmailChannelPiecesTest {
             assertFalse(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.BUDGET, now.plusSeconds(60)));
             assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.THROTTLED, now));
 
-            verify(mailer, times(2)).send(any(), anyList());
-            assertEquals(2, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE && r.state() == State.SENT).count());
+            assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.FAILED, now));
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer, times(3)).send(sent.capture(), anyList());
+            String text = new String(sent.getAllValues().get(2).mime(), StandardCharsets.UTF_8);
+            assertTrue(text.contains("could not process a mail"), text);
+            assertFalse(text.contains("stopped taking mail"), text);
+            assertEquals(3, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE && r.state() == State.SENT).count());
             assertTrue(ledger.all().stream().allMatch(r -> "ops@contoso.com".equals(r.recipient())), "outside the sender's domain: not mailed");
         }
 
@@ -365,6 +375,16 @@ class EmailChannelPiecesTest {
             String consultedDeleted = EmailUserIdentity.consult("deleted-since", "alice@x.com");
             assertEquals(Set.of("email:current:alice@x.com", consultedCurrent, "email:deleted-since:alice@x.com", consultedDeleted),
                     participant.emailUserIdsOf("Alice@X.com"), "the conversations of the agents her mail consulted too");
+            String spelled = "\"a\\lice\"@x.com";
+            assertTrue(
+                    participant.emailUserIdsOf(spelled).containsAll(Set.of("email:current:" + spelled, EmailUserIdentity.consult("current", spelled),
+                            "email:current:\"alice\"@x.com", "email:current:alice@x.com")),
+                    "and the spelling the request uses");
+            var quotedRows = new InMemoryEmailMessageLedger();
+            quotedRows.insertIfAbsent(new LedgerEntry("r2", "earlier", Kind.TRIGGER, Direction.IN, "<q@x.com>", null, null, "in:2",
+                    "\"alice\"@x.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            assertTrue(new EmailIdentityGdprParticipant(instance, directory, quotedRows, new EmailLedgerGdprParticipant(quotedRows, usersInstance))
+                    .emailUserIdsOf("alice@x.com").contains("email:earlier:\"alice\"@x.com"), "and one mail came in under");
             assertEquals(8, participant.erase("alice@x.com"));
             verify(service).deleteUserData(consultedCurrent);
             verify(service).deleteUserData(consultedDeleted);
@@ -374,8 +394,22 @@ class EmailChannelPiecesTest {
             assertTrue(participant.emailUserIdsOf("email:current:alice@x.com").isEmpty(), "an email identity is not expanded again");
             assertTrue(participant.emailUserIdsOf("alice").isEmpty());
 
+            when(result.outstanding()).thenReturn(List.of("vectors of a knowledge base"));
+            assertEquals(List.of("vectors of a knowledge base"), participant.eraseReporting("alice@x.com").outstanding(),
+                    "what a nested erasure still owes, once");
+
             when(result.failedSteps()).thenReturn(List.of("conversations"));
-            assertThrows(IllegalStateException.class, () -> participant.erase("alice@x.com"), "an incomplete nested erasure is reported");
+            var partly = assertThrows(IGdprParticipant.PartlyErasedException.class, () -> participant.eraseReporting("alice@x.com"),
+                    "an incomplete nested erasure is reported");
+            assertEquals(List.of("vectors of a knowledge base"), partly.outstanding(), "and what is owed with it");
+
+            // One identity's erasure throws: the others are erased all the same.
+            when(result.failedSteps()).thenReturn(List.of());
+            doThrow(new IllegalStateException("down")).when(service).deleteUserData("email:current:alice@x.com");
+            clearInvocations(service);
+            partly = assertThrows(IGdprParticipant.PartlyErasedException.class, () -> participant.eraseReporting("alice@x.com"));
+            assertEquals(List.of("vectors of a knowledge base"), partly.outstanding());
+            verify(service, times(4)).deleteUserData(anyString());
         }
 
         @Test
@@ -711,6 +745,39 @@ class EmailChannelPiecesTest {
             @SuppressWarnings("unchecked")
             var bob = (Map<String, Object>) participant.export("bob@x.com");
             return String.valueOf(bob == null ? null : bob.get("threadConversations"));
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = State.class, names = {"SENT", "FAILED"})
+        @DisplayName("export: a recipient stored with a quoted local part is the reply's To, and is not exported one that bounced")
+        void exportsQuotedRecipient(State state) throws Exception {
+            var ledger = new InMemoryEmailMessageLedger();
+            Instant now = Instant.now();
+            Instant later = now.plus(Duration.ofDays(30));
+            String quoted = "\"alice\"@x.com";
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<m1@x.com>", "conv-t", null, "in:1", quoted,
+                    State.DONE, 1, null, null, null, null, now, now, later));
+            ledger.insertIfAbsent(new LedgerEntry("out-1", "int1", Kind.REPLY, Direction.OUT, "<eddi.1@x.com>", "conv-t", "in-1|reply|0", "reply:1",
+                    quoted, state, 1, null, null, null, state == State.FAILED ? "BOUNCED: 5.1.1" : null, now, now, later));
+            ledger.addReplyRecipients(List.of(new ReplyRecipient("out-1", "int1", "conv-t", quoted, RecipientRole.TO, now, later)));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var memory = new ConversationMemorySnapshot();
+            memory.setUserId(EmailUserIdentity.thread("int1", "<m1@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-t")).thenReturn(memory);
+            IConversationService conversationService = mock(IConversationService.class);
+            var shared = new SimpleConversationMemorySnapshot();
+            shared.getConversationOutputs().add(step("Alice asks", "<m1@x.com>", "Ships Monday."));
+            when(conversationService.readConversation(eq("conv-t"), any(), any(), anyList())).thenReturn(shared);
+            var participant = new EmailIdentityGdprParticipant(instanceOf(mock(GdprComplianceService.class)), mock(EmailIntegrationDirectory.class),
+                    ledger, new EmailLedgerGdprParticipant(ledger, null, instanceOf(store)), instanceOf(store), null,
+                    instanceOf(conversationService), null);
+
+            @SuppressWarnings("unchecked")
+            var alice = (Map<String, Object>) participant.export("alice@x.com");
+            String exported = String.valueOf(alice.get("threadConversations"));
+            assertTrue(exported.contains("Alice asks"), exported);
+            assertEquals(state == State.SENT, exported.contains("Ships Monday."), exported);
+            assertEquals(state == State.SENT, exported.contains("role=TO"), exported);
         }
 
         @SuppressWarnings("unchecked")

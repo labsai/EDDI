@@ -17,6 +17,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -25,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -52,6 +55,58 @@ class CallerIdentityContextTest {
     @AfterEach
     void tearDown() {
         context.clear();
+    }
+
+    @Test
+    @DisplayName("an identity whose credentials were withheld keeps that mark on the thread a turn is handed to")
+    void withheldMarkTravelsWithTheIdentity() throws Exception {
+        // A turn is queued as a callable and runs in this JVM, on the node that took
+        // the request (the cluster coordinator adds a lease, not a hop), so the
+        // identity object itself is what crosses threads.
+        var withheld = new CallerIdentity(null, "alice", "https://eddi.example:443").withoutCredentials();
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            Callable<Boolean> turn = context.withIdentity(withheld, (Callable<Boolean>) () -> context.current().credentialsWithheld());
+            assertEquals(Boolean.TRUE, pool.submit(turn).get());
+            Callable<Boolean> ordinary = context.withIdentity(new CallerIdentity(null, "alice", "https://eddi.example:443"),
+                    (Callable<Boolean>) () -> context.current().credentialsWithheld());
+            assertEquals(Boolean.FALSE, pool.submit(ordinary).get());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("every identity wrapper carries the creating thread's withholding, also for work without a caller")
+    void identityWrappersCarryTheWithholding() throws Exception {
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            for (boolean withheld : new boolean[]{true, false}) {
+                var seen = new ArrayList<Boolean>();
+                Runnable note = () -> seen.add(CallerIdentityContext.isCredentialsWithheld());
+                List<Runnable> wrapped = CallerIdentityContext.withCredentialsWithheldIf(withheld, () -> {
+                    Callable<Void> turn = context.withIdentity(null, () -> {
+                        note.run();
+                        return null;
+                    });
+                    var supplier = context.withIdentitySupplying(null, () -> {
+                        note.run();
+                        return null;
+                    });
+                    List<Runnable> all = List.of(() -> assertDoesNotThrow(turn::call), context.withIdentity(null, note), supplier::get,
+                            context.propagate(note));
+                    return all;
+                });
+                for (Runnable work : wrapped) {
+                    pool.submit(work).get();
+                }
+
+                assertEquals(List.of(withheld, withheld, withheld, withheld), seen);
+                assertEquals(Boolean.FALSE, pool.submit(CallerIdentityContext::isCredentialsWithheld).get(), "the thread is left as it was");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
