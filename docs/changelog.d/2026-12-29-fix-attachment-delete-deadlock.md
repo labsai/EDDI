@@ -8,8 +8,10 @@
 failed intermittently with `deadlock detected`. A conversation's deletion locks
 its roots in `storage_ref` order, but the legacy-grant prune after its commit was
 a bare `UPDATE` over *other* conversations' rows, which locks them as it scans
-them. The two could wait on each other. The deletion had committed by then, yet
-reported a failure, and the other grant lists kept the deleted conversation.
+them. The two could wait on each other, and PostgreSQL failed one of them: either
+the other deletion, which rolled back, or the prune, after its own deletion had
+committed, which then reported a failure and left the deleted conversation in the
+other grant lists.
 
 Every statement that locks several `attachments` rows of different documents now
 takes them in `storage_ref` order first:
