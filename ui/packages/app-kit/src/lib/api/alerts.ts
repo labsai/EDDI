@@ -66,6 +66,9 @@ export interface AlertScope {
   agentIds: string[];
 }
 
+/** The scope of a WATCH rule, which covers no agent. */
+export const NO_AGENTS: AlertScope = { allAgents: false, agentIds: [] };
+
 export interface AlertCondition {
   maxNormalizedScore?: number | null;
   onComment?: boolean | null;
@@ -171,6 +174,11 @@ export interface AlertMatch {
   normalizedScore?: number | null;
   tags?: string[] | null;
   commentExcerpt?: string | null;
+  /** WATCH: the watch, what happened, the source (for source events) and the count concerned. */
+  watchId?: string | null;
+  watchEvent?: WatchAlertEvent | null;
+  sourceId?: string | null;
+  count?: number | null;
 }
 
 export interface AlertEvent {
@@ -285,8 +293,8 @@ export function blankRule(source: AlertSource, agentId: string): AlertRule {
   return {
     name: "",
     enabled: true,
-    // A watch belongs to no agent, so a WATCH rule names none.
-    scope: agentId && source !== "WATCH" ? { allAgents: false, agentIds: [agentId] } : { allAgents: true, agentIds: [] },
+    // A watch belongs to no agent: the server refuses a WATCH rule with any scope.
+    scope: source === "WATCH" ? NO_AGENTS : agentId ? { allAgents: false, agentIds: [agentId] } : { allAgents: true, agentIds: [] },
     source,
     condition: defaultCondition(source),
     delivery: [],

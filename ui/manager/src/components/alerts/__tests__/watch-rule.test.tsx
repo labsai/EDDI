@@ -11,10 +11,9 @@ import { ruleProblems } from "@/lib/alert-rules";
 describe("WATCH alert rules", () => {
   it("names no agent and needs at least one event", () => {
     const rule = { ...blankRule("WATCH", "agent1"), name: "Feeds" };
-    expect(rule.scope).toEqual({ allAgents: true, agentIds: [] });
+    expect(rule.scope).toEqual({ allAgents: false, agentIds: [] });
     expect(rule.condition).toEqual({ watchIds: [], watchEvents: WATCH_ALERT_EVENTS });
     expect(ruleProblems(rule)).toEqual([]);
-    expect(ruleProblems({ ...rule, scope: { allAgents: false, agentIds: [] } })).toEqual([]);
     expect(ruleProblems({ ...rule, condition: { watchEvents: [] } })).toEqual(["condition"]);
   });
 
@@ -40,7 +39,7 @@ describe("WATCH alert rules", () => {
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(saved).toMatchObject({
       source: "WATCH",
-      scope: { allAgents: true, agentIds: [] },
+      scope: { allAgents: false, agentIds: [] },
       condition: { watchIds: ["ch-watch"], watchEvents: WATCH_ALERT_EVENTS.filter((e) => e !== "WAITING_OVERFLOW") },
     });
   });
