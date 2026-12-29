@@ -58,7 +58,7 @@ cannot be edited or forged through the schedule API.
 | `limits.maxItemsPerPoll` | 50 (1–200) | Most items delivered by one poll |
 | `limits.maxDeliveriesPerDay` | 100 (1–1000) | Starts per UTC day. Waiting items stay until the next day |
 | `limits.dailyCostBudgetUsd` | none | Stops further starts once the day's agent turns cost this much. A turn is counted when it finishes, so a budget can be exceeded by the turns already running |
-| `inputTemplate` | `event:<type>` | A template for the turn's input; the items are at `{event.data.items}`. A group without a template receives a plain list of titles and links as its question |
+| `inputTemplate` | a list of titles and links | A template for the input of the turn or discussion; the items, with their summaries, are at `{event.data.items}` |
 
 Deployment settings:
 

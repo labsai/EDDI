@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -97,5 +98,7 @@ class WatchFeedToDeliveryTest {
         // Invisible characters are gone; template syntax is carried as text.
         assertEquals("Second headline", items.get(0).get("title"));
         assertEquals("{#if true}x{/if}", items.get(0).get("summary"));
+        // Without a template the model still sees the item, not only an event name.
+        assertTrue(turn.getValue().input().contains("] Second headline http"), turn.getValue().input());
     }
 }

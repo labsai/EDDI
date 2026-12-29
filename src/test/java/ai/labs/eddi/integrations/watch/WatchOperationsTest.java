@@ -19,6 +19,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -47,6 +48,7 @@ class WatchOperationsTest {
         assertEquals(900, status.pollSeconds());
         assertNull(status.nextPollAt());
         assertEquals(0, status.today().deliveries());
+        assertTrue(status.today().day().matches("\\d{4}-\\d{2}-\\d{2}"), status.today().day());
         assertEquals(100, status.today().maxDeliveries());
         assertNull(status.sources().get(0).lastPolledAt());
     }
