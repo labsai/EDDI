@@ -11,19 +11,21 @@ The four engine features of [`planning/source-watch-and-newsroom-plan.md`](../..
 - **Near-copy guardrail** (`near-copy`). Compares output, or the arguments of a tool call, with the sources of the same turn and flags long shared word runs.
 - **Metadata filters** ([`docs/rag.md`](../rag.md)). A knowledge base reference can restrict retrieval by source, title, URL, document id and ingestion date. The store applies the filter while searching.
 - **Shared parts.** `EventDispatcher` now starts turns and discussions for webhooks and watches. `HandoffResult` has a `reference`, and handoffs accept the source `watch:<integrationId>`.
-- **Manager and Platform Operator** cover the new settings and read the new state.
+- **Manager and Platform Operator.** The Manager configures watches, team backlog targets, evidence sharing and filters, and shows watch status, item history and evidence sheets. The operator reads a watch's status and explains the settings.
 
 ### Design decisions
 
 - A watch files team tasks through `TeamHandoffService`, so the team's consent, intake mode and caps apply. `REVIEW` stays the default.
 - A knowledge base filter that cannot be built returns nothing. Only `onEmptyFilterValue: skipCondition` lets an empty value widen the search.
 - A site's text-and-data-mining reservation is shown, and does not block a watch.
+- The operator is not given watch items or evidence sheets: they hold text by outside publishers, and it is an agent with admin tools. Held mail is kept from it for the same reason.
 
 ### Known limits
 
 - Turns and tasks that come from a feed carry **no origin taint**, the same as webhooks. [`docs/security.md`](../security.md) says how to set such agents up. A separate `FEED` origin touches about 45 files and is left for its own change.
 - The daily cost budget of a watch does not count group discussions, or work that continues after an approval.
 - A reached limit is only logged.
+- The operator could already read a team's intake inbox. With a watch as a source, that inbox holds feed titles and summaries.
 - `ingestedAt` is when a chunk was embedded, not when the text was published. Language and publication date are not stored on chunks, and chunks written before this change have no date to filter on until they are ingested again.
 - An evidence claim's `retrievedAt` and `fetched` are not filled in yet.
 - Erasing a person's data deletes the evidence sheets that person created.
