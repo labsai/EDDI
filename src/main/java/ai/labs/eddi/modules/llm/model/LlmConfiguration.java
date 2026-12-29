@@ -2109,6 +2109,13 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         public static final String DEFAULT_FALLBACK_MESSAGE = "I'm sorry, I wasn't able to generate a complete response. Please try again.";
 
         /**
+         * The default when the model call was refused because a budget is used up
+         * (conversation cost ceiling or tenant budget): trying again cannot help. It
+         * names no amount and no setting.
+         */
+        public static final String DEFAULT_USAGE_LIMIT_MESSAGE = "I'm sorry, I can't answer this because a usage limit has been reached.";
+
+        /**
          * The text served when a {@code "fallback"} action fires or the task's
          * {@link OnError} is {@code fallback}. A Qute template rendered with the task's
          * template data — it is author-written config, so {@code {#if

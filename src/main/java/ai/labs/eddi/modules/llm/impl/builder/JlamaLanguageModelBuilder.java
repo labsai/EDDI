@@ -87,6 +87,12 @@ public class JlamaLanguageModelBuilder implements ILanguageModelBuilder {
     }
 
     @Override
+    public String destination(Map<String, String> parameters) {
+        // The host below only serves the model's files; no text leaves this process.
+        return null;
+    }
+
+    @Override
     public String defaultEndpoint(Map<String, String> parameters) {
         return DEFAULT_ENDPOINT;
     }

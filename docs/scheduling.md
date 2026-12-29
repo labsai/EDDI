@@ -83,6 +83,10 @@ discussions. Schedules with no recorded creator or no access snapshot (rows crea
 check existed, including cadences created before it), ingestion and HITL timeouts are not re-checked
 this way.
 
+A ZIP import treats a schedule of an agent that is not deployed the same way: it is created
+disabled with `disabledReason: "agent-undeployed"`, and the first successful deploy enables it (see
+[import-export-an-agent.md](import-export-an-agent.md#what-happens-to-schedules-on-import)).
+
 **Upgrading:** a schedule that a release before this one disabled on undeploy carries no
 `disabledReason`, so it is indistinguishable from one you switched off yourself and is **not**
 re-enabled by the next deploy — enable it once by hand (`POST .../schedules/{id}/enable`); schedules
@@ -657,9 +661,18 @@ target must be written:
   waits for them. A fire that runs for minutes therefore does not delay the next
   poll, and a schedule that falls due meanwhile (a HITL approval deadline, say) is
   claimed near its due time. Each fire is bounded on its own by `fire-timeout` plus
-  the grace. On shutdown the instance stops claiming, gives in-flight fires a few
-  seconds to finish and then interrupts them; a fire that never reports is
-  recovered through its lease like any other.
+  the grace. On shutdown the instance stops claiming as soon as the shutdown is
+  signalled, gives in-flight fires a few seconds to finish and then interrupts
+  them. A fire that fails because the instance is stopping is released without
+  counting a failed attempt: it is recorded `FAILED`, `failCount` stays, and it
+  is retried after `eddi.schedule.backoff-base-seconds`, by this or another
+  instance. A fire that never reports is recovered through its lease like any
+  other.
+- **After a start, nothing is claimed until the startup agent deployment has
+  finished**, so that a due schedule does not fail against an agent that is not
+  deployed yet. An instance that is still deploying leaves its due schedules to
+  the others. The wait ends after 10 minutes even if the deployment has not, so
+  that a hanging deployment cannot stop all schedules.
 - Instances identify themselves by `eddi.schedule.instance-id`, which is
   auto-derived from the hostname when left empty. In an environment where
   hostnames are recycled or duplicated (some container schedulers), set it

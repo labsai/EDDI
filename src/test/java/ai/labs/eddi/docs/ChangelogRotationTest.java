@@ -168,8 +168,8 @@ class ChangelogRotationTest {
         }
 
         assertTrue(missing.isEmpty(),
-                "These are running registers that sessions append to, not dated entries — rotating them "
-                        + "into an archive silently retires them, because nobody appends to an archive:\n  "
+                "These are running registers that sessions append to, not dated entries — rotation moves "
+                        + "their old rows out but the sections stay, because nobody appends to an archive:\n  "
                         + String.join("\n  ", missing));
     }
 

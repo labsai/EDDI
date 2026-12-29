@@ -1,6 +1,7 @@
 import i18n from "i18next";
 import { toast } from "sonner";
 import { create } from "zustand";
+import type { DeploymentNotice } from "../lib/api/agents";
 
 /**
  * "This agent acts with people's own accounts and is not approved yet" — asked
@@ -14,6 +15,15 @@ export interface PersonalAccountRequest {
   environment: string;
   /** The backend's sentence: what it is, why, and the next step. */
   message: string;
+  /** Set for the question about the person's own knowledge bases instead: one notice each. */
+  knowledgeBases?: DeploymentNotice[];
+}
+
+/** Which question was answered: an answer to one says nothing about the other. */
+export type ApprovalQuestion = "personal-accounts" | "knowledge-base";
+
+function answerKey(agentId: string, version: number, question: ApprovalQuestion): string {
+  return question === "personal-accounts" ? `${agentId}@${version}` : `${question}:${agentId}@${version}`;
 }
 
 /**
@@ -63,14 +73,22 @@ function answeredVersions(): string[] {
 }
 
 /** Whether the person already said "deploy it unapproved" for exactly this version. */
-export function wasDeployedUnapproved(agentId: string, version: number): boolean {
-  return answeredVersions().includes(`${agentId}@${version}`);
+export function wasDeployedUnapproved(
+  agentId: string,
+  version: number,
+  question: ApprovalQuestion = "personal-accounts",
+): boolean {
+  return answeredVersions().includes(answerKey(agentId, version, question));
 }
 
 /** Remember that answer for this version, for this browser session. */
-export function rememberDeployedUnapproved(agentId: string, version: number): void {
+export function rememberDeployedUnapproved(
+  agentId: string,
+  version: number,
+  question: ApprovalQuestion = "personal-accounts",
+): void {
   try {
-    const next = [...new Set([...answeredVersions(), `${agentId}@${version}`])].slice(-200);
+    const next = [...new Set([...answeredVersions(), answerKey(agentId, version, question)])].slice(-200);
     window.sessionStorage.setItem(ANSWERED_KEY, JSON.stringify(next));
   } catch {
     // No storage: the question is simply asked again.
@@ -89,7 +107,8 @@ export function rememberDeployedUnapproved(agentId: string, version: number): vo
  * reads the store.
  */
 export function requestPersonalAccountDecision(request: PersonalAccountRequest): Promise<PersonalAccountDecision | null> {
-  if (wasDeployedUnapproved(request.agentId, request.version)) return Promise.resolve(null);
+  const question = request.knowledgeBases ? "knowledge-base" : "personal-accounts";
+  if (wasDeployedUnapproved(request.agentId, request.version, question)) return Promise.resolve(null);
   const store = usePersonalAccountDialogStore.getState();
   store.pending?.resolve({ kind: "cancel" });
   return new Promise<PersonalAccountDecision | null>((resolve) => {

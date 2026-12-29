@@ -308,7 +308,7 @@ export function WorkforceSidebar({
 
                         {!collapsed && (
                           <>
-                            <span className="min-w-0 flex-1 truncate">
+                            <span className="min-w-0 flex-1 truncate" title={board.name || undefined}>
                               {board.name || t("Workforce.untitled", "Untitled")}
                             </span>
                             {isLive && (
@@ -506,7 +506,7 @@ function AgentList({ collapsed, boardId, agents }: AgentsProps & { agents: Sideb
                 >
                   {getInitials(name || agentId)}
                 </span>
-                {!collapsed && <span className="min-w-0 flex-1 truncate">{name || agentId}</span>}
+                {!collapsed && <span className="min-w-0 flex-1 truncate" title={name || agentId}>{name || agentId}</span>}
               </button>
             </li>
           ))}

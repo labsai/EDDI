@@ -138,6 +138,8 @@ public final class OrgContext {
             "ai.labs.eddi.engine.groups.budget.PostgresTeamBudgetStore",
             "ai.labs.eddi.engine.delegation.MongoDelegationAllowanceStore",
             "ai.labs.eddi.engine.delegation.PostgresDelegationAllowanceStore",
+            "ai.labs.eddi.configs.rag.approvals.MongoKnowledgeBaseApprovalStore",
+            "ai.labs.eddi.configs.rag.approvals.PostgresKnowledgeBaseApprovalStore",
             "ai.labs.eddi.configs.properties.mongo.LegacyPropertiesGdprParticipant");
 
     /**
@@ -158,8 +160,8 @@ public final class OrgContext {
      * <li>Inside {@link OrgScope#platform}: throws. Org data needs a nested
      * {@link #runAs}.</li>
      * <li>Unbound in {@link OrgMode#MULTI}: throws.</li>
-     * <li>Unbound in {@link OrgMode#SINGLE}: {@link OrgId#DEFAULT}, with a WARN
-     * once per call site and a count in {@code eddi.org.context.fallback}. The
+     * <li>Unbound in {@link OrgMode#SINGLE}: {@link OrgId#DEFAULT}, with a DEBUG
+     * line once per call site and a count in {@code eddi.org.context.fallback}. The
      * count is expected to stay 0.</li>
      * </ul>
      *
@@ -327,7 +329,9 @@ public final class OrgContext {
         String site = callSite();
         boolean newSite = !WARNED_SITES.contains(site) && WARNED_SITES.size() < MAX_FALLBACK_SITES && WARNED_SITES.add(site);
         if (newSite) {
-            LOGGER.warnf("[SECURITY] org data accessed without an org binding at %s; using the default org. "
+            // Debug: only single mode reaches this (multi mode throws in require()),
+            // nothing is wrong with the deployment, and the fix is a developer's.
+            LOGGER.debugf("[SECURITY] org data accessed without an org binding at %s; using the default org. "
                     + "This is harmless in single mode but must be fixed before multi mode.", site);
         }
         observer.fallback(WARNED_SITES.contains(site) ? site : OVERFLOW_TAG);

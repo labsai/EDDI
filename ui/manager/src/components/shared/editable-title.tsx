@@ -132,7 +132,7 @@ export function EditableTitle({
   return (
     <div data-testid={testId}>
       <div className="flex items-center gap-2">
-        <h1 className={cn("text-3xl font-bold text-foreground", titleClassName)}>{name || fallback}</h1>
+        <h1 className={cn("min-w-0 wrap-anywhere text-3xl font-bold text-foreground", titleClassName)}>{name || fallback}</h1>
         {canEdit && (
           <button
             type="button"
@@ -147,7 +147,7 @@ export function EditableTitle({
         )}
       </div>
       {description && (
-        <p className="mt-0.5 text-sm text-muted-foreground" data-testid={`${testId}-description-text`}>
+        <p className="mt-0.5 wrap-anywhere text-sm text-muted-foreground" data-testid={`${testId}-description-text`}>
           {description}
         </p>
       )}

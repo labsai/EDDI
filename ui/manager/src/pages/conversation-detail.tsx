@@ -726,8 +726,8 @@ function ChatBubbleStep({
       {input && (
         <div className="flex justify-end">
           <div className="flex items-end gap-2 max-w-[80%] sm:max-w-[70%]">
-            <div className="rounded-2xl rounded-be-md bg-primary px-4 py-2.5 text-primary-foreground shadow-sm">
-              <p className="text-sm whitespace-pre-wrap"><HighlightText text={input} highlight={highlight} /></p>
+            <div className="min-w-0 rounded-2xl rounded-be-md bg-primary px-4 py-2.5 text-primary-foreground shadow-sm break-words">
+              <p dir="auto" className="text-sm whitespace-pre-wrap"><HighlightText text={input} highlight={highlight} /></p>
             </div>
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/20">
               <User className="h-3.5 w-3.5 text-primary" />
@@ -760,8 +760,8 @@ function ChatBubbleStep({
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary">
               <Bot className="h-3.5 w-3.5 text-primary" />
             </div>
-            <div className="rounded-2xl rounded-bs-md bg-secondary px-4 py-2.5 shadow-sm">
-              <p className="text-sm text-foreground whitespace-pre-wrap"><HighlightText text={output} highlight={highlight} /></p>
+            <div className="min-w-0 rounded-2xl rounded-bs-md bg-secondary px-4 py-2.5 shadow-sm break-words">
+              <p dir="auto" className="text-sm text-foreground whitespace-pre-wrap"><HighlightText text={output} highlight={highlight} /></p>
             </div>
           </div>
         </div>

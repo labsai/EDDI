@@ -82,7 +82,8 @@ class OrgStoreAccessGuardTest {
             "PostgresConnectionNameClaimStore", "MongoConnectionSettingsStore", "PostgresConnectionSettingsStore",
             "MongoWorkspaceSettingsStore", "PostgresWorkspaceSettingsStore", "BrandingStore", "PostgresBrandingStore", "GlobalVariableStore",
             "PostgresGlobalVariableStore", "ConversationRatingStore", "PostgresConversationRatingStore", "MongoTeamBudgetStore",
-            "PostgresTeamBudgetStore", "MongoDelegationAllowanceStore", "PostgresDelegationAllowanceStore");
+            "PostgresTeamBudgetStore", "MongoDelegationAllowanceStore", "PostgresDelegationAllowanceStore", "MongoKnowledgeBaseApprovalStore",
+            "PostgresKnowledgeBaseApprovalStore");
 
     private static final Set<String> NOT_YET_ROUTED = Set.of("AlertEventStore", "AlertRuleStore", "AuditStore", "DatabaseLogs",
             "EmbeddingStoreFactory", "GridFsAttachmentStore", "MigrationLogStore",

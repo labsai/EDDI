@@ -335,6 +335,16 @@ public class SpaceReferenceGuard {
     }
 
     /**
+     * The membership rule by itself, for tenants already known.
+     *
+     * @return the space tenants among them the caller does not belong to, sorted;
+     *         none for an administrator or without workspace enforcement
+     */
+    public List<String> spacesClosedToCaller(Set<String> tenants) {
+        return !accessGuard.settings().isEnforcing() || accessGuard.isAdmin() ? List.of() : foreignTenants(tenants);
+    }
+
+    /**
      * The space tenants in {@code referenced} the caller is not a member of,
      * sorted.
      */

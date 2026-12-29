@@ -100,6 +100,7 @@ import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IAgentDeploymentManagement;
+import ai.labs.eddi.engine.runtime.ConversationQueueRefusedException;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.IDiscardableTask;
 import ai.labs.eddi.engine.runtime.ILeaseAwareTask;
@@ -2876,6 +2877,16 @@ public class ConversationService implements IConversationService, UserErasurePar
             // A permanent key already stored (a scheduled retry whose earlier attempt's
             // turn committed), or a history that is not for this turn's audience: an
             // expected answer to the caller, not a fault.
+            releaseTurn(admittedTurn);
+            throw e;
+        } catch (ConversationQueueRefusedException e) {
+            // A full turn queue or a coordinator at capacity: an expected refusal (503),
+            // not a fault. The coordinator has logged it, so no second line here.
+            releaseTurn(admittedTurn);
+            throw e;
+        } catch (RejectedExecutionException e) {
+            // Any other refusal: nothing has logged it yet. One line, no stack trace.
+            LOGGER.warnf("Turn refused: %s", sanitize(e.getMessage()));
             releaseTurn(admittedTurn);
             throw e;
         } catch (Exception e) {

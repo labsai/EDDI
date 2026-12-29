@@ -75,6 +75,17 @@ public interface ISecretProvider {
     }
 
     /**
+     * {@code store} for a caller that was given no {@code allowedAgents} where a
+     * create may default to every agent. The wildcard goes only into a row this
+     * call inserts. A row that exists — also one a concurrent create inserted first
+     * — keeps its grant, as on any write that names none.
+     */
+    default GrantWrite storeGrantingAllOnCreate(SecretReference reference, String plaintext, String description, List<String> allowedHosts)
+            throws SecretProviderException {
+        throw new UnsupportedOperationException("This secret provider cannot default a grant on create");
+    }
+
+    /**
      * {@link #store(SecretReference, String, String, List)} with a destination
      * allow-list.
      *

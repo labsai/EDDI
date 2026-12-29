@@ -515,6 +515,15 @@ when creating a schedule by hand: a schedule may not run as another user unless 
 administrator, its agent's USE gate is checked, and its cron expression is validated. A
 schedule that is refused fails the whole import with that status.
 
+**A schedule waits for its agent's deployment.** An import deploys nothing, so an enabled
+schedule it *creates* for an agent that is not deployed in the schedule's environment is stored
+disabled with `disabledReason: "agent-undeployed"`, and the first successful deploy to that
+environment enables it — exactly as after an undeploy. A schedule whose next fire time has passed
+by then fires once, right after the deploy. A schedule the archive holds disabled stays off, and a
+merge onto an already deployed agent leaves new schedules enabled. (A deployment made with
+`autoDeploy=false` is not recorded, so a merge treats that agent as not deployed: enable the
+schedule or deploy again.)
+
 **`userId` is source-deployment state too.** It is the identity every fire *acts as*, minted by
 whichever identity provider the source instance used, so it is kept only when it is already
 your own and cleared otherwise — the imported schedule then runs as the system scheduler until

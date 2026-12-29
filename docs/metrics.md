@@ -1670,6 +1670,7 @@ eddi_ingestion_cursor_held_total            # Partitions whose change cursor sta
 eddi_ingestion_throttled_total              # Throttles: documents left for later because the embedding provider or the source throttled, and listings a source throttled past its retry budget
 eddi_ingestion_budget_exhausted_total       # Runs stopped by a cost ceiling, by scope
 eddi_rag_vector_space_refused_total         # Retrievals, ingests and runs refused because the vector store holds another embedding space
+eddi_rag_approval_checks_total              # Checks of whether a personal knowledge base's owner approved the agent version, by result
 eddi_provider_throttle_wait_seconds         # Waits sat out on an embedding provider's rate limit (timer, tag provider)
 ```
 
@@ -1700,6 +1701,10 @@ rate is the signal. A `space` or `dimension` rate that does not fall means a kno
 `rebuilding: true` with no re-embed running means the last one did not finish, and it has to be started again.
 A re-embed removes the documents sent through `POST /ingest`, which EDDI keeps no copy of: send them again
 (the answer's `notReEmbedded` names them; see [Changing the embedding model](rag.md#changing-the-embedding-model)).
+
+`eddi_rag_approval_checks_total` carries `result`: `approved`, `not_approved` (the personal knowledge base
+was not searched; its owner has to [approve the agent](rag.md#approving-an-agent-for-a-personal-knowledge-base))
+or `unreadable` (part of the agent or the approvals could not be read, so nothing was searched; the log says what).
 
 `knowledgeBase` is the RAG configuration's name and `source` the ingestion source's name. For the
 first two, unchanged pages are not counted, so a scheduled re-crawl of a
@@ -1734,7 +1739,7 @@ eddi_org_platform_scope_total               # Entries into OrgScope.platform, th
 ```
 
 A non-zero `eddi_org_context_fallback_total` is harmless in single mode, but the `site` it names
-has to be fixed before multi mode can be enabled. To keep the series bounded, only the first 200
+has to be fixed before multi mode can be enabled. Each call site is also logged once, at DEBUG. To keep the series bounded, only the first 200
 call sites and the first 100 reasons get a tag of their own. Later ones are counted under
 `(overflow)`.
 

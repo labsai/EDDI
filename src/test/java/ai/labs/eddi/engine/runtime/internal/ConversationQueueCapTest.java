@@ -4,6 +4,13 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.runtime.ConversationQueueRefusedException;
+import java.util.logging.Logger;
+import java.util.logging.LogRecord;
+import java.util.logging.Level;
+import java.util.logging.Handler;
+import java.util.List;
+import java.util.ArrayList;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,6 +63,58 @@ class ConversationQueueCapTest {
         assertTrue(refused.getMessage().contains("max-queued-turns-per-conversation"), refused.getMessage());
         assertEquals(1.0, rejected());
         assertEquals(3, coordinator.getQueueDepths().get("conv-a"), "the refused turn is not queued");
+    }
+
+    @Test
+    @DisplayName("a refusal is one WARN line from the coordinator, without a stack trace")
+    void refusalIsLoggedOnceAtWarn() {
+        for (int i = 0; i < 3; i++) {
+            coordinator.submitInOrder("conv-a", turn());
+        }
+        List<LogRecord> records = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        // logging.properties turns ai.labs.eddi OFF for plain unit tests: open it.
+        Logger julLogger = Logger.getLogger(AbstractQueuedConversationCoordinator.class.getName());
+        Level previous = julLogger.getLevel();
+        julLogger.setLevel(Level.ALL);
+        julLogger.addHandler(handler);
+        try {
+            assertThrows(ConversationQueueRefusedException.class, () -> coordinator.submitInOrder("conv-a", turn()));
+        } finally {
+            julLogger.removeHandler(handler);
+            julLogger.setLevel(previous);
+        }
+
+        assertEquals(1, records.size(), records.toString());
+        assertEquals("WARN", records.getFirst().getLevel().getName());
+        assertNull(records.getFirst().getThrown());
+    }
+
+    @Test
+    @DisplayName("a submission the executor refuses is the same typed refusal, and the next turn runs")
+    void aRefusedSubmissionIsTyped() {
+        var runtime = mock(IRuntime.class);
+        var refusal = new RejectedExecutionException("executor shut down");
+        doThrow(refusal).when(runtime).submitCallable(any(), any(), any());
+        var refusing = new InMemoryConversationCoordinator(runtime, new SimpleMeterRegistry(), 10000, 1000);
+
+        var refused = assertThrows(ConversationQueueRefusedException.class, () -> refusing.submitInOrder("conv-a", turn()));
+
+        assertSame(refusal, refused.getCause());
+        assertFalse(refusing.getQueueDepths().containsKey("conv-a"), "the turn is rolled back off the queue");
     }
 
     @Test

@@ -492,7 +492,7 @@ describe("TopBar", () => {
       { initialRoute: "/manage/agents" },
     );
     const current = screen.getByText("Agents");
-    // The ancestors carry `hidden md:flex`; the current page's wrapper does not.
+    // The ancestors carry `hidden lg:flex`; the current page's wrapper does not.
     expect(current.parentElement?.className).not.toContain("hidden");
     expect(screen.getByText("Dashboard").closest("span.hidden")).not.toBeNull();
     expect(screen.getByTestId("platform-status-compact")).toBeInTheDocument();

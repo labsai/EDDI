@@ -125,7 +125,7 @@ In the Manager: the agent's page, **Response time and disconnects** (in seconds 
 | `responseValidation.maxRetryCostUsd` | Dollar cap on what the re-asks of one model may cost; needs `inputPricePer1M` / `outputPricePer1M`. Every re-ask and escalation is also checked against the agent's `maxCostPerConversationUsd` and the tenant budget, counting the attempts already made ([cost ceiling](langchain.md#per-conversation-llm-cost-ceiling)) | none |
 | `responseValidation.minAttemptMs` | A re-ask only starts if at least this much time remains for the model | `3000` |
 | `responseValidation.fallbackAction` | What happens when re-asks and cascade steps did not help: `fallback`, `error` or `warn` | `fallback` |
-| `responseValidation.fallbackMessage` | The fallback text; a Qute template over the task's template data | "I'm sorry, I wasn't able to generate a complete response. Please try again." |
+| `responseValidation.fallbackMessage` | The fallback text; a Qute template over the task's template data | "I'm sorry, I wasn't able to generate a complete response. Please try again." A call refused for a used-up budget has [its own default](langchain.md#default-sentences) |
 | `responseValidation.fallbackField` | Under `convertToObject`, store the fallback as `{"<field>": "<message>"}` so output templates render it unchanged | none |
 | `responseValidation.fallbackQuickReplies` | Quick replies added next to the fallback | none |
 | `onError.action` | `fallback` absorbs a failed model phase and serves the fallback (HTTP 200, conversation not `ERROR`); `error` fails the turn | `error` |

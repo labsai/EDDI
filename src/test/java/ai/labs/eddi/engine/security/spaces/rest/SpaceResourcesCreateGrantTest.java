@@ -153,6 +153,20 @@ class SpaceResourcesCreateGrantTest {
     }
 
     @Test
+    @DisplayName("under warn an omitted list is defaulted for a new row only, so a concurrent create keeps its grant")
+    void warnDefaultAppliesToACreateOnly() throws Exception {
+        when(vault.storeGrantingAllOnCreate(any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
+        sut = new RestSpaceResources(guard, vault, mock(SecretResolver.class), mock(IGlobalVariableStore.class),
+                mock(GlobalVariableResolver.class), "warn");
+
+        Response response = sut.storeSecret(SPACE, "openai", new IRestSpaceResources.SecretWrite("sk-test", "key", null));
+
+        assertEquals(200, response.getStatus());
+        verify(vault).storeGrantingAllOnCreate(REFERENCE, "sk-test", "key", null);
+        verify(vault, never()).store(any(), anyString(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("an agent whose configuration could not be read is never named, even one the member may view")
     void unverifiedAgentIsNeverNamed() throws Exception {
         analyzer(null);
