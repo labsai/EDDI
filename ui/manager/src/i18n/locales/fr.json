@@ -1920,6 +1920,8 @@
     "grJsonNote": "Aucun paramètre. Pour un schéma, utilisez plutôt la validation des réponses (responseSchema).",
     "grTypeExpression": "Vérification par expression",
     "grTypeExpressionDesc": "Évalue votre expression booléenne sur la réponse JSON, par ex. sum(lines[*].amount) == total. Si elle est fausse, une nouvelle demande transmet au modèle votre texte de correction et rien d'autre.",
+    "grTypeNearCopy": "Détection de copie",
+    "grTypeNearCopyDesc": "Repère un texte qui reprend mot pour mot le contexte récupéré ou un résultat d’outil (12 mots consécutifs sauf réglage contraire). Ne détecte ni la paraphrase ni la traduction.",
     "grExprNote": "La réponse est lue comme du JSON et l'expression évaluée sur celle-ci ; seul true est accepté. Une réponse qui n'est pas du JSON, ou une expression impossible à évaluer (une valeur manquante dans un calcul, un nombre comparé à du texte, une division par zéro), est considérée comme indécise et suit le mode d'échec ci-dessous.",
     "grExprExpr": "Expression",
     "grExprExprHint": "Chemins (total, invoice.total, lines[0].amount, lines[*].amount), arithmétique décimale, == != < <= > >=, && || !, et sum, count, min, max, len, abs, round, exists, approx. Un chemin absent vaut null ; comparer null avec < ou > donne faux. La syntaxe est vérifiée au déploiement de l'agent.",
@@ -2165,6 +2167,31 @@
       "summaryImages": "Figures dans le résumé",
       "summaryImagesDefault": "Valeur du déploiement (légendes seulement sauf réglage)",
       "summaryImagesCaptions": "Légendes seulement"
+    },
+    "kbFilter": {
+      "title": "Filtres de métadonnées",
+      "hint": "Toutes les conditions doivent être remplies. Un fragment dépourvu du champ filtré n'est jamais renvoyé. ingestedAt est le moment de la dernière vectorisation du fragment, et non la date de publication.",
+      "add": "Ajouter une condition",
+      "remove": "Retirer la condition {{number}}",
+      "field": "Champ",
+      "operator": "Opérateur",
+      "value": "Valeur",
+      "equals": "est égal à",
+      "oneOf": "est l'une de",
+      "since": "à partir de",
+      "after": "après",
+      "before": "avant",
+      "maxAgeDays": "au plus ce nombre de jours",
+      "onEmpty": "Quand une valeur issue d'un modèle est vide",
+      "noResults": "Ne rien chercher dans cette base de connaissances (par défaut)",
+      "skipCondition": "Ignorer cette condition (élargit la recherche)",
+      "problemKey": "Choisissez un champ.",
+      "problemOperator": "Une condition exige exactement un opérateur.",
+      "problemKeyOperator": "Cet opérateur ne convient pas au champ.",
+      "problemOneOf": "Saisissez de 1 à 100 valeurs, une par ligne.",
+      "problemMaxAgeDays": "Saisissez un nombre entier de jours entre 1 et 36500.",
+      "problemBlank": "Saisissez une valeur.",
+      "problemDate": "Une date s'écrit AAAA-MM-JJ ou comme un instant avec décalage, par exemple 2026-01-31T12:00:00Z."
     },
     "findSetting": "Rechercher un réglage",
     "clearSearch": "Effacer la recherche",
@@ -3799,7 +3826,20 @@
     "discardEditsConfirm": "Abandonner",
     "keepEditing": "Continuer la modification",
     "streamInterrupted": "La connexion en direct a été perdue. Affichage de la discussion enregistrée, qui continue de se mettre à jour tant qu'elle est en cours.",
-    "inputDisabledNoMembers": "Ajoutez au moins un membre à cette équipe pour lancer une discussion"
+    "inputDisabledNoMembers": "Ajoutez au moins un membre à cette équipe pour lancer une discussion",
+    "evidence": {
+      "label": "Fiches de preuves",
+      "hint": "Les membres consignent des affirmations avec leurs sources ; les fiches subsistent après la discussion. Les outils intégrés doivent aussi être activés pour les agents.",
+      "sharedWith": "Partagées avec",
+      "sharedWithHint": "Ces équipes peuvent lire les fiches de cette équipe si elles l'indiquent aussi.",
+      "readFrom": "Lire depuis",
+      "readFromHint": "Cette équipe souhaite lire les fiches de ces équipes ; chacune doit aussi les partager avec elle.",
+      "addTeam": "Ajouter une équipe",
+      "removeTeam": "Retirer l'équipe {{number}} de « {{list}} »",
+      "tooMany": "20 équipes au maximum par liste.",
+      "twice": "Une équipe figure deux fois.",
+      "badId": "Choisissez une équipe sur chaque ligne."
+    }
   },
   "memories": {
     "title": "Mémoire utilisateur",
@@ -6638,7 +6678,8 @@
     "reasonPlaceholder": "Motif (facultatif), p. ex. out_of_scope",
     "taskDeleted": "Tâche supprimée",
     "triggerDecision": "règle de décision",
-    "triggerTool": "appel d'outil"
+    "triggerTool": "appel d'outil",
+    "triggerCorrection": "preuve corrigée"
   },
   "testSuiteEditor": {
     "actionsContain": "Actions déclenchées (toutes)",

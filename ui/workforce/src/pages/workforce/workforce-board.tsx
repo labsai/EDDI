@@ -5,7 +5,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from "react-rout
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ChevronLeft, FileStack, PanelRightOpen, PanelRightClose, Plus, ShieldAlert } from "lucide-react";
+import { ChevronLeft, FileStack, ListChecks, PanelRightOpen, PanelRightClose, Plus, ShieldAlert } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { useWorkforceGroup } from "@/hooks/use-workforce-group";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
@@ -50,6 +50,7 @@ import {
 import { useSubmitHumanInput } from "@eddi/app-kit/hooks/use-hitl";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import { useAuth } from "@eddi/app-kit/hooks/use-auth";
+import { useEvidenceSheets } from "@eddi/app-kit/hooks/use-evidence";
 import { useWorkforceHandoffs } from "@eddi/app-kit/lib/workforce-handoffs";
 import { readInitialTeamQuestion, type InitialTeamQuestion } from "@/lib/workforce-team-start";
 import { linkTeamHandoffWhenNamed } from "@/lib/team-handoff-link";
@@ -59,6 +60,9 @@ import { isTerminalGroupState, isUnansweredOutcome } from "@eddi/core/groups";
 // The artifacts side panel loads when it is first opened (T2.6).
 const ArtifactsDrawer = lazy(() =>
   import("@/components/workforce/artifacts-drawer").then((m) => ({ default: m.ArtifactsDrawer })),
+);
+const EvidenceDrawer = lazy(() =>
+  import("@/components/workforce/evidence-drawer").then((m) => ({ default: m.EvidenceDrawer })),
 );
 
 // ─── Icons ───────────────────────────────────────────────────────
@@ -195,6 +199,7 @@ function WorkforceBoard() {
   const [showMembers, setShowMembers] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showArtifacts, setShowArtifacts] = useState(false);
+  const [showEvidence, setShowEvidence] = useState(false);
   const artifactsRef = useRef<HTMLDivElement>(null);
   const [showConfig, setShowConfig] = usePersistedBoolean("workforce-board-config-panel", true);
   const membersRef = useRef<HTMLDivElement>(null);
@@ -282,18 +287,19 @@ function WorkforceBoard() {
 
   // Close slide-over panels on Escape + restore focus
   useEffect(() => {
-    if (!showMembers && !showHistory && !showArtifacts) return;
+    if (!showMembers && !showHistory && !showArtifacts && !showEvidence) return;
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (showMembers) setShowMembers(false);
         else if (showHistory) setShowHistory(false);
         else if (showArtifacts) setShowArtifacts(false);
+        else if (showEvidence) setShowEvidence(false);
         requestAnimationFrame(() => panelTriggerRef.current?.focus());
       }
     };
     document.addEventListener("keydown", handleEscape);
     return () => document.removeEventListener("keydown", handleEscape);
-  }, [showMembers, showHistory, showArtifacts]);
+  }, [showMembers, showHistory, showArtifacts, showEvidence]);
 
   // Auto-focus first element in slide-over panels. The artifacts panel is
   // lazy: it focuses its own close button once it has loaded.
@@ -457,6 +463,11 @@ function WorkforceBoard() {
     if (artifactCount === 0) setShowArtifacts(false);
   }, [artifactCount]);
 
+  // The team's evidence sheets. The server lets only editors and administrators
+  // read them, so nobody else is asked; no sheets (or a refusal) shows no button.
+  const evidence = useEvidenceSheets(boardId ?? "", canAuthor);
+  const evidenceCount = canAuthor ? (evidence.data?.length ?? 0) : 0;
+
   // ─── A member's turn and a decision, announced (T2.1) ──────────
   const pendingHuman =
     selectedConversation?.state === "AWAITING_HUMAN_INPUT" ? selectedConversation.pendingHumanInput ?? null : null;
@@ -586,6 +597,7 @@ function WorkforceBoard() {
     setShowHistory(false);
     setShowMembers(false);
     setShowArtifacts(false);
+    setShowEvidence(false);
   }, [resetStream, setSelectedConvId]);
 
   /**
@@ -1109,6 +1121,7 @@ function WorkforceBoard() {
               setShowMembers((v) => !v);
               setShowHistory(false);
               setShowArtifacts(false);
+              setShowEvidence(false);
             }}
             className={cn("h-8 w-8", showMembers && "bg-primary/10")}
             aria-label={t("Workforce.board.members", "Members")}
@@ -1125,6 +1138,7 @@ function WorkforceBoard() {
               setShowHistory((v) => !v);
               setShowMembers(false);
               setShowArtifacts(false);
+              setShowEvidence(false);
             }}
             className={cn("h-8 w-8", showHistory && "bg-primary/10")}
             aria-label={t("Workforce.board.sessions", "Discussions")}
@@ -1142,6 +1156,7 @@ function WorkforceBoard() {
                 setShowArtifacts((v) => !v);
                 setShowMembers(false);
                 setShowHistory(false);
+                setShowEvidence(false);
               }}
               className={cn("h-8 gap-1 px-2", showArtifacts && "bg-primary/10")}
               aria-label={t("Workforce.board.artifacts", "Shared artifacts ({{n}})", { n: artifactCount })}
@@ -1150,6 +1165,26 @@ function WorkforceBoard() {
             >
               <FileStack className="h-4 w-4" aria-hidden="true" />
               <span className="text-xs tabular-nums">{artifactCount}</span>
+            </Button>
+          )}
+          {evidenceCount > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                if (!showEvidence) panelTriggerRef.current = document.activeElement as HTMLElement;
+                setShowEvidence((v) => !v);
+                setShowMembers(false);
+                setShowHistory(false);
+                setShowArtifacts(false);
+              }}
+              className={cn("h-8 gap-1 px-2", showEvidence && "bg-primary/10")}
+              aria-label={t("Workforce.board.evidence", "Evidence sheets ({{n}})", { n: evidenceCount })}
+              aria-expanded={showEvidence}
+              data-testid="evidence-toggle"
+            >
+              <ListChecks className="h-4 w-4" aria-hidden="true" />
+              <span className="text-xs tabular-nums">{evidenceCount}</span>
             </Button>
           )}
           <ExportMenu
@@ -1606,6 +1641,39 @@ function WorkforceBoard() {
                 requestAnimationFrame(() => panelTriggerRef.current?.focus());
               }}
             />
+          </div>
+        </>
+      )}
+
+      {showEvidence && evidenceCount > 0 && (
+        <>
+          <div
+            className="absolute inset-0 z-30 bg-black/30"
+            onClick={() => {
+              setShowEvidence(false);
+              requestAnimationFrame(() => panelTriggerRef.current?.focus());
+            }}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-label={t("Workforce.board.evidencePanel", "Evidence sheets panel")}
+            data-testid="evidence-panel-drawer"
+            className={cn(
+              "absolute inset-y-0 end-0 z-40 w-full sm:w-[28rem]",
+              "bg-card border-s border-border shadow-xl",
+              "animate-[br-fade-in_200ms_ease-out]",
+            )}
+          >
+            <Suspense fallback={<div className="p-4"><Skeleton className="h-6 w-1/2" /></div>}>
+              <EvidenceDrawer
+                groupId={boardId ?? ""}
+                onClose={() => {
+                  setShowEvidence(false);
+                  requestAnimationFrame(() => panelTriggerRef.current?.focus());
+                }}
+              />
+            </Suspense>
           </div>
         </>
       )}

@@ -19,6 +19,19 @@
       "finalAnswer": "Final answer",
       "phase": "Phase",
       "roundResult": "Round result"
+    },
+    "evidence": {
+      "label": "Evidence sheets",
+      "hint": "Members record claims with their sources; the sheets stay after the discussion. The agents also need built-in tools enabled.",
+      "sharedWith": "Shared with",
+      "sharedWithHint": "These teams may read this team's sheets, if they also list this team.",
+      "readFrom": "Read from",
+      "readFromHint": "This team wants to read these teams' sheets; each must share with it too.",
+      "addTeam": "Add team",
+      "removeTeam": "Remove team {{number}} from {{list}}",
+      "tooMany": "At most 20 teams per list.",
+      "twice": "A team is listed twice.",
+      "badId": "Choose a team in every row."
     }
   },
   "Workforce": {
@@ -94,7 +107,10 @@
       "artifactsPanel": "Shared artifacts panel",
       "artifactsTitle": "Shared artifacts",
       "artifactsClose": "Close shared artifacts",
-      "artifactsHint": "The team's members write these with their tools. You can read every version the server still keeps."
+      "artifactsHint": "The team's members write these with their tools. You can read every version the server still keeps.",
+      "evidence": "Evidence sheets ({{n}})",
+      "evidencePanel": "Evidence sheets panel",
+      "evidenceClose": "Close evidence sheets"
     },
     "olderWork": {
       "add": "Add to mine",

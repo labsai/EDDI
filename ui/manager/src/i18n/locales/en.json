@@ -1945,6 +1945,8 @@
     "grJsonNote": "No settings. For a schema, use Response Validation (responseSchema) instead.",
     "grTypeExpression": "Expression check",
     "grTypeExpressionDesc": "Evaluates your boolean expression over the JSON answer, e.g. sum(lines[*].amount) == total. When it is false, a reprompt tells the model your fix text and nothing else.",
+    "grTypeNearCopy": "Near-copy check",
+    "grTypeNearCopyDesc": "Finds text that repeats retrieved context or a tool result word for word (12 words in a row unless configured). It does not find paraphrase or translation.",
     "grExprNote": "The answer is parsed as JSON and the expression evaluated over it; only true passes. An answer that is not JSON, or an expression that cannot be evaluated (a missing value in arithmetic, a number compared with text, division by zero), counts as undecided and follows the fail mode below.",
     "grExprExpr": "Expression",
     "grExprExprHint": "Paths (total, invoice.total, lines[0].amount, lines[*].amount), decimal arithmetic, == != < <= > >=, && || !, and sum, count, min, max, len, abs, round, exists, approx. A missing path is null; comparing null with < or > is false. The syntax is checked when the agent is deployed.",
@@ -2190,6 +2192,31 @@
       "summaryImages": "Figures in the summary",
       "summaryImagesDefault": "Deployment default (captions only unless set)",
       "summaryImagesCaptions": "Captions only"
+    },
+    "kbFilter": {
+      "title": "Metadata filters",
+      "hint": "All conditions must hold. A chunk that lacks the filtered field is never returned. ingestedAt is when the chunk was last embedded, not the publication date.",
+      "add": "Add condition",
+      "remove": "Remove condition {{number}}",
+      "field": "Field",
+      "operator": "Operator",
+      "value": "Value",
+      "equals": "equals",
+      "oneOf": "is one of",
+      "since": "on or after",
+      "after": "after",
+      "before": "before",
+      "maxAgeDays": "at most this many days old",
+      "onEmpty": "When a templated value renders empty",
+      "noResults": "Search nothing in this knowledge base (default)",
+      "skipCondition": "Skip that condition (widens the search)",
+      "problemKey": "Choose a field.",
+      "problemOperator": "A condition needs exactly one operator.",
+      "problemKeyOperator": "This operator does not fit the field.",
+      "problemOneOf": "Enter 1 to 100 values, one per line.",
+      "problemMaxAgeDays": "Enter a whole number of days from 1 to 36500.",
+      "problemBlank": "Enter a value.",
+      "problemDate": "A date is YYYY-MM-DD or an instant with an offset, such as 2026-01-31T12:00:00Z."
     },
     "findSetting": "Find a setting",
     "clearSearch": "Clear search",
@@ -3823,7 +3850,20 @@
     "discardEditsConfirm": "Discard",
     "keepEditing": "Keep editing",
     "streamInterrupted": "The live connection was lost. Showing the saved discussion, which keeps updating while it runs.",
-    "inputDisabledNoMembers": "Add at least one member to this team to start a discussion"
+    "inputDisabledNoMembers": "Add at least one member to this team to start a discussion",
+    "evidence": {
+      "label": "Evidence sheets",
+      "hint": "Members record claims with their sources; the sheets stay after the discussion. The agents also need built-in tools enabled.",
+      "sharedWith": "Shared with",
+      "sharedWithHint": "These teams may read this team's sheets, if they also list this team.",
+      "readFrom": "Read from",
+      "readFromHint": "This team wants to read these teams' sheets; each must share with it too.",
+      "addTeam": "Add team",
+      "removeTeam": "Remove team {{number}} from {{list}}",
+      "tooMany": "At most 20 teams per list.",
+      "twice": "A team is listed twice.",
+      "badId": "Choose a team in every row."
+    }
   },
   "groupWizard": {
     "groupMemberHint": "This team will take part in the discussion as a nested sub-team.",
@@ -6574,7 +6614,8 @@
     "reasonPlaceholder": "Reason (optional), e.g. out_of_scope",
     "taskDeleted": "Task deleted",
     "triggerDecision": "decision rule",
-    "triggerTool": "tool call"
+    "triggerTool": "tool call",
+    "triggerCorrection": "corrected evidence"
   },
   "testSuiteEditor": {
     "actionsContain": "Actions fired (all of)",

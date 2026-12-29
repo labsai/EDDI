@@ -19,6 +19,19 @@
       "finalAnswer": "最终答案",
       "phase": "阶段",
       "roundResult": "本轮结果"
+    },
+    "evidence": {
+      "label": "证据表",
+      "hint": "成员记录主张及其来源；讨论结束后证据表仍然保留。智能体还需启用内置工具。",
+      "sharedWith": "共享给",
+      "sharedWithHint": "这些团队也将本团队列入名单时，可以阅读本团队的证据表。",
+      "readFrom": "读取自",
+      "readFromHint": "本团队想阅读这些团队的证据表；每个团队也必须向本团队共享。",
+      "addTeam": "添加团队",
+      "removeTeam": "从“{{list}}”中移除团队 {{number}}",
+      "tooMany": "每个名单最多 20 个团队。",
+      "twice": "某个团队重复列出。",
+      "badId": "请为每一行选择团队。"
     }
   },
   "Workforce": {
@@ -94,7 +107,10 @@
       "artifactsPanel": "共享成果面板",
       "artifactsTitle": "共享成果",
       "artifactsClose": "关闭共享成果",
-      "artifactsHint": "这些由团队成员用工具撰写。你可以查看服务器仍保留的每个版本。"
+      "artifactsHint": "这些由团队成员用工具撰写。你可以查看服务器仍保留的每个版本。",
+      "evidence": "证据表（{{n}}）",
+      "evidencePanel": "证据表面板",
+      "evidenceClose": "关闭证据表"
     },
     "olderWork": {
       "add": "添加到我的",
