@@ -212,6 +212,7 @@ class WatchPollerTest {
         verify(dispatcher, times(1)).startAgentTurn(any());
         AgentTurn turn = turns().get(0);
         assertEquals("watch:watch-1", turn.userId());
+        assertEquals(TurnOrigin.FEED, turn.origin().turnOrigin(), "a feed's text starts a tainted turn");
         assertEquals("agent-1", turn.agentId());
         assertEquals(WatchDelivery.TYPE_ITEMS, turn.event().get("type"));
         assertEquals("watch:watch-1", turn.event().get("source"));
