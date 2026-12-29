@@ -582,6 +582,22 @@ class WatchPollerTest {
         assertEquals(1, row("a").attempts());
     }
 
+    @Test
+    @DisplayName("under a daily cron a failed source is read again at the next time, however often it failed")
+    void dailyCronBackOff() throws Exception {
+        settings(new WatchSettings(null, List.of(new WatchSettings.Source("src", null, URL, null, null)), null, null, null, null, null,
+                null, "0 10 * * *", null));
+        result(new FeedFetchResult.Failed(FeedFetchResult.Kind.HTTP_ERROR, 500, null, "HTTP 500"));
+        for (int day = 1; day <= 12; day++) {
+            clock.now = T0.plus(Duration.ofDays(day));
+            poller.poll(ID);
+            // The next fire starts exactly a day later, and reading takes up to 90 s.
+            assertFalse(stateStore.readSource(ID, "src").orElseThrow().backoffUntil().isAfter(T0.plus(Duration.ofDays(day + 1))),
+                    "day " + day);
+        }
+        assertEquals(12, stateStore.readSource(ID, "src").orElseThrow().failures());
+    }
+
     // --- gaps, overflow, retention, removal ---
 
     @Test

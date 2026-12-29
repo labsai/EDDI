@@ -4,12 +4,16 @@
  */
 package ai.labs.eddi.configs.channels.model;
 
+import ai.labs.eddi.engine.runtime.internal.CronParser;
 import ai.labs.eddi.modules.ingestion.crawl.CrawlUrls;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.net.InetAddress;
 import java.net.URI;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -34,7 +38,15 @@ public record WatchSettings(
         String firstRun,
         DeliveryOptions delivery,
         Limits limits,
-        String inputTemplate) {
+        String inputTemplate,
+        String cron,
+        String timeZone) {
+
+    /** Settings polled on an interval: no {@code cron}, no {@code timeZone}. */
+    public WatchSettings(Integer pollSeconds, List<Source> sources, Filter filter, List<String> events, String firstRun, DeliveryOptions delivery,
+            Limits limits, String inputTemplate) {
+        this(pollSeconds, sources, filter, events, firstRun, delivery, limits, inputTemplate, null, null);
+    }
 
     /** The channel type this applies to. */
     public static final String CHANNEL_TYPE = "watch";
@@ -114,6 +126,71 @@ public record WatchSettings(
         return pollSeconds == null ? DEFAULT_POLL_SECONDS : pollSeconds;
     }
 
+    /** Whether the feeds are read at fixed times instead of on an interval. */
+    public boolean usesCron() {
+        return cron != null && !cron.isBlank();
+    }
+
+    /**
+     * The zone {@code cron} is read in: {@code timeZone}, else the given default.
+     */
+    public ZoneId zone(String defaultZone) {
+        return ZoneId.of(timeZone == null || timeZone.isBlank() ? defaultZone : timeZone);
+    }
+
+    /**
+     * The interval the back-off of a failing source or delivery grows from:
+     * {@code pollSeconds}, or under a cron its shortest gap, at most
+     * {@value #DEFAULT_POLL_SECONDS} seconds, so that a cron with long gaps retries
+     * at its next time.
+     */
+    public int backoffBaseSeconds() {
+        if (!usesCron()) {
+            return effectivePollSeconds();
+        }
+        try {
+            long gap = CronParser.computeMinIntervalSeconds(cron.strip(), ZoneOffset.UTC);
+            return (int) Math.max(MIN_POLL_SECONDS, Math.min(DEFAULT_POLL_SECONDS, gap));
+        } catch (RuntimeException e) {
+            return DEFAULT_POLL_SECONDS;
+        }
+    }
+
+    /**
+     * Why {@code cron} and {@code timeZone} cannot make a schedule, as messages fit
+     * for a 400; empty without a cron.
+     */
+    public List<String> cronErrors(String defaultZone) {
+        List<String> errors = new ArrayList<>();
+        if (cron == null) {
+            if (timeZone != null) {
+                errors.add("watch.timeZone applies only together with watch.cron.");
+            }
+            return errors;
+        }
+        if (timeZone != null && !ZoneId.getAvailableZoneIds().contains(timeZone)) {
+            errors.add("watch.timeZone must be an IANA time zone such as Europe/Vienna.");
+            return errors;
+        }
+        if (cron.isBlank()) {
+            errors.add("watch.cron must be a 5-field cron expression, or left out.");
+            return errors;
+        }
+        try {
+            String expression = cron.strip();
+            ZoneId zone = zone(defaultZone);
+            CronParser.validate(expression);
+            long gap = CronParser.computeMinIntervalSeconds(expression, zone);
+            if (gap < MIN_POLL_SECONDS) {
+                errors.add("watch.cron fires every " + gap + " s; two polls must be at least " + MIN_POLL_SECONDS + " s apart.");
+            }
+            CronParser.computeNextFire(expression, Instant.now(), zone);
+        } catch (RuntimeException e) {
+            errors.add("watch.cron is not a usable 5-field cron expression: " + e.getMessage());
+        }
+        return errors;
+    }
+
     public List<Source> effectiveSources() {
         return sources == null ? List.of() : sources;
     }
@@ -167,9 +244,23 @@ public record WatchSettings(
         return limits == null ? null : limits.dailyCostBudgetUsd();
     }
 
-    /** Every reason these settings cannot be saved, as messages fit for a 400. */
+    /** {@link #validate(String)} with UTC as the deployment's time zone. */
     public List<String> validate() {
+        return validate("UTC");
+    }
+
+    /**
+     * Every reason these settings cannot be saved, as messages fit for a 400.
+     *
+     * @param defaultZone
+     *            the deployment's {@code eddi.schedule.default-timezone}
+     */
+    public List<String> validate(String defaultZone) {
         List<String> errors = new ArrayList<>();
+        if (cron != null && pollSeconds != null) {
+            errors.add("Set watch.cron or watch.pollSeconds, not both.");
+        }
+        errors.addAll(cronErrors(defaultZone));
         range(errors, "watch.pollSeconds", pollSeconds, MIN_POLL_SECONDS, MAX_POLL_SECONDS);
         validateSources(errors);
         validateFilter(errors);

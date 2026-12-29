@@ -27,9 +27,13 @@ public final class WatchViews {
     public record Usage(String day, int deliveries, int maxDeliveries, double spentUsd, Double budgetUsd) {
     }
 
-    /** {@code limits} are the ones in effect, defaults applied. */
-    public record Status(String integrationId, int pollSeconds, Instant nextPollAt, Instant lastPollAt, long pendingItems, Usage today,
-            List<SourceStatus> sources, WatchSettings.Limits limits) {
+    /**
+     * Either {@code pollSeconds}, or {@code cron} with the {@code timeZone} it is
+     * read in; the other is null. {@code limits} are the ones in effect, defaults
+     * applied.
+     */
+    public record Status(String integrationId, Integer pollSeconds, Instant nextPollAt, Instant lastPollAt, long pendingItems, Usage today,
+            List<SourceStatus> sources, WatchSettings.Limits limits, String cron, String timeZone) {
     }
 
     /**

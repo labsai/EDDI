@@ -252,7 +252,7 @@ public class WatchDelivery {
             ledger.fail(id, delivery.claimToken(), reason, clock.instant());
             metrics.delivery(kind, "failed");
         } else {
-            Duration wait = Duration.ofSeconds((long) integration.settings().effectivePollSeconds() << Math.min(attempts - 1, 20));
+            Duration wait = Duration.ofSeconds((long) integration.settings().backoffBaseSeconds() << Math.min(attempts - 1, 20));
             ledger.reschedule(id, delivery.claimToken(), clock.instant().plus(wait.compareTo(MAX_RETRY) > 0 ? MAX_RETRY : wait), reason);
             metrics.delivery(kind, "retry");
         }

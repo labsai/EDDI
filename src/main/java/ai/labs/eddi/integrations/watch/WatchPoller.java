@@ -218,11 +218,13 @@ public class WatchPoller {
         Instant now = clock.instant();
         int failures = state.failures() + 1;
         boolean gone = failure.kind() == FeedFetchResult.Kind.GONE;
-        Duration exponential = Duration.ofSeconds((long) settings.effectivePollSeconds() << Math.min(failures - 1, 20));
+        Duration exponential = Duration.ofSeconds((long) settings.backoffBaseSeconds() << Math.min(failures - 1, 20));
         if (exponential.compareTo(MAX_BACKOFF) > 0) {
             exponential = MAX_BACKOFF;
         }
-        Duration wait = exponential.minus(BACKOFF_GRACE);
+        // A cron fires at exact times, and the failure is recorded up to a whole poll
+        // after the fire started: without that margin a daily cron would skip a day.
+        Duration wait = exponential.minus(settings.usesCron() ? maxDuration.plus(BACKOFF_GRACE) : BACKOFF_GRACE);
         if (failure.retryAfter() != null && failure.retryAfter().compareTo(wait) > 0) {
             wait = failure.retryAfter();
         }

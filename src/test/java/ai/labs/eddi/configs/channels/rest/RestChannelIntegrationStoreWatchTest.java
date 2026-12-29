@@ -125,6 +125,15 @@ class RestChannelIntegrationStoreWatchTest {
     }
 
     @Test
+    void refusesACronTogetherWithPollSecondsOrTooFrequent() {
+        var source = settings().sources();
+        assertRefused(() -> sut.createChannel(watch(new WatchSettings(600, source, null, null, null, null, null, null, "0 7 * * *", null))),
+                "not both");
+        assertRefused(() -> sut.createChannel(watch(new WatchSettings(null, source, null, null, null, null, null, null, "* * * * *", null))),
+                "300 s");
+    }
+
+    @Test
     void refusesTheBlockOnAnotherType() {
         var config = watch(settings());
         config.setChannelType("webhook");

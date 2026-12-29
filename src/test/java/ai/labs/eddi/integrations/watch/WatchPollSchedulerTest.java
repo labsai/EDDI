@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.watch;
 
 import ai.labs.eddi.configs.channels.model.WatchSettings;
+import ai.labs.eddi.engine.runtime.internal.CronParser;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.integrations.watch.ledger.InMemoryWatchItemLedger;
@@ -14,11 +15,13 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -54,9 +57,66 @@ class WatchPollSchedulerTest {
         assertFalse(schedule.getNextFire().isAfter(Instant.now().plusSeconds(600)));
     }
 
+    private static WatchSettings cron(String cron, String timeZone) {
+        return new WatchSettings(null, List.of(), null, null, null, null, null, null, cron, timeZone);
+    }
+
+    @Test
+    void createsACronScheduleArmedForItsNextTime() throws Exception {
+        when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.empty());
+        Instant before = Instant.now();
+
+        assertTrue(scheduler.sync("w1", cron("0 7 * * *", "Europe/Vienna")));
+
+        var created = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).createSchedule(created.capture());
+        ScheduleConfiguration schedule = created.getValue();
+        assertEquals(ScheduleConfiguration.TriggerType.CRON, schedule.getTriggerType());
+        assertEquals("0 7 * * *", schedule.getCronExpression());
+        assertEquals("Europe/Vienna", schedule.getTimeZone());
+        assertEquals(CronParser.computeNextFire("0 7 * * *", before, ZoneId.of("Europe/Vienna")), schedule.getNextFire());
+    }
+
+    @Test
+    void usesTheDeploymentTimeZoneWithoutOne() throws Exception {
+        scheduler.defaultTimeZone = "Asia/Tokyo";
+        when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.empty());
+
+        scheduler.sync("w1", cron("0 7 * * *", null));
+
+        var created = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).createSchedule(created.capture());
+        assertEquals("Asia/Tokyo", created.getValue().getTimeZone());
+    }
+
+    @Test
+    void replacesTheScheduleWhenCronZoneOrTypeChangeAndOnlyThen() throws Exception {
+        var existing = WatchPollScheduler.build("w1", cron("0 7 * * *", "UTC"), "UTC");
+        when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.of(existing));
+
+        assertFalse(scheduler.sync("w1", cron("0 7 * * *", "UTC")));
+        assertTrue(scheduler.sync("w1", cron("0 8 * * *", "UTC")));
+        assertTrue(scheduler.sync("w1", cron("0 7 * * *", "Europe/Vienna")));
+        assertTrue(scheduler.sync("w1", settings(600)));
+
+        when(scheduleStore.readScheduleByName("watch-poll:w1"))
+                .thenReturn(Optional.of(WatchPollScheduler.build("w1", settings(900), "UTC")));
+        assertTrue(scheduler.sync("w1", cron("0 7 * * *", "UTC")));
+    }
+
+    @Test
+    void anUnusableCronLeavesTheOldScheduleInPlace() throws Exception {
+        when(scheduleStore.readScheduleByName("watch-poll:w1"))
+                .thenReturn(Optional.of(WatchPollScheduler.build("w1", settings(900), "UTC")));
+
+        assertThrows(IllegalArgumentException.class, () -> scheduler.sync("w1", cron("* * * * *", "UTC")));
+
+        verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+    }
+
     @Test
     void leavesAnUnchangedScheduleAlone() throws Exception {
-        var existing = WatchPollScheduler.build("w1", settings(600));
+        var existing = WatchPollScheduler.build("w1", settings(600), "UTC");
         when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.of(existing));
 
         assertFalse(scheduler.sync("w1", settings(600)));
@@ -77,7 +137,7 @@ class WatchPollSchedulerTest {
 
     @Test
     void recreatesADeadLetteredSchedule() throws Exception {
-        var dead = WatchPollScheduler.build("w1", settings(600));
+        var dead = WatchPollScheduler.build("w1", settings(600), "UTC");
         dead.setFireStatus(ScheduleConfiguration.FireStatus.DEAD_LETTERED);
         when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.of(dead));
 

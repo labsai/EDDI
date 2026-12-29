@@ -23,8 +23,10 @@ import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.DailyUsage;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.SourceState;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -42,6 +44,11 @@ public class WatchOperations {
     private final IWatchStateStore stateStore;
     private final IWatchItemLedger ledger;
     private final IScheduleStore scheduleStore;
+
+    /** The zone of a cron without its own {@code timeZone}. */
+    @Inject
+    @ConfigProperty(name = "eddi.schedule.default-timezone", defaultValue = "UTC")
+    String defaultTimeZone = "UTC";
 
     Clock clock = Clock.systemUTC();
 
@@ -64,10 +71,21 @@ public class WatchOperations {
         LocalDate today = clock.instant().atZone(ZoneOffset.UTC).toLocalDate();
         DailyUsage usage = stateStore.readUsage(integrationId).filter(u -> today.equals(u.day())).orElse(new DailyUsage(today, 0, 0));
         Optional<ScheduleConfiguration> schedule = schedule(integrationId);
-        return new Status(integrationId, settings.effectivePollSeconds(), schedule.map(ScheduleConfiguration::getNextFire).orElse(null),
+        boolean cron = settings.usesCron();
+        return new Status(integrationId, cron ? null : settings.effectivePollSeconds(), schedule.map(ScheduleConfiguration::getNextFire).orElse(null),
                 schedule.map(ScheduleConfiguration::getLastFired).orElse(null), ledger.countPending(integrationId),
                 new Usage(today.toString(), usage.deliveries(), settings.maxDeliveriesPerDay(), usage.spentUsd(), settings.dailyCostBudgetUsd()),
-                sources, settings.effectiveLimits());
+                sources, settings.effectiveLimits(), cron ? settings.cron().strip() : null,
+                cron ? timeZone(settings) : null);
+    }
+
+    /** The zone the cron runs in; the configured name when it is not a zone. */
+    private String timeZone(WatchSettings settings) {
+        try {
+            return settings.zone(defaultTimeZone).getId();
+        } catch (DateTimeException e) {
+            return settings.timeZone();
+        }
     }
 
     public Optional<ScheduleConfiguration> schedule(String integrationId) throws IResourceStore.ResourceStoreException {

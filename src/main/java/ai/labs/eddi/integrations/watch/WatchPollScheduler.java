@@ -6,24 +6,31 @@ package ai.labs.eddi.integrations.watch;
 
 import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.runtime.internal.CronParser;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * Keeps one poll schedule per watch integration: a {@code HEARTBEAT} every
- * {@code pollSeconds}, named {@code watch-poll:<integrationId>}. The schedule
- * claim makes one node poll a watch at a time, which the state rows rely on.
+ * Keeps one poll schedule per watch integration, named
+ * {@code watch-poll:<integrationId>}: a {@code CRON} schedule when the watch
+ * has a {@code cron}, else a {@code HEARTBEAT} every {@code pollSeconds}. The
+ * schedule claim makes one node poll a watch at a time, which the state rows
+ * rely on.
  */
 @ApplicationScoped
 public class WatchPollScheduler {
@@ -34,6 +41,11 @@ public class WatchPollScheduler {
      * The user id recorded on poll schedules; a poll runs no conversation as it.
      */
     static final String SCHEDULE_USER_ID = "system:scheduler";
+
+    /** The zone of a cron without its own {@code timeZone}. */
+    @Inject
+    @ConfigProperty(name = "eddi.schedule.default-timezone", defaultValue = "UTC")
+    String defaultTimeZone = "UTC";
 
     private final IScheduleStore scheduleStore;
     private final IWatchStateStore stateStore;
@@ -47,25 +59,42 @@ public class WatchPollScheduler {
     }
 
     /**
-     * Creates the schedule, or replaces it when its interval differs from
-     * {@code settings}. An unchanged one is left alone: a new row could be claimed
-     * while the running poll still writes, and a save would restart the interval.
+     * Creates the schedule, or replaces it when its type, interval, cron or time
+     * zone differ from {@code settings}. An unchanged one is left alone: a new row
+     * could be claimed while the running poll still writes, and a save would
+     * restart the interval.
      *
      * @return whether a schedule was written
      */
     public boolean sync(String integrationId, WatchSettings settings) throws IResourceStore.ResourceStoreException {
         String name = WatchPollSchedules.scheduleName(integrationId);
         Optional<ScheduleConfiguration> existing = scheduleStore.readScheduleByName(name);
-        long interval = settings.effectivePollSeconds();
+        // Built before anything is deleted: an unusable cron leaves the old schedule.
+        ScheduleConfiguration wanted = build(integrationId, settings, defaultTimeZone);
         // A dead-lettered schedule never fires again, so it is made anew.
-        if (existing.isPresent() && Long.valueOf(interval).equals(existing.get().getHeartbeatIntervalSeconds())
+        if (existing.isPresent() && sameTiming(existing.get(), wanted)
                 && existing.get().getFireStatus() != ScheduleConfiguration.FireStatus.DEAD_LETTERED) {
             return false;
         }
         scheduleStore.deleteSchedulesByName(name);
-        scheduleStore.createSchedule(build(integrationId, settings));
-        LOGGER.infof("Watch %s: polling every %d s", sanitize(integrationId), interval);
+        scheduleStore.createSchedule(wanted);
+        if (settings.usesCron()) {
+            LOGGER.infof("Watch %s: polling on cron '%s' (%s)", sanitize(integrationId), sanitize(wanted.getCronExpression()),
+                    sanitize(wanted.getTimeZone()));
+        } else {
+            LOGGER.infof("Watch %s: polling every %d s", sanitize(integrationId), wanted.getHeartbeatIntervalSeconds());
+        }
         return true;
+    }
+
+    private static boolean sameTiming(ScheduleConfiguration stored, ScheduleConfiguration wanted) {
+        if (stored.getTriggerType() != wanted.getTriggerType()) {
+            return false;
+        }
+        return wanted.getTriggerType() == ScheduleConfiguration.TriggerType.CRON
+                ? Objects.equals(stored.getCronExpression(), wanted.getCronExpression())
+                        && Objects.equals(stored.getTimeZone(), wanted.getTimeZone())
+                : Objects.equals(stored.getHeartbeatIntervalSeconds(), wanted.getHeartbeatIntervalSeconds());
     }
 
     /**
@@ -88,20 +117,38 @@ public class WatchPollScheduler {
     }
 
     /**
-     * A schedule whose first fire is spread at random over the interval, so that a
+     * The poll schedule of a watch. With a cron its first fire is the cron's next
+     * time; on an interval it is spread at random over the interval, so that a
      * restart or an import does not send every request at once.
+     *
+     * @throws IllegalArgumentException
+     *             when the cron cannot make a schedule (an integration written
+     *             around the REST store)
      */
-    static ScheduleConfiguration build(String integrationId, WatchSettings settings) {
+    static ScheduleConfiguration build(String integrationId, WatchSettings settings, String defaultZone) {
         var schedule = new ScheduleConfiguration();
         schedule.setName(WatchPollSchedules.scheduleName(integrationId));
-        schedule.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
-        schedule.setHeartbeatIntervalSeconds((long) settings.effectivePollSeconds());
-        schedule.setTimeZone("UTC");
         schedule.setEnabled(true);
         schedule.setUserId(SCHEDULE_USER_ID);
-        // Armed: neither store computes a first fire, and an unarmed row never fires.
-        schedule.setNextFire(Instant.now().plusSeconds(ThreadLocalRandom.current().nextLong(1, settings.effectivePollSeconds() + 1L)));
         schedule.setMetadata(WatchPollSchedules.metadata(integrationId));
+        // Armed: neither store computes a first fire, and an unarmed row never fires.
+        if (settings.usesCron()) {
+            List<String> errors = settings.cronErrors(defaultZone);
+            if (!errors.isEmpty()) {
+                throw new IllegalArgumentException(String.join(" ", errors));
+            }
+            ZoneId zone = settings.zone(defaultZone);
+            String cron = settings.cron().strip();
+            schedule.setTriggerType(ScheduleConfiguration.TriggerType.CRON);
+            schedule.setCronExpression(cron);
+            schedule.setTimeZone(zone.getId());
+            schedule.setNextFire(CronParser.computeNextFire(cron, Instant.now(), zone));
+        } else {
+            schedule.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
+            schedule.setHeartbeatIntervalSeconds((long) settings.effectivePollSeconds());
+            schedule.setTimeZone("UTC");
+            schedule.setNextFire(Instant.now().plusSeconds(ThreadLocalRandom.current().nextLong(1, settings.effectivePollSeconds() + 1L)));
+        }
         return schedule;
     }
 }

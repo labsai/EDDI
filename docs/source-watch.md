@@ -38,7 +38,7 @@ Three things to know first:
 ```
 
 Save it with `POST /channelstore/channels`. The poll schedule is created with the
-integration, changed when `pollSeconds` changes, and removed with it. The schedule
+integration, changed when `pollSeconds`, `cron` or `timeZone` change, and removed with it. The schedule
 cannot be edited or forged through the schedule API.
 
 ## Settings and defaults
@@ -48,7 +48,9 @@ cannot be edited or forged through the schedule API.
 | `sources` | required, 1–50 | The feeds. `id` is lower-case letters, digits and `-`, and is how the history of a source is kept |
 | `sources[].url` | required | `http` or `https`. A URL with a user name, a password or a key in its query (`token`, `api_key`, …) is refused, as is an address in a private network |
 | `sources[].label`, `tags` | the id, none | Passed on with each item |
-| `pollSeconds` | 900 (300–86400) | How often the feeds are read |
+| `pollSeconds` | 900 (300–86400) | How often the feeds are read. Not together with `cron` |
+| `cron` | none | Read the feeds at [fixed times](#fixed-times) instead: a 5-field cron, two fires at least 300 s apart |
+| `timeZone` | `eddi.schedule.default-timezone` | IANA zone the `cron` is read in. Only with `cron` |
 | `filter.includeAny` / `excludeAny` | none | Case-insensitive plain text, searched in title, summary and categories |
 | `filter.maxAgeHours` | none | Older items are ignored. An item without a date passes |
 | `events` | `["NEW"]` | Add `"CHANGED"` to also hear about items whose title or summary changed. Without it changes are noted and never delivered later |
@@ -71,6 +73,37 @@ Deployment settings:
 | `eddi.watch.poll.max-duration` | `PT2M` | Longest one poll reads and delivers. Sources not reached are first next time |
 | `eddi.watch.item-retention` | `P90D` | Items are forgotten this long after they were last seen. A source that only answers "not modified" keeps its items |
 | `eddi.watch.sweep-interval` | `5m` | How often missing poll schedules are restored |
+
+## Fixed times
+
+With `cron` the watch is polled at those times, for example on weekdays at 7:00, 12:00
+and 17:00 in Vienna:
+
+```json
+"watch": {
+  "cron": "0 7,12,17 * * 1-5",
+  "timeZone": "Europe/Vienna",
+  "sources": [ { "id": "council", "url": "https://council.example.org/rss" } ],
+  "delivery": { "maxItems": 50 }
+}
+```
+
+The fields are minute, hour, day of month, month and day of week; `pollSeconds` must be
+left out. A change of `cron`, `timeZone` or a switch between the two replaces the poll
+schedule. A restart after a missed time polls once and then returns to the cron.
+
+A sparse cron changes what some settings mean:
+
+- **One digest per poll.** A daily cron starts at most one digest of `delivery.maxItems`
+  items a day; the rest wait for the next time and count towards
+  `limits.maxWaitingItems`. Use `PER_ITEM` or a larger `maxItems` for busy feeds.
+- **Possible gaps** are more likely, because a feed lists only its latest entries.
+- **A failing source** is retried at the next cron time. The back-off grows from the
+  cron's shortest gap (at most 15 minutes) up to 24 hours, so with times a day or more
+  apart no time is skipped. With closer times some are skipped while the source keeps
+  failing. A `Retry-After` header is obeyed even when it skips a time, and **Poll now**
+  does not override a back-off.
+- **A failed delivery** is retried at the first cron time after its pause.
 
 ## What the target receives
 
