@@ -36,6 +36,7 @@
   },
   "Workforce": {
     "board": {
+      "noAccess": "このエージェントチームにアクセスする権限がありません。",
       "continuePlaceholder": "この議論を継続…",
       "inputDisabledClosed": "この議論は終了しました",
       "newDiscussion": "新しい議論",

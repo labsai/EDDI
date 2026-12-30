@@ -36,6 +36,7 @@
   },
   "Workforce": {
     "board": {
+      "noAccess": "이 에이전트 팀에 대한 접근 권한이 없습니다.",
       "continuePlaceholder": "이 토론 계속하기…",
       "inputDisabledClosed": "이 토론은 닫혔습니다",
       "newDiscussion": "새 토론",

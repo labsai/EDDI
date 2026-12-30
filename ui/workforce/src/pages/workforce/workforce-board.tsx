@@ -169,6 +169,7 @@ function WorkforceBoard() {
     version: resolvedVersion,
     data: groupConfig,
     isLoading: configLoading,
+    forbidden,
   } = useWorkforceGroup(boardId, searchParams.get("version"));
   const version = resolvedVersion ?? 1;
   const { canAuthor } = useWorkforceAccess();
@@ -961,6 +962,25 @@ function WorkforceBoard() {
           <Skeleton className="h-8 w-3/4 mx-auto" />
           <Skeleton className="h-40 w-full rounded-xl" />
           <Skeleton className="h-12 w-full rounded-xl" />
+        </div>
+      </div>
+    );
+  }
+
+  // A team the caller may not open: without this the board rendered empty, with
+  // a composer whose every request was refused.
+  if (forbidden) {
+    return (
+      <div className="flex h-full items-center justify-center p-8" data-testid="board-no-access">
+        <div className="text-center max-w-md">
+          <p className="text-sm text-destructive mb-2">
+            {t("Workforce.board.noAccess", "You don't have access to this agent team.")}
+          </p>
+          <div className="mt-4 flex items-center justify-center gap-2">
+            <Button size="sm" asChild>
+              <AppLink to="/workforce">{t("notFound.backToWorkforce", "Back to Workforce")}</AppLink>
+            </Button>
+          </div>
         </div>
       </div>
     );
