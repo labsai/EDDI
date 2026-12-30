@@ -437,13 +437,22 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
 
     @Override
     public int fail(String integrationId, String claimToken, String lastError, Instant now) {
-        String sql = "UPDATE " + TABLE + " SET state = CASE WHEN requeue THEN 'PENDING' ELSE 'FAILED' END, "
+        return update(failSql(""), timestamp(now), WatchText.cap(lastError, MAX_ERROR), integrationId, claimToken);
+    }
+
+    @Override
+    public int failItem(String integrationId, String claimToken, String sourceId, String itemKey, String lastError, Instant now) {
+        return update(failSql(" AND source_id = ? AND item_key = ?"), timestamp(now), WatchText.cap(lastError, MAX_ERROR), integrationId,
+                claimToken, sourceId, IWatchItemLedger.itemKey(itemKey));
+    }
+
+    private static String failSql(String narrowedTo) {
+        return "UPDATE " + TABLE + " SET state = CASE WHEN requeue THEN 'PENDING' ELSE 'FAILED' END, "
                 + "attempts = CASE WHEN requeue THEN 0 ELSE attempts + 1 END, "
                 + "next_attempt_at = CASE WHEN requeue THEN ? ELSE next_attempt_at END, "
                 + "delivery_id = CASE WHEN requeue THEN NULL ELSE delivery_id END, "
                 + "last_error = CASE WHEN requeue THEN NULL ELSE ? END, claim_token = NULL, claim_deadline = NULL, requeue = FALSE "
-                + "WHERE integration_id = ? AND claim_token = ? AND state = 'CLAIMED'";
-        return update(sql, timestamp(now), WatchText.cap(lastError, MAX_ERROR), integrationId, claimToken);
+                + "WHERE integration_id = ? AND claim_token = ? AND state = 'CLAIMED'" + narrowedTo;
     }
 
     @Override

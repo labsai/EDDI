@@ -58,7 +58,7 @@ final class FeedDates {
                 int hour = iso.group(4) == null ? 0 : Integer.parseInt(iso.group(4));
                 int minute = iso.group(5) == null ? 0 : Integer.parseInt(iso.group(5));
                 return instant(Integer.parseInt(iso.group(1)), Integer.parseInt(iso.group(2)), Integer.parseInt(iso.group(3)),
-                        hour, minute, iso.group(6), iso.group(8));
+                        hour, minute, iso.group(6), iso.group(8)).plusNanos(nanos(iso.group(7)));
             }
             Matcher rfc = RFC_822.matcher(text);
             if (rfc.matches()) {
@@ -77,6 +77,11 @@ final class FeedDates {
         } catch (DateTimeException e) {
             return null;
         }
+    }
+
+    /** The digits of a fraction of a second; past nanoseconds they are dropped. */
+    private static int nanos(String fraction) {
+        return fraction == null ? 0 : Integer.parseInt((fraction + "00000000").substring(0, 9));
     }
 
     private static Instant instant(int year, int month, int day, int hour, int minute, String second, String zone) {

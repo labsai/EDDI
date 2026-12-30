@@ -18,6 +18,7 @@ import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.SourceState;
 import ai.labs.eddi.modules.ingestion.feed.FeedFetchResult;
 import ai.labs.eddi.modules.ingestion.feed.FeedFetcher;
 import ai.labs.eddi.modules.ingestion.feed.FeedItem;
+import ai.labs.eddi.modules.ingestion.feed.TdmReservation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -216,9 +217,9 @@ public class WatchPoller {
             throw new InterruptedException();
         }
         SourceState next = switch (result) {
-            case FeedFetchResult.NotModified ignored -> new SourceState(integrationId, source.id(), url, state.etag(), state.lastModified(),
+            case FeedFetchResult.NotModified unchanged -> new SourceState(integrationId, source.id(), url, state.etag(), state.lastModified(),
                     state.baselinedAt(), state.lastListedAt(), clock.instant(), 0, null, null, false, state.possibleGapAt(),
-                    state.tdmReservation());
+                    unchanged.tdmReservation() == TdmReservation.UNKNOWN ? state.tdmReservation() : unchanged.tdmReservation().name());
             case FeedFetchResult.Failed failure -> failed(settings, state, failure);
             case FeedFetchResult.Fetched fetched -> record(integrationId, settings, source, state, fetched, urlChanged);
         };

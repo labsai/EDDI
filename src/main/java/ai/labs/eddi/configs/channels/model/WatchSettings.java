@@ -11,6 +11,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -358,7 +360,9 @@ public record WatchSettings(
         if (query != null) {
             for (String pair : query.split("&")) {
                 int equals = pair.indexOf('=');
-                String name = (equals < 0 ? pair : pair.substring(0, equals)).toLowerCase(Locale.ROOT);
+                // Decoded, as the server will read it: api%5Fkey is api_key.
+                String name = URLDecoder.decode(equals < 0 ? pair : pair.substring(0, equals), StandardCharsets.UTF_8)
+                        .toLowerCase(Locale.ROOT);
                 if (CREDENTIAL_PARAMETERS.contains(name)) {
                     return "must not carry a credential in the query (parameter '" + name + "').";
                 }

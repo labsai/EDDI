@@ -96,7 +96,7 @@ public class ChannelIntegrationStore
      * not expect as an agent id.
      */
     static void requireBacklogOnlyOnWatch(ChannelIntegrationConfiguration content) {
-        if (content == null || content.getTargets() == null || WatchSettings.CHANNEL_TYPE.equals(content.getChannelType())) {
+        if (content == null || content.getTargets() == null || WatchSettings.CHANNEL_TYPE.equalsIgnoreCase(content.getChannelType())) {
             return;
         }
         for (ChannelTarget target : content.getTargets()) {

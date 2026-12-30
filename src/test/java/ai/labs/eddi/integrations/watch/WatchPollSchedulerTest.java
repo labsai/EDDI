@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.integrations.watch.ledger.InMemoryWatchItemLedger;
 import ai.labs.eddi.integrations.watch.ledger.InMemoryWatchStateStore;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.SourceState;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -19,6 +20,7 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 
+import static org.mockito.Mockito.times;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -36,6 +38,11 @@ class WatchPollSchedulerTest {
     private final InMemoryWatchStateStore stateStore = new InMemoryWatchStateStore();
     private final WatchPollScheduler scheduler = new WatchPollScheduler(scheduleStore, stateStore, new InMemoryWatchItemLedger());
 
+    @BeforeEach
+    void theStoreTakesNewRows() throws Exception {
+        when(scheduleStore.createScheduleIfAbsent(any())).thenReturn(true);
+    }
+
     private static WatchSettings settings(int pollSeconds) {
         return new WatchSettings(pollSeconds, List.of(), null, null, null, null, null, null);
     }
@@ -48,7 +55,7 @@ class WatchPollSchedulerTest {
         assertTrue(scheduler.sync("w1", settings(600)));
 
         var created = ArgumentCaptor.forClass(ScheduleConfiguration.class);
-        verify(scheduleStore).createSchedule(created.capture());
+        verify(scheduleStore).createScheduleIfAbsent(created.capture());
         ScheduleConfiguration schedule = created.getValue();
         assertEquals("watch-poll:w1", schedule.getName());
         assertEquals(600L, schedule.getHeartbeatIntervalSeconds());
@@ -69,7 +76,7 @@ class WatchPollSchedulerTest {
         assertTrue(scheduler.sync("w1", cron("0 7 * * *", "Europe/Vienna")));
 
         var created = ArgumentCaptor.forClass(ScheduleConfiguration.class);
-        verify(scheduleStore).createSchedule(created.capture());
+        verify(scheduleStore).createScheduleIfAbsent(created.capture());
         ScheduleConfiguration schedule = created.getValue();
         assertEquals(ScheduleConfiguration.TriggerType.CRON, schedule.getTriggerType());
         assertEquals("0 7 * * *", schedule.getCronExpression());
@@ -85,7 +92,7 @@ class WatchPollSchedulerTest {
         scheduler.sync("w1", cron("0 7 * * *", null));
 
         var created = ArgumentCaptor.forClass(ScheduleConfiguration.class);
-        verify(scheduleStore).createSchedule(created.capture());
+        verify(scheduleStore).createScheduleIfAbsent(created.capture());
         assertEquals("Asia/Tokyo", created.getValue().getTimeZone());
     }
 
@@ -122,7 +129,7 @@ class WatchPollSchedulerTest {
         assertFalse(scheduler.sync("w1", settings(600)));
 
         verify(scheduleStore, never()).deleteSchedulesByName(anyString());
-        verify(scheduleStore, never()).createSchedule(any());
+        verify(scheduleStore, never()).createScheduleIfAbsent(any());
     }
 
     @Test
@@ -143,6 +150,19 @@ class WatchPollSchedulerTest {
 
         assertTrue(scheduler.sync("w1", settings(600)));
 
-        verify(scheduleStore).createSchedule(any());
+        verify(scheduleStore).createScheduleIfAbsent(any());
+    }
+
+    @Test
+    void everyNodeWritesTheSameRowSoTwoSyncsCannotMakeTwoSchedules() throws Exception {
+        when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.empty());
+
+        scheduler.sync("w1", settings(600));
+        scheduler.sync("w1", settings(600));
+
+        var created = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore, times(2)).createScheduleIfAbsent(created.capture());
+        assertEquals("watch-poll:w1", created.getAllValues().get(0).getId());
+        assertEquals("watch-poll:w1", created.getAllValues().get(1).getId());
     }
 }

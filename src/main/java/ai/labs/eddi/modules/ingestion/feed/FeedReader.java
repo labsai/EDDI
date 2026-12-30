@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -98,8 +99,6 @@ public final class FeedReader {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             cut = gunzip(body, out, warnings);
             bytes = out.toByteArray();
-            // The header described the compressed bytes, not what is inside them.
-            charset = null;
         }
         String text = decode(bytes, charset, warnings);
 
@@ -206,7 +205,9 @@ public final class FeedReader {
     private static String bounded(String id) {
         // Control characters are dropped, so an id cannot smuggle one into a log.
         String cleaned = id.length() <= MAX_KEY_CHARS ? FeedText.clean(id, MAX_KEY_CHARS) : "";
-        return cleaned.isEmpty() ? "sha256:" + ContentHashes.sha256(id) : cleaned;
+        // An id that cleaning changed keeps its own identity: two that differ only in
+        // what was removed are still two items.
+        return cleaned.isEmpty() || !cleaned.equals(id) ? "sha256:" + ContentHashes.sha256(id) : cleaned;
     }
 
     private static String part(String value) {
@@ -252,8 +253,11 @@ public final class FeedReader {
 
     private static String link(Element entry, boolean atom, String feedUrl) {
         if (!atom) {
-            for (Element candidate : entry.children()) {
-                if (candidate.tagName().equalsIgnoreCase("link") && !rawText(candidate).isBlank()) {
+            List<Element> links = new ArrayList<>(children(entry, "link"));
+            // Unprefixed ones first; the sort is stable.
+            links.sort(Comparator.comparing(candidate -> !candidate.tagName().equalsIgnoreCase("link")));
+            for (Element candidate : links) {
+                if (!rawText(candidate).isBlank()) {
                     String resolved = resolve(candidate, rawText(candidate), feedUrl);
                     if (resolved != null) {
                         return resolved;
@@ -328,6 +332,12 @@ public final class FeedReader {
         URI ref = uri(reference);
         if (ref == null) {
             return null;
+        }
+        // URI.resolve drops the last path segment for a reference that is a query only.
+        if (ref.getScheme() == null && ref.getRawAuthority() == null && "".equals(ref.getRawPath()) && ref.getRawQuery() != null) {
+            String withoutQuery = base.toString();
+            int query = withoutQuery.indexOf('?');
+            return URI.create((query < 0 ? withoutQuery : withoutQuery.substring(0, query)) + "?" + ref.getRawQuery());
         }
         // URI.resolve drops the slash when the base has no path at all.
         URI rooted = base.getRawPath() != null && base.getRawPath().isEmpty() ? base.resolve("/") : base;

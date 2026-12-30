@@ -72,4 +72,9 @@ class ChannelIntegrationStoreBacklogTest {
 
         assertEquals("watch:w-1", read.getHandoffConfig().accept().from().getFirst().source());
     }
+
+    @Test
+    void theChannelTypeIsMatchedWithoutRegardToCase() {
+        assertDoesNotThrow(() -> ChannelIntegrationStore.requireBacklogOnlyOnWatch(config("Watch")));
+    }
 }

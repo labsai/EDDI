@@ -239,6 +239,19 @@ interface WatchItemLedgerContract {
     }
 
     @Test
+    @DisplayName("failing one item of a claim leaves the others claimed")
+    default void failOneItem() {
+        pending("a", "b");
+        Delivery delivery = claim(10, T0.plusSeconds(60));
+        assertEquals(1, ledger().failItem("int-1", delivery.claimToken(), "src", "a", "declined", T0));
+        assertEquals(State.FAILED, row("a").state());
+        assertEquals(1, row("a").attempts());
+        assertEquals("declined", row("a").lastError());
+        assertEquals(State.CLAIMED, row("b").state());
+        assertEquals(0, ledger().failItem("int-1", "other-claim", "src", "b", "declined", T0));
+    }
+
+    @Test
     @DisplayName("an expired claim is retried under the same delivery id until the last attempt")
     default void recoverExpired() {
         pending("a", "b");
@@ -500,7 +513,11 @@ interface WatchItemLedgerContract {
             }
             Map<String, Integer> sizes = new HashMap<>();
             deliveries.forEach(d -> sizes.put(d.deliveryId(), d.items().size()));
+            Set<String> retried = new HashSet<>();
             for (Delivery retry : race(pool, nodes, 40, 7)) {
+                for (String key : keys(retry)) {
+                    assertTrue(retried.add(key), "claimed twice on retry: " + key);
+                }
                 assertEquals(sizes.get(retry.deliveryId()), retry.items().size(), "group split");
             }
         } finally {

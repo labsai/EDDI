@@ -311,6 +311,13 @@ public interface IWatchItemLedger {
     int fail(String integrationId, String claimToken, String lastError, Instant now);
 
     /**
+     * {@link #fail} for one item of a claim; the rest of the claim is untouched.
+     *
+     * @return the rows affected
+     */
+    int failItem(String integrationId, String claimToken, String sourceId, String itemKey, String lastError, Instant now);
+
+    /**
      * Frees claims whose deadline is at or before {@code now}. Each counts an
      * attempt; a row that reaches {@code maxAttempts} fails, the others are pending
      * again from {@code nextAttemptAt} and keep their {@code deliveryId}.

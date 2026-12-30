@@ -225,6 +225,13 @@ public class InMemoryWatchItemLedger implements IWatchItemLedger {
     }
 
     @Override
+    public synchronized int failItem(String integrationId, String claimToken, String sourceId, String itemKey, String lastError, Instant now) {
+        return change(
+                held(integrationId, claimToken).and(r -> r.sourceId().equals(sourceId) && r.itemKey().equals(IWatchItemLedger.itemKey(itemKey))),
+                r -> failed(r, lastError, now));
+    }
+
+    @Override
     public synchronized int recoverExpired(String integrationId, Instant now, Instant nextAttemptAt, int maxAttempts) {
         return change(r -> r.integrationId().equals(integrationId) && r.state() == State.CLAIMED && !r.claimDeadline().isAfter(millis(now)),
                 r -> r.attempts() + 1 >= maxAttempts

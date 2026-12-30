@@ -139,9 +139,13 @@ public class WatchCostSettlement {
         boolean expired = row.startedAt().isBefore(now.minus(MAX_AGE));
         try {
             Reading reading = row.kind() == CostKind.GROUP ? group(row) : conversation(row, now);
-            boolean booked = reading.costUsd() != null && book(row, reading.costUsd(), today);
-            // Finished work is read once more, in case its last figure came late.
-            boolean closed = expired || reading.costUsd() == null || reading.finished() && !booked && row.checkedAt() != null;
+            boolean fresh = reading.costUsd() != null && isNew(row, reading.costUsd());
+            if (fresh) {
+                book(row, reading.costUsd(), today);
+            }
+            // Finished work is read once more, in case its last figure came late; and a
+            // figure that another node's booking kept out is read again too.
+            boolean closed = expired || reading.costUsd() == null || reading.finished() && !fresh && row.checkedAt() != null;
             stateStore.markCostChecked(row.integrationId(), row.refId(), now, closed);
         } catch (IResourceStore.ResourceNotFoundException e) {
             stateStore.markCostChecked(row.integrationId(), row.refId(), now, true);
@@ -180,14 +184,16 @@ public class WatchCostSettlement {
         return new Reading(conversation.getTotalCost(), finished);
     }
 
-    /** @return whether something new was booked */
-    private boolean book(TrackedCost row, double totalUsd, LocalDate today) {
-        // !(a > b) rather than a <= b: NaN fails every comparison.
-        if (!Double.isFinite(totalUsd) || !(totalUsd > row.countedUsd())) {
-            return false;
+    private static boolean isNew(TrackedCost row, double totalUsd) {
+        // NaN fails every comparison, so it is not new.
+        return Double.isFinite(totalUsd) && totalUsd > row.countedUsd();
+    }
+
+    private void book(TrackedCost row, double totalUsd, LocalDate today) {
+        if (isNew(row, totalUsd)) {
+            // False when another node booked first; the next check sees its figure.
+            stateStore.bookCost(row.integrationId(), row.refId(), row.countedUsd(), totalUsd, today);
         }
-        // False when another node booked first; the next check sees its figure.
-        return stateStore.bookCost(row.integrationId(), row.refId(), row.countedUsd(), totalUsd, today);
     }
 
     private LocalDate today() {

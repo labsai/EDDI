@@ -429,4 +429,27 @@ class WatchBacklogDeliveryTest {
         assertNotEquals(WatchBacklogTask.dedupeKey(ID, item), WatchBacklogTask.dedupeKey(ID, changed));
         assertNotEquals(WatchBacklogTask.dedupeKey(ID, item), WatchBacklogTask.dedupeKey("other", item));
     }
+
+    @Test
+    @DisplayName("an item of a group the team refuses for good does not take the items after it with it")
+    void onePermanentRefusalInAGroup() throws Exception {
+        var handoffs = mock(TeamHandoffService.class);
+        when(handoffs.file(any())).thenReturn(HandoffResult.of(Outcome.FILED, "ok"),
+                HandoffResult.of(Outcome.DECLINED_RECENTLY, "declined"), HandoffResult.of(Outcome.FILED, "ok"));
+        pending("a", "One");
+        pending("b", "Two");
+        pending("c", "Three");
+        // A delivery claimed before the watch had its backlog target, retried as one
+        // group.
+        var grouped = ledger.claim(ID, 10, clock.instant(), clock.instant().plusSeconds(60)).orElseThrow();
+        ledger.reschedule(ID, grouped.claimToken(), clock.instant(), "boom");
+
+        deliver(handoffs, null);
+
+        verify(handoffs, times(3)).file(any());
+        assertEquals(State.DELIVERED, row("a").state());
+        assertEquals(State.FAILED, row("b").state());
+        assertTrue(row("b").lastError().startsWith("declined_recently"), row("b").lastError());
+        assertEquals(State.DELIVERED, row("c").state());
+    }
 }

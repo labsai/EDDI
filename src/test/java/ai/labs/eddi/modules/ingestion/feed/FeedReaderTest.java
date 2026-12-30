@@ -373,4 +373,45 @@ class FeedReaderTest {
         }
         return out.toByteArray();
     }
+
+    @Test
+    @DisplayName("the Content-Type charset describes the content, compressed or not")
+    void gzipKeepsTheDeclaredCharset() throws Exception {
+        Charset latin1 = Charset.forName("windows-1252");
+        byte[] body = rss("<item><guid>1</guid><title>Br\u00fccke</title></item>").getBytes(latin1);
+
+        assertEquals("Br\u00fccke", FeedReader.read(gz(body), "windows-1252", URL, NOW).items().getFirst().title());
+    }
+
+    @Test
+    @DisplayName("a prefixed RSS link is read, an unprefixed one preferred")
+    void prefixedLink() throws Exception {
+        assertEquals("https://example.org/a",
+                only("<item><guid isPermaLink=\"false\">1</guid><r:link>https://example.org/a</r:link></item>").url());
+        assertEquals("https://example.org/b", only(
+                "<item><guid isPermaLink=\"false\">1</guid><r:link>https://example.org/a</r:link><link>https://example.org/b</link></item>")
+                .url());
+    }
+
+    @Test
+    @DisplayName("a query-only reference keeps the path of its base")
+    void queryOnlyReference() throws Exception {
+        assertEquals("https://example.org/news/feed.xml?id=2", only("<item><guid isPermaLink=\"false\">1</guid><link>?id=2</link></item>").url());
+    }
+
+    @Test
+    @DisplayName("ids that differ only in what cleaning removes stay two items")
+    void idsAreNotMerged() throws Exception {
+        List<FeedItem> items = read(rss("<item><guid>A B</guid></item><item><guid>A  B</guid></item>")).items();
+
+        assertEquals(2, items.size());
+        assertEquals("A B", items.get(0).itemKey());
+    }
+
+    @Test
+    @DisplayName("fractions of a second are kept")
+    void fractionalSeconds() {
+        assertEquals(Instant.parse("2026-12-28T10:00:00.250Z"), FeedDates.parse("2026-12-28T10:00:00.25Z"));
+        assertEquals(Instant.parse("2026-12-28T10:00:00.123456789Z"), FeedDates.parse("2026-12-28T10:00:00.123456789012Z"));
+    }
 }

@@ -77,7 +77,12 @@ public class WatchPollScheduler {
             return false;
         }
         scheduleStore.deleteSchedulesByName(name);
-        scheduleStore.createSchedule(wanted);
+        // One id per watch, so that nodes syncing at once cannot make two schedules. A
+        // fire of the replaced row completes nothing: completion is fenced by fire id.
+        wanted.setId(name);
+        if (!scheduleStore.createScheduleIfAbsent(wanted)) {
+            return false;
+        }
         if (settings.usesCron()) {
             LOGGER.infof("Watch %s: polling on cron '%s' (%s)", sanitize(integrationId), sanitize(wanted.getCronExpression()),
                     sanitize(wanted.getTimeZone()));

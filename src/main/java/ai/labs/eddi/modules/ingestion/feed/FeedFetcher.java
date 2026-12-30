@@ -108,7 +108,7 @@ public class FeedFetcher {
         }
 
         if (page.isNotModified()) {
-            return new FeedFetchResult.NotModified();
+            return new FeedFetchResult.NotModified(TdmRep.value(page.tdmReservation()));
         }
         int status = page.statusCode();
         if (!page.isOk()) {
@@ -190,7 +190,8 @@ public class FeedFetcher {
         String value = header.strip();
         Duration wait;
         if (value.chars().allMatch(c -> c >= '0' && c <= '9')) {
-            wait = value.length() > 9 ? MAX_RETRY_AFTER : Duration.ofSeconds(Long.parseLong(value));
+            String digits = value.replaceFirst("^0+(?=.)", "");
+            wait = digits.length() > 9 ? MAX_RETRY_AFTER : Duration.ofSeconds(Long.parseLong(digits));
         } else {
             Instant until = FeedDates.parse(value);
             if (until == null) {

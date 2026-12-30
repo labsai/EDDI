@@ -135,4 +135,10 @@ class WatchSettingsTest {
             assertTrue(errors.contains(field), field + " missing in " + errors);
         }
     }
+
+    @Test
+    void aPercentEncodedCredentialNameIsRefusedToo() {
+        assertFalse(errorsFor("https://example.org/feed?api%5Fkey=secret").isEmpty());
+        assertFalse(errorsFor("https://example.org/feed?%74oken=secret").isEmpty());
+    }
 }

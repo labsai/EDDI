@@ -303,6 +303,13 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
         return (int) failHeld(held(integrationId, claimToken), lastError, now);
     }
 
+    @Override
+    public int failItem(String integrationId, String claimToken, String sourceId, String itemKey, String lastError, Instant now) {
+        Bson item = Filters.and(held(integrationId, claimToken), Filters.eq(F_SOURCE, sourceId),
+                Filters.eq(F_KEY, IWatchItemLedger.itemKey(itemKey)));
+        return (int) failHeld(item, lastError, now);
+    }
+
     private long failHeld(Bson held, String lastError, Instant now) {
         long changed = rows.updateMany(Filters.and(held, Filters.ne(F_REQUEUE, true)),
                 Updates.combine(Updates.set(F_STATE, State.FAILED.name()), Updates.set(F_CLAIM, null), Updates.set(F_DEADLINE, null),

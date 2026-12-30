@@ -9,8 +9,14 @@ import java.time.Duration;
 /** The outcome of one poll of one feed. */
 public sealed interface FeedFetchResult {
 
-    /** The server answered 304; the caller keeps the validators it sent. */
-    record NotModified() implements FeedFetchResult {
+    /**
+     * The server answered 304; the caller keeps the validators it sent.
+     *
+     * @param tdmReservation
+     *            from the response header; {@code UNKNOWN} when it had none, and
+     *            the caller keeps what it knew
+     */
+    record NotModified(TdmReservation tdmReservation) implements FeedFetchResult {
     }
 
     /**

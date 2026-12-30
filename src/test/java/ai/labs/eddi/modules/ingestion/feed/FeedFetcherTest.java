@@ -228,4 +228,22 @@ class FeedFetcherTest {
 
         assertEquals(TdmReservation.UNKNOWN, fetched().tdmReservation());
     }
+
+    @Test
+    @DisplayName("304 passes on the reservation header it came with")
+    void notModifiedReservation() throws Exception {
+        answers.put(FEED, page(304, "", null, "1", false));
+
+        var result = assertInstanceOf(FeedFetchResult.NotModified.class, fetcher.fetch(FEED, "\"e1\"", null));
+
+        assertEquals(TdmReservation.RESERVED, result.tdmReservation());
+    }
+
+    @Test
+    @DisplayName("leading zeros do not turn a short Retry-After into the maximum")
+    void retryAfterLeadingZeros() throws Exception {
+        answers.put(FEED, page(429, "", "0000000001", null, false));
+
+        assertEquals(Duration.ofSeconds(1), failed().retryAfter());
+    }
 }

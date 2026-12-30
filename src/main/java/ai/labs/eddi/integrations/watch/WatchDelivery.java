@@ -216,7 +216,13 @@ public class WatchDelivery {
         // Set once the items are marked delivered: a skip reported later queues them
         // again.
         var recorded = new AtomicBoolean();
-        Runnable requeue = () -> requeue(id, items);
+        // Both the callback and the start can see a late skip; it is handled once.
+        var requeued = new AtomicBoolean();
+        Runnable requeue = () -> {
+            if (requeued.compareAndSet(false, true)) {
+                requeue(id, items, day);
+            }
+        };
         Outcome outcome;
         try {
             String fallback = question(integration, items, settings);
@@ -304,7 +310,14 @@ public class WatchDelivery {
         HandoffResult result = null;
         boolean filed = false;
         for (WatchItem item : delivery.items()) {
-            result = handoffs.file(WatchBacklogTask.request(id, groupId, item, source(integration.settings(), item.sourceId())));
+            HandoffResult answer = handoffs.file(WatchBacklogTask.request(id, groupId, item, source(integration.settings(), item.sourceId())));
+            // A refusal for good that is about this item alone: the others are still
+            // offered.
+            if (answer.outcome() == HandoffResult.Outcome.DECLINED_RECENTLY || answer.outcome() == HandoffResult.Outcome.INVALID) {
+                failItem(integration, delivery, item, refusalReason(answer), givenUp);
+                continue;
+            }
+            result = answer;
             if (!result.success()) {
                 break;
             }
@@ -317,7 +330,8 @@ public class WatchDelivery {
             if (!filed) {
                 stateStore.releaseDelivery(id, day);
             }
-            return recordFiled(integration, delivery, result, reference, groupId, givenUp);
+            // Null when every item was refused and recorded already.
+            return result == null || recordFiled(integration, delivery, result, reference, groupId, givenUp);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -357,12 +371,8 @@ public class WatchDelivery {
                         + "; list it in the group's handoffConfig.accept.from");
                 yield true;
             }
-            case DECLINED_RECENTLY -> {
-                failFiling(integration, delivery, givenUp, "declined_recently: a person on the team declined this item");
-                yield true;
-            }
-            case INVALID, LOOP -> {
-                failFiling(integration, delivery, givenUp, code + ": " + result.message());
+            case DECLINED_RECENTLY, INVALID, LOOP -> {
+                failFiling(integration, delivery, givenUp, refusalReason(result));
                 yield true;
             }
             case CONFLICT -> {
@@ -370,6 +380,20 @@ public class WatchDelivery {
                 yield true;
             }
         };
+    }
+
+    private static String refusalReason(HandoffResult result) {
+        return result.outcome() == HandoffResult.Outcome.DECLINED_RECENTLY
+                ? "declined_recently: a person on the team declined this item"
+                : result.outcome().name().toLowerCase(Locale.ROOT) + ": " + result.message();
+    }
+
+    private void failItem(WatchIntegration integration, Delivery delivery, WatchItem item, String reason, AtomicInteger givenUp) {
+        String integrationId = integration.id();
+        ledger.failItem(integrationId, delivery.claimToken(), item.sourceId(), item.itemKey(), reason, clock.instant());
+        givenUp.incrementAndGet();
+        metrics.delivery("backlog", "permanent");
+        LOGGER.warnf("Watch %s: item of delivery %s failed: %s", sanitize(integrationId), sanitize(delivery.deliveryId()), sanitize(reason));
     }
 
     private void failFiling(WatchIntegration integration, Delivery delivery, AtomicInteger givenUp, String reason) {
@@ -409,15 +433,24 @@ public class WatchDelivery {
         };
     }
 
-    /** The items of a turn that never ran are made pending again. */
-    private void requeue(String integrationId, List<WatchItem> items) {
+    /**
+     * The items of a turn that never ran are made pending again, and the daily slot
+     * it took is given back.
+     */
+    private void requeue(String integrationId, List<WatchItem> items, LocalDate day) {
         try {
-            for (WatchItem item : items) {
-                ledger.redeliver(integrationId, item.sourceId(), item.itemKey(), clock.instant());
-            }
+            stateStore.releaseDelivery(integrationId, day);
         } catch (RuntimeException e) {
-            LOGGER.warnf("Watch %s: items of a turn that did not run could not be queued again: %s", sanitize(integrationId),
+            LOGGER.warnf("Watch %s: the delivery slot of a turn that did not run could not be given back: %s", sanitize(integrationId),
                     sanitize(e.getMessage()));
+        }
+        for (WatchItem item : items) {
+            try {
+                ledger.redeliver(integrationId, item.sourceId(), item.itemKey(), clock.instant());
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Watch %s: an item of a turn that did not run could not be queued again, redeliver it by hand: %s",
+                        sanitize(integrationId), sanitize(e.getMessage()));
+            }
         }
     }
 

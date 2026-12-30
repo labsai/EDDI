@@ -223,7 +223,8 @@ What the filing answer does to an item:
 | filed, waiting for review, already filed | delivered, with the task id |
 | backlog or inbox full, daily cap, store unavailable | stays waiting, no attempt counted; later items wait too |
 | refused by a screening policy, such as a spent team budget | stays waiting, asked again after an hour, no attempt counted |
-| team missing or not accepting the watch, declined by a person, invalid | failed, with the reason in `lastError` |
+| team missing or not accepting the watch | failed, with the reason in `lastError` |
+| declined by a person, invalid | that item failed, with the reason in `lastError`; the others go on |
 | concurrent change of the workspace | retried with a growing pause, given up after `limits.maxAttempts` attempts |
 
 ## Costs

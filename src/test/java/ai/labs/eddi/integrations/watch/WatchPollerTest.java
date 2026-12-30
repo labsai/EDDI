@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.watch;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
@@ -353,7 +354,7 @@ class WatchPollerTest {
     @DisplayName("the saved etag is sent with the next request, and a 304 changes nothing")
     void notModified() throws Exception {
         baselined();
-        result(new FeedFetchResult.NotModified());
+        result(new FeedFetchResult.NotModified(TdmReservation.UNKNOWN));
 
         poll();
 
@@ -819,7 +820,7 @@ class WatchPollerTest {
     @DisplayName("an item still listed behind 90 days of 304 is not forgotten; one that left the feed is")
     void retention() throws Exception {
         baselined();
-        result(new FeedFetchResult.NotModified());
+        result(new FeedFetchResult.NotModified(TdmReservation.UNKNOWN));
         clock.now = clock.now.plus(Duration.ofDays(100));
         poll();
         assertNotNull(row("old"));
@@ -854,7 +855,7 @@ class WatchPollerTest {
             order.add(a.getArgument(0));
             // Uses up the reading time: the second source waits for the next poll.
             clock.now = clock.now.plusSeconds(100);
-            return new FeedFetchResult.NotModified();
+            return new FeedFetchResult.NotModified(TdmReservation.UNKNOWN);
         });
 
         poll();
@@ -899,5 +900,66 @@ class WatchPollerTest {
 
     private static final class TurnHolder {
         AgentTurn turn;
+    }
+
+    @Test
+    @DisplayName("a booking lost to another node leaves the finished row open until its figure is in")
+    void lostBookingKeepsTheRowOpen() throws Exception {
+        var lose = new AtomicBoolean();
+        var racing = new InMemoryWatchStateStore() {
+            @Override
+            public synchronized boolean bookCost(String integrationId, String refId, double countedUsd, double totalUsd, LocalDate day) {
+                return !lose.getAndSet(false) && super.bookCost(integrationId, refId, countedUsd, totalUsd, day);
+            }
+        };
+        var settlement = new WatchCostSettlement(racing, conversationStore, groupStore);
+        settlement.clock = clock;
+        settlement.track(ID, "conv-9", IWatchStateStore.CostKind.AGENT);
+        storedConversation("conv-9", 1.0, ConversationState.ENDED);
+        settlement.settle(ID);
+        clock.now = clock.now.plus(Duration.ofMinutes(20));
+        storedConversation("conv-9", 3.0, ConversationState.ENDED);
+        lose.set(true);
+
+        settlement.settle(ID);
+        clock.now = clock.now.plus(Duration.ofMinutes(20));
+        settlement.settle(ID);
+
+        assertEquals(3.0, racing.spentOn(ID, today()), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a turn reported as not run after it was recorded gives its daily slot back, once")
+    void lateSkipReleasesTheSlot() throws Exception {
+        var callback = new TurnHolder();
+        when(dispatcher.startAgentTurn(any())).thenAnswer(a -> {
+            callback.turn = a.getArgument(0);
+            return new Outcome("conv", null, null, null);
+        });
+        baselined();
+        feed(item("a"));
+        poll();
+        assertEquals(1, stateStore.readUsage(ID).orElseThrow().deliveries());
+
+        callback.turn.callback().onSkipped("conv", null);
+        callback.turn.callback().onSkipped("conv", null);
+
+        assertEquals(0, stateStore.readUsage(ID).orElseThrow().deliveries());
+    }
+
+    @Test
+    @DisplayName("304 with a reservation header updates what is known")
+    void notModifiedKeepsTheReservationCurrent() throws Exception {
+        baselined();
+        result(new FeedFetchResult.NotModified(TdmReservation.RESERVED));
+
+        poll();
+
+        assertEquals("RESERVED", stateStore.readSource(ID, "src").orElseThrow().tdmReservation());
+
+        result(new FeedFetchResult.NotModified(TdmReservation.UNKNOWN));
+        poll();
+
+        assertEquals("RESERVED", stateStore.readSource(ID, "src").orElseThrow().tdmReservation());
     }
 }
