@@ -174,8 +174,9 @@ public class EvidenceTools {
             + "when they change. Your own team's claims: no task; whoever corrects them is shown this work.")
     public String useClaims(@P("The sheet id") String sheetId,
                             @P("The claim ids used") List<String> claimIds,
+                            @P("The version you read them in, from readEvidenceSheet") long readVersion,
                             @P("The piece of work, e.g. the article's title") String reference) {
-        return write("use_claims", () -> done("use_claims", service.useClaims(ctx.groupId(), sheetId, claimIds, reference)));
+        return write("use_claims", () -> done("use_claims", service.useClaims(ctx.groupId(), sheetId, claimIds, readVersion, reference)));
     }
 
     // ------------------------------------------------------------- internals

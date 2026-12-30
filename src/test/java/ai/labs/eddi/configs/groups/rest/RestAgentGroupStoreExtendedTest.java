@@ -24,6 +24,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import jakarta.ws.rs.InternalServerErrorException;
 import java.net.URI;
 import java.util.Date;
 import java.util.List;
@@ -64,7 +65,24 @@ class RestAgentGroupStoreExtendedTest {
         verify(evidence, never()).deleteByOwnerGroupId("group1");
 
         restStore.deleteGroup("group1", 1, true);
-        verify(evidence).deleteByOwnerGroupId("group1");
+        // Before the group, and again afterwards for one created in between.
+        verify(evidence, times(2)).deleteByOwnerGroupId("group1");
+    }
+
+    @Test
+    void aFailedEvidenceCleanupFailsTheDeleteAndKeepsTheGroupForARetry() throws Exception {
+        var evidence = mock(IEvidenceSheetStore.class);
+        restStore.evidenceSheetStore = evidence;
+        when(groupStore.getCurrentResourceId("group1")).thenReturn(createResourceId("group1", 1));
+        when(evidence.deleteByOwnerGroupId("group1")).thenThrow(new IResourceStore.ResourceStoreException("database down"));
+
+        assertThrows(InternalServerErrorException.class, () -> restStore.deleteGroup("group1", 1, true));
+
+        verify(groupStore, never()).deleteAllPermanently("group1");
+
+        reset(evidence);
+        restStore.deleteGroup("group1", 1, true);
+        verify(groupStore).deleteAllPermanently("group1");
     }
 
     // ==================== updateGroup ====================

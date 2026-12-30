@@ -25,7 +25,7 @@ class EvidenceApprovalContextTest {
         sheet.setId("s1");
         sheet.setTitle("Budget");
         var source = new Source("https://example.org", null, "Ministry", SourceKind.PRIMARY, "2026-12-28", null, "3.2 %", null);
-        sheet.getClaims().add(new Claim("c1", "3.2 %", ClaimStatus.CONFIRMED, List.of(source), null, null, null));
+        sheet.getClaims().add(new Claim("c1", "3.2 %", ClaimStatus.CONFIRMED, List.of(source), null, null, null, 0));
 
         Map<String, Object> rendered = GroupApprovalContextRenderer.evidence(List.of(sheet)).getFirst();
 

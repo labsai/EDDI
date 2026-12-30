@@ -201,7 +201,7 @@ final class KnowledgeBaseFilters {
         // Saving refuses these; an import or a stored document can still carry them.
         if (!problems(reference, "").isEmpty()) {
             String key = reference.getFilters().stream().filter(c -> c != null && problem(c) != null).map(RetrievalFilterCondition::getKey)
-                    .findFirst().orElse(null);
+                    .filter(Objects::nonNull).findFirst().orElse(null);
             return Compiled.refused(REFUSED_INVALID_CONFIGURATION, key);
         }
         boolean skipEmpty = SKIP_CONDITION.equals(reference.getOnEmptyFilterValue());
@@ -213,7 +213,7 @@ final class KnowledgeBaseFilters {
             Filter next;
             try {
                 if (condition.getMaxAgeDays() != null) {
-                    long cutoff = clock.instant().minus(Duration.ofDays(condition.getMaxAgeDays())).toEpochMilli();
+                    long cutoff = ceilMillis(clock.instant().minus(Duration.ofDays(condition.getMaxAgeDays())));
                     next = metadataKey(DATE_KEYS.get(key)).isGreaterThanOrEqualTo(cutoff);
                 } else if (condition.getOneOf() != null) {
                     var values = new LinkedHashSet<String>();
@@ -300,16 +300,24 @@ final class KnowledgeBaseFilters {
         }
         Instant instant = moment.instant();
         long floor = instant.toEpochMilli();
-        boolean fraction = instant.getNano() % 1_000_000 != 0;
+        long ceil = ceilMillis(instant);
         if (condition.getSince() != null) {
-            return metadataKey(storedKey).isGreaterThanOrEqualTo(fraction ? floor + 1 : floor);
+            return metadataKey(storedKey).isGreaterThanOrEqualTo(ceil);
         }
         if (condition.getAfter() != null) {
             return moment.wholeDay()
                     ? metadataKey(storedKey).isGreaterThanOrEqualTo(instant.plus(Duration.ofDays(1)).toEpochMilli())
                     : metadataKey(storedKey).isGreaterThan(floor);
         }
-        return metadataKey(storedKey).isLessThan(floor);
+        // Below the ceiling: a bound with a fraction still admits the millisecond it
+        // starts in.
+        return metadataKey(storedKey).isLessThan(ceil);
+    }
+
+    /** The first whole millisecond at or after {@code instant}. */
+    private static long ceilMillis(Instant instant) {
+        long floor = instant.toEpochMilli();
+        return instant.getNano() % 1_000_000 != 0 ? floor + 1 : floor;
     }
 
     private static String firstNonNull(String... values) {

@@ -130,6 +130,18 @@ class NearCopyGuardrailTest {
         }
 
         @Test
+        @DisplayName("allow-listed words do not let pieces from two sources, or two places of one, add up")
+        void piecesAreNotJoined() {
+            String text = "alpha UNESCO beta gamma";
+            var two = sources(tool("alpha UNESCO beta"), tool("UNESCO beta gamma"));
+            String[] allow = {"maxSharedWords", "3", "allow", "UNESCO"};
+
+            assertFalse(guardrail.evaluate(text, context(two, allow)).triggered());
+            assertFalse(check(text, "alpha UNESCO beta then later UNESCO beta gamma", allow).triggered());
+            assertEquals("near_copy:run:3", check(text, "so alpha UNESCO beta gamma", allow).reason());
+        }
+
+        @Test
         @DisplayName("the source kinds and excluded tools are honoured")
         void selection() {
             var retrieved = sources(new SourceText(SourceText.KIND_RETRIEVED, "", SOURCE), tool("unrelated words only here"));
@@ -190,6 +202,54 @@ class NearCopyGuardrailTest {
             // Copied words on both sides of an allowed phrase still add up.
             String around = words("a", 7) + " " + name + " " + words("b", 7);
             assertEquals("near_copy:run:14", check(around, around, "allow", name).reason());
+        }
+    }
+
+    @Nested
+    @DisplayName("JSON answers")
+    class JsonAnswers {
+
+        private static final String PASSAGE = "close the old harbour bridge for at least eighteen months while engineers inspect";
+
+        @Test
+        @DisplayName("copied text in a string value gets the verdict it gets in plain text")
+        void stringValue() {
+            for (String text : List.of("{\"reply\": \"" + PASSAGE + "\"}",
+                    "```json\n{\"items\": [{\"text\": \"" + PASSAGE + "\"}]}\n```",
+                    "Here you are: {\"reply\": \"" + PASSAGE + "\"}")) {
+                assertEquals(check(PASSAGE, SOURCE).reason(), check(text, SOURCE).reason(), text);
+            }
+        }
+
+        @Test
+        @DisplayName("a quotation inside a string value is still exempt")
+        void quotationInsideValue() {
+            assertFalse(check("{\"reply\": \"The mayor said \\\"" + PASSAGE + "\\\" today.\"}", SOURCE).triggered());
+        }
+
+        @Test
+        @DisplayName("escaped characters are decoded before the words are read")
+        void escapes() {
+            String source = "市議会は火曜日の夜に古い港の橋を少なくとも十八か月間閉鎖することを決めました";
+            String escaped = source.chars().mapToObj(c -> String.format("\\u%04x", c)).collect(Collectors.joining());
+
+            assertTrue(check("{\"reply\": \"" + escaped + "\"}", source).triggered());
+        }
+
+        @Test
+        @DisplayName("text after the JSON, a repeated key and a key itself are still read")
+        void nothingIsSkipped() {
+            assertTrue(check("{\"a\": 1} " + PASSAGE + " {\"b\": 2}", SOURCE).triggered());
+            assertTrue(check("{\"a\": \"" + PASSAGE + "\", \"a\": \"ok\"}", SOURCE, "ignoreQuoted", "false").triggered());
+            assertTrue(check("{\"" + PASSAGE + "\": true}", SOURCE).triggered());
+        }
+
+        @Test
+        @DisplayName("a run does not continue from one value into the next")
+        void separateValues() {
+            String text = "{\"a\": \"the city council voted on Tuesday\", \"b\": \"evening to close the old harbour bridge\"}";
+
+            assertFalse(check(text, SOURCE).triggered());
         }
     }
 

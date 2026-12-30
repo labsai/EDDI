@@ -1286,6 +1286,12 @@ public class GdprComplianceService {
             verifyNoPendingRemovals(userId, failedSteps, pseudonym);
         }
 
+        // Reported beside the participants' counts; the record has no component of its
+        // own.
+        if (evidenceSheetStoreInstance != null && evidenceSheetStoreInstance.isResolvable()) {
+            additionalDeleted.put("evidenceSheets", evidenceSheetsDeleted);
+        }
+
         var result = new GdprDeletionResult(userId, memoriesDeleted,
                 conversationsDeleted, mappingsDeleted, logsPseudonymized,
                 auditPseudonymized, attachmentsDeleted, journalEntriesDeleted,

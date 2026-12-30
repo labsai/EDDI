@@ -30,11 +30,15 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -279,7 +283,7 @@ public class EvidenceService {
             added[0] = "c" + sheet.getNextClaimNumber();
             sheet.setNextClaimNumber(sheet.getNextClaimNumber() + 1);
             Instant now = clock.instant();
-            sheet.getClaims().add(new Claim(added[0], cleanText, claimStatus, parsed.sources(), cleanNote, now, now));
+            sheet.getClaims().add(new Claim(added[0], cleanText, claimStatus, parsed.sources(), cleanNote, now, now, sheet.getVersion() + 1));
             sheet.setVersion(sheet.getVersion() + 1);
             return null;
         }, sheet -> "Added claim " + added[0] + " (sheet now v" + sheet.getVersion() + ").");
@@ -337,9 +341,12 @@ public class EvidenceService {
             if (old == null) {
                 return Result.refused(Status.NOT_FOUND, "The sheet has no claim with that id.");
             }
-            Claim updated = new Claim(old.id(), newText != null ? newText : old.text(), newStatus != null ? newStatus : old.status(),
-                    replacement != null ? replacement : old.sources(), newNote != null ? newNote : old.note(), old.addedAt(),
-                    clock.instant());
+            String updatedText = newText != null ? newText : old.text();
+            ClaimStatus updatedStatus = newStatus != null ? newStatus : old.status();
+            boolean reworded = !updatedText.equals(old.text()) || updatedStatus != old.status();
+            Claim updated = new Claim(old.id(), updatedText, updatedStatus, replacement != null ? replacement : old.sources(),
+                    newNote != null ? newNote : old.note(), old.addedAt(), clock.instant(),
+                    reworded ? sheet.getVersion() + 1 : old.changedInVersion());
             if (updated.text().equals(old.text()) && updated.status() == old.status() && updated.sources().equals(old.sources())
                     && Objects.equals(updated.note(), old.note())) {
                 return Result.refused(Status.INVALID, "The claim already reads exactly like that; nothing was changed.");
@@ -357,8 +364,15 @@ public class EvidenceService {
         return result;
     }
 
-    /** Declares that a piece of the reading team's work relies on some claims. */
-    public Result<EvidenceSheet> useClaims(String groupId, String sheetId, List<String> claimIds, String reference) {
+    /**
+     * Declares that a piece of the reading team's work relies on some claims.
+     *
+     * @param readVersion
+     *            the content version the caller read them in. A claim whose text or
+     *            status changed after it refuses the whole record: its correction
+     *            has already been sent, so this use would never hear of it
+     */
+    public Result<EvidenceSheet> useClaims(String groupId, String sheetId, List<String> claimIds, long readVersion, String reference) {
         String cleanReference = oneLine(reference);
         if (cleanReference.isBlank() || cleanReference.length() > EvidenceSheet.MAX_REFERENCE_LENGTH) {
             return Result.refused(Status.INVALID,
@@ -385,6 +399,10 @@ public class EvidenceService {
                 Claim claim = sheet.claim(id);
                 if (claim == null) {
                     return Result.refused(Status.NOT_FOUND, "The sheet has no claim " + abbreviate(id, 20) + "; nothing was recorded.");
+                }
+                if (claim.changedInVersion() > readVersion || readVersion > sheet.getVersion()) {
+                    return Result.refused(Status.STALE, "Claim " + id + " is not as it was in v" + readVersion + " of the sheet (now v"
+                            + sheet.getVersion() + "); read the sheet again and check your work against it. Nothing was recorded.");
                 }
                 if (claim.status() == ClaimStatus.RETRACTED || claim.status() == ClaimStatus.DISPUTED) {
                     withdrawn.append(' ').append(id).append(" is ").append(claim.status()).append('.');
@@ -509,7 +527,10 @@ public class EvidenceService {
 
     private HandoffResult fileCorrection(EvidenceSheet sheet, Claim before, Claim after, Actor actor, String targetGroupId,
                                          List<String> references, boolean stillReadable) {
-        String dedupeKey = "evidence:" + sheet.getId() + ":" + after.id() + ":" + sheet.getVersion();
+        // Opaque: the key is stored with the task in the receiving team's workspace,
+        // and
+        // a team that lost access must learn nothing about the sheet from it.
+        String dedupeKey = "evidence:" + sha256(sheet.getId() + ":" + after.id() + ":" + sheet.getVersion());
         String works = abbreviate(String.join("; ", references), 500);
         String subject;
         StringBuilder body;
@@ -527,7 +548,8 @@ public class EvidenceService {
             }
         } else {
             // Only the hash keeps two such tasks apart; it says nothing about the sheet.
-            subject = "Evidence correction: a claim your team used changed (notice " + Integer.toHexString(dedupeKey.hashCode()) + ")";
+            subject = "Evidence correction: a claim your team used changed (notice "
+                    + dedupeKey.substring("evidence:".length(), "evidence:".length() + 8) + ")";
             body = new StringBuilder("A claim your team used in this work changed: ").append(works)
                     .append("\nYour team no longer has access to the sheet it came from. Check that work before relying on it.");
         }
@@ -540,6 +562,14 @@ public class EvidenceService {
             result = handoffService.file(request);
         }
         return result;
+    }
+
+    private static String sha256(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     private void recordNotice(String sheetId, String groupId, CorrectionNotice notice) {

@@ -68,8 +68,8 @@ class EvidenceCorrectionChainTest {
         service.addClaim(A, sheetA, "a", null, source, null);
         String sheetB = service.create(B, "From B", "u").value().getId();
         service.addClaim(B, sheetB, "b", null, source, null);
-        service.useClaims(B, sheetA, List.of("c1"), "B's article");
-        service.useClaims(A, sheetB, List.of("c1"), "A's article");
+        service.useClaims(B, sheetA, List.of("c1"), 2, "B's article");
+        service.useClaims(A, sheetB, List.of("c1"), 2, "A's article");
 
         service.updateClaim(A, sheetA, "c1", null, new ClaimPatch("a corrected", null, null, null), Actor.NONE);
         var backlog = workspaces.find(B).getBacklog();

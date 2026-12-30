@@ -438,8 +438,9 @@ class GdprGroupDataTest {
         assertEquals("Budget", export.evidenceSheets().getFirst().title());
         assertFalse(export.evidenceSheetsTruncated());
 
-        service.deleteUserData(USER_ID);
+        var result = service.deleteUserData(USER_ID);
         assertTrue(evidence.listByOwnerGroupId("group-1").isEmpty());
+        assertEquals(1L, result.additionalDeleted().get("evidenceSheets"));
     }
 
 }

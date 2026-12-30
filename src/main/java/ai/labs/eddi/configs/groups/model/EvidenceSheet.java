@@ -95,9 +95,13 @@ public class EvidenceSheet {
     /**
      * @param id
      *            assigned by the engine ({@code c1}, {@code c2}, …)
+     * @param changedInVersion
+     *            the content version of the sheet that last gave the claim this
+     *            text and status; a use declared against an older version is
+     *            refused
      */
     public record Claim(String id, String text, ClaimStatus status, List<Source> sources, String note, Instant addedAt,
-            Instant updatedAt) {
+            Instant updatedAt, long changedInVersion) {
 
         public Claim {
             sources = sources == null ? List.of() : List.copyOf(sources);

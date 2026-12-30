@@ -189,6 +189,17 @@ class KnowledgeBaseFiltersTest {
         }
 
         @Test
+        void aConditionWithoutAKeyRefusesItsOwnKnowledgeBaseOnly() {
+            var keyless = new RetrievalFilterCondition();
+            keyless.setEquals("wire");
+
+            var compiled = compile(reference(keyless), Map.of());
+
+            assertEquals("invalidConfiguration", compiled.refusal());
+            assertEquals(List.of("?"), compiled.refusedKeys());
+        }
+
+        @Test
         void readsTheJsonShapeAndWritesNoNulls() throws Exception {
             var mapper = new ObjectMapper();
             var reference = mapper.readValue("{\"name\":\"news\",\"filters\":[{\"key\":\"ingestedAt\",\"maxAgeDays\":30}]}",
@@ -314,7 +325,22 @@ class KnowledgeBaseFiltersTest {
         @Test
         void aBoundFinerThanAMillisecondAdmitsNothingOutsideIt() {
             assertFalse(matches(since("2026-03-01T00:00:00.0005Z"), at("2026-03-01T00:00:00Z")));
-            assertFalse(matches(before("2026-03-01T00:00:00.0005Z"), at("2026-03-01T00:00:00Z")));
+            // The millisecond a fractional bound starts in is earlier than the bound.
+            assertTrue(matches(before("2026-03-01T00:00:00.0005Z"), at("2026-03-01T00:00:00Z")));
+            assertFalse(matches(before("2026-03-01T00:00:00.0005Z"), at("2026-03-01T00:00:00.001Z")));
+            assertFalse(matches(before("2026-03-01T00:00:00Z"), at("2026-03-01T00:00:00Z")));
+        }
+
+        @Test
+        void anAgeCutoffFinerThanAMillisecondAdmitsNothingOlder() {
+            var age = condition("ingestedAt");
+            age.setMaxAgeDays(1);
+            var clock = Clock.fixed(Instant.parse("2026-12-29T12:00:00.000500Z"), ZoneOffset.UTC);
+
+            var compiled = KnowledgeBaseFilters.compile(reference(age), null, Map::of, clock);
+
+            assertFalse(compiled.filter().test(at("2026-12-28T12:00:00Z")));
+            assertTrue(compiled.filter().test(at("2026-12-28T12:00:00.001Z")));
         }
 
         @Test

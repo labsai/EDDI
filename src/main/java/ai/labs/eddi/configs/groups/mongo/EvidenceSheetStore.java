@@ -119,23 +119,16 @@ public class EvidenceSheetStore implements IEvidenceSheetStore {
             var resourceIds = storage.findResources(
                     new IResourceFilter.QueryFilters[]{filter}, "createdAt", 0, IResourceStorage.MAX_RESULT_LIMIT);
             List<EvidenceSheet> sheets = new ArrayList<>();
+            // An unreadable row fails the listing: the title and quota checks of a
+            // create would otherwise be made against part of the team's sheets.
             for (var resourceId : resourceIds) {
-                try {
-                    var resource = storage.read(resourceId.getId(), SINGLE_VERSION);
-                    if (resource == null) {
-                        continue;
-                    }
-                    EvidenceSheet sheet = resource.getData();
-                    // The anchored regex only narrows; equality decides — same
-                    // narrow-then-recheck rule as every other cross-document filter.
-                    if (!ownerGroupId.equals(sheet.getOwnerGroupId())) {
-                        continue;
-                    }
-                    sheet.setId(resourceId.getId());
-                    sheets.add(sheet);
-                } catch (IOException e) {
-                    LOGGER.warnf("Skipping unreadable evidence sheet %s: %s", resourceId.getId(), e.getMessage());
+                var resource = storage.read(resourceId.getId(), SINGLE_VERSION);
+                if (resource == null) {
+                    continue;
                 }
+                EvidenceSheet sheet = resource.getData();
+                sheet.setId(resourceId.getId());
+                sheets.add(sheet);
             }
             // findResources sorts DESC on both backends; the contract is oldest first.
             sheets.sort(Comparator.comparing(EvidenceSheet::getCreatedAt,
@@ -153,31 +146,36 @@ public class EvidenceSheetStore implements IEvidenceSheetStore {
         }
         long deleted = 0;
         var processed = new HashSet<String>();
-        // The per-group cap keeps a team's sheets far below one
-        // page, but the loop stays honest anyway: delete until a pass finds
-        // nothing — with the same processed-set/no-progress guard as
-        // deleteAllForUser, so a row removeAllPermanently cannot dislodge is
-        // counted once and ends the loop instead of spinning it.
-        for (int pass = 0; pass < MAX_ERASURE_PASSES; pass++) {
-            List<EvidenceSheet> sheets = listByOwnerGroupId(ownerGroupId);
-            if (sheets.isEmpty()) {
-                return deleted;
-            }
-            long newThisPass = 0;
-            for (EvidenceSheet sheet : sheets) {
-                if (!processed.add(sheet.getId())) {
-                    continue;
+        try {
+            // Ids only, never read: a sheet that no longer deserializes must still go.
+            var filter = new IResourceFilter.QueryFilters(
+                    List.of(IResourceFilter.QueryFilter.exact("ownerGroupId", ownerGroupId)));
+            for (int pass = 0; pass < MAX_ERASURE_PASSES; pass++) {
+                var resourceIds = storage.findResources(
+                        new IResourceFilter.QueryFilters[]{filter}, "createdAt", 0, IResourceStorage.MAX_RESULT_LIMIT);
+                if (resourceIds.isEmpty()) {
+                    return deleted;
                 }
-                newThisPass++;
-                delete(sheet.getId());
-                deleted++;
+                long newThisPass = 0;
+                for (var resourceId : resourceIds) {
+                    if (!processed.add(resourceId.getId())) {
+                        continue;
+                    }
+                    newThisPass++;
+                    delete(resourceId.getId());
+                    deleted++;
+                }
+                if (newThisPass == 0) {
+                    break;
+                }
             }
-            if (newThisPass == 0) {
-                LOGGER.warnf("Cascade delete made no progress; %d evidence sheet(s) may remain", sheets.size());
-                return deleted;
-            }
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to delete evidence sheets of a group: " + e.getMessage(), e);
         }
-        return deleted;
+        throw new IResourceStore.ResourceStoreException(
+                "Cascade delete incomplete: evidence sheets of the group remain after " + deleted + " deletion(s)");
     }
 
     @Override
@@ -188,9 +186,7 @@ public class EvidenceSheetStore implements IEvidenceSheetStore {
         }
         try {
             var filter = new IResourceFilter.QueryFilters(
-                    List.of(new IResourceFilter.QueryFilter("createdBy", "^" + escapeRegex(userId) + "$")));
-            // Over-matches by the regex are dropped below, so read one page and keep the
-            // exact matches; a page of MAX_RESULT_LIMIT is far beyond any export cap.
+                    List.of(IResourceFilter.QueryFilter.exact("createdBy", userId)));
             var resourceIds = storage.findResources(new IResourceFilter.QueryFilters[]{filter}, "createdAt", 0, limit);
             for (var resourceId : resourceIds) {
                 var resource = storage.read(resourceId.getId(), SINGLE_VERSION);
@@ -203,7 +199,7 @@ public class EvidenceSheetStore implements IEvidenceSheetStore {
             }
             return sheets;
         } catch (Exception e) {
-            // Unlike the per-discussion listing, an unreadable row fails the call: an
+            // As in listByOwnerGroupId, an unreadable row fails the call: an
             // access request answered without it would be silently incomplete.
             throw new IResourceStore.ResourceStoreException("Failed to list evidence sheets for user: " + e.getMessage(), e);
         }
@@ -217,8 +213,10 @@ public class EvidenceSheetStore implements IEvidenceSheetStore {
         long deleted = 0;
         var processed = new HashSet<String>();
         try {
+            // Exact equality, not an anchored regex: on MongoDB "$" also matches before a
+            // final newline, and a page of such rows would end the loop early.
             var filter = new IResourceFilter.QueryFilters(
-                    List.of(new IResourceFilter.QueryFilter("createdBy", "^" + escapeRegex(userId) + "$")));
+                    List.of(IResourceFilter.QueryFilter.exact("createdBy", userId)));
 
             // Page until an empty pass, always from offset 0 (rows are removed as we
             // go); fail loudly on an owned row that will not delete. Contract and
@@ -243,7 +241,7 @@ public class EvidenceSheetStore implements IEvidenceSheetStore {
                             continue;
                         }
                         if (!userId.equals(resource.getData().getCreatedBy())) {
-                            // regex matched more than it should have — never delete on it
+                            // never delete on a match the filter should not have returned
                             LOGGER.warnf("Skipping evidence sheet %s during erasure: createdBy is not an exact match", resourceId.getId());
                             continue;
                         }
@@ -273,20 +271,4 @@ public class EvidenceSheetStore implements IEvidenceSheetStore {
         return deleted;
     }
 
-    /**
-     * Backslash-escape the regex metacharacters shared by both backends' engines.
-     * Not {@link Pattern#quote}: its {@code \Q...\E} form is Java-specific and
-     * PostgreSQL rejects it.
-     */
-    private static String escapeRegex(String value) {
-        StringBuilder sb = new StringBuilder(value.length() + 8);
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if ("\\^$.|?*+()[]{}".indexOf(c) >= 0) {
-                sb.append('\\');
-            }
-            sb.append(c);
-        }
-        return sb.toString();
-    }
 }

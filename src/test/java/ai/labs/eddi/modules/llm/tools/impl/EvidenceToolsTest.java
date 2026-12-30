@@ -65,7 +65,7 @@ class EvidenceToolsTest {
         assertTrue(tools.updateClaim(id, "c1", 2, null, "CONFIRMED", null, null).contains("v3"));
         String stale = tools.updateClaim(id, "c1", 2, "other", null, null, null);
         assertTrue(stale.contains("now v3"), stale);
-        assertTrue(tools.useClaims(id, List.of("c1"), "Article").contains("c1"));
+        assertTrue(tools.useClaims(id, List.of("c1"), 2, "Article").contains("c1"));
         assertEquals(1.0, count("create", "ok"));
         assertEquals(1.0, count("update_claim", "stale"));
     }

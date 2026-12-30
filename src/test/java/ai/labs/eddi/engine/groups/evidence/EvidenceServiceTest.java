@@ -119,7 +119,7 @@ class EvidenceServiceTest {
         String id = sheet();
         EvidenceSheet full = stored(id);
         for (int i = 0; i < EvidenceSheet.MAX_CLAIMS; i++) {
-            full.getClaims().add(new EvidenceSheet.Claim("c" + i, "t" + i, ClaimStatus.UNVERIFIED, List.of(), null, null, null));
+            full.getClaims().add(new EvidenceSheet.Claim("c" + i, "t" + i, ClaimStatus.UNVERIFIED, List.of(), null, null, null, 0));
         }
         full.setRevision(2);
         store.updateIfRevision(full, 1);
@@ -136,7 +136,7 @@ class EvidenceServiceTest {
     void aStaleVersionIsRefusedAndAUsageDoesNotMakeItStale() {
         String id = sheetWithClaim();
         long version = 2;
-        assertEquals(Status.OK, service.useClaims(READER, id, List.of("c1"), "Article").status());
+        assertEquals(Status.OK, service.useClaims(READER, id, List.of("c1"), 2, "Article").status());
         assertEquals(Status.OK,
                 service.updateClaim(OWNER, id, "c1", version, new ClaimPatch(null, "CONFIRMED", null, null), Actor.NONE).status());
         var stale = service.updateClaim(OWNER, id, "c1", version, new ClaimPatch("other", null, null, null), Actor.NONE);
@@ -157,7 +157,7 @@ class EvidenceServiceTest {
         group(OWNER, List.of(READER), List.of());
         group(READER, List.of(), List.of());
         assertEquals(Status.NOT_FOUND, service.read(READER, id).status(), "reader does not ask for it");
-        assertEquals(Status.NOT_FOUND, service.useClaims(READER, id, List.of("c1"), "a").status());
+        assertEquals(Status.NOT_FOUND, service.useClaims(READER, id, List.of("c1"), 2, "a").status());
     }
 
     @Test
@@ -180,7 +180,7 @@ class EvidenceServiceTest {
         store.updateIfRevision(sheet, revision);
 
         assertEquals(Status.CLOSED, service.addClaim(OWNER, id, "y", null, List.of(source()), null).status());
-        assertEquals(Status.CLOSED, service.useClaims(OWNER, id, List.of("c1"), "a").status());
+        assertEquals(Status.CLOSED, service.useClaims(OWNER, id, List.of("c1"), 2, "a").status());
         assertEquals(Status.CLOSED,
                 service.updateClaim(OWNER, id, "c1", null, new ClaimPatch("y", null, null, null), Actor.NONE).status());
     }
@@ -188,9 +188,9 @@ class EvidenceServiceTest {
     @Test
     void retractingAUsedClaimFilesOneTaskPerUsingTeamAndSkipsTheOwner() throws Exception {
         String id = sheetWithClaim();
-        service.useClaims(READER, id, List.of("c1"), "Article A");
-        service.useClaims(READER, id, List.of("c1"), "Article B");
-        service.useClaims(OWNER, id, List.of("c1"), "Own brief");
+        service.useClaims(READER, id, List.of("c1"), 2, "Article A");
+        service.useClaims(READER, id, List.of("c1"), 2, "Article B");
+        service.useClaims(OWNER, id, List.of("c1"), 2, "Own brief");
 
         service.updateClaim(OWNER, id, "c1", null, new ClaimPatch(null, "RETRACTED", null, "Wrong figure"),
                 new Actor("user-1", "agent-a", "gc-1"));
@@ -202,7 +202,7 @@ class EvidenceServiceTest {
         assertEquals(OWNER, request.sourceId());
         assertEquals("group:" + OWNER, request.sourceKey());
         assertEquals(WorkspaceHandoffs.Trigger.CORRECTION, request.trigger());
-        assertEquals("evidence:" + id + ":c1:3", request.dedupeKey());
+        assertTrue(request.dedupeKey().matches("evidence:[0-9a-f]{64}"), request.dedupeKey());
         assertTrue(request.subject().contains("c1") && request.subject().contains("v3"));
         assertTrue(request.description().contains("Article A; Article B"));
         for (var usage : stored(id).getUsages()) {
@@ -215,7 +215,7 @@ class EvidenceServiceTest {
     void aRefusedCorrectionIsRecordedAndTheUpdateStillSucceeds() throws Exception {
         when(handoffs.file(any())).thenReturn(HandoffResult.of(HandoffResult.Outcome.NOT_ACCEPTED, "no"));
         String id = sheetWithClaim();
-        service.useClaims(READER, id, List.of("c1"), "Article");
+        service.useClaims(READER, id, List.of("c1"), 2, "Article");
 
         var result = service.updateClaim(OWNER, id, "c1", null, new ClaimPatch("Deficit 3.4 %", null, null, null), Actor.NONE);
 
@@ -228,7 +228,7 @@ class EvidenceServiceTest {
     void anUnavailableHandoffIsRetriedAFewTimes() {
         when(handoffs.file(any())).thenReturn(HandoffResult.of(HandoffResult.Outcome.UNAVAILABLE, "down"));
         String id = sheetWithClaim();
-        service.useClaims(READER, id, List.of("c1"), "Article");
+        service.useClaims(READER, id, List.of("c1"), 2, "Article");
         service.updateClaim(OWNER, id, "c1", null, new ClaimPatch("changed", null, null, null), Actor.NONE);
         verify(handoffs, times(EvidenceService.MAX_CORRECTION_ATTEMPTS)).file(any());
     }
@@ -237,7 +237,7 @@ class EvidenceServiceTest {
     void confirmingOrEditingANoteOrAnUnusedClaimNotifiesNobody() {
         String id = sheetWithClaim();
         service.addClaim(OWNER, id, "unused", null, List.of(source()), null);
-        service.useClaims(READER, id, List.of("c1"), "Article");
+        service.useClaims(READER, id, List.of("c1"), 2, "Article");
 
         service.updateClaim(OWNER, id, "c1", null, new ClaimPatch(null, "CONFIRMED", null, "checked"), Actor.NONE);
         service.updateClaim(OWNER, id, "c2", null, new ClaimPatch("still unused", null, null, null), Actor.NONE);
@@ -248,7 +248,7 @@ class EvidenceServiceTest {
     @Test
     void aTeamThatLostAccessIsToldWithoutAnythingFromTheSheet() throws Exception {
         String id = sheetWithClaim();
-        service.useClaims(READER, id, List.of("c1"), "Article A");
+        service.useClaims(READER, id, List.of("c1"), 2, "Article A");
         group(OWNER, List.of(), List.of());
 
         service.updateClaim(OWNER, id, "c1", null, new ClaimPatch("Secret new figure", "RETRACTED", null, "secret note"), Actor.NONE);
@@ -256,7 +256,8 @@ class EvidenceServiceTest {
         ArgumentCaptor<HandoffRequest> filed = ArgumentCaptor.forClass(HandoffRequest.class);
         verify(handoffs).file(filed.capture());
         HandoffRequest request = filed.getValue();
-        String sent = request.subject() + "\n" + request.description() + "\n" + request.reference();
+        // The key is stored with the task in the receiving team's workspace.
+        String sent = request.subject() + "\n" + request.description() + "\n" + request.reference() + "\n" + request.dedupeKey();
         assertTrue(sent.contains("Article A") && sent.contains("no longer has access"), sent);
         for (String leak : List.of("Budget", "Deficit", "Secret", "secret", id)) {
             assertFalse(sent.contains(leak), leak + " in " + sent);
@@ -264,10 +265,44 @@ class EvidenceServiceTest {
     }
 
     @Test
+    void theSameCorrectionKeepsOneKey() {
+        String id = sheetWithClaim();
+        service.useClaims(READER, id, List.of("c1"), 2, "Article");
+        when(handoffs.file(any())).thenReturn(HandoffResult.of(HandoffResult.Outcome.UNAVAILABLE, "down"));
+        service.updateClaim(OWNER, id, "c1", null, new ClaimPatch("changed", null, null, null), Actor.NONE);
+
+        ArgumentCaptor<HandoffRequest> filed = ArgumentCaptor.forClass(HandoffRequest.class);
+        verify(handoffs, times(EvidenceService.MAX_CORRECTION_ATTEMPTS)).file(filed.capture());
+        assertEquals(1, filed.getAllValues().stream().map(HandoffRequest::dedupeKey).distinct().count());
+    }
+
+    @Test
+    void aUseOfAClaimThatChangedSinceItWasReadIsRefused() throws Exception {
+        String id = sheetWithClaim(); // v2
+        service.updateClaim(OWNER, id, "c1", null, new ClaimPatch("Deficit 3.4 %", null, null, null), Actor.NONE); // v3
+
+        var stale = service.useClaims(READER, id, List.of("c1"), 2, "Article");
+
+        assertEquals(Status.STALE, stale.status());
+        assertTrue(stored(id).getUsages().isEmpty());
+        assertEquals(Status.STALE, service.useClaims(READER, id, List.of("c1"), 4, "Article").status());
+        assertEquals(Status.OK, service.useClaims(READER, id, List.of("c1"), 3, "Article").status());
+    }
+
+    @Test
+    void aChangeThatLeavesTheClaimsWordingAndStatusDoesNotMakeAUseStale() {
+        String id = sheetWithClaim(); // v2
+        service.addClaim(OWNER, id, "another", null, List.of(source()), null); // v3
+        service.updateClaim(OWNER, id, "c1", null, new ClaimPatch(null, null, null, "a note"), Actor.NONE); // v4
+
+        assertEquals(Status.OK, service.useClaims(READER, id, List.of("c1"), 2, "Article").status());
+    }
+
+    @Test
     void theOwnersOwnWorkIsNamedInTheReplyAndGetsNoTask() {
         String id = sheetWithClaim();
         for (int i = 0; i < 12; i++) {
-            service.useClaims(OWNER, id, List.of("c1"), "Brief " + i);
+            service.useClaims(OWNER, id, List.of("c1"), 2, "Brief " + i);
         }
 
         var result = service.updateClaim(OWNER, id, "c1", null, new ClaimPatch(null, "DISPUTED", null, null), Actor.NONE);

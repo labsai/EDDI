@@ -51,7 +51,7 @@ public abstract class EvidenceSheetStoreContract {
         Instant at = Instant.parse("2026-12-28T09:00:00Z");
         var sheet = sheet(owner, id("user"), "Budget", at);
         var source = new Source("https://example.org/a", null, "Ministry", SourceKind.PRIMARY, "2026-12-28", null, "3.2 %", null);
-        sheet.getClaims().add(new Claim("c1", "The deficit is 3.2 %.", ClaimStatus.CONFIRMED, List.of(source), null, at, at));
+        sheet.getClaims().add(new Claim("c1", "The deficit is 3.2 %.", ClaimStatus.CONFIRMED, List.of(source), null, at, at, 2));
         sheet.getUsages().add(new Usage("other", "Article", List.of("c1"), at,
                 List.of(new CorrectionNotice("c1", 3, "NOT_ACCEPTED", at))));
         sheet.setNextClaimNumber(2);

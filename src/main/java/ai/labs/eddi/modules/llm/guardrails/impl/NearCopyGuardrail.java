@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.modules.llm.guardrails.impl;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import ai.labs.eddi.modules.llm.guardrails.ContentGuardrail;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailAction;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailContext;
@@ -12,14 +17,19 @@ import ai.labs.eddi.modules.llm.guardrails.GuardrailUndecidedException;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailVerdict;
 import ai.labs.eddi.modules.llm.guardrails.SourceText;
 import ai.labs.eddi.modules.llm.guardrails.TurnSources;
+import ai.labs.eddi.modules.llm.impl.ModelOutputParser;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -85,6 +95,11 @@ public class NearCopyGuardrail implements ContentGuardrail {
     private static final Set<String> KINDS = Set.of(SourceText.KIND_RETRIEVED, SourceText.KIND_TOOLS, SourceText.KIND_CONTRIBUTED);
     private static final long HASH_BASE = 1_000_003L;
 
+    private static final ObjectMapper WHOLE_JSON = JsonMapper.builder()
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+
+    private final ModelOutputParser jsonParser = new ModelOutputParser(new ExpressionGuardrail.ExactJson(false));
+
     static final String HINT = "The text repeats passages of a source too closely. Rewrite those passages in your own words, "
             + "or put them in quotation marks as a short quotation and say who it is from. Reply with the corrected text only.";
 
@@ -137,7 +152,10 @@ public class NearCopyGuardrail implements ContentGuardrail {
         NearCopyText.Words words = NearCopyText.read(textCut ? text.substring(0, MAX_TEXT_CHARS) : text);
         boolean overlapOn = settings.maxOverlapPercent() > 0;
         int shortest = overlapOn ? Math.min(settings.maxSharedWords(), MIN_OVERLAP_WORDS) : settings.maxSharedWords();
-        if (!textCut && words.size() < shortest) {
+        // A JSON answer is also read value by value: there the quotation marks that
+        // delimit a string are syntax, not a quotation, and escapes are decoded.
+        Rendering values = textCut || context.phase() != GuardrailPhase.OUTPUT ? null : jsonValues(text, settings);
+        if (!textCut && words.size() < shortest && (values == null || values.words().length < shortest)) {
             // Too short ever to be a finding: nothing to compare, nothing to record.
             return GuardrailVerdict.allow();
         }
@@ -151,24 +169,16 @@ public class NearCopyGuardrail implements ContentGuardrail {
             return GuardrailVerdict.noted(REASON_NO_SOURCES);
         }
 
-        boolean[] quoted = settings.ignoreQuoted() ? NearCopyText.quoted(words, settings.maxQuotedWords()) : new boolean[words.size()];
-        boolean[] allowed = allowed(words, settings.allow());
-        Map<String, Integer> vocabulary = new HashMap<>();
-        int[] ids = new int[words.size()];
-        for (int i = 0; i < ids.length; i++) {
-            ids[i] = quoted[i] ? 0 : vocabulary.computeIfAbsent(words.words()[i], w -> vocabulary.size() + 1);
+        // Where the answer is nothing but JSON, the values are what it says: read as
+        // plain text, the quotation marks of the syntax would pair up with those
+        // inside a value. Text around the JSON is only seen by the plain reading.
+        Match match = values != null && isWholeJson(text) ? match(values, sources, settings) : match(rendering(words, settings), sources, settings);
+        if (values != null && !isWholeJson(text)) {
+            Match inValues = match(values, sources, settings);
+            match = new Match(Math.max(match.longest(), inValues.longest()), Math.max(match.percent(), inValues.percent()));
         }
-        List<int[]> sourceIds = new ArrayList<>(sources.size());
-        for (String[] source : sources) {
-            int[] mapped = new int[source.length];
-            for (int i = 0; i < source.length; i++) {
-                mapped[i] = vocabulary.getOrDefault(source[i], 0);
-            }
-            sourceIds.add(mapped);
-        }
-
-        int longest = longestRun(ids, allowed, sourceIds, settings.maxSharedWords());
-        int percent = overlapOn ? overlapPercent(ids, allowed, sourceIds) : 0;
+        int longest = match.longest();
+        int percent = match.percent();
         if (longest >= settings.maxSharedWords()) {
             return finding(REASON_RUN + longest, longest, percent);
         }
@@ -182,6 +192,108 @@ public class NearCopyGuardrail implements ContentGuardrail {
             throw new GuardrailUndecidedException(REASON_SOURCES_TOO_LARGE, 0.0);
         }
         return GuardrailVerdict.allow();
+    }
+
+    /** One reading of the text: its words, and which of them are exempt. */
+    private record Rendering(String[] words, boolean[] quoted, boolean[] allowed) {
+    }
+
+    private record Match(int longest, int percent) {
+    }
+
+    private static Rendering rendering(NearCopyText.Words words, Settings settings) {
+        boolean[] quoted = settings.ignoreQuoted() ? NearCopyText.quoted(words, settings.maxQuotedWords()) : new boolean[words.size()];
+        return new Rendering(words.words(), quoted, allowed(words, settings.allow()));
+    }
+
+    /**
+     * Whether the text is one JSON document and nothing else, a code fence apart. A
+     * repeated key is not: the value it hides would go unread.
+     */
+    private static boolean isWholeJson(String text) {
+        String body = text.strip();
+        int firstLine = body.indexOf('\n');
+        if (body.startsWith("```") && body.endsWith("```") && firstLine > 0 && firstLine < body.length() - 3) {
+            body = body.substring(firstLine + 1, body.length() - 3).strip();
+        }
+        if (!body.startsWith("{") && !body.startsWith("[")) {
+            return false;
+        }
+        try {
+            WHOLE_JSON.readTree(body);
+            return true;
+        } catch (JsonProcessingException e) {
+            return false;
+        }
+    }
+
+    /**
+     * The keys and string values of a JSON answer, each read on its own and
+     * separated by a word that matches nothing, so a run does not span two values;
+     * {@code null} when the text holds no JSON object or array. The same reading
+     * the task's {@code convertToObject} uses, code fences and surrounding prose
+     * included.
+     */
+    private Rendering jsonValues(String text, Settings settings) {
+        ModelOutputParser.JsonOutcome outcome = jsonParser.parse(text, true);
+        if (outcome.kind() != ModelOutputParser.Kind.VALID || !(outcome.value() instanceof Map || outcome.value() instanceof List)) {
+            return null;
+        }
+        List<String> words = new ArrayList<>();
+        List<Boolean> quoted = new ArrayList<>();
+        List<Boolean> allowed = new ArrayList<>();
+        Deque<Object> pending = new ArrayDeque<>();
+        pending.push(outcome.value());
+        while (!pending.isEmpty()) {
+            Object value = pending.pop();
+            if (value instanceof Map<?, ?> map) {
+                List<Object> entries = new ArrayList<>();
+                map.forEach((key, held) -> {
+                    entries.add(key);
+                    if (held != null) {
+                        entries.add(held);
+                    }
+                });
+                entries.reversed().forEach(pending::push);
+            } else if (value instanceof List<?> list) {
+                list.stream().filter(Objects::nonNull).toList().reversed().forEach(pending::push);
+            } else if (value instanceof String string) {
+                Rendering part = rendering(NearCopyText.read(string), settings);
+                for (int i = 0; i < part.words().length; i++) {
+                    words.add(part.words()[i]);
+                    quoted.add(part.quoted()[i]);
+                    allowed.add(part.allowed()[i]);
+                }
+                words.add("");
+                quoted.add(true);
+                allowed.add(false);
+            }
+        }
+        boolean[] quotedWords = new boolean[words.size()];
+        boolean[] allowedWords = new boolean[words.size()];
+        for (int i = 0; i < quotedWords.length; i++) {
+            quotedWords[i] = quoted.get(i);
+            allowedWords[i] = allowed.get(i);
+        }
+        return new Rendering(words.toArray(String[]::new), quotedWords, allowedWords);
+    }
+
+    private static Match match(Rendering text, List<String[]> sources, Settings settings) {
+        Map<String, Integer> vocabulary = new HashMap<>();
+        int[] ids = new int[text.words().length];
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = text.quoted()[i] ? 0 : vocabulary.computeIfAbsent(text.words()[i], w -> vocabulary.size() + 1);
+        }
+        List<int[]> sourceIds = new ArrayList<>(sources.size());
+        for (String[] source : sources) {
+            int[] mapped = new int[source.length];
+            for (int i = 0; i < source.length; i++) {
+                mapped[i] = vocabulary.getOrDefault(source[i], 0);
+            }
+            sourceIds.add(mapped);
+        }
+        return new Match(longestRun(ids, text.allowed(), sourceIds, settings.maxSharedWords()),
+                settings.maxOverlapPercent() > 0 ? overlapPercent(ids, text.allowed(), sourceIds) : 0);
     }
 
     /** Rated by the longest run, then by the overlap: lower is a better attempt. */
@@ -221,44 +333,73 @@ public class NearCopyGuardrail implements ContentGuardrail {
     }
 
     /**
-     * The longest stretch of the text made of word {@code k}-grams that occur in a
-     * source, counted without allow-listed words; 0 when no {@code k}-gram does.
-     * Linear in text plus sources (rolling hash). The length of a stretch longer
-     * than {@code k} may join overlapping pieces from different places.
+     * The longest stretch of the text, counted without allow-listed words, that
+     * stands in one source; 0 when nothing reaches {@code k} counted words.
+     * <p>
+     * A finding needs a <em>window</em> of exactly {@code k} counted words (longer
+     * than {@code k} where allow-listed words stand inside it) that occurs in one
+     * source as it is: pieces from two sources, or from two places of one, are not
+     * added up. Where several such windows of one source overlap, the length
+     * reported is that of the whole stretch.
      */
     private static int longestRun(int[] ids, boolean[] allowed, List<int[]> sources, int k) {
-        long[] grams = grams(ids, k);
-        Map<Long, Boolean> found = new HashMap<>();
-        for (long gram : grams) {
-            if (gram != 0) {
-                found.put(gram, Boolean.FALSE);
-            }
-        }
-        if (found.isEmpty()) {
-            return 0;
-        }
-        for (int[] source : sources) {
-            for (long gram : grams(source, k)) {
-                if (gram != 0) {
-                    found.replace(gram, Boolean.TRUE);
-                }
-            }
-        }
         int[] exempt = new int[ids.length + 1];
         for (int i = 0; i < ids.length; i++) {
             exempt[i + 1] = exempt[i] + (allowed[i] ? 1 : 0);
         }
-        int longest = 0;
-        int from = -1;
-        for (int i = 0; i < grams.length; i++) {
-            if (grams[i] != 0 && found.get(grams[i])) {
-                if (from < 0) {
-                    from = i;
+        // The shortest window from each start with k counted words, grouped by length.
+        Map<Integer, List<Integer>> windows = new HashMap<>();
+        int to = 0;
+        int lastZero = -1;
+        for (int from = 0; from < ids.length; from++) {
+            while (to < ids.length && to - from - (exempt[to] - exempt[from]) < k) {
+                if (ids[to] == 0) {
+                    lastZero = to;
                 }
-                int to = i + k;
-                longest = Math.max(longest, to - from - (exempt[to] - exempt[from]));
-            } else {
-                from = -1;
+                to++;
+            }
+            if (to - from - (exempt[to] - exempt[from]) < k) {
+                break;
+            }
+            if (!allowed[from] && lastZero < from) {
+                windows.computeIfAbsent(to - from, length -> new ArrayList<>()).add(from);
+            }
+        }
+        if (windows.isEmpty()) {
+            return 0;
+        }
+        Map<Integer, long[]> textGrams = new HashMap<>();
+        windows.keySet().forEach(length -> textGrams.put(length, grams(ids, length)));
+        int longest = 0;
+        for (int[] source : sources) {
+            // Where a window found in this source starts, to where it ends.
+            int[] reach = new int[ids.length];
+            for (var group : windows.entrySet()) {
+                int length = group.getKey();
+                long[] hashes = textGrams.get(length);
+                Set<Long> inSource = new HashSet<>();
+                for (long gram : grams(source, length)) {
+                    if (gram != 0) {
+                        inSource.add(gram);
+                    }
+                }
+                for (int from : group.getValue()) {
+                    if (hashes[from] != 0 && inSource.contains(hashes[from])) {
+                        reach[from] = Math.max(reach[from], from + length);
+                    }
+                }
+            }
+            int start = -1;
+            int end = -1;
+            for (int from = 0; from < reach.length; from++) {
+                if (reach[from] == 0) {
+                    continue;
+                }
+                if (start < 0 || from >= end) {
+                    start = from;
+                }
+                end = Math.max(end, reach[from]);
+                longest = Math.max(longest, end - start - (exempt[end] - exempt[start]));
             }
         }
         return longest;

@@ -34,6 +34,7 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -376,6 +377,12 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
 
     @Override
     public Response deleteGroup(String id, Integer version, Boolean permanent) {
+        // Evidence sheets go BEFORE the group: once it is deleted, no request can reach
+        // them again, so a cleanup that fails has to fail a delete that can be
+        // repeated.
+        if (Boolean.TRUE.equals(permanent) && evidenceSheetStore != null) {
+            deleteEvidenceSheetsFirst(id, version);
+        }
         Response response = restVersionInfo.delete(id, version, permanent);
         // I13: a permanently deleted group takes its standing workspace with it —
         // backlog, cadences and metrics are meaningless without the config they
@@ -404,6 +411,7 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
             } catch (Exception e) {
                 LOG.errorf(e, "Failed to cascade workspace deletion for group %s", sanitize(id));
             }
+            // Again, for a sheet a discussion still running created in between.
             if (evidenceSheetStore != null) {
                 try {
                     evidenceSheetStore.deleteByOwnerGroupId(id);
@@ -434,6 +442,24 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
             }
         }
         return response;
+    }
+
+    /**
+     * The checks of the delete itself first, so that a request it would refuse
+     * destroys nothing.
+     */
+    private void deleteEvidenceSheetsFirst(String id, Integer version) {
+        restVersionInfo.requireOwnAccess(id);
+        Integer current = restVersionInfo.validateParameters(id, version);
+        restVersionInfo.requireCurrentVersion(id, current);
+        restVersionInfo.requireUnusedByAnyVersion(id, current);
+        try {
+            evidenceSheetStore.deleteByOwnerGroupId(id);
+        } catch (IResourceStore.ResourceStoreException e) {
+            LOG.errorf(e, "Failed to delete the evidence sheets of group %s; the group was not deleted", sanitize(id));
+            throw new InternalServerErrorException(
+                    "The group's evidence sheets could not be deleted, so the group was not deleted. Try again.");
+        }
     }
 
     @Override

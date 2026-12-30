@@ -39,7 +39,8 @@ public interface IEvidenceSheetStore {
 
     /**
      * The sheets one group owns, oldest first, at most
-     * {@code EvidenceSheet.MAX_SHEETS_PER_GROUP} plus a small overshoot.
+     * {@code EvidenceSheet.MAX_SHEETS_PER_GROUP} plus a small overshoot. Throws
+     * rather than leaving out a sheet that cannot be read.
      */
     List<EvidenceSheet> listByOwnerGroupId(String ownerGroupId) throws IResourceStore.ResourceStoreException;
 
@@ -47,6 +48,8 @@ public interface IEvidenceSheetStore {
      * Cascade delete for a permanently deleted group.
      *
      * @return how many sheets were removed
+     * @throws IResourceStore.ResourceStoreException
+     *             sheets of the group remain
      */
     long deleteByOwnerGroupId(String ownerGroupId) throws IResourceStore.ResourceStoreException;
 
