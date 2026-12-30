@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.alerts.AlertDispatcher;
 import ai.labs.eddi.engine.alerts.AlertEngine;
 import ai.labs.eddi.engine.alerts.WatchOccurrence;
 import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory.WatchIntegration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -48,7 +49,7 @@ public class WatchAlerts {
             var occurrence = new WatchOccurrence(integration.id(), integration.configuration().getName(), event,
                     source == null ? null : source.id(), source == null ? null : source.effectiveLabel(), count,
                     clock.instant().atZone(ZoneOffset.UTC).toLocalDate());
-            dispatcher.submit(() -> engine.evaluateWatch(occurrence));
+            dispatcher.submit(OrgPropagation.wrap(() -> engine.evaluateWatch(occurrence)));
         } catch (RuntimeException e) {
             LOGGER.warnf("Watch %s: an alert could not be queued: %s", sanitize(integration.id()), sanitize(e.getMessage()));
         }
