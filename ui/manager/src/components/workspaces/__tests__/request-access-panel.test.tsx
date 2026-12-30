@@ -41,6 +41,17 @@ describe("RequestAccessPanel", () => {
     expect(await screen.findByTestId("request-access-sent")).toBeInTheDocument();
   });
 
+  it("does not offer chat access for a resource that is not an agent", async () => {
+    // USE means "can chat"; on a knowledge base it opens nothing.
+    const sent = captureRequests();
+    renderWithProviders(<RequestAccessPanel resourceId={RESOURCE_ID} />);
+
+    const options = Array.from(screen.getByTestId("request-access-level").querySelectorAll("option")).map((o) => o.value);
+    expect(options).toEqual(["VIEW", "EDIT"]);
+    await userEvent.click(screen.getByTestId("request-access-submit"));
+    await waitFor(() => expect(sent).toHaveBeenCalledWith("VIEW", null));
+  });
+
   it("does not claim a named person was told", async () => {
     // The server answers an id that matches nothing exactly like a delivered
     // request, so the page must not reveal more than the server does.

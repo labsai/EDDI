@@ -59,7 +59,7 @@ class ManagerPermissionMapPinTest {
             Map.entry("audit.read", "IRestAuditStore"),
             Map.entry("quotas.manage", "IRestTenantQuota"), Map.entry("orphans.manage", "IRestOrphanAdmin"),
             Map.entry("gdpr.admin", "IRestGdprAdmin"),
-            Map.entry("branding.manage", "IRestBrandingAdmin"), Map.entry("userdata.own", "IRestUserMemoryStore"),
+            Map.entry("branding.manage", "IRestBrandingAdmin"), Map.entry("userdata.own", "IRestPropertiesStore"),
             Map.entry("userdata.conversations", "IRestUserConversationStore"), Map.entry("connections.manage", "IRestConnectionStore"),
             Map.entry("connections.read", "IRestConnectionStore#readConnectionDescriptors"), Map.entry("cluster.act", "IRestClusterAdmin"),
             Map.entry("cluster.read", "IRestClusterAdmin#getOverview"), Map.entry("oversight.read", "IRestApprovalAnalytics"),
@@ -68,6 +68,7 @@ class ManagerPermissionMapPinTest {
             Map.entry("conversations.purge", "IRestConversationStore#permanentlyDeleteEndedConversationLogs"),
             Map.entry("approvals.decide", "IRestAgentEngine#getApprovalStatus"),
             Map.entry("modelPrices.manage", "IRestModelPriceCatalog#replaceCatalog"),
+            Map.entry("updates.read", "IRestUpdateCheck#read"),
             Map.entry("teamBudgets.transfer", "IRestTeamBudgets#transfer"), Map.entry("hitl.analyticsRebuild", "IRestApprovalAnalytics#rebuild")));
 
     @Test

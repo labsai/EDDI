@@ -23,7 +23,7 @@ import java.util.List;
  */
 @Path("/usermemorystore/memories")
 @Tag(name = "Knowledge / User Memory", description = "Persistent user memory management")
-@RolesAllowed({"eddi-admin", "eddi-user"})
+@RolesAllowed({"eddi-admin", "eddi-editor", "eddi-user"})
 public interface IRestUserMemoryStore {
 
     @GET

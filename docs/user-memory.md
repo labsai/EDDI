@@ -267,7 +267,7 @@ For a team with several people, store what all of them should know with visibili
 
 ## REST API
 
-Base path: `/usermemorystore/memories`. Roles: `eddi-admin` or `eddi-user`; with authorization on, a non-admin may only address their own `userId` (`403` otherwise).
+Base path: `/usermemorystore/memories`. Roles: `eddi-admin`, `eddi-editor` or `eddi-user`; with authorization on, a non-admin may only address their own `userId` (`403` otherwise).
 
 **Your own memories, without an id.** `GET` and `DELETE /usermemorystore/self/memories` list and forget the *caller's* memories; the user is the authenticated principal, never a parameter, so they cannot reach anyone else's. They exist for a principal that cannot be put in a URL path: since Quarkus 4.0.2.1 a path holding a backslash (an AD-style `DOMAIN\user`), a NUL or a dot segment gets `400` before EDDI sees it, with no switch to turn that off. Workforce's "What I remember about you" uses them for such a principal and the `{userId}` routes otherwise. An administrator who needs another user's memories under such an id has the MCP `list_user_memories` tool and the GDPR export (`POST /admin/gdpr-subject/export`).
 
@@ -348,7 +348,7 @@ A signed-in person reviews and deletes their own memory in Workforce, at `/workf
 | Forget one | `DELETE /entry/{entryId}` |
 | Forget everything, after a confirm that names the consequence | `DELETE /{userId}` |
 
-- **Only the person's own.** Every endpoint is open to `eddi-user`, and `OwnershipValidator` answers 403 when the `userId` is not the caller's principal name, so the page can only ever show its user their own entries. An administrator using the page sees their own memory there too. The Manager's **User Data → Memory** tab is where an administrator works on any user's.
+- **Only the person's own.** Every endpoint the page calls is open to the roles that can use Workforce (`eddi-admin`, `eddi-editor`, `eddi-user`), and `OwnershipValidator` answers 403 when the `userId` is not the caller's principal name, so the page can only ever show its user their own entries. An administrator using the page sees their own memory there too. The Manager's **User Data → Memory** tab is where an administrator works on any user's.
 - **Attribution and scope.** Each entry shows the agent that wrote it (`sourceAgentId`, by its catalog name where the person may use it, otherwise its id; legacy global entries without one say so) and its visibility in plain words: *Private* for `self` (only that agent reads it), *Team* for `group` (the agents of the teams in `groupIds`, by name), *All agents* for `global`.
 - **What may be deleted.** The person may delete any of their own entries, whatever the visibility. Deleting a `global` or `group` entry removes it for every agent that reads it, and the page says so. The reserved `_gdpr_` rows are not listed at all: `DELETE /entry/{id}` refuses them (400) and `DELETE /{userId}` keeps them, so the page names their existence without offering a button that would fail. Team lessons a RETRO writes are stored under the group's own id (`group:<id>`), not the person's, so they are not part of anyone's personal memory.
 - **Search** is done in the browser over what the page shows (the key, the value, the agent and team names, the category), not with `GET /{userId}/search`, which matches keys and string values only, newest 200.
