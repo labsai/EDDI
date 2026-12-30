@@ -70,7 +70,7 @@ wildcards, and up to 20 ids per list. Removing either entry stops the access.
 | `readEvidenceSheet(sheetId, fromClaim)` | Claims and sources, 40 claims at a time |
 | `addClaim(sheetId, text, sources, status, note)` | Owner only |
 | `updateClaim(sheetId, claimId, expectedVersion, text, status, sources, note)` | Owner only; refused if the sheet moved on since `expectedVersion` |
-| `useClaims(sheetId, claimIds, reference)` | Records that a piece of work uses these claims |
+| `useClaims(sheetId, claimIds, readVersion, reference)` | Records that a piece of work uses these claims, as read in `readVersion`; refused if one of them changed its text or status since |
 
 The group a sheet belongs to comes from the running discussion, never from a tool
 argument. One agent turn may make 30 writes and create 3 sheets.
@@ -119,7 +119,9 @@ sheets as `group.evidence` (5 sheets, 50 claims each).
 ## Deleting and privacy
 
 - Deleting a discussion keeps the sheets.
-- Permanently deleting the owning group deletes them.
+- Permanently deleting the owning group deletes them, before the group itself.
+  If they cannot be removed, the delete fails and the group stays, so it can be
+  retried.
 - Each sheet records the user whose discussion created it. A
   [GDPR erasure](gdpr-compliance.md) of that user deletes those sheets **whole**,
   including claims other people's discussions added, and a data export lists them.

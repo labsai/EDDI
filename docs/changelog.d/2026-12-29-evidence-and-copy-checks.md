@@ -17,6 +17,13 @@ Three general features for work that rests on sources. None of them knows about 
 - Filters render from the same values as the rest of the turn, which is also what the approval of a personal knowledge base is judged by. A knowledge base that a filter refuses still records whether it is personal, so a resumed turn does not ask for approvals it does not need.
 - The operator is not given evidence sheets: they hold text by outside publishers, and it is an agent with admin tools. Held mail is kept from it for the same reason.
 
+### From review
+
+- Recording a use now names the sheet version the claims were read in, and is refused when one of them changed its text or status since. Otherwise a correction made in between was never reported for that use.
+- Deleting a group permanently removes its sheets first and fails when it cannot. A listing fails on an unreadable sheet instead of leaving it out. Erasure and export match the user id exactly.
+- The near-copy check also reads the string values of a JSON answer, and no longer adds up pieces of different sources into one run.
+- The GDPR deletion result and the MCP export now count and carry the evidence sheets.
+
 ### Known limits
 
 - `ingestedAt` is when a chunk was embedded, not when the text was published. Language and publication date are not stored on chunks, and chunks written before this change have no date to filter on until they are ingested again.

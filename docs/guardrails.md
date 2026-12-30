@@ -385,9 +385,11 @@ All three are checked at deploy time: a missing parameter, a bad issue code or a
 | `excludeTools` | Tool names whose results are not sources, separated by commas or lines — for example a tool that reads the agent's own draft back. | — |
 | `failMode` | As for every guardrail. `closed`, set explicitly, also refuses a turn that has no source text. | by action |
 
+An answer that is JSON (a Markdown code fence or prose around one object is tolerated) is also read value by value: each key and string value is compared as decoded text, so escaping does not hide a copied passage, the quotation marks of the JSON syntax do not count as quotation, and a run does not continue from one value into the next. A quotation inside a value is still a quotation. Where the whole answer is JSON, only that reading counts; text around the JSON is compared as plain text too. An answer too long to be screened whole is compared as plain text only.
+
 Text is compared after Unicode normalisation (NFKC) and case folding (`ß` equals `ss`); punctuation, whitespace and invisible characters are ignored. Chinese, Japanese kana, Thai, Lao, Khmer, Burmese and Tibetan are written without spaces, so there **each character counts as a word**: raise `maxSharedWords` (and remember the 40-word minimum of the overlap check is then 40 characters).
 
-Actions: `block`, `reprompt`, `warn`, and `require_approval` on tool calls. `redact` has nothing to rewrite with and **fails the deploy**. A reprompt (and the tool-call refusal the model reads) is a fixed EDDI sentence asking it to rewrite the passages in its own words or to quote and attribute them; no source text is ever added. `onExhausted: "deliver-best"` delivers the attempt with the shortest copied run.
+Actions: `block`, `reprompt`, `warn`, and `require_approval` on tool calls. `redact` has nothing to rewrite with and **fails the deploy**. A reprompt (and the tool-call refusal the model reads) is a fixed EDDI sentence asking it to rewrite the passages in its own words or to quote and attribute them; no source text is added to it. A `repromptMessage` parameter replaces that sentence. `onExhausted: "deliver-best"` delivers the attempt with the shortest copied run.
 
 The audit reason is `near_copy:run:<words>` or `near_copy:overlap:<percent>`. It carries no text, so an approver is not shown the matching passage: they see the arguments of the paused call and this reason.
 
@@ -410,7 +412,7 @@ For a task with a `near-copy` guardrail the turn's retrieved context is kept in 
 
 - It finds **copying**. It does not find a paraphrase, a translation, or text copied from anything that was not a source of this turn.
 - It is an editorial aid, **not legal clearance**. A passage that is quoted correctly may still be more than you may reproduce, and a quoted passage is not checked for attribution. Several short quotations in a row are all exempt.
-- A source is compared one by one; a run is never counted across two sources. A very long run's reported length can join overlapping pieces.
+- Each source is compared on its own: a run is never pieced together from two sources, or from two places of one, also where `allow` leaves words uncounted. A very long run's reported length joins the overlapping passages found in one source.
 - Inputs are capped: 200,000 characters of screened text, 1,000,000 characters and 128 entries of source text. Of the retrieved context, the first 200,000 characters are kept in the turn's step data (`guardrail:sources:retrieved:<task id>`, also returned by `returnDetailed=true`), and only when the type is configured; reaching that length counts as cut. When a cap cuts something and nothing was found in what was read, the guardrail **could not decide** (`near_copy_text_too_large`, `near_copy_sources_too_large`) and `failMode` applies.
 - What a human approver edits in a tool call is screened again after approval (a finding refuses the call). An edited **answer** is screened only when the task's review settings ask for it. Text a person writes after that is not checked.
 
