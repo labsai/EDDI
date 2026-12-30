@@ -3826,20 +3826,7 @@
     "discardEditsConfirm": "Descartar",
     "keepEditing": "Seguir editando",
     "streamInterrupted": "Se perdió la conexión en directo. Se muestra la discusión guardada, que se sigue actualizando mientras está en curso.",
-    "inputDisabledNoMembers": "Añade al menos un miembro a este equipo para iniciar una discusión",
-    "evidence": {
-      "label": "Fichas de evidencias",
-      "hint": "Los miembros registran afirmaciones con sus fuentes; las fichas permanecen tras la discusión. Los agentes también necesitan tener activadas las herramientas integradas.",
-      "sharedWith": "Compartidas con",
-      "sharedWithHint": "Estos equipos pueden leer las fichas de este equipo si también lo incluyen.",
-      "readFrom": "Leer de",
-      "readFromHint": "Este equipo quiere leer las fichas de estos equipos; cada uno debe compartirlas también con él.",
-      "addTeam": "Añadir equipo",
-      "removeTeam": "Quitar el equipo {{number}} de «{{list}}»",
-      "tooMany": "Como máximo 20 equipos por lista.",
-      "twice": "Un equipo aparece dos veces.",
-      "badId": "Elija un equipo en cada fila."
-    }
+    "inputDisabledNoMembers": "Añade al menos un miembro a este equipo para iniciar una discusión"
   },
   "memories": {
     "title": "Memoria del usuario",

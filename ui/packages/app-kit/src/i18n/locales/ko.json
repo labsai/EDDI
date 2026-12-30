@@ -1571,18 +1571,5 @@
     "deployUnapproved": "승인 없이 배포",
     "approve": "이 버전 승인",
     "notRead": "승인할 내용을 불러오지 못해 아직 승인할 수 없습니다."
-  },
-  "evidence": {
-    "title": "근거 시트",
-    "note": "출처가 적혀 있다고 검증된 것은 아닙니다. 엔진은 출처의 내용을 확인하지 않습니다.",
-    "claimCount": "주장: {{claims}}",
-    "closed": "닫힘",
-    "unverified": "미확인",
-    "confirmed": "확인됨",
-    "disputed": "이의 있음",
-    "retracted": "철회됨",
-    "claimNote": "메모: {{note}}",
-    "usedBy": "기록된 사용: {{uses}}",
-    "unnamedSource": "(이름 없는 출처)"
   }
 }

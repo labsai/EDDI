@@ -1,0 +1,37 @@
+{
+  "evidence": {
+    "title": "Evidence sheets",
+    "note": "A named source is not a checked one: the engine does not verify what a source says.",
+    "claimCount": "Claims: {{claims}}",
+    "closed": "Closed",
+    "unverified": "Unverified",
+    "confirmed": "Confirmed",
+    "disputed": "Disputed",
+    "retracted": "Retracted",
+    "claimNote": "Note: {{note}}",
+    "usedBy": "Recorded uses: {{uses}}",
+    "unnamedSource": "(unnamed source)"
+  },
+  "groups": {
+    "evidence": {
+      "label": "Evidence sheets",
+      "hint": "Members record claims with their sources; the sheets stay after the discussion. The agents also need built-in tools enabled.",
+      "sharedWith": "Shared with",
+      "sharedWithHint": "These teams may read this team's sheets, if they also list this team.",
+      "readFrom": "Read from",
+      "readFromHint": "This team wants to read these teams' sheets; each must share with it too.",
+      "addTeam": "Add team",
+      "removeTeam": "Remove team {{number}} from {{list}}",
+      "tooMany": "At most 20 teams per list.",
+      "twice": "A team is listed twice.",
+      "badId": "Choose a team in every row."
+    }
+  },
+  "Workforce": {
+    "board": {
+      "evidence": "Evidence sheets ({{n}})",
+      "evidencePanel": "Evidence sheets panel",
+      "evidenceClose": "Close evidence sheets"
+    }
+  }
+}

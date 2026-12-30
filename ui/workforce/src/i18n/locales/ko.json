@@ -19,19 +19,6 @@
       "finalAnswer": "최종 답변",
       "phase": "단계",
       "roundResult": "라운드 결과"
-    },
-    "evidence": {
-      "label": "근거 시트",
-      "hint": "구성원이 주장과 출처를 기록하며, 시트는 토론 후에도 남습니다. 에이전트에는 내장 도구도 활성화해야 합니다.",
-      "sharedWith": "공유 대상",
-      "sharedWithHint": "상대 팀도 이 팀을 지정하면 이 팀의 시트를 읽을 수 있습니다.",
-      "readFrom": "읽어 올 팀",
-      "readFromHint": "이 팀이 읽고 싶은 팀입니다. 각 팀도 이 팀에 공유해야 합니다.",
-      "addTeam": "팀 추가",
-      "removeTeam": "{{list}}에서 팀 {{number}} 제거",
-      "tooMany": "목록당 최대 20개 팀입니다.",
-      "twice": "같은 팀이 두 번 지정되었습니다.",
-      "badId": "모든 행에서 팀을 선택하세요."
     }
   },
   "Workforce": {
@@ -108,10 +95,7 @@
       "artifactsPanel": "공유 아티팩트 패널",
       "artifactsTitle": "공유 아티팩트",
       "artifactsClose": "공유 아티팩트 닫기",
-      "artifactsHint": "팀 멤버가 도구로 작성합니다. 서버에 남아 있는 모든 버전을 읽을 수 있습니다.",
-      "evidence": "근거 시트({{n}})",
-      "evidencePanel": "근거 시트 패널",
-      "evidenceClose": "근거 시트 닫기"
+      "artifactsHint": "팀 멤버가 도구로 작성합니다. 서버에 남아 있는 모든 버전을 읽을 수 있습니다."
     },
     "olderWork": {
       "add": "내 항목에 추가",

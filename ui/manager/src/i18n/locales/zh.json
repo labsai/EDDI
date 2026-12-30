@@ -3796,20 +3796,7 @@
     "discardEditsConfirm": "放弃",
     "keepEditing": "继续编辑",
     "streamInterrupted": "实时连接已断开。正在显示已保存的讨论，讨论运行期间会持续更新。",
-    "inputDisabledNoMembers": "请至少向该团队添加一名成员以开始讨论",
-    "evidence": {
-      "label": "证据表",
-      "hint": "成员记录主张及其来源；讨论结束后证据表仍然保留。智能体还需启用内置工具。",
-      "sharedWith": "共享给",
-      "sharedWithHint": "这些团队也将本团队列入名单时，可以阅读本团队的证据表。",
-      "readFrom": "读取自",
-      "readFromHint": "本团队想阅读这些团队的证据表；每个团队也必须向本团队共享。",
-      "addTeam": "添加团队",
-      "removeTeam": "从“{{list}}”中移除团队 {{number}}",
-      "tooMany": "每个名单最多 20 个团队。",
-      "twice": "某个团队重复列出。",
-      "badId": "请为每一行选择团队。"
-    }
+    "inputDisabledNoMembers": "请至少向该团队添加一名成员以开始讨论"
   },
   "memories": {
     "title": "用户记忆",

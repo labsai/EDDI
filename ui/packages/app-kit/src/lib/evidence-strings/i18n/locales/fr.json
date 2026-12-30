@@ -1,0 +1,37 @@
+{
+  "evidence": {
+    "title": "Fiches de preuves",
+    "note": "Une source citée n'est pas une source vérifiée : le moteur ne contrôle pas ce qu'elle dit.",
+    "claimCount": "Affirmations : {{claims}}",
+    "closed": "Fermée",
+    "unverified": "Non vérifiée",
+    "confirmed": "Confirmée",
+    "disputed": "Contestée",
+    "retracted": "Rétractée",
+    "claimNote": "Remarque : {{note}}",
+    "usedBy": "Utilisations enregistrées : {{uses}}",
+    "unnamedSource": "(source sans nom)"
+  },
+  "groups": {
+    "evidence": {
+      "label": "Fiches de preuves",
+      "hint": "Les membres consignent des affirmations avec leurs sources ; les fiches subsistent après la discussion. Les outils intégrés doivent aussi être activés pour les agents.",
+      "sharedWith": "Partagées avec",
+      "sharedWithHint": "Ces équipes peuvent lire les fiches de cette équipe si elles l'indiquent aussi.",
+      "readFrom": "Lire depuis",
+      "readFromHint": "Cette équipe souhaite lire les fiches de ces équipes ; chacune doit aussi les partager avec elle.",
+      "addTeam": "Ajouter une équipe",
+      "removeTeam": "Retirer l'équipe {{number}} de « {{list}} »",
+      "tooMany": "20 équipes au maximum par liste.",
+      "twice": "Une équipe figure deux fois.",
+      "badId": "Choisissez une équipe sur chaque ligne."
+    }
+  },
+  "Workforce": {
+    "board": {
+      "evidence": "Fiches de preuves ({{n}})",
+      "evidencePanel": "Panneau des fiches de preuves",
+      "evidenceClose": "Fermer les fiches de preuves"
+    }
+  }
+}

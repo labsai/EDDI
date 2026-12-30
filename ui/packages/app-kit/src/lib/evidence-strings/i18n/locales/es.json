@@ -1,0 +1,37 @@
+{
+  "evidence": {
+    "title": "Fichas de evidencias",
+    "note": "Una fuente citada no es una fuente comprobada: el motor no verifica lo que dice.",
+    "claimCount": "Afirmaciones: {{claims}}",
+    "closed": "Cerrada",
+    "unverified": "Sin verificar",
+    "confirmed": "Confirmada",
+    "disputed": "Disputada",
+    "retracted": "Retirada",
+    "claimNote": "Nota: {{note}}",
+    "usedBy": "Usos registrados: {{uses}}",
+    "unnamedSource": "(fuente sin nombre)"
+  },
+  "groups": {
+    "evidence": {
+      "label": "Fichas de evidencias",
+      "hint": "Los miembros registran afirmaciones con sus fuentes; las fichas permanecen tras la discusión. Los agentes también necesitan tener activadas las herramientas integradas.",
+      "sharedWith": "Compartidas con",
+      "sharedWithHint": "Estos equipos pueden leer las fichas de este equipo si también lo incluyen.",
+      "readFrom": "Leer de",
+      "readFromHint": "Este equipo quiere leer las fichas de estos equipos; cada uno debe compartirlas también con él.",
+      "addTeam": "Añadir equipo",
+      "removeTeam": "Quitar el equipo {{number}} de «{{list}}»",
+      "tooMany": "Como máximo 20 equipos por lista.",
+      "twice": "Un equipo aparece dos veces.",
+      "badId": "Elija un equipo en cada fila."
+    }
+  },
+  "Workforce": {
+    "board": {
+      "evidence": "Hojas de evidencia ({{n}})",
+      "evidencePanel": "Panel de hojas de evidencia",
+      "evidenceClose": "Cerrar las hojas de evidencia"
+    }
+  }
+}

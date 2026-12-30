@@ -3796,20 +3796,7 @@
     "discardEditsConfirm": "Verwerfen",
     "keepEditing": "Weiter bearbeiten",
     "streamInterrupted": "Die Live-Verbindung wurde unterbrochen. Angezeigt wird die gespeicherte Diskussion, die sich weiter aktualisiert, solange sie läuft.",
-    "inputDisabledNoMembers": "Fügen Sie diesem Team mindestens ein Mitglied hinzu, um eine Diskussion zu starten",
-    "evidence": {
-      "label": "Beleglisten",
-      "hint": "Mitglieder halten Behauptungen mit ihren Quellen fest; die Listen bleiben nach der Diskussion erhalten. Bei den Agenten müssen zudem die integrierten Werkzeuge aktiviert sein.",
-      "sharedWith": "Geteilt mit",
-      "sharedWithHint": "Diese Teams dürfen die Listen dieses Teams lesen, wenn sie ihrerseits dieses Team eintragen.",
-      "readFrom": "Lesen von",
-      "readFromHint": "Dieses Team möchte die Listen dieser Teams lesen; jedes davon muss auch mit ihm teilen.",
-      "addTeam": "Team hinzufügen",
-      "removeTeam": "Team {{number}} aus „{{list}}“ entfernen",
-      "tooMany": "Höchstens 20 Teams pro Liste.",
-      "twice": "Ein Team ist doppelt eingetragen.",
-      "badId": "Wählen Sie in jeder Zeile ein Team."
-    }
+    "inputDisabledNoMembers": "Fügen Sie diesem Team mindestens ein Mitglied hinzu, um eine Diskussion zu starten"
   },
   "groupWizard": {
     "groupMemberHint": "Dieses Team nimmt als verschachteltes Unterteam an der Diskussion teil.",

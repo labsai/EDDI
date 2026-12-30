@@ -1580,18 +1580,5 @@
     "deployUnapproved": "Déployer sans approbation",
     "approve": "Approuver cette version",
     "notRead": "Ce que vous approuveriez n’a pas pu être chargé. Vous ne pouvez donc pas encore l’approuver."
-  },
-  "evidence": {
-    "title": "Fiches de preuves",
-    "note": "Une source citée n'est pas une source vérifiée : le moteur ne contrôle pas ce qu'elle dit.",
-    "claimCount": "Affirmations : {{claims}}",
-    "closed": "Fermée",
-    "unverified": "Non vérifiée",
-    "confirmed": "Confirmée",
-    "disputed": "Contestée",
-    "retracted": "Rétractée",
-    "claimNote": "Remarque : {{note}}",
-    "usedBy": "Utilisations enregistrées : {{uses}}",
-    "unnamedSource": "(source sans nom)"
   }
 }

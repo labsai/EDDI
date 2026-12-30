@@ -3850,20 +3850,7 @@
     "discardEditsConfirm": "Discard",
     "keepEditing": "Keep editing",
     "streamInterrupted": "The live connection was lost. Showing the saved discussion, which keeps updating while it runs.",
-    "inputDisabledNoMembers": "Add at least one member to this team to start a discussion",
-    "evidence": {
-      "label": "Evidence sheets",
-      "hint": "Members record claims with their sources; the sheets stay after the discussion. The agents also need built-in tools enabled.",
-      "sharedWith": "Shared with",
-      "sharedWithHint": "These teams may read this team's sheets, if they also list this team.",
-      "readFrom": "Read from",
-      "readFromHint": "This team wants to read these teams' sheets; each must share with it too.",
-      "addTeam": "Add team",
-      "removeTeam": "Remove team {{number}} from {{list}}",
-      "tooMany": "At most 20 teams per list.",
-      "twice": "A team is listed twice.",
-      "badId": "Choose a team in every row."
-    }
+    "inputDisabledNoMembers": "Add at least one member to this team to start a discussion"
   },
   "groupWizard": {
     "groupMemberHint": "This team will take part in the discussion as a nested sub-team.",

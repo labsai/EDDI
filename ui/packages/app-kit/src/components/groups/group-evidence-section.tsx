@@ -4,6 +4,7 @@ import { Plus, X } from "lucide-react";
 import { EVIDENCE_MAX_GROUPS, type EvidenceConfig } from "@eddi/core/groups";
 import { GroupSelect } from "./group-target-picker";
 import { evidenceProblem } from "../../lib/group-evidence";
+import { useEvidenceStrings } from "../../hooks/use-evidence-strings";
 
 let rowSeq = 0;
 const newRowKey = () => `evidence-row-${++rowSeq}`;
@@ -38,6 +39,7 @@ function GroupList({
           <button
             type="button"
             className="text-muted-foreground hover:text-destructive"
+            data-testid={`${testId}-remove-${i}`}
             aria-label={t("groups.evidence.removeTeam", "Remove team {{number}} from {{list}}", { number: i + 1, list: label })}
             onClick={() => {
               setKeys(keys.filter((_, at) => at !== i));
@@ -76,6 +78,8 @@ export function GroupEvidenceSection({
   const { t } = useTranslation();
   const enabled = !!value?.allowEvidenceTools;
   const problem = evidenceProblem(value);
+  const stringsReady = useEvidenceStrings();
+  if (!stringsReady) return null;
 
   return (
     <section className="space-y-1.5 border-t border-border pt-2.5">

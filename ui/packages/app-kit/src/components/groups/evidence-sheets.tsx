@@ -4,6 +4,7 @@ import { getErrorMessage, isApiError } from "../../lib/api-client";
 import type { EvidenceSource } from "../../lib/api/evidence";
 import { safeHttpUrl } from "../../lib/safe-url";
 import { useEvidenceSheets } from "../../hooks/use-evidence";
+import { useEvidenceStrings } from "../../hooks/use-evidence-strings";
 
 /** Claim texts, titles and excerpts were written by agents or outside sources: text only. */
 function Source({ source }: { source: EvidenceSource }) {
@@ -13,7 +14,7 @@ function Source({ source }: { source: EvidenceSource }) {
   return (
     <li className="break-words">
       {href ? (
-        <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">{label}</a>
+        <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline" data-testid="evidence-source-link">{label}</a>
       ) : (
         <span>{label}</span>
       )}
@@ -31,6 +32,8 @@ function Source({ source }: { source: EvidenceSource }) {
 export function EvidenceSheetsCard({ groupId }: { groupId: string }) {
   const { t } = useTranslation();
   const sheets = useEvidenceSheets(groupId);
+  const stringsReady = useEvidenceStrings();
+  if (!stringsReady) return null;
   if (sheets.isError) {
     const status = isApiError(sheets.error) ? sheets.error.status : 0;
     if (status === 403 || status === 404) return null;
@@ -60,7 +63,7 @@ export function EvidenceSheetsCard({ groupId }: { groupId: string }) {
         <details key={sheet.id} className="rounded-lg border border-border p-2.5 text-xs" data-testid={`evidence-sheet-${sheet.id}`}>
           <summary className="cursor-pointer font-medium break-words">
             {sheet.title}{" "}
-            <span className="font-normal text-muted-foreground">
+            <span className="font-normal text-muted-foreground" data-testid="evidence-claim-count" data-count={sheet.claims?.length ?? 0}>
               {t("evidence.claimCount", "Claims: {{claims}}", { claims: sheet.claims?.length ?? 0 })}
               {sheet.status === "CLOSED" && ` · ${t("evidence.closed", "Closed")}`}
             </span>
@@ -70,7 +73,7 @@ export function EvidenceSheetsCard({ groupId }: { groupId: string }) {
               <li key={claim.id} className="border-t border-border/50 pt-2" data-testid={`evidence-claim-${claim.id}`}>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-muted-foreground">{claim.id}</span>
-                  <Badge variant="secondary" className="text-[10px]">{statusLabel(claim.status)}</Badge>
+                  <Badge variant="secondary" className="text-[10px]" data-testid="evidence-claim-status" data-status={claim.status}>{statusLabel(claim.status)}</Badge>
                 </div>
                 <p className="mt-1 break-words">{claim.text}</p>
                 {claim.note && <p className="mt-1 break-words text-muted-foreground">{t("evidence.claimNote", "Note: {{note}}", { note: claim.note })}</p>}

@@ -51,6 +51,7 @@ import { useSubmitHumanInput } from "@eddi/app-kit/hooks/use-hitl";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import { useAuth } from "@eddi/app-kit/hooks/use-auth";
 import { useEvidenceSheets } from "@eddi/app-kit/hooks/use-evidence";
+import { useEvidenceStrings } from "@eddi/app-kit/hooks/use-evidence-strings";
 import { useWorkforceHandoffs } from "@eddi/app-kit/lib/workforce-handoffs";
 import { readInitialTeamQuestion, type InitialTeamQuestion } from "@/lib/workforce-team-start";
 import { linkTeamHandoffWhenNamed } from "@/lib/team-handoff-link";
@@ -468,6 +469,11 @@ function WorkforceBoard() {
   // read them, so nobody else is asked; no sheets (or a refusal) shows no button.
   const evidence = useEvidenceSheets(boardId ?? "", canAuthor);
   const evidenceCount = canAuthor ? (evidence.data?.length ?? 0) : 0;
+  const evidenceStringsReady = useEvidenceStrings(evidenceCount > 0);
+  // If the last sheet goes away, the panel closes rather than reopening by itself later.
+  useEffect(() => {
+    if (evidenceCount === 0) setShowEvidence(false);
+  }, [evidenceCount]);
 
   // ─── A member's turn and a decision, announced (T2.1) ──────────
   const pendingHuman =
@@ -1187,7 +1193,7 @@ function WorkforceBoard() {
               <span className="text-xs tabular-nums">{artifactCount}</span>
             </Button>
           )}
-          {evidenceCount > 0 && (
+          {evidenceCount > 0 && evidenceStringsReady && (
             <Button
               variant="ghost"
               size="sm"

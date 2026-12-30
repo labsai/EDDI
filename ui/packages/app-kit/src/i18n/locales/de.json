@@ -1571,18 +1571,5 @@
     "deployUnapproved": "Ohne Freigabe bereitstellen",
     "approve": "Diese Version freigeben",
     "notRead": "Was Sie freigeben würden, konnte nicht geladen werden. Deshalb können Sie es noch nicht freigeben."
-  },
-  "evidence": {
-    "title": "Beleglisten",
-    "note": "Eine genannte Quelle ist keine geprüfte: Die Engine überprüft nicht, was eine Quelle aussagt.",
-    "claimCount": "Behauptungen: {{claims}}",
-    "closed": "Geschlossen",
-    "unverified": "Ungeprüft",
-    "confirmed": "Bestätigt",
-    "disputed": "Strittig",
-    "retracted": "Zurückgezogen",
-    "claimNote": "Anmerkung: {{note}}",
-    "usedBy": "Erfasste Verwendungen: {{uses}}",
-    "unnamedSource": "(unbenannte Quelle)"
   }
 }
