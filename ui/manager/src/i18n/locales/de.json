@@ -7897,9 +7897,9 @@
     "maxItemsPerPoll": "Einträge pro Abfrage",
     "maxDeliveries": "Starts oder Team-Aufgaben pro Tag (UTC)",
     "budget": "Tageskostenbudget (USD)",
-    "budgetHint": "Zählt Agenten-Antwortrunden, Gruppendiskussionen und Arbeit nach einer Freigabe. Aufgaben im Team-Backlog gehen auf das Budget des Teams. Ein Modell ohne Preis zählt als 0 $, das Budget kann es also nicht stoppen.",
+    "budgetHint": "Zählt Agenten-Antwortrunden, Agententeam-Diskussionen und Arbeit nach einer Freigabe. Aufgaben im Team-Backlog gehen auf das Budget des Teams. Ein Modell ohne Preis zählt als 0 $, das Budget kann es also nicht stoppen.",
     "inputTemplate": "Eingabevorlage",
-    "inputTemplateHint": "Leer gelassen wird eine Liste aus Titeln und Links gesendet, an einen Agenten ebenso wie an eine Gruppe. Die Einträge stehen unter {event.data.items}.",
+    "inputTemplateHint": "Leer gelassen wird eine Liste aus Titeln und Links gesendet, an einen Agenten ebenso wie an ein Agententeam. Die Einträge stehen unter {event.data.items}.",
     "previewing": "Feeds werden gelesen…",
     "preview": "Vorschau",
     "previewHint": "Liest die Feeds mit diesen Einstellungen. Nichts wird gespeichert oder gestartet. Höchstens 10 pro Minute.",
@@ -7937,7 +7937,7 @@
     "firstSeen": "Zuerst gesehen {{time}}",
     "lastError": "Letzter Fehler: {{error}}",
     "openConversation": "Konversation öffnen",
-    "openDiscussion": "Gruppendiskussion öffnen",
+    "openDiscussion": "Agententeam-Diskussion öffnen",
     "discussionId": "Diskussion {{id}}",
     "redeliverItem": "{{title}} erneut zustellen",
     "redeliver": "Erneut zustellen",
@@ -8005,6 +8005,7 @@
     "maxWaitingItems": "Höchstzahl wartender Einträge",
     "maxItemsFirstRun": "Beim ersten Lauf zugestellte neueste Einträge",
     "acceptedTitle": "Das Team nimmt diese Überwachung an",
+    "acceptUnknown": "Ob das Team diese Quellenüberwachung annimmt, konnte nicht geprüft werden",
     "accepted": "Angenommen",
     "notAccepted": "Nicht angenommen"
   }

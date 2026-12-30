@@ -93,9 +93,9 @@ describe("TeamBudgetCard", () => {
         });
       }),
     );
-    renderPage("/x", <TeamBudgetCard groupId="free" />);
+    const { queryClient } = renderPage("/x", <TeamBudgetCard groupId="free" />);
     await waitFor(() => expect(answered).toHaveBeenCalled());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.queryByTestId("team-budget-card")).not.toBeInTheDocument();
   });
 

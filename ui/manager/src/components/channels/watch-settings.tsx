@@ -185,6 +185,9 @@ export function WatchSettingsFields({
   const { t } = useTranslation();
   const uid = useId();
   const preview = useWatchPreview();
+  // The draft the last preview read; its result is not shown for another one.
+  const [previewed, setPreviewed] = useState("");
+  const current = previewed === JSON.stringify(watch);
   const problems = watchProblems(watch);
   // Target rules block saving, not the preview, which only reads the feeds.
   const targetProblems = backlogProblems(watch, targets);
@@ -270,7 +273,7 @@ export function WatchSettingsFields({
             step="any"
             value={limits?.dailyCostBudgetUsd}
             placeholder={t("sourceWatch.noLimit", "No limit")}
-            hint={t("sourceWatch.budgetHint", "Counts agent turns, group discussions and work after an approval. Team backlog tasks are paid from the team's budget. A model without a price counts as $0, so the budget cannot stop it.")}
+            hint={t("sourceWatch.budgetHint", "Counts agent turns, agent team discussions and work after an approval. Team backlog tasks are paid from the team's budget. A model without a price counts as $0, so the budget cannot stop it.")}
             onChange={(dailyCostBudgetUsd) => setBlock("limits", { dailyCostBudgetUsd })}
           />
           <NumberField label={t("sourceWatch.maxAttempts", "Delivery attempts per item")} testId="watch-max-attempts" value={limits?.maxAttempts} placeholder={String(WATCH_DEFAULTS.maxAttempts)} onChange={(maxAttempts) => setBlock("limits", { maxAttempts })} />
@@ -282,7 +285,7 @@ export function WatchSettingsFields({
           {hasBacklog && (
             <p className="text-[10px] text-muted-foreground" data-testid="watch-backlog-hint">{t("sourceWatch.backlogDeliveryHint", "A team backlog target delivers item by item, and {{productName}} writes the task text itself: the input template applies to other targets only.")}</p>
           )}
-          <p className="text-[10px] text-muted-foreground">{t("sourceWatch.inputTemplateHint", "Empty sends a list of titles and links, to an agent as well as to a group. The items are at {event.data.items}.")}</p>
+          <p className="text-[10px] text-muted-foreground">{t("sourceWatch.inputTemplateHint", "Empty sends a list of titles and links, to an agent as well as to an agent team. The items are at {event.data.items}.")}</p>
         </div>
       </fieldset>
 
@@ -293,15 +296,15 @@ export function WatchSettingsFields({
       )}
 
       <div className="space-y-2 border-t border-border/50 pt-3">
-        <Button type="button" variant="outline" size="sm" className="gap-1" data-testid="watch-preview-button" disabled={preview.isPending || problems.length > 0} onClick={() => preview.mutate(watch)}>
+        <Button type="button" variant="outline" size="sm" className="gap-1" data-testid="watch-preview-button" disabled={preview.isPending || problems.length > 0} onClick={() => { setPreviewed(JSON.stringify(watch)); preview.mutate(watch); }}>
           <Eye className="h-3.5 w-3.5" aria-hidden="true" />
           {preview.isPending ? t("sourceWatch.previewing", "Reading feeds…") : t("sourceWatch.preview", "Preview")}
         </Button>
         <p className="text-[10px] text-muted-foreground">{t("sourceWatch.previewHint", "Reads the feeds with these settings. Nothing is saved or started. At most 10 a minute.")}</p>
-        {preview.isError && (
+        {current && preview.isError && (
           <p className="text-xs text-destructive break-words" role="alert" data-testid="watch-preview-error">{getErrorMessage(preview.error)}</p>
         )}
-        {preview.data && <WatchPreviewResult preview={preview.data} />}
+        {current && preview.data && <WatchPreviewResult preview={preview.data} />}
       </div>
     </div>
   );

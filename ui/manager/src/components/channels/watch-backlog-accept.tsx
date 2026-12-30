@@ -33,14 +33,19 @@ export function WatchBacklogAccept({ integrationId, targets }: { integrationId: 
       },
     })),
   });
-  if (groupIds.length === 0) return null;
+  // Nothing is claimed about a team until every one of them has been read.
+  if (groupIds.length === 0 || teams.some((team) => team.isPending)) return null;
   const entry = watchAcceptEntry(integrationId);
   const allAccepted = teams.every((team) => team.data === true);
 
   return (
     <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3" data-testid="watch-backlog-accept">
       <h2 className="text-sm font-semibold">
-        {allAccepted ? t("sourceWatch.acceptedTitle", "The team accepts this watch") : t("sourceWatch.acceptTitle", "The team must accept this watch")}
+        {allAccepted
+          ? t("sourceWatch.acceptedTitle", "The team accepts this watch")
+          : teams.some((team) => team.data === false)
+            ? t("sourceWatch.acceptTitle", "The team must accept this watch")
+            : t("sourceWatch.acceptUnknown", "Could not check whether the team accepts this watch")}
       </h2>
       {!allAccepted && (
       <>
@@ -68,7 +73,7 @@ export function WatchBacklogAccept({ integrationId, targets }: { integrationId: 
           <li key={groupId} className="flex flex-wrap items-center gap-2">
             {teams[i]?.data === true && <Badge variant="secondary" data-testid={`watch-accept-state-${groupId}`}>{t("sourceWatch.accepted", "Accepted")}</Badge>}
             {teams[i]?.data === false && <Badge variant="warning" data-testid={`watch-accept-state-${groupId}`}>{t("sourceWatch.notAccepted", "Not accepted")}</Badge>}
-            <Link className="break-all text-primary hover:underline" to={`/manage/groups/${encodeURIComponent(groupId)}`}>
+            <Link data-testid={`watch-accept-team-${groupId}`} className="break-all text-primary hover:underline" to={`/manage/groups/${encodeURIComponent(groupId)}`}>
               {t("sourceWatch.openTeam", "Open team {{id}}", { id: groupId })}
             </Link>
           </li>

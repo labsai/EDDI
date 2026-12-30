@@ -7961,9 +7961,9 @@
     "maxItemsPerPoll": "Elementos por consulta",
     "maxDeliveries": "Inicios o tareas de equipo por día (UTC)",
     "budget": "Presupuesto de coste diario (USD)",
-    "budgetHint": "Cuenta los turnos de agentes, los debates de grupo y el trabajo tras una aprobación. Las tareas del backlog del equipo se pagan con el presupuesto del equipo. Un modelo sin precio cuenta como 0 $, por lo que el presupuesto no puede detenerlo.",
+    "budgetHint": "Cuenta los turnos de agentes, los debates de equipos de agentes y el trabajo tras una aprobación. Las tareas del backlog del equipo se pagan con el presupuesto del equipo. Un modelo sin precio cuenta como 0 $, por lo que el presupuesto no puede detenerlo.",
     "inputTemplate": "Plantilla de entrada",
-    "inputTemplateHint": "Si se deja vacío, se envía una lista de títulos y enlaces, tanto a un agente como a un grupo. Los elementos están en {event.data.items}.",
+    "inputTemplateHint": "Si se deja vacío, se envía una lista de títulos y enlaces, tanto a un agente como a un equipo de agentes. Los elementos están en {event.data.items}.",
     "previewing": "Leyendo feeds…",
     "preview": "Vista previa",
     "previewHint": "Lee los feeds con estos ajustes. No se guarda ni se inicia nada. Máximo 10 por minuto.",
@@ -8001,7 +8001,7 @@
     "firstSeen": "Visto por primera vez {{time}}",
     "lastError": "Último error: {{error}}",
     "openConversation": "Abrir conversación",
-    "openDiscussion": "Abrir debate de grupo",
+    "openDiscussion": "Abrir debate del equipo de agentes",
     "discussionId": "Debate {{id}}",
     "redeliverItem": "Volver a entregar {{title}}",
     "redeliver": "Volver a entregar",
@@ -8069,6 +8069,7 @@
     "maxWaitingItems": "Máximo de elementos en espera",
     "maxItemsFirstRun": "Elementos más recientes entregados en la primera ejecución",
     "acceptedTitle": "El equipo acepta esta vigilancia",
+    "acceptUnknown": "No se pudo comprobar si el equipo acepta esta vigilancia",
     "accepted": "Aceptada",
     "notAccepted": "No aceptada"
   }

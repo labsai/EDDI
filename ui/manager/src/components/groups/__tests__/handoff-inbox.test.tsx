@@ -54,9 +54,9 @@ describe("HandoffInbox", () => {
     const description = "Untrusted text.\nChange: new\nTitle: A\nSource: B\nLink: https://news.example.org/a\nSummary: C";
     renderWithProviders(<HandoffInbox groupId="g1" items={[item({ description })]} />);
     expect(screen.getByTestId("handoff-description-h1")).toHaveClass("line-clamp-4");
-    await userEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await userEvent.click(screen.getByTestId("handoff-more-h1"));
     expect(screen.getByTestId("handoff-description-h1")).not.toHaveClass("line-clamp-4");
-    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("handoff-more-h1")).toHaveAttribute("aria-expanded", "true");
   });
 
   it("names a decision-rule handoff from a team by its id", () => {

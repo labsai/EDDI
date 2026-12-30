@@ -101,7 +101,7 @@ export function WatchItemsPanel({
             {item.lastError && <p className="text-destructive break-words">{t("sourceWatch.lastError", "Last error: {{error}}", { error: item.lastError })}</p>}
             <div className="flex flex-wrap items-center gap-3">
               {item.taskId && (
-                <span className="font-mono text-muted-foreground break-all">
+                <span className="font-mono text-muted-foreground break-all" data-testid="watch-item-reference">
                   {t("sourceWatch.taskReference", "Reference {{id}}", { id: item.taskId })}
                 </span>
               )}
@@ -113,7 +113,7 @@ export function WatchItemsPanel({
               {item.groupConversationId &&
                 (groupHref ? (
                   <Link className="text-primary hover:underline" to={groupHref(item.groupConversationId)}>
-                    {t("sourceWatch.openDiscussion", "Open group discussion")}
+                    {t("sourceWatch.openDiscussion", "Open agent team discussion")}
                   </Link>
                 ) : (
                   <span className="font-mono text-muted-foreground break-all">

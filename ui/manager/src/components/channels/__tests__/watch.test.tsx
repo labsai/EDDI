@@ -50,7 +50,7 @@ describe("watch settings editor", () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId("watch-add-source"));
     expect(screen.getByTestId("watch-source-id-1")).toHaveValue("source-2");
-    await user.click(screen.getByRole("button", { name: "Remove source 1" }));
+    await user.click(screen.getByTestId("watch-source-remove-0"));
     expect(screen.getByTestId("watch-source-id-0")).toHaveValue("source-2");
     expect(screen.queryByTestId("watch-source-1")).not.toBeInTheDocument();
   });

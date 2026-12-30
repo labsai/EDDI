@@ -14,6 +14,7 @@ import { discordConfigProblems } from "@/lib/discord-channel";
 import { TeamsPlatformFields } from "./teams-settings";
 import { WatchSourcesFields } from "./watch-settings";
 import { newWatchSettings, watchProblems, type WatchSettings } from "@/lib/watch-channel";
+import { watchProblemText } from "@/lib/watch-problem-text";
 import { teamsConfigProblems } from "@/lib/teams-channel";
 import {
   emailConfigProblems,
@@ -265,6 +266,11 @@ export function CreateChannelDialog({
                 {t("sourceWatch.createHint", "Add the feeds to read. Schedule, filter and delivery settings can be changed after creation.")}
               </p>
               <WatchSourcesFields watch={watch} onChange={setWatch} />
+              {watchProblems(watch).length > 0 && (
+                <ul className="list-disc ps-5 text-xs text-destructive" data-testid="watch-problems">
+                  {watchProblems(watch).map((problem, i) => <li key={i}>{watchProblemText(t, problem)}</li>)}
+                </ul>
+              )}
             </>
           )}
           {step === "credentials" && isTeams && (

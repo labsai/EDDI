@@ -7897,9 +7897,9 @@
     "maxItemsPerPoll": "폴링당 항목 수",
     "maxDeliveries": "하루 시작 횟수 또는 팀 작업 수(UTC)",
     "budget": "일일 비용 예산(USD)",
-    "budgetHint": "에이전트 턴, 그룹 토론, 승인 이후 작업을 포함합니다. 팀 백로그 작업은 팀 예산에서 지출됩니다. 가격이 없는 모델은 $0로 계산되므로 예산으로 멈출 수 없습니다.",
+    "budgetHint": "에이전트 턴, 에이전트 팀 토론, 승인 이후 작업을 포함합니다. 팀 백로그 작업은 팀 예산에서 지출됩니다. 가격이 없는 모델은 $0로 계산되므로 예산으로 멈출 수 없습니다.",
     "inputTemplate": "입력 템플릿",
-    "inputTemplateHint": "비워 두면 에이전트와 그룹 모두에게 제목과 링크 목록을 보냅니다. 항목은 {event.data.items}에 있습니다.",
+    "inputTemplateHint": "비워 두면 에이전트와 에이전트 팀 모두에게 제목과 링크 목록을 보냅니다. 항목은 {event.data.items}에 있습니다.",
     "previewing": "피드를 읽는 중…",
     "preview": "미리 보기",
     "previewHint": "이 설정으로 피드를 읽습니다. 저장하거나 시작하지 않습니다. 분당 최대 10회입니다.",
@@ -7937,7 +7937,7 @@
     "firstSeen": "처음 발견 {{time}}",
     "lastError": "마지막 오류: {{error}}",
     "openConversation": "대화 열기",
-    "openDiscussion": "그룹 토론 열기",
+    "openDiscussion": "에이전트 팀 토론 열기",
     "discussionId": "토론 {{id}}",
     "redeliverItem": "{{title}} 다시 전달",
     "redeliver": "다시 전달",
@@ -8005,6 +8005,7 @@
     "maxWaitingItems": "대기 항목 최대 수",
     "maxItemsFirstRun": "첫 실행에 전달하는 최신 항목 수",
     "acceptedTitle": "팀이 이 감시를 수락합니다",
+    "acceptUnknown": "팀이 이 감시를 수락하는지 확인할 수 없습니다",
     "accepted": "수락됨",
     "notAccepted": "수락되지 않음"
   }

@@ -52,7 +52,7 @@ describe("watch with a backlog target", () => {
     storeWatch({ sources }, [target("BACKLOG", "team", "g1")]);
     renderDetail();
     expect(await screen.findByTestId("watch-accept-entry")).toHaveTextContent('{"source":"watch:ch-watch","mode":"REVIEW"}');
-    expect(screen.getByRole("link", { name: "Open team g1" })).toHaveAttribute("href", "/manage/groups/g1");
+    expect(screen.getByTestId("watch-accept-team-g1")).toHaveAttribute("href", "/manage/groups/g1");
     expect(screen.getByTestId("target-type-0")).toHaveValue("BACKLOG");
     expect(screen.getByTestId("watch-mode")).toHaveValue("PER_ITEM");
     expect(screen.getByTestId("watch-input-template")).toBeDisabled();
@@ -105,7 +105,7 @@ describe("filed items", () => {
       ),
     );
     renderWithProviders(<WatchItemsPanel integrationId="ch-watch" sources={[]} canEdit groupHref={null} />);
-    expect(await screen.findByText("Reference task-7")).toBeInTheDocument();
+    expect(await screen.findByTestId("watch-item-reference")).toHaveTextContent("Reference task-7");
   });
 
   it("labels an intake item filed by a watch", () => {

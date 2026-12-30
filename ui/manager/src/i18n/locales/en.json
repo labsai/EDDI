@@ -7897,9 +7897,9 @@
     "maxItemsPerPoll": "Items per poll",
     "maxDeliveries": "Starts or team tasks per day (UTC)",
     "budget": "Daily cost budget (USD)",
-    "budgetHint": "Counts agent turns, group discussions and work after an approval. Team backlog tasks are paid from the team's budget. A model without a price counts as $0, so the budget cannot stop it.",
+    "budgetHint": "Counts agent turns, agent team discussions and work after an approval. Team backlog tasks are paid from the team's budget. A model without a price counts as $0, so the budget cannot stop it.",
     "inputTemplate": "Input template",
-    "inputTemplateHint": "Empty sends a list of titles and links, to an agent as well as to a group. The items are at {event.data.items}.",
+    "inputTemplateHint": "Empty sends a list of titles and links, to an agent as well as to an agent team. The items are at {event.data.items}.",
     "previewing": "Reading feeds…",
     "preview": "Preview",
     "previewHint": "Reads the feeds with these settings. Nothing is saved or started. At most 10 a minute.",
@@ -7937,7 +7937,7 @@
     "firstSeen": "First seen {{time}}",
     "lastError": "Last error: {{error}}",
     "openConversation": "Open conversation",
-    "openDiscussion": "Open group discussion",
+    "openDiscussion": "Open agent team discussion",
     "discussionId": "Discussion {{id}}",
     "redeliverItem": "Redeliver {{title}}",
     "redeliver": "Redeliver",
@@ -8005,6 +8005,7 @@
     "maxWaitingItems": "Most items waiting",
     "maxItemsFirstRun": "Newest items delivered on the first run",
     "acceptedTitle": "The team accepts this watch",
+    "acceptUnknown": "Could not check whether the team accepts this watch",
     "accepted": "Accepted",
     "notAccepted": "Not accepted"
   }

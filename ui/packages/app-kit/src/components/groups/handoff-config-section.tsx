@@ -328,6 +328,7 @@ export function HandoffConfigSection({ value, onChange, selfGroupId }: HandoffCo
             {(accept?.from ?? []).map((rule, i) => (
               <div key={i} className="flex items-center gap-1.5" data-testid={`adv-handoff-accept-${i}`}>
                 <input
+                  data-testid={`adv-handoff-accept-source-${i}`}
                   value={rule.source}
                   onChange={(e) => setFrom((accept?.from ?? []).map((x, j) => (j === i ? { ...x, source: e.target.value } : x)))}
                   placeholder={t("teamHandoff.config.sourcePlaceholder", "agent:<id>, group:<id> or watch:<id>")}

@@ -57,7 +57,7 @@ describe("WATCH alert rules", () => {
       ),
     );
     renderPage("/manage/alerts?source=WATCH", <AlertsPage />, "/manage/alerts");
-    expect(await screen.findByRole("link", { name: "Open source watch" })).toHaveAttribute("href", "/manage/channels/ch-watch");
+    expect(await screen.findByTestId("alert-open-watch-e1")).toHaveAttribute("href", "/manage/channels/ch-watch");
   });
 
   it("opens a new rule for the watch named in the link", async () => {

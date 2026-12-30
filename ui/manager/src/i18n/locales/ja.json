@@ -7897,9 +7897,9 @@
     "maxItemsPerPoll": "1 回のポーリングの項目数",
     "maxDeliveries": "1 日あたりの開始数またはチームタスク数（UTC）",
     "budget": "1 日の費用予算（USD）",
-    "budgetHint": "エージェントのターン、グループ討議、承認後の作業を含みます。チームバックログのタスクはチームの予算から支払われます。価格のないモデルは $0 と数えられるため、予算では止められません。",
+    "budgetHint": "エージェントのターン、エージェントチームの討議、承認後の作業を含みます。チームバックログのタスクはチームの予算から支払われます。価格のないモデルは $0 と数えられるため、予算では止められません。",
     "inputTemplate": "入力テンプレート",
-    "inputTemplateHint": "空欄の場合は、エージェントにもグループにもタイトルとリンクの一覧が送られます。項目は {event.data.items} にあります。",
+    "inputTemplateHint": "空欄の場合は、エージェントにもエージェントチームにもタイトルとリンクの一覧が送られます。項目は {event.data.items} にあります。",
     "previewing": "フィードを読み込み中…",
     "preview": "プレビュー",
     "previewHint": "この設定でフィードを読みます。保存も開始も行いません。1 分あたり最大 10 回です。",
@@ -7937,7 +7937,7 @@
     "firstSeen": "初回検出 {{time}}",
     "lastError": "直近のエラー：{{error}}",
     "openConversation": "会話を開く",
-    "openDiscussion": "グループ議論を開く",
+    "openDiscussion": "エージェントチームの議論を開く",
     "discussionId": "議論 {{id}}",
     "redeliverItem": "{{title}} を再配信",
     "redeliver": "再配信",
@@ -8005,6 +8005,7 @@
     "maxWaitingItems": "待機できる項目の上限",
     "maxItemsFirstRun": "初回実行で配信する最新項目数",
     "acceptedTitle": "チームはこの監視を受け付けています",
+    "acceptUnknown": "チームがこのウォッチを受け入れるか確認できませんでした",
     "accepted": "受付済み",
     "notAccepted": "未受付"
   }

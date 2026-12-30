@@ -7897,9 +7897,9 @@
     "maxItemsPerPoll": "每次轮询的条目数",
     "maxDeliveries": "每天启动次数或团队任务数（UTC）",
     "budget": "每日费用预算（美元）",
-    "budgetHint": "计入智能体回合、群组讨论以及审批之后的工作。团队待办任务从团队预算中支付。没有价格的模型按 0 美元计算，因此预算无法阻止它。",
+    "budgetHint": "计入智能体回合、智能体团队讨论以及审批之后的工作。团队待办任务从团队预算中支付。没有价格的模型按 0 美元计算，因此预算无法阻止它。",
     "inputTemplate": "输入模板",
-    "inputTemplateHint": "留空时，向智能体和群组都发送标题和链接列表。条目位于 {event.data.items}。",
+    "inputTemplateHint": "留空时，向智能体和智能体团队都发送标题和链接列表。条目位于 {event.data.items}。",
     "previewing": "正在读取订阅源…",
     "preview": "预览",
     "previewHint": "按这些设置读取订阅源，不保存也不启动任何内容。每分钟最多 10 次。",
@@ -7937,7 +7937,7 @@
     "firstSeen": "首次发现于 {{time}}",
     "lastError": "最近错误：{{error}}",
     "openConversation": "打开对话",
-    "openDiscussion": "打开群组讨论",
+    "openDiscussion": "打开智能体团队讨论",
     "discussionId": "讨论 {{id}}",
     "redeliverItem": "重新投递 {{title}}",
     "redeliver": "重新投递",
@@ -8005,6 +8005,7 @@
     "maxWaitingItems": "等待条目上限",
     "maxItemsFirstRun": "首次运行时投递的最新条目数",
     "acceptedTitle": "团队已接受此监控",
+    "acceptUnknown": "无法检查该团队是否接受此监视",
     "accepted": "已接受",
     "notAccepted": "未接受"
   }

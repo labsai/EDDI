@@ -70,7 +70,7 @@ describe("HandoffConfigSection", () => {
     fireEvent.click(screen.getByTestId("adv-handoff-add-accept"));
     expect(last(spy)!.accept!.from).toEqual([{ source: "", mode: "REVIEW" }]);
     const row = screen.getByTestId("adv-handoff-accept-0");
-    fireEvent.change(row.querySelector('input[aria-label="agent:<id>, group:<id> or watch:<id>"]')!, { target: { value: "agent:abc" } });
+    fireEvent.change(within(row).getByTestId("adv-handoff-accept-source-0"), { target: { value: "agent:abc" } });
     fireEvent.change(row.querySelector("select")!, { target: { value: "AUTO" } });
     expect(last(spy)!.accept!.from).toEqual([{ source: "agent:abc", mode: "AUTO" }]);
   });
