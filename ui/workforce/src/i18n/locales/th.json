@@ -23,6 +23,7 @@
   },
   "Workforce": {
     "board": {
+      "noAccess": "คุณไม่มีสิทธิ์เข้าถึงทีมเอเจนต์นี้",
       "continuePlaceholder": "สานต่อการอภิปรายนี้…",
       "inputDisabledClosed": "การอภิปรายนี้ปิดแล้ว",
       "newDiscussion": "การอภิปรายใหม่",

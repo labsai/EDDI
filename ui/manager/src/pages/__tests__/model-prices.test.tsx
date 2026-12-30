@@ -126,6 +126,21 @@ describe("ModelPricesPage", () => {
     expect(screen.getByTestId("model-prices-empty")).toBeInTheDocument();
   });
 
+  // The page is on screen before React has run its effects. An edit made in
+  // between must not be replaced by the server's copy.
+  it("keeps an edit made the moment the page appears", async () => {
+    const observer = new MutationObserver(() => {
+      const button = screen.queryAllByTestId("model-prices-delete")[0];
+      if (!button) return;
+      observer.disconnect();
+      button.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    renderPage("/manage/model-prices", <ModelPricesPage />);
+    expect(await screen.findByTestId("model-prices-dirty")).toBeInTheDocument();
+    expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1);
+  });
+
   describe("importing a file", () => {
     const importFile = (content: unknown) =>
       fireEvent.change(screen.getByTestId("model-prices-import-file"), {

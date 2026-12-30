@@ -19,8 +19,6 @@ const OPEN_TO_EVERY_ROLE = new Set([
   "/manage/conversationview/:id",
   // Per user, not per role.
   "/manage/linked-accounts",
-  // Hidden by the brand, not by role; the page checks `eddi-admin` itself.
-  "/manage/updates",
   // Redirects to /manage/userdata, which is gated.
   "/manage/memories",
   "/manage/properties",

@@ -23,6 +23,7 @@
   },
   "Workforce": {
     "board": {
+      "noAccess": "आपके पास इस एजेंट टीम की पहुँच नहीं है।",
       "continuePlaceholder": "इस चर्चा को जारी रखें…",
       "inputDisabledClosed": "यह चर्चा बंद है",
       "newDiscussion": "नई चर्चा",

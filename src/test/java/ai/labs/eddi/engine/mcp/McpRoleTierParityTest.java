@@ -656,10 +656,10 @@ class McpRoleTierParityTest {
         assertTrue(McpRoles.CONVERSE.containsAll(restRoles(IRestUserMemoryStore.class)));
         var extra = new HashSet<>(McpRoles.CONVERSE);
         extra.removeAll(restRoles(IRestUserMemoryStore.class));
-        // eddi-editor and eddi-viewer: both pass OwnershipValidator.validateUserAccess
-        // only for their own userId (it exempts eddi-admin alone) — documented in
-        // McpRoles and docs/mcp-server.md.
-        assertEquals(Set.of(EDITOR, VIEWER), extra);
+        // eddi-viewer: passes OwnershipValidator.validateUserAccess only for its own
+        // userId (it exempts eddi-admin alone) — documented in McpRoles and
+        // docs/mcp-server.md.
+        assertEquals(Set.of(VIEWER), extra);
     }
 
     @Test

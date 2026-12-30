@@ -62,7 +62,8 @@ export function ModelPricesPage() {
   useEffect(() => {
     // an older view (the refetch after a save has not landed yet) must not overwrite a newer form
     if (view && !dirty && (!form || view.catalog.revision >= form.revision)) {
-      setForm(view.catalog);
+      // An edit made since this render (`dirty` is still false here) is newer: keep it.
+      setForm((current) => (current === form ? view.catalog : current));
       // server data replaced the form: a reference preview merged against the old entries is stale
       if (form && form.entries !== view.catalog.entries) setPreview(null);
     }
