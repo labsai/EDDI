@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { http, HttpResponse } from "msw";
@@ -69,7 +69,8 @@ function LocationProbe() {
 function renderBoard(entry: string | { pathname: string; search?: string; state?: unknown }, user: Partial<AuthUser> | null = null) {
   // StrictMode runs effects twice on mount, as a dev build does: a question
   // handed in must still start one session.
-  return render(
+  const client = createTestQueryClient();
+  const view = render(
     <StrictMode>
     <AuthContext.Provider
       value={
@@ -79,7 +80,7 @@ function renderBoard(entry: string | { pathname: string; search?: string; state?
       }
     >
       <MemoryRouter initialEntries={[entry]}>
-        <QueryClientProvider client={createTestQueryClient()}>
+        <QueryClientProvider client={client}>
           <ThemeProvider defaultTheme="light" storageKey="eddi-theme-test">
             <Routes>
               <Route
@@ -98,6 +99,7 @@ function renderBoard(entry: string | { pathname: string; search?: string; state?
     </AuthContext.Provider>
     </StrictMode>,
   );
+  return { ...view, client };
 }
 
 describe("WorkforceBoard — a question handed in", () => {
@@ -358,20 +360,43 @@ describe("WorkforceBoard — the team's evidence sheets", () => {
     const claim = await screen.findByTestId("evidence-claim-c1");
     expect(claim).toHaveTextContent("Disputed");
     expect(claim).toHaveTextContent("The minutes say 11 to 4.");
-    expect(screen.getByRole("link", { name: "Council" })).toHaveAttribute("rel", "noopener noreferrer");
-    expect(screen.queryByRole("link", { name: "Blog" })).toBeNull();
+    // One link only: the Council's. The javascript: source is plain text.
+    const link = screen.getByTestId("evidence-source-link");
+    expect(link).toHaveTextContent("Council");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("evidence-drawer")).toBeNull());
   });
+
+  const evidenceQuery = (client: QueryClient) =>
+    client.getQueryCache().getAll().find((query) => JSON.stringify(query.queryKey).includes("evidence"));
 
   it.each([
     ["there are none", () => HttpResponse.json([])],
     ["the caller may not read them", () => new HttpResponse(null, { status: 403 })],
   ])("offers no button when %s", async (_name, answer) => {
     server.use(conversation(), http.get("*/groupstore/groups/:groupId/evidence", answer));
-    renderBoard("/workforce/grp1?conversation=gc-a");
+    const { client } = renderBoard("/workforce/grp1?conversation=gc-a");
     await screen.findByText("Yes.");
+    await waitFor(() => expect(evidenceQuery(client)?.state.status).toMatch(/success|error/));
     expect(screen.queryByTestId("evidence-toggle")).toBeNull();
+  });
+
+  it("closes the panel when the last sheet goes, and does not reopen it by itself", async () => {
+    let sheets: unknown[] = [sheet];
+    server.use(conversation(), http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json(sheets)));
+    const { client } = renderBoard("/workforce/grp1?conversation=gc-a");
+    fireEvent.click(await screen.findByTestId("evidence-toggle"));
+    expect(await screen.findByTestId("evidence-drawer")).toBeInTheDocument();
+
+    sheets = [];
+    await evidenceQuery(client)!.fetch();
+    await waitFor(() => expect(screen.queryByTestId("evidence-toggle")).toBeNull());
+
+    sheets = [sheet];
+    await evidenceQuery(client)!.fetch();
+    expect(await screen.findByTestId("evidence-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("evidence-drawer")).toBeNull();
   });
 
   it("does not ask for them as an end user, who is refused", async () => {

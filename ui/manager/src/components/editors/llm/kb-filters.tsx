@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus, X } from "lucide-react";
+import { Button } from "@eddi/ui";
 import type { KnowledgeBaseReference, RetrievalFilterCondition } from "@eddi/app-kit/components/editors/llm/types";
 import {
   DATE_FILTER_KEY,
@@ -18,6 +19,8 @@ const inputCls =
 
 const KEYS = [...TEXT_FILTER_KEYS, DATE_FILTER_KEY];
 
+const lines = (text: string) => text.split("\n").map((v) => v.trim()).filter(Boolean);
+
 /** One value per line: a title or a URL may contain commas. */
 function ValuesField({ values, readOnly, label, onChange }: {
   values: string[];
@@ -26,6 +29,15 @@ function ValuesField({ values, readOnly, label, onChange }: {
   onChange: (values: string[]) => void;
 }) {
   const [text, setText] = useState(values.join("\n"));
+  // The field can be reused for another reference's condition (the list above is
+  // keyed by position): take over values this text does not stand for, and keep
+  // the text otherwise, so a line being typed survives.
+  const joined = values.join("\n");
+  const [seen, setSeen] = useState(joined);
+  if (joined !== seen) {
+    setSeen(joined);
+    if (lines(text).join("\n") !== joined) setText(joined);
+  }
   return (
     <textarea
       rows={3}
@@ -34,7 +46,7 @@ function ValuesField({ values, readOnly, label, onChange }: {
       aria-label={label}
       onChange={(e) => {
         setText(e.target.value);
-        onChange(e.target.value.split("\n").map((v) => v.trim()).filter(Boolean));
+        onChange(lines(e.target.value));
       }}
       className={`${inputCls} h-auto py-1`}
       data-testid="kb-filter-values"
@@ -105,6 +117,7 @@ export function KbFilters({ reference, readOnly, onChange }: {
                 value={filter.key ?? ""}
                 disabled={readOnly}
                 aria-label={t("llmEditor.kbFilter.field", "Field")}
+                data-testid="kb-filter-field"
                 onChange={(e) => {
                   const key = e.target.value;
                   const next = { ...filter, key };
@@ -120,6 +133,7 @@ export function KbFilters({ reference, readOnly, onChange }: {
                 value={operator ?? ""}
                 disabled={readOnly}
                 aria-label={t("llmEditor.kbFilter.operator", "Operator")}
+                data-testid="kb-filter-operator"
                 onChange={(e) => replace(index, withOperator(filter, e.target.value as FilterOperator))}
                 className={`${inputCls} w-auto`}
               >
@@ -155,17 +169,20 @@ export function KbFilters({ reference, readOnly, onChange }: {
                 ) : null}
               </div>
               {!readOnly && (
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="sm"
                   aria-label={t("llmEditor.kbFilter.remove", "Remove condition {{number}}", { number: index + 1 })}
+                  data-testid={`kb-filter-remove-${index}`}
                   onClick={() => {
                     setKeys(keys.filter((_, i) => i !== index));
                     setFilters(filters.filter((_, i) => i !== index));
                   }}
-                  className="rounded p-1 text-muted-foreground hover:text-destructive"
+                  className="h-7 px-1.5 text-muted-foreground hover:text-destructive"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
-                </button>
+                </Button>
               )}
             </div>
             {problem && <p className="text-[10px] text-destructive" data-testid={`kb-filter-problem-${index}`}>{problemText(problem)}</p>}
@@ -173,16 +190,18 @@ export function KbFilters({ reference, readOnly, onChange }: {
         );
       })}
       {!readOnly && (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           disabled={filters.length >= MAX_FILTERS}
           onClick={() => setFilters([...filters, { key: "sourceName", equals: "" }])}
-          className="inline-flex items-center gap-1 text-[10px] font-medium text-primary hover:underline disabled:opacity-50"
+          className="h-6 gap-1 px-1 text-[10px] font-medium text-primary"
           data-testid="kb-filter-add"
         >
           <Plus className="h-3 w-3" aria-hidden="true" />
           {t("llmEditor.kbFilter.add", "Add condition")}
-        </button>
+        </Button>
       )}
       {(filters.length > 0 || reference.onEmptyFilterValue) && (
         <div>

@@ -328,6 +328,8 @@ export function withType(g: GuardrailConfig, type: string): GuardrailConfig {
   const failMode = g.parameters?.failMode;
   const repromptMessage = g.parameters?.repromptMessage;
   let next: GuardrailConfig = type === "disclosure" ? withAction({ ...rest, type }, DISCLOSURE_ACTION) : { ...rest, type };
+  // near-copy cannot redact (the deploy is refused); no action means block.
+  if (type === "near-copy" && next.action === "redact") delete next.action;
   if (failMode) next = withParameter(next, "failMode", failMode);
   if (repromptMessage) next = withParameter(next, "repromptMessage", repromptMessage);
   return next;

@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { evidenceProblem } from "@eddi/app-kit/lib/group-evidence";
 import { EvidenceSheetsCard } from "@eddi/app-kit/components/groups/evidence-sheets";
+import i18n from "@/i18n/config";
 
 const mockMutate = vi.fn();
 vi.mock("@eddi/app-kit/hooks/use-groups", () => ({
@@ -39,7 +40,7 @@ describe("evidence settings in the advanced editor", () => {
 
   it("writes a stored block back untouched, and removes a listed team", () => {
     render({ evidenceConfig: { allowEvidenceTools: true, sharedWith: ["g2", "g3"], readFrom: ["g4"] } });
-    fireEvent.click(screen.getByRole("button", { name: "Remove team 1 from Shared with" }));
+    fireEvent.click(screen.getByTestId("adv-evidence-shared-remove-0"));
     fireEvent.click(screen.getByTestId("adv-save"));
     expect(saved()).toEqual({ allowEvidenceTools: true, sharedWith: ["g3"], readFrom: ["g4"] });
   });
@@ -80,18 +81,39 @@ describe("evidence sheets view", () => {
     );
     renderWithProviders(<EvidenceSheetsCard groupId="g1" />);
     const sheet = await screen.findByTestId("evidence-sheet-s1");
-    expect(sheet).toHaveTextContent("Claims: 1");
+    expect(within(sheet).getByTestId("evidence-claim-count")).toHaveAttribute("data-count", "1");
     const claim = within(sheet).getByTestId("evidence-claim-c1");
-    expect(claim).toHaveTextContent("Confirmed");
+    expect(within(claim).getByTestId("evidence-claim-status")).toHaveAttribute("data-status", "CONFIRMED");
     expect(claim).toHaveTextContent("<b>The vote was 12 to 3</b>");
-    expect(within(claim).getByRole("link", { name: "Council" })).toHaveAttribute("rel", "noopener noreferrer");
-    expect(within(claim).queryByRole("link", { name: "Somewhere" })).not.toBeInTheDocument();
+    // One link only: the Council's. The javascript: source is plain text.
+    const link = within(claim).getByTestId("evidence-source-link");
+    expect(link).toHaveAttribute("href", "https://council.example.org/m");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
   it("stays hidden when the caller may not read them", async () => {
     server.use(http.get("*/groupstore/groups/:groupId/evidence", () => new HttpResponse(null, { status: 403 })));
-    const { container } = renderWithProviders(<EvidenceSheetsCard groupId="g1" />);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    const { container, queryClient } = renderWithProviders(<EvidenceSheetsCard groupId="g1" />);
+    // The card renders nothing while it waits, too: wait for the refusal itself.
+    await waitFor(() => expect(queryClient.getQueryCache().getAll()[0]?.state.status).toBe("error"));
     expect(container.querySelector("[data-testid^='evidence']")).toBeNull();
+  });
+
+  it("loads its labels for a language other than English", async () => {
+    server.use(
+      http.get("*/groupstore/groups/:groupId/evidence", () =>
+        HttpResponse.json([{ id: "s1", ownerGroupId: "g1", title: "T", status: "OPEN", version: 1, claims: [{ id: "c1", text: "x", status: "CONFIRMED" }] }]),
+      ),
+    );
+    await i18n.changeLanguage("de");
+    try {
+      renderWithProviders(<EvidenceSheetsCard groupId="g1" />);
+      const status = await screen.findByTestId("evidence-claim-status");
+      expect(i18n.exists("evidence.confirmed")).toBe(true);
+      expect(status.textContent).toBe(i18n.t("evidence.confirmed"));
+      expect(status.textContent).not.toBe("Confirmed");
+    } finally {
+      await i18n.changeLanguage("en");
+    }
   });
 });

@@ -34,9 +34,9 @@ describe("knowledge base filters", () => {
     await user.click(screen.getByTestId("kb-filter-add"));
     expect(onChange.mock.lastCall![0].filters).toEqual([{ key: "sourceName", equals: "" }]);
     expect(screen.getByTestId("kb-filter-problem-0")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Field" }), "ingestedAt");
+    await user.selectOptions(screen.getByTestId("kb-filter-field"), "ingestedAt");
     expect(onChange.mock.lastCall![0].filters).toEqual([{ key: "ingestedAt", since: "" }]);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Operator" }), "maxAgeDays");
+    await user.selectOptions(screen.getByTestId("kb-filter-operator"), "maxAgeDays");
     fireEvent.change(screen.getByTestId("kb-filter-value"), { target: { value: "7" } });
     expect(onChange.mock.lastCall![0]).toEqual({ name: "kb", maxResults: 3, filters: [{ key: "ingestedAt", maxAgeDays: 7 }] });
   });
@@ -49,8 +49,36 @@ describe("knowledge base filters", () => {
     expect(onChange.mock.lastCall![0].filters).toEqual([{ key: "title", oneOf: ["a, b", "c"] }]);
     await user.selectOptions(screen.getByTestId("kb-filter-on-empty"), "skipCondition");
     expect(onChange.mock.lastCall![0].onEmptyFilterValue).toBe("skipCondition");
-    await user.click(screen.getByRole("button", { name: "Remove condition 1" }));
+    await user.click(screen.getByTestId("kb-filter-remove-0"));
     expect(onChange.mock.lastCall![0]).toEqual({ name: "kb", onEmptyFilterValue: "skipCondition" });
+  });
+
+  it("shows the next reference's own values when the one above it is removed", async () => {
+    // As the list in the task editor does it: by position.
+    function List() {
+      const [references, setReferences] = useState<KnowledgeBaseReference[]>([
+        { name: "a", filters: [{ key: "title", oneOf: ["from a"] }] },
+        { name: "b", filters: [{ key: "title", oneOf: ["from b"] }] },
+      ]);
+      return (
+        <>
+          <button type="button" data-testid="drop-first" onClick={() => setReferences(references.slice(1))} />
+          {references.map((reference, index) => (
+            <KbFilters
+              key={index}
+              reference={reference}
+              onChange={(next) => setReferences(references.map((r, i) => (i === index ? next : r)))}
+            />
+          ))}
+        </>
+      );
+    }
+    renderWithProviders(<List />);
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("drop-first"));
+    expect(screen.getByTestId("kb-filter-values")).toHaveValue("from b");
+    await user.type(screen.getByTestId("kb-filter-values"), "{Enter}");
+    expect(screen.getByTestId("kb-filter-values")).toHaveValue("from b\n");
   });
 
   it("mirrors the server's rules", () => {
