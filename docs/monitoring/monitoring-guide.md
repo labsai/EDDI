@@ -283,7 +283,7 @@ is a Jaeger 1.x setting and does nothing on the 2.x image the compose stack runs
 
 ### Sending traces to Langfuse / Arize Phoenix / Jaeger / Tempo
 
-All four accept OTLP, so EDDI needs only the Quarkus exporter settings — no agent
+All five backends below accept OTLP, so EDDI needs only the Quarkus exporter settings — no agent
 or code change. Each is an environment variable (or the matching
 `quarkus.otel.exporter.otlp.traces.*` property). With `http/protobuf`, Quarkus keeps
 the endpoint's path and appends `/v1/traces` to it, so give the **base** URL from the
@@ -302,6 +302,7 @@ QUARKUS_OTEL_EXPORTER_OTLP_TRACES_HEADERS=<name>=<value>          # only where a
 | **Grafana Tempo** | `http://<distributor>:4317` (gRPC) or `http://<distributor>:4318` (HTTP) | `grpc` or `http/protobuf` | none by default; Grafana Cloud and gateways in front of Tempo add their own |
 | **Langfuse** | `https://cloud.langfuse.com/api/public/otel` (EU), `https://us.cloud.langfuse.com/api/public/otel` (US), `https://<your-host>/api/public/otel` (self-hosted, v3.22.0+) | `http/protobuf` only — Langfuse does not accept gRPC | `Authorization=Basic <base64 of public_key:secret_key>` **plus** `x-langfuse-ingestion-version=4` for real-time ingestion (see below) |
 | **Arize Phoenix** (self-hosted) | `http://<host>:6006` (HTTP) or `http://<host>:4317` (gRPC) | `http/protobuf` or `grpc` | none unless auth is enabled; then `Authorization=Bearer <PHOENIX_API_KEY>` |
+| **LangWatch** | `https://app.langwatch.ai/api/otel` (cloud) | `http/protobuf` only — LangWatch does not accept gRPC | `Authorization=Bearer <LANGWATCH_API_KEY>` |
 
 Notes and caveats:
 
@@ -323,6 +324,8 @@ Notes and caveats:
   [Phoenix](https://arize.com/docs/phoenix/sdk-api-reference/python/arize-phoenix-otel),
   [Jaeger](https://www.jaegertracing.io/docs/latest/apis/),
   [Tempo](https://grafana.com/docs/tempo/latest/configuration/).
+  [LangWatch](https://langwatch.ai/docs/integration/opentelemetry/guide) was added from its documentation in
+  December 2026.
 - A cloud backend is a third party: read the privacy note below first.
 
 ### Privacy Note (GDPR / HIPAA)
