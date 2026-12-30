@@ -172,6 +172,8 @@ public class AlertDeliveryService {
      * anywhere;</li>
      * <li>a rule saved before the mark existed is an administrator's when its scope
      * is several or every agent (only an administrator can save such a rule);</li>
+     * <li>a source watch alert names no agent, so the serving integration has to
+     * target an agent of the watch;</li>
      * <li>everything else needs the serving integration to target the agent the
      * alert is about ({@code event.agentId()}, else the rule's agent).</li>
      * </ul>
@@ -180,7 +182,9 @@ public class AlertDeliveryService {
         if (channelTargetRouter == null || target.type() != DeliveryTarget.DeliveryType.SLACK || Boolean.TRUE.equals(target.adminAdmitted())) {
             return null;
         }
-        if (rule.source() == AlertSource.WATCH) {
+        // By the event, not by the rule as it is now: an agent's alert stays judged for
+        // that agent after its rule was turned into a WATCH rule, also in a digest.
+        if (event.agentId() == null && (event.source() == AlertSource.WATCH || rule.source() == AlertSource.WATCH)) {
             return watchSlackRefusal(event, rule, target);
         }
         String ruleAgent = rule.scope() == null ? null : rule.scope().singleAgent();

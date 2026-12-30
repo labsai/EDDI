@@ -140,6 +140,7 @@ A save is validated and the error (`INVALID_RULE`) names every field that is wro
 | `CONVERSATION_ERROR` | a turn ends badly | `errorKinds`, one or more of the table below |
 | `OUTPUT_MATCH` | a turn completes and a value in its result matches | `path`, `op`, `value`, `includeValue` — see [Matching a turn's result](#matching-a-turns-result) |
 | `HEALTH` | an agent's [health](agent-health.md#health-alerts) changes for the worse — evaluated after each health rollup pass, never in a turn | `healthTriggers`, one or more of `STATUS_CHANGE`, `BURN_RATE`, `CRITICAL_TREND`; `healthStatuses` (`WATCH`, `NEEDS_ATTENTION`; both when absent) narrows `STATUS_CHANGE` |
+| `WATCH` | something happens to a [source watch](source-watch.md) | `watchEvents` (at least one, below); `watchIds` (integration ids; empty or left out = every watch) |
 
 `HEALTH` conditions fire when they **start**, not again while they last: the 7-day
 status entering one of `healthStatuses` (a rule that has not seen the agent yet
@@ -154,8 +155,6 @@ agent version; its `match` adds `healthStatus`, `previousHealthStatus` and
 fields of another source is refused, and so is a `RATING`, `CONVERSATION_ERROR` or
 `OUTPUT_MATCH` rule with `healthTriggers`. Alerting off (`eddi.alerts.enabled=false`)
 switches the evaluation off too; health collection is unaffected.
-
-| `WATCH` | something happens to a [source watch](source-watch.md) | `watchEvents` (at least one, below); `watchIds` (integration ids; empty or left out = every watch) |
 
 ### Watch events
 
@@ -191,7 +190,8 @@ when it is served by an integration targeting an agent of each listed watch (a w
 delivers only to a group or a backlog has no such agent). Under enforced workspaces the
 rule and event lists of a non-administrator are per agent, so `WATCH` rules and alerts
 are not in them; they are readable by id, and delivered to their targets. A digest of
-held-back `WATCH` alerts names no watch and is an administrator's. At most
+held-back `WATCH` alerts names no watch and is an administrator's. When a rule stops
+listing a watch, the alerts it holds for its digest stay in the inbox and are not sent. At most
 `eddi.alerts.max-rules-per-agent` `WATCH` rules exist.
 
 | Error kind | The turn… |

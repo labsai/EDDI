@@ -171,14 +171,31 @@ public class RestAlertRules implements IRestAlertRules {
             return stored;
         }
         ruleCache.invalidate();
-        if (!updated.enabled() || updated.effectiveDigest() == AlertRule.DigestMode.NONE) {
+        if (!updated.enabled() || updated.effectiveDigest() == AlertRule.DigestMode.NONE || dropsReportedWatches(current, updated)) {
             // The maintenance pass digests enabled digest rules only; what this rule
-            // held back would otherwise stay DIGEST_PENDING until retention.
+            // held back would otherwise stay DIGEST_PENDING until retention. And a
+            // digest must not carry alerts of a watch the rule no longer reports.
             eventStore.releaseDigestPending(updated.id());
         }
         maintenanceSchedule.ensure();
         LOGGER.infof("[ALERTS] '%s' updated alert rule %s", sanitize(caller), sanitize(updated.id()));
         return stored;
+    }
+
+    private static boolean dropsReportedWatches(AlertRule before, AlertRule after) {
+        if (before.source() != AlertSource.WATCH) {
+            return false;
+        }
+        if (after.source() != AlertSource.WATCH) {
+            return true;
+        }
+        List<String> now = watchIds(after);
+        // No ids means every watch.
+        return !now.isEmpty() && (watchIds(before).isEmpty() || !now.containsAll(watchIds(before)));
+    }
+
+    private static List<String> watchIds(AlertRule rule) {
+        return rule.condition() == null || rule.condition().watchIds() == null ? List.of() : rule.condition().watchIds();
     }
 
     @Override

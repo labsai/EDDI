@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -199,5 +200,30 @@ class WatchAlertRulesTest {
 
         engine(store, watchRule(List.of())).evaluateWatch(new WatchOccurrence("other", "x", WatchAlertEvent.SOURCE_FAILING, null, null, 1, DAY));
         verify(store, times(1)).insert(any());
+    }
+
+    @Test
+    @DisplayName("events held for a digest are released when the rule stops listing their watch")
+    void deselectingAWatchReleasesTheHeldEvents() {
+        admin();
+        var events = mock(IAlertEventStore.class);
+        var rules = new RestAlertRules(ruleStore, events, mock(AlertRuleCache.class), access, mock(AlertSenders.class),
+                mock(AlertMaintenanceSchedule.class), AlertSettings.defaults());
+        var listed = watches.find("w1");
+        when(watches.find("w2")).thenReturn(listed);
+        AlertRule current = digest(List.of("w1", "w2"));
+        when(ruleStore.read(RULE_ID)).thenReturn(Optional.of(current));
+        when(ruleStore.update(any(), anyInt())).thenAnswer(a -> Optional.of(a.getArgument(0)));
+
+        rules.updateRule(RULE_ID, digest(List.of("w1", "w2")));
+        verify(events, never()).releaseDigestPending(RULE_ID);
+
+        rules.updateRule(RULE_ID, digest(List.of("w1")));
+        verify(events).releaseDigestPending(RULE_ID);
+    }
+
+    private static AlertRule digest(List<String> ids) {
+        return AlertTestData.withThrottle(watchRule(ids, DeliveryTarget.webhook("https://hooks.example.com/x", "${vault:hook}")), null,
+                AlertRule.DigestMode.DAILY);
     }
 }

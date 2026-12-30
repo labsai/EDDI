@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.engine.alerts;
 
+import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory.WatchIntegration;
+import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
+import ai.labs.eddi.engine.alerts.model.AlertCondition;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.alerts.AlertSenders.AlertDeliveryException;
 import ai.labs.eddi.engine.alerts.model.AlertEvent;
 import ai.labs.eddi.engine.alerts.model.AlertEvent.Delivery;
@@ -267,5 +273,41 @@ class AlertDeliveryServiceTest {
         assertEquals(AlertEvent.State.PENDING, reset.state());
         assertEquals(NOW, reset.nextAttemptAt());
         assertEquals(0, reset.deliveries().get(0).attempts());
+    }
+
+    private static AlertDeliveryService withWatches(AlertDeliveryService service, String watchId, String agentId) {
+        var watches = mock(WatchIntegrationDirectory.class);
+        var target = new ChannelTarget();
+        target.setType(ChannelTarget.TargetType.AGENT);
+        target.setTargetId(agentId);
+        var configuration = new ChannelIntegrationConfiguration();
+        configuration.setTargets(List.of(target));
+        when(watches.find(watchId)).thenReturn(Optional.of(new WatchIntegration(watchId, configuration)));
+        service.watches = watches;
+        return service;
+    }
+
+    @Test
+    @DisplayName("an agent's alert is judged for that agent, also after its rule was turned into a WATCH rule")
+    void retryAfterRuleBecameAWatchRule() throws Exception {
+        ChannelTargetRouter router = mock(ChannelTargetRouter.class);
+        when(router.channelTargetsAgent("slack", "C0123ABC", AlertTestData.OTHER_AGENT)).thenReturn(true);
+        DeliveryTarget editorTarget = SLACK.withAdminAdmitted(false);
+        AlertRule original = errorRule(List.of(ErrorKind.TURN_ERROR), editorTarget);
+        AlertEvent pendingForAgent = event("e9", original, AlertEvent.State.PENDING, pending(original));
+        AlertRule watchRule = new AlertRule(original.id(), original.name(), true, new AlertScope(false, List.of()), AlertSource.WATCH,
+                AlertCondition.watch(List.of("w2"), List.of(WatchAlertEvent.SOURCE_FAILING)), original.delivery(), null, null, "admin", NOW,
+                "admin", NOW);
+        when(store.read("e9")).thenReturn(Optional.of(pendingForAgent));
+
+        AlertEvent refused = withWatches(withRouter(router), "w2", AlertTestData.OTHER_AGENT).deliver(pendingForAgent, watchRule)
+                .orElseThrow();
+
+        verify(senders, never()).send(any(), any());
+        assertEquals(DeliveryStatus.FAILED, refused.deliveries().get(0).status());
+
+        when(router.channelTargetsAgent("slack", "C0123ABC", AlertTestData.AGENT)).thenReturn(true);
+        withWatches(withRouter(router), "w2", AlertTestData.OTHER_AGENT).deliver(pendingForAgent, watchRule);
+        verify(senders).send(any(), eq(editorTarget));
     }
 }
