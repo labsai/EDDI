@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.gdpr;
 
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
@@ -14,6 +16,10 @@ import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
+import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
@@ -47,6 +53,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +70,7 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 
 /**
@@ -464,6 +472,25 @@ class GdprComplianceServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void deleteUserData_deletesDelegationAllowances_andKeepsSnapshotsWhenThatFails() throws Exception {
+        when(conversationMemoryStore.getConversationIdsByUserId(USER_ID)).thenReturn(List.of("conv-1", "conv-2"));
+        DelegationLedger ledger = mock(DelegationLedger.class);
+        Instance<DelegationLedger> ledgers = mock(Instance.class);
+        when(ledgers.isResolvable()).thenReturn(true);
+        when(ledgers.get()).thenReturn(ledger);
+        service.delegationLedger = ledgers;
+        doThrow(new IllegalStateException("store down")).when(ledger).conversationDeleted("conv-1");
+
+        GdprDeletionResult result = service.deleteUserData(USER_ID);
+
+        verify(ledger).conversationDeleted("conv-2");
+        verify(conversationMemoryStore, never()).deleteConversationsByUserId(USER_ID);
+        assertTrue(result.failedSteps().contains("delegationAllowances"), result.failedSteps().toString());
+        assertFalse(result.complete());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void deleteUserData_attachmentDeleteFails_keepsSnapshotsForTheRetry() throws Exception {
         // The snapshot is what lists the conversation under the user: deleting it
         // after its blobs failed to delete leaves a retry no id to find them by.
@@ -558,6 +585,24 @@ class GdprComplianceServiceTest {
         assertTrue(first.pinned());
         assertNull(export.conversations().get(1).title());
         assertFalse(export.conversations().get(1).pinned());
+    }
+
+    @Test
+    void exportUserData_carriesNoVaultReferenceOfAFailedTurn() throws Exception {
+        // #1744: the export goes to the data subject, who may not read the agent's
+        // configuration.
+        when(conversationMemoryStore.getConversationIdsByUserId(USER_ID)).thenReturn(List.of("conv-1"));
+        var snapshot = new ConversationMemorySnapshot();
+        var output = new ConversationOutput();
+        output.put(MemoryKeys.TASK_ERRORS, List.of(Map.of("taskId", "x", "text", "header references ${vault:crm-key}")));
+        snapshot.getConversationOutputs().add(output);
+        when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshot);
+
+        UserDataExport export = service.exportUserData(USER_ID);
+
+        String exported = export.conversations().getFirst().toString();
+        assertTrue(exported.contains("Task 'x' failed"), exported);
+        assertFalse(exported.contains("crm-key"), exported);
     }
 
     @Test
@@ -756,7 +801,7 @@ class GdprComplianceServiceTest {
                 Map.of("model", "gpt-4"), null,
                 List.of("chat_complete"), 0.003,
                 Instant.now(), null, null);
-        when(auditStore.getEntriesByUserId(eq(USER_ID), eq(0), eq(10_000)))
+        when(auditStore.getEntriesByUserId(eq(USER_ID), eq(0), eq(10_001)))
                 .thenReturn(List.of(auditEntry));
 
         // When
@@ -2066,6 +2111,7 @@ class GdprComplianceServiceTest {
             service.erasedSubjects = erasedSubjects;
             var participant = mock(IGdprParticipant.class);
             when(participant.name()).thenReturn("hitlOversight");
+            when(participant.eraseReporting(anyString())).thenCallRealMethod();
             @SuppressWarnings("unchecked")
             Instance<IGdprParticipant> instance = mock(Instance.class);
             doAnswer(invocation -> {
@@ -2108,6 +2154,7 @@ class GdprComplianceServiceTest {
             var participant = mock(IGdprParticipant.class);
             when(participant.name()).thenReturn(name);
             when(participant.erase(anyString())).thenReturn(erased);
+            when(participant.eraseReporting(anyString())).thenCallRealMethod();
             when(participant.export(anyString())).thenReturn(exported);
             return participant;
         }
@@ -2126,6 +2173,50 @@ class GdprComplianceServiceTest {
         }
 
         @Test
+        @DisplayName("WP-5a.4: the library's two participants report separately, the pending count read after the delete, with a notice")
+        void libraryParticipantsThroughTheService() throws Exception {
+            IAttachmentStore library = mock(IAttachmentStore.class);
+            String ownerKey = LibraryIdentity.ownerKeyOf("alice");
+            AtomicBoolean deleted = new AtomicBoolean();
+            // Tombstones appear only once the documents' records are deleted: a
+            // pending count read before the delete would be 0.
+            when(library.deleteByOwner(ownerKey)).thenAnswer(inv -> {
+                deleted.set(true);
+                return 3L;
+            });
+            when(library.pendingTombstones(ownerKey)).thenAnswer(inv -> deleted.get() ? 2L : 0L);
+            // Registered in the wrong order: order() puts the pending report last.
+            register(new LibraryPendingDeletesGdprParticipant(library), new LibraryDocumentsGdprParticipant(library));
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertEquals(3L, result.additionalDeleted().get("libraryDocuments"));
+            // Pending bytes are not erased data: the step fails and the erasure is not
+            // complete, as the conversation cascade's attachments step fails for them.
+            assertTrue(result.failedSteps().contains("libraryPendingBlobDeletes"), result.failedSteps().toString());
+            assertFalse(result.complete(), "an erasure with library bytes pending is not complete");
+            assertFalse(result.additionalDeleted().containsKey("libraryPendingBlobDeletes"));
+            assertTrue(result.notices().stream().anyMatch(n -> n.startsWith("libraryPendingBlobDeletes: ") && n.contains("retries")),
+                    result.notices().toString());
+            verify(library).deleteByOwner(ownerKey);
+        }
+
+        @Test
+        @DisplayName("WP-5a.4: with nothing of the library pending the erasure is complete")
+        void libraryWithNothingPendingIsComplete() throws Exception {
+            IAttachmentStore library = mock(IAttachmentStore.class);
+            String ownerKey = LibraryIdentity.ownerKeyOf("alice");
+            when(library.deleteByOwner(ownerKey)).thenReturn(1L);
+            when(library.pendingTombstones(ownerKey)).thenReturn(0L);
+            register(new LibraryPendingDeletesGdprParticipant(library), new LibraryDocumentsGdprParticipant(library));
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertTrue(result.complete(), result.failedSteps().toString());
+            assertEquals(0L, result.additionalDeleted().get("libraryPendingBlobDeletes"));
+        }
+
+        @Test
         @DisplayName("erasure reaches every participant and reports what each removed")
         void erasureReachesParticipants() throws Exception {
             var directory = participant("userDirectory", 1, null);
@@ -2136,6 +2227,61 @@ class GdprComplianceServiceTest {
             verify(directory).erase("alice");
             assertEquals(1L, result.additionalDeleted().get("userDirectory"));
             assertTrue(result.complete());
+        }
+
+        @Test
+        @DisplayName("data a participant still owes makes the erasure incomplete and is named, and the rest of the cascade runs")
+        void outstandingDataIsNotCompletion() throws Exception {
+            var knowledgeBases = participant("personalKnowledgeBases", 1, null);
+            doReturn(new IGdprParticipant.Erased(1, List.of("vectors of knowledge base kb-1"))).when(knowledgeBases).eraseReporting("alice");
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(knowledgeBases, directory);
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertFalse(result.complete());
+            assertEquals("personalKnowledgeBases: vectors of knowledge base kb-1", result.outstanding().getFirst());
+            assertTrue(result.failedSteps().isEmpty(), result.failedSteps().toString());
+        }
+
+        @Test
+        @DisplayName("the directory entry stays while a removal is outstanding, the answer says so, and the repeated erasure removes it")
+        void directoryEntryStaysWhileSomethingIsOutstanding() throws Exception {
+            var knowledgeBases = participant("personalKnowledgeBases", 1, null);
+            doReturn(new IGdprParticipant.Erased(1, List.of("vectors of knowledge base kb-1")))
+                    .doReturn(new IGdprParticipant.Erased(0, List.of())).when(knowledgeBases).eraseReporting("alice");
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(knowledgeBases, directory);
+
+            GdprDeletionResult first = service.deleteUserData("alice");
+
+            verify(directory, never()).erase(anyString());
+            assertFalse(first.additionalDeleted().containsKey("userDirectory"));
+            assertEquals(2, first.outstanding().size(), first.outstanding().toString());
+            assertTrue(first.outstanding().get(1).startsWith("userDirectory: kept") && first.outstanding().get(1).contains("Repeat the erasure"),
+                    first.outstanding().toString());
+
+            GdprDeletionResult repeated = service.deleteUserData("alice");
+
+            verify(directory).erase("alice");
+            assertTrue(repeated.complete(), repeated.outstanding().toString());
+        }
+
+        @Test
+        @DisplayName("a participant that fails for one part and owes another is reported for both")
+        void partlyErasedIsFailedAndOutstanding() throws Exception {
+            var knowledgeBases = participant("personalKnowledgeBases", 1, null);
+            doThrow(new IGdprParticipant.PartlyErasedException("kb-2 failed", List.of("vectors of knowledge base kb-1"), null))
+                    .when(knowledgeBases).eraseReporting("alice");
+            register(knowledgeBases);
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertFalse(result.complete());
+            assertEquals(List.of("personalKnowledgeBases: vectors of knowledge base kb-1"), result.outstanding());
+            assertTrue(result.failedSteps().contains("personalKnowledgeBases"), result.failedSteps().toString());
         }
 
         @Test
@@ -2288,6 +2434,47 @@ class GdprComplianceServiceTest {
             ArgumentCaptor<AuditEntry> entries = ArgumentCaptor.forClass(AuditEntry.class);
             verify(auditLedgerService, atLeast(2)).submit(entries.capture());
             assertTrue(entries.getAllValues().stream().anyMatch(e -> List.of("emailLedger: skipped: not erased").equals(e.output().get("notices"))));
+        }
+
+        @Test
+        @DisplayName("WP-5b.3: what a participant kept for review reaches the caller; the ledger gets the number only")
+        void reviewItemsReachTheCaller() throws Exception {
+            var teams = participant("teamDocumentsRetained", 2, null);
+            List<String> kept = List.of("team:eng/a (document kept; contributor pseudonymized)",
+                    "team:eng/b (document kept; contributor pseudonymized)");
+            when(teams.reviewItems("alice")).thenReturn(kept);
+            register(teams, participant("userDirectory", 1, null));
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertEquals(kept, result.reviewItems());
+            assertTrue(result.complete(), result.failedSteps().toString());
+            ArgumentCaptor<AuditEntry> entries = ArgumentCaptor.forClass(AuditEntry.class);
+            verify(auditLedgerService, atLeast(1)).submit(entries.capture());
+            Map<String, Object> output = entries.getAllValues().stream().map(AuditEntry::output).filter(o -> o.containsKey("reviewItemsCount"))
+                    .findFirst().orElseThrow();
+            assertEquals(2, output.get("reviewItemsCount"));
+            assertEquals(2L, output.get("teamDocumentsRetained"), "not a deletion, so not called one");
+            assertEquals(1L, output.get("userDirectoryDeleted"));
+            assertFalse(output.toString().contains("team:eng/a"), "a document's name can name the person");
+        }
+
+        @Test
+        @DisplayName("WP-5b.3: review items that cannot be read fail their own step and lose nothing of the result")
+        void unreadableReviewItemsAreReported() throws Exception {
+            var teams = participant("teamDocumentsRetained", 2, null);
+            when(teams.reviewItems("alice")).thenThrow(new IllegalStateException("down"));
+            var failing = participant("userDirectory", 1, null);
+            when(failing.erase("alice")).thenThrow(new IllegalStateException("down"));
+            register(teams, failing);
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertEquals(2L, result.additionalDeleted().get("teamDocumentsRetained"), "the count stands");
+            assertEquals(List.of("teamDocumentsRetainedReviewItems", "userDirectory"), result.failedSteps().stream().sorted().toList());
+            assertFalse(result.complete());
+            assertTrue(result.reviewItems().isEmpty());
+            verify(failing, never()).reviewItems(anyString());
         }
 
         @Test
@@ -2460,5 +2647,66 @@ class GdprComplianceServiceTest {
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
         verify(rpc).callAllAwaiting(eq(IClusterRpc.GDPR_STOP), request.capture(), any(Duration.class), anySet());
         assertFalse(request.getValue().containsKey("storedUserIdHash"));
+    }
+
+    // ==================== Export: failed and shortened sections
+    // ====================
+
+    @Test
+    void exportUserData_namesEverySectionAStoreErrorLeftEmpty() throws Exception {
+        when(userMemoryStore.getAllEntries("user-1")).thenThrow(new RuntimeException("down"));
+        when(userConversationStore.getAllForUser("user-1")).thenThrow(new RuntimeException("down"));
+        when(auditStore.getEntriesByUserId(eq("user-1"), anyInt(), anyInt())).thenThrow(new RuntimeException("down"));
+
+        var export = service.exportUserData("user-1");
+
+        assertEquals(List.of("memories", "managedConversations", "auditEntries"), export.failedCategories());
+        assertFalse(export.complete());
+        var recorded = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(auditLedgerService).submit(recorded.capture());
+        assertEquals(export.failedCategories(), recorded.getValue().output().get("failedCategories"));
+    }
+
+    @Test
+    void exportUserData_failedConversationLookup_isNotZeroConversations() throws Exception {
+        when(conversationMemoryStore.getConversationIdsByUserId("user-1")).thenThrow(new RuntimeException("down"));
+
+        assertEquals(List.of("conversations", "attachments"), service.exportUserData("user-1").failedCategories());
+    }
+
+    @Test
+    void exportUserData_failedAttachmentListings_areNamedOnce() throws Exception {
+        when(attachmentStorageInstance.isResolvable()).thenReturn(true);
+        when(attachmentStorageInstance.get()).thenReturn(attachmentStore);
+        when(conversationMemoryStore.getConversationIdsByUserId("user-1")).thenReturn(List.of("c1", "c2"));
+        when(attachmentStore.listByConversation(anyString())).thenThrow(new RuntimeException("down"));
+
+        assertEquals(List.of("attachments"), service.exportUserData("user-1").failedCategories());
+    }
+
+    @Test
+    void exportUserData_healthyStores_nameNothing() {
+        assertEquals(List.of(), service.exportUserData("user-1").failedCategories());
+    }
+
+    @Test
+    void exportUserData_moreAuditEntriesThanTheCap_isReportedAsShortened() {
+        var entry = mock(AuditEntry.class);
+        when(auditStore.getEntriesByUserId(eq("user-1"), anyInt(), anyInt()))
+                .thenAnswer(call -> Collections.nCopies(Math.min(10_001, call.<Integer>getArgument(2)), entry));
+
+        var export = service.exportUserData("user-1");
+
+        assertEquals(10_000, export.auditEntries().size());
+        assertTrue(export.auditEntriesTruncated());
+        assertFalse(export.complete());
+    }
+
+    @Test
+    void exportUserData_exactlyTheCap_isNotShortened() {
+        var entry = mock(AuditEntry.class);
+        when(auditStore.getEntriesByUserId(eq("user-1"), anyInt(), anyInt())).thenReturn(Collections.nCopies(10_000, entry));
+
+        assertFalse(service.exportUserData("user-1").auditEntriesTruncated());
     }
 }

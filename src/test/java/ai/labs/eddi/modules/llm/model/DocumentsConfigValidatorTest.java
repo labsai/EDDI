@@ -38,7 +38,7 @@ class DocumentsConfigValidatorTest {
     private static Set<String> allKeysLive() {
         Set<String> live = new HashSet<>(DocumentsDesignJson.LEAF_KEYS);
         DocumentsDesignJson.NULL_IN_DESIGN.forEach(k -> live.add(k.get(0)));
-        live.add("bridge");
+        live.addAll(DocumentsDesignJson.BRIDGE_KEYS);
         return live;
     }
 
@@ -52,7 +52,7 @@ class DocumentsConfigValidatorTest {
             }
             return List.of(path, node.toString());
         });
-        return Stream.concat(Stream.concat(withValues, DocumentsDesignJson.NULL_IN_DESIGN.stream()), Stream.of(List.of("bridge", "{}")));
+        return Stream.concat(withValues, DocumentsDesignJson.NULL_IN_DESIGN.stream());
     }
 
     /** The design leaves whose key is not available in this version. */
@@ -76,14 +76,14 @@ class DocumentsConfigValidatorTest {
 
     /**
      * Every property Jackson would accept on the class, as dotted leaf paths:
-     * nested {@code DocumentsConfig} types are walked, {@code bridge} is a leaf.
+     * nested {@code DocumentsConfig} types are walked; a map is a leaf.
      */
     private static void declaredLeaves(Class<?> type, String prefix, Set<String> out) {
         var bean = MAPPER.getDeserializationConfig().introspect(MAPPER.constructType(type));
         for (var property : bean.findProperties()) {
             String path = prefix + property.getName();
             Class<?> raw = property.getRawPrimaryType();
-            if (raw.getName().startsWith(DocumentsConfig.class.getName() + "$") && raw != DocumentsConfig.Bridge.class) {
+            if (raw.getName().startsWith(DocumentsConfig.class.getName() + "$")) {
                 declaredLeaves(raw, path + ".", out);
             } else {
                 out.add(path);
@@ -96,13 +96,10 @@ class DocumentsConfigValidatorTest {
     void declaredPropertiesMatchTheDesign() {
         Set<String> expected = new HashSet<>(DocumentsDesignJson.LEAF_KEYS);
         DocumentsDesignJson.NULL_IN_DESIGN.forEach(k -> expected.add(k.get(0)));
-        expected.add("bridge");
+        expected.addAll(DocumentsDesignJson.BRIDGE_KEYS);
         Set<String> declared = new HashSet<>();
         declaredLeaves(DocumentsConfig.class, "", declared);
         assertEquals(expected, declared);
-        Set<String> bridge = new HashSet<>();
-        declaredLeaves(DocumentsConfig.Bridge.class, "", bridge);
-        assertEquals(Set.of(), bridge, "the design names no bridge fields yet");
     }
 
     @Test
@@ -112,7 +109,7 @@ class DocumentsConfigValidatorTest {
         assertEquals(Set.copyOf(DocumentsDesignJson.LEAF_KEYS), keys);
 
         var bridge = DocumentsConfigValidator.setKeys(parse(DocumentsDesignJson.BRIDGE_SET)).keySet();
-        assertEquals(Set.of("bridge"), bridge);
+        assertEquals(Set.copyOf(DocumentsDesignJson.BRIDGE_KEYS), bridge);
         for (var nullKey : DocumentsDesignJson.NULL_IN_DESIGN) {
             var one = DocumentsConfigValidator.setKeys(parse(DocumentsDesignJson.withOnly(nullKey.get(0), nullKey.get(1)))).keySet();
             assertEquals(Set.of(nullKey.get(0)), one, nullKey.get(0));
@@ -124,7 +121,10 @@ class DocumentsConfigValidatorTest {
     @DisplayName("every live key saves at its design default, within the deployment's built-in bounds")
     void liveLeafSavesAtItsDefault(List<String> leaf) throws Exception {
         var config = parse(DocumentsDesignJson.withOnly(leaf.get(0), leaf.get(1)));
-        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH));
+        // index.rag (live since WP-6.2) must also name an eligible document index; the
+        // lookup stands in for the RAG store, which this test has no container for.
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH, DocumentsConfigValidator.LIVE_KEYS,
+                DocumentBounds.current(), () -> reference -> eligibleIndex()));
     }
 
     @Test
@@ -136,24 +136,58 @@ class DocumentsConfigValidatorTest {
     }
 
     @Test
-    @DisplayName("WP-1.2 makes the four delegation-sharing keys live; handoff stays unavailable")
+    @DisplayName("WP-1.2 makes the four delegation-sharing keys live; WP-7.4 adds sharing.handoff")
     void delegationSharingKeysAreLive() {
         // containsAll, not equals: LIVE_KEYS is append-only, and later packages add to
         // it.
         assertTrue(DocumentsConfigValidator.LIVE_KEYS
                 .containsAll(Set.of("sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
-        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
     }
 
     @Test
-    @DisplayName("WP-2b.2b makes images.mode, maxPerUnit, maxEdgePx and minEdgePx live; page rendering stays unavailable")
+    @DisplayName("WP-2b.2b makes images.mode, maxPerUnit, maxEdgePx and minEdgePx live")
     void embeddedImageKeysAreLive() {
         assertTrue(DocumentsConfigValidator.LIVE_KEYS
                 .containsAll(Set.of("images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
-        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.pageRender"), DocumentsConfigValidator.LIVE_KEYS.toString());
-        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.renderDpi"), DocumentsConfigValidator.LIVE_KEYS.toString());
+    }
+
+    @Test
+    @DisplayName("WP-2b.4 makes images.pageRender, images.renderDpi and tables.image live; renderDpi is bounded by render.max-dpi")
+    void renderKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("images.pageRender", "images.renderDpi", "tables.image")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"images\":{\"pageRender\":\"SCANNED\",\"renderDpi\":200},\"tables\":{\"image\":\"ALWAYS\"}}"),
+                PATH);
+        var tooSharp = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"images\":{\"renderDpi\":201}}"), PATH));
+        assertTrue(tooSharp.getMessage().contains("eddi.documents.render.max-dpi"), tooSharp.getMessage());
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"images\":{\"pageRender\":\"SOMETIMES\"}}"), PATH));
+    }
+
+    @Test
+    @DisplayName("WP-8.3 makes tables.format and tables.maxInlineRows live; an unknown format and a negative row count are refused")
+    void tableKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("tables.format", "tables.maxInlineRows")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"CSV\",\"maxInlineRows\":40,\"image\":\"LOW_CONFIDENCE\"}}"), PATH);
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"format\":\"XLSX\"}}"), PATH));
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"tables\":{\"maxInlineRows\":-1}}"), PATH));
+    }
+
+    @Test
+    @DisplayName("WP-8.1 makes the four audio keys live; embedded-file extraction stays unavailable")
+    void audioKeysAreLive() {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS
+                .containsAll(Set.of("audio.extract", "audio.maxFiles", "audio.maxPerUnit", "audio.maxDurationSeconds")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("embeddedFiles.extract"), DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("embeddedFiles.mimeTypes"), DocumentsConfigValidator.LIVE_KEYS.toString());
     }
 
     @Test
@@ -167,27 +201,70 @@ class DocumentsConfigValidatorTest {
     }
 
     @Test
-    @DisplayName("WP-5a.2 makes library.enabled, library.promote and the scopes self and global live; team and the card keys stay unavailable")
+    @DisplayName("WP-5a.2 makes library.enabled, library.promote and the scopes self and global live, WP-5b.2 team and library.teams; "
+            + "WP-5a.4 retentionDays")
     void libraryKeysAreLive() throws Exception {
         assertTrue(DocumentsConfigValidator.LIVE_KEYS
-                .containsAll(Set.of("library.enabled", "library.promote", "library.scopes=self", "library.scopes=global")),
+                .containsAll(Set.of("library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
+                        "library.scopes=team", "library.teams")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
-        for (String notYet : List.of("library.scopes", "library.scopes=team", "library.teams", "library.memoryCard", "library.maxCardsRecalled",
-                "library.retentionDays")) {
+        for (String notYet : List.of("library.scopes")) {
             assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains(notYet), notYet);
         }
         assertDoesNotThrow(() -> DocumentsConfigValidator
                 .validate(parse("{\"library\":{\"enabled\":true,\"promote\":\"NEVER\",\"scopes\":[\"self\",\"global\"]}}"), PATH));
         assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"TOOL\"}}"), PATH));
-        var team = assertThrows(IllegalArgumentException.class,
-                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"scopes\":[\"self\",\"team\"]}}"), PATH));
-        assertEquals(PATH + ".library.scopes is not available in this version", team.getMessage());
-        var card = assertThrows(IllegalArgumentException.class,
-                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"memoryCard\":false}}"), PATH));
-        assertEquals(PATH + ".library.memoryCard is not available in this version", card.getMessage());
+        assertDoesNotThrow(() -> DocumentsConfigValidator
+                .validate(parse("{\"library\":{\"scopes\":[\"self\",\"team\"],\"teams\":[\"team:engineering\"]}}"), PATH));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":30}}"), PATH));
         var promote = assertThrows(IllegalArgumentException.class,
                 () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"promote\":\"ALWAYS\"}}"), PATH));
         assertTrue(promote.getMessage().contains("unknown value 'ALWAYS' (known: NEVER, TOOL)"), promote.getMessage());
+    }
+
+    @Test
+    @DisplayName("WP-5a.3 makes library.memoryCard and library.maxCardsRecalled live; maxCardsRecalled is bounded (built-in 5)")
+    void memoryCardKeysAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("library.memoryCard", "library.maxCardsRecalled")));
+        assertDoesNotThrow(() -> DocumentsConfigValidator
+                .validate(parse("{\"library\":{\"enabled\":true,\"memoryCard\":false,\"maxCardsRecalled\":3}}"), PATH));
+        var tooMany = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"maxCardsRecalled\":6}}"), PATH));
+        assertTrue(tooMany.getMessage().contains("library.maxCardsRecalled"), tooMany.getMessage());
+    }
+
+    @Test
+    @DisplayName("WP-5a.4 makes library.retentionDays live, bounded by retention-days.max (built-in 730)")
+    void retentionDaysIsLiveAndBounded() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.contains("library.retentionDays"));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":30}}"), PATH));
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":730}}"), PATH));
+        var tooLong = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":731}}"), PATH));
+        assertTrue(tooLong.getMessage().contains("library.retentionDays is 731, above the operator bound of 730"
+                + " (eddi.documents.library.retention-days.max)"), tooLong.getMessage());
+        assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":-1}}"), PATH));
+    }
+
+    @Test
+    @DisplayName("WP-5a.4: retentionDays 0 (keep until removed) is refused unless the operator allows unlimited retention")
+    void unlimitedRetentionNeedsTheOperator() throws Exception {
+        var unlimited = parse("{\"library\":{\"retentionDays\":0}}");
+        var refused = assertThrows(IllegalArgumentException.class,
+                () -> DocumentsConfigValidator.validate(unlimited, PATH, DocumentsConfigValidator.LIVE_KEYS, DocumentBounds.current(),
+                        () -> ref -> null, () -> false));
+        assertEquals(PATH + ".library.retentionDays is 0 (keep until removed), which this deployment does not allow "
+                + "(eddi.documents.library.retention.allow-unlimited is not true); set a number of days", refused.getMessage());
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(unlimited, PATH, DocumentsConfigValidator.LIVE_KEYS,
+                DocumentBounds.current(), () -> ref -> null, () -> true));
+        assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(unlimited, PATH),
+                "the shipped default does not allow it");
+        assertDoesNotThrow(
+                () -> DocumentsConfigValidator.validate(parse("{\"library\":{\"retentionDays\":1}}"), PATH, DocumentsConfigValidator.LIVE_KEYS,
+                        DocumentBounds.current(), () -> ref -> null, () -> {
+                            throw new AssertionError("read only for 0");
+                        }));
     }
 
     @Nested
@@ -415,6 +492,48 @@ class DocumentsConfigValidatorTest {
         void noContainerRefuses() throws Exception {
             var config = withIndex(INDEX_URI);
             assertThrows(IllegalStateException.class, () -> DocumentsConfigValidator.validate(config, PATH, live, DocumentBounds.none()));
+        }
+    }
+
+    @Nested
+    @DisplayName("large.summary (WP-4b.2): live keys, CAPTIONS only, a model reference, the cost bound")
+    class Summary {
+
+        @Test
+        @DisplayName("the summary keys save with their design values; images CAPTIONS is live, KEY and ALL are not")
+        void liveKeys() throws Exception {
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"llm\":\"65f0aa11bb22cc33dd44ee01\","
+                    + "\"leafOutputTokens\":200,\"reduceFanIn\":8,\"maxLevels\":3,\"maxParallelUnits\":2,\"maxCostPerDocument\":1.5,"
+                    + "\"images\":\"CAPTIONS\"}}}"), PATH));
+            for (String value : List.of("KEY", "ALL")) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"images\":\"" + value + "\"}}}"), PATH));
+                assertEquals(PATH + ".large.summary.images is not available in this version", e.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("llm must name an LLM configuration: a URI of another resource, or a model name, is refused")
+        void modelReference() throws Exception {
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(
+                    parse("{\"large\":{\"summary\":{\"llm\":\"eddi://ai.labs.llm/llmstore/llms/65f0aa11bb22cc33dd44ee01?version=2\"}}}"), PATH));
+            for (String bad : List.of("gpt-4o-mini", "eddi://ai.labs.rag/ragstore/rags/65f0aa11bb22cc33dd44ee01")) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"llm\":\"" + bad + "\"}}}"), PATH));
+                assertTrue(e.getMessage().startsWith(PATH + ".large.summary.llm must name an LLM configuration"), e.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("maxCostPerDocument above eddi.documents.summary.max-cost-per-document.max (5.00 built in) is refused, naming the bound")
+        void costBound() throws Exception {
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":5.01}}}"), PATH));
+            assertTrue(e.getMessage().contains("eddi.documents.summary.max-cost-per-document.max"), e.getMessage());
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":5.00}}}"), PATH));
+            var fanIn = assertThrows(IllegalArgumentException.class,
+                    () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"reduceFanIn\":13}}}"), PATH));
+            assertTrue(fanIn.getMessage().contains("eddi.documents.summary.reduce-fan-in"), fanIn.getMessage());
         }
     }
 }

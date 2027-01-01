@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.configs.shared.TurnDeadline;
@@ -40,6 +41,7 @@ import java.util.Objects;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -88,6 +90,8 @@ public class ConversationMemory implements IConversationMemory {
     private String origin;
     /** The tool ceiling (TurnToolCeiling), sticky and only narrowing. */
     private Set<String> toolCeiling;
+    /** Whether an A2A peer started or continued this conversation; sticky. */
+    private boolean a2aPeer;
     /** The email approval gate of the latest mail turn, sticky once set. */
     private Map<String, Object> emailApprovalGate;
     /** Raised by compare-and-set, so the listeners run exactly once. */
@@ -136,11 +140,15 @@ public class ConversationMemory implements IConversationMemory {
     /** Transient — never serialized to MongoDB. Set per-turn for SSE streaming. */
     private transient ConversationEventSink eventSink;
     private transient Consumer<String> toolCallObserver;
+    private transient String discussionTurnOf;
+    private transient boolean cadenceTurn;
 
     /**
      * Transient — never serialized. The running turn's deadline, set per turn.
      */
     private transient TurnDeadline turnDeadline;
+    /** Transient — when the engine gives up on the running turn; 0 = not known. */
+    private transient long turnAbandonedAtEpochMs;
     /** The agent's per-conversation cost ceiling; NOT persisted. */
     private transient Double maxCostPerConversationUsd;
     /**
@@ -152,6 +160,8 @@ public class ConversationMemory implements IConversationMemory {
     private transient ContinuationPolicy continuationPolicy = ContinuationPolicy.OFF;
     /** The outbox record of the continuation the current step decided on. */
     private PendingContinuation pendingContinuation;
+    private ContinuationWithdrawal continuationWithdrawal;
+    private transient volatile BooleanSupplier continuationWithdrawnCheck;
     /** See {@link #continuationCommitLock()}; never persisted. */
     private final transient ReentrantLock continuationCommitLock = new ReentrantLock();
 
@@ -231,10 +241,20 @@ public class ConversationMemory implements IConversationMemory {
         for (IConversationStep abandoned : redoCache) {
             discardedSpend += recordedSpend(abandoned);
         }
+        Map<String, Double> discardedCharges = DelegationCharges.ofSteps(redoCache);
+        Map<String, Double> discardedDelegationSpend = DelegationCharges.discardedSpendOf(redoCache);
         redoCache.clear();
         IConversationStep step = startNextStep(null);
         if (discardedSpend > 0.0) {
             currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DISCARDED_COST, discardedSpend));
+        }
+        if (!discardedCharges.isEmpty()) {
+            // The delegations they were charged for stay charged, too.
+            currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DELEGATION_CHARGES, discardedCharges));
+        }
+        if (!discardedDelegationSpend.isEmpty()) {
+            // Nor does this turn take over their context: only whose spend it was.
+            currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DISCARDED_DELEGATION_SPEND, discardedDelegationSpend));
         }
         return step;
     }
@@ -319,6 +339,7 @@ public class ConversationMemory implements IConversationMemory {
         applyPropertyChanges(undone, true);
         carryPendingCost(undone);
         carrySettledOccurrences(undone);
+        AttachmentListings.carryNumbering(undone, currentStep);
     }
 
     /**
@@ -390,6 +411,7 @@ public class ConversationMemory implements IConversationMemory {
         applyPropertyChanges(currentStep, false);
         forgetPersistedStepCount();
         carryPendingCost(replaced);
+        AttachmentListings.carryNumbering(replaced, currentStep);
     }
 
     /**
@@ -582,6 +604,16 @@ public class ConversationMemory implements IConversationMemory {
     }
 
     @Override
+    public boolean isA2aPeer() {
+        return this.a2aPeer;
+    }
+
+    @Override
+    public void setA2aPeer(boolean a2aPeer) {
+        this.a2aPeer = this.a2aPeer || a2aPeer;
+    }
+
+    @Override
     public void setToolCeiling(Set<String> toolCeiling) {
         this.toolCeiling = TurnToolCeiling.intersect(this.toolCeiling, toolCeiling);
     }
@@ -701,6 +733,22 @@ public class ConversationMemory implements IConversationMemory {
     }
 
     @Override
+    public String getDiscussionTurnOf() {
+        return discussionTurnOf;
+    }
+
+    @Override
+    public boolean isCadenceTurn() {
+        return cadenceTurn;
+    }
+
+    @Override
+    public void setDiscussionTurn(String groupConversationId, boolean cadenceTurn) {
+        this.discussionTurnOf = groupConversationId;
+        this.cadenceTurn = cadenceTurn;
+    }
+
+    @Override
     public TurnDeadline getTurnDeadline() {
         return turnDeadline;
     }
@@ -708,6 +756,16 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public void setTurnDeadline(TurnDeadline turnDeadline) {
         this.turnDeadline = turnDeadline;
+    }
+
+    @Override
+    public OptionalLong getTurnAbandonedAtEpochMs() {
+        return turnAbandonedAtEpochMs > 0 ? OptionalLong.of(turnAbandonedAtEpochMs) : OptionalLong.empty();
+    }
+
+    @Override
+    public void setTurnAbandonedAtEpochMs(long epochMs) {
+        this.turnAbandonedAtEpochMs = epochMs;
     }
 
     @Override
@@ -744,6 +802,27 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public ReentrantLock continuationCommitLock() {
         return continuationCommitLock;
+    }
+
+    @Override
+    public ContinuationWithdrawal getContinuationWithdrawal() {
+        return continuationWithdrawal;
+    }
+
+    @Override
+    public void setContinuationWithdrawal(ContinuationWithdrawal continuationWithdrawal) {
+        this.continuationWithdrawal = continuationWithdrawal;
+    }
+
+    @Override
+    public boolean isContinuationWithdrawn() {
+        BooleanSupplier check = continuationWithdrawnCheck;
+        return check != null && check.getAsBoolean();
+    }
+
+    @Override
+    public void setContinuationWithdrawnCheck(BooleanSupplier continuationWithdrawnCheck) {
+        this.continuationWithdrawnCheck = continuationWithdrawnCheck;
     }
 
     @Override

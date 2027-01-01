@@ -45,6 +45,15 @@ final class AlternativeComparison {
         return novel(plainWords, htmlWords) || novel(htmlWords, plainWords);
     }
 
+    /**
+     * The half of {@link #diverge} that still holds when the plain text was cut:
+     * whether what is left of it says things the HTML does not. What the HTML says
+     * beyond it may stand past the cut.
+     */
+    static boolean plainAdds(String plain, String htmlText) {
+        return novel(words(plain), words(htmlText));
+    }
+
     private static boolean novel(Set<String> side, Set<String> other) {
         int novel = 0;
         for (String word : side) {

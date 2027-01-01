@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.channels.rest;
 
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelKeyProof;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -23,8 +24,10 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.HashMap;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -100,6 +103,22 @@ class RestChannelIntegrationStoreChannelTypeTest {
     @DisplayName("a discovered type is accepted")
     void discoveredTypeAccepted() {
         assertDoesNotThrow(() -> sut.validateConfiguration(fakeConfig(pc())));
+    }
+
+    @Test
+    @DisplayName("a keyProof the request carries is dropped; the save records the proof it made itself")
+    void keyProofIsServerWritten() {
+        var forged = fakeConfig(pc());
+        forged.setKeyProof(new ChannelKeyProof("forged", Instant.EPOCH));
+        sut.validateConfiguration(forged);
+        assertEquals(null, forged.getKeyProof(), "a save that proved nothing stores no proof");
+
+        var proven = new ChannelKeyProof("digest", Instant.now());
+        when(credentials.proofOfSave(any(), anyMap())).thenReturn(Optional.of(proven));
+        var saved = fakeConfig(pc());
+        saved.setKeyProof(new ChannelKeyProof("forged", Instant.EPOCH));
+        sut.validateConfiguration(saved);
+        assertEquals(proven, saved.getKeyProof());
     }
 
     @Test

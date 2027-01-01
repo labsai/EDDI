@@ -25,9 +25,13 @@ final class DeliveryStatusFields {
     static List<List<String[]>> parse(String body) {
         List<List<String[]>> groups = new ArrayList<>();
         List<String[]> current = new ArrayList<>();
+        // The value of the group's last field: its first line, and the continuation
+        // lines read so far.
+        StringBuilder value = new StringBuilder();
         for (String line : body.replace("\r\n", "\n").split("\n", -1)) {
             if (line.isBlank()) {
                 if (!current.isEmpty()) {
+                    current.get(current.size() - 1)[1] = value.toString();
                     groups.add(current);
                     if (groups.size() >= MAX_GROUPS) {
                         return groups;
@@ -37,16 +41,21 @@ final class DeliveryStatusFields {
                 continue;
             }
             if ((line.startsWith(" ") || line.startsWith("\t")) && !current.isEmpty()) {
-                String[] last = current.get(current.size() - 1);
-                last[1] = last[1] + " " + line.strip();
+                value.append(' ').append(line.strip());
                 continue;
             }
             int colon = line.indexOf(':');
             if (colon > 0) {
-                current.add(new String[]{line.substring(0, colon).strip().toLowerCase(Locale.ROOT), line.substring(colon + 1).strip()});
+                if (!current.isEmpty()) {
+                    current.get(current.size() - 1)[1] = value.toString();
+                }
+                value.setLength(0);
+                value.append(line.substring(colon + 1).strip());
+                current.add(new String[]{line.substring(0, colon).strip().toLowerCase(Locale.ROOT), null});
             }
         }
         if (!current.isEmpty()) {
+            current.get(current.size() - 1)[1] = value.toString();
             groups.add(current);
         }
         return groups;

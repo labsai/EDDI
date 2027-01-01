@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools.quota;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -34,6 +35,10 @@ public class ToolQuotaMaintenance {
 
     @Scheduled(every = "1h", delayed = "10m", identity = "tool-quota-retention")
     void sweepExpiredCounters() {
+        OrgJobs.run("job:ToolQuotaMaintenance.sweepExpiredCounters", () -> sweepExpiredCountersBound());
+    }
+
+    private void sweepExpiredCountersBound() {
         try {
             int deleted = store.deleteExpired(Instant.now());
             if (deleted > 0) {

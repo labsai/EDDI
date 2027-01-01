@@ -135,6 +135,31 @@ class EmailAgentGuardedToolsTest {
 
         assertEquals(1, found.size(), String.valueOf(found));
         assertTrue(found.getFirst().startsWith("intake: allowSender"));
+        assertEquals(List.of(), inspector.targetsWithGuardedPathsOnForeignHosts(targets()), "this deployment's own API is no foreign host");
+    }
+
+    @Test
+    @DisplayName("the same path on a foreign host is a warning, not a refusal; a host that cannot be read stays refused")
+    void httpCallsToAForeignHost() throws Exception {
+        workflow(HTTP);
+        var calls = new ApiCallsConfiguration();
+        calls.setTargetServerUrl("https://api.partner.example/v2");
+        calls.setHttpCalls(List.of(call("allowSender", "POST", "/channelstore/channels/{id}/email-senders")));
+        when(resources.getResource(eq(HTTP), eq(ApiCallsConfiguration.class))).thenReturn(calls);
+
+        assertEquals(List.of(), inspector.targetsHoldingGuardedTools(targets()));
+        var foreign = inspector.targetsWithGuardedPathsOnForeignHosts(targets());
+        assertEquals(1, foreign.size(), String.valueOf(foreign));
+        assertTrue(foreign.getFirst().startsWith("intake: allowSender") && foreign.getFirst().contains("api.partner.example"),
+                foreign.getFirst());
+
+        // A templated or relative server URL names no host: nothing says the call
+        // leaves this deployment, so it is refused as before.
+        for (String unreadable : List.of("{vars.api}", "https://{vars.host}/api", "")) {
+            calls.setTargetServerUrl(unreadable);
+            assertEquals(1, inspector.targetsHoldingGuardedTools(targets()).size(), unreadable);
+            assertEquals(List.of(), inspector.targetsWithGuardedPathsOnForeignHosts(targets()), unreadable);
+        }
     }
 
     @Test

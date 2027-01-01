@@ -212,9 +212,9 @@ the raw entries:
   "maxRecentEntries": 30,
   "summarizeOverflow": true,
   "llmProvider": "openai",
-  "llmModel": "gpt-4o-mini",
-  "inputPricePer1M": 0.15,
-  "outputPricePer1M": 0.60
+  "llmModel": "gpt-6-luna",
+  "inputPricePer1M": 0.10,
+  "outputPricePer1M": 0.50
 }
 ```
 
@@ -253,9 +253,9 @@ said:
 "stanceSummary": {
   "maxChars": 160,
   "llmProvider": "openai",
-  "llmModel": "gpt-4o-mini",
-  "inputPricePer1M": 0.15,
-  "outputPricePer1M": 0.60,
+  "llmModel": "gpt-6-luna",
+  "inputPricePer1M": 0.10,
+  "outputPricePer1M": 0.50,
   "maxInputChars": 8000,
   "maxEntryChars": 2000
 }
@@ -399,6 +399,16 @@ roster like any agent, but their turn **pauses the discussion**
   accept free text, and the pending-approvals inbox marks these entries
   `pauseType: "HUMAN_TURN"` with the member's id, so a human sees their own
   pending turns without owning the conversation.
+- **A member taken out of the group** while their turn is pending can no longer read the prompt or answer it:
+  the status and the submission answer `403` with a plain text ("You are no longer a member of this group …"),
+  and the turn leaves their inbox. If the group's configuration cannot be read at that moment, nobody can tell:
+  the person is refused for now with a text that says so and asks them to try again, and the turn stays theirs. Membership is the group's current configuration plus the members recruited
+  into the running discussion, not the record of who was ever asked. The owner, an administrator and an approver
+  see `pendingMemberRemoved: true` on the pending entry and in the approval status (the Manager's inbox says
+  so), and end the wait with the controls they already have: cancel the discussion, let `turnTimeout` skip or
+  abort the turn, or (an administrator) answer for the member. Without a `turnTimeout` the turn waits until
+  the discussion is cancelled. A task of a task force assigned to the member is such a turn too. A tie-break decider and a facilitator's escalation addressee need not be
+  members and are not affected.
 - **Timeouts** (`humanMemberConfig`): `turnTimeout` (ISO-8601; unset = wait
   indefinitely) with `onTimeout: SKIP_TURN` (a SKIPPED entry — "no response from
   <name> within <window>" — and the discussion moves on) or `ABORT` (graceful
@@ -419,6 +429,97 @@ roster like any agent, but their turn **pauses the discussion**
   planner/verifier is refused in a group with PLAN or VERIFY phases. A human
   **moderator** is otherwise allowed — every synthesis then waits on that person
   (the save warns about it).
+
+### Discussions other people take part in
+
+A member agent's conversation belongs to the person who started the discussion. As long as that person is the
+only human in it, the agent works for them as in a private chat. Once **another person reads the discussion**
+— the group has a HUMAN member who is not the starter (configured, recruited at runtime, or recorded as asked
+for a turn), it names somebody else who may be asked about the discussion (next paragraph), or its roster
+cannot be read — whatever the agent says is read by that person, and what that person writes is part of the
+agent's prompt. From then on a member's turn uses nothing that is the starter's own (table below).
+
+**People the group names without making them members** count from the start of the discussion, because the
+question they are asked is written from what was said: the facilitator's `escalateTo` while `ESCALATE_HUMAN`
+is one of its `allowedMoves`, and the person who [decides a tie](group-human-decisions.md) of a
+`HUMAN_DECIDES` vote. So **a group with such a person runs without the starter's personal memories, library
+and linked accounts**, also when nobody is ever asked, unless that person is the starter. To keep them, leave
+out the move or choose another tie policy. People who approve a phase or a tool call are not named in the
+group's configuration (it is a role) and do not make a discussion shared, as in a 1:1 chat.
+Editing the group does not change this for a discussion that already runs on phases of its own (a paused one, or one
+whose facilitator inserted a vote): the person who decides a tie there, and somebody the discussion is waiting for, still
+count. A changed `escalateTo` applies from the next time the discussion goes on.
+While the group runs as a GROUP member of another discussion, its `escalateTo` person does not count, because its
+facilitator cannot ask anybody there. The person who decides a tie does: a tied vote shows them its question before the
+parent discussion cancels the wait.
+
+| The starter's own | In a shared discussion | What still works |
+| --- | --- | --- |
+| Personal document library (`listLibraryDocuments`, `openLibraryDocument`, `saveToLibrary`, `removeFromLibrary`) | Not offered; a call that is already under way is refused | Files attached to or [shared into](#members-sharing-files-attachmentconfig) the discussion |
+| Personal memories (properties loaded at start, `rememberFact`, `recallMemories`, `searchMemory`, `forgetFact`) | Only entries with visibility `group`; nothing said here is saved to the starter's own memories | [Group memory](user-memory.md#group-memory) |
+| Document library cards | Not loaded | — |
+| Linked accounts (`PER_USER` [connections](connections.md)) | Refused with a message that names the reason | `SERVICE` connections |
+| Credentials that come with a request: a `CALLER_SUPPLIED` connection, `${caller:token}` in an HTTP call or MCP server | Refused in the same way, whoever sent the request (an approver too) | `SERVICE` connections, a vault secret; `${caller:userId}` is a name and still resolves |
+| [Cached tool results](langchain.md#tool-cache-scoping) (`user` and `conversation` scope) from private chats, or from before others joined | Not used: the first such call runs live | Results cached in this discussion since others read it; the `global` scope |
+| Check-backs (`schedule_followup`, `list_followups`, `cancel_followup`) | Not booked. Those booked in another conversation are not listed (the answer says that there may be some) and cannot be cancelled here | Listing and cancelling what was booked from this same conversation |
+| Team libraries | Not offered ([as before](document-handover.md#team-libraries-in-a-conversation)) | — |
+| Other teams' numbers (`read_team_scorecard`, the budget proposal tools): read with the starter's right to view them | Left out, and the answer says so | The discussion's own group |
+
+The agent is told about it in its system prompt (a short "Shared discussion" paragraph, added only when the
+agent has a library or memory tools) and in the answer of every refused call, so it can say plainly that
+something personal is not available here and suggest the two things that work: sharing the file into the
+discussion, or asking in a private chat. Nobody has to configure anything.
+
+**It follows the work.** The same holds for every conversation the member's turn hands work to: an agent it
+asks with `converse_with_agent`, a sub-agent it creates, a discussion it starts with `delegate_to_group`, and a
+nested sub-group. They answer into the same discussion, so the human members of that discussion (and of every
+discussion further up) count as their readers. A handed-over 1:1 conversation carries the engine-reserved
+context `originGroupConversationId`; a discussion started from another one stores `originGroupConversationId`
+on its document. Discussions stored before this field existed read as started from none.
+
+**What does not change:** a group whose only human is its starter; every 1:1 conversation; group memory; files
+in the discussion; team lessons. A turn the starter sends into a member's conversation themselves, outside the
+discussion, is their own again.
+
+**Conversations continued by id.** `converse_with_agent` can continue an earlier conversation. In a shared
+discussion it does so only when every turn stored in that conversation was handed over from this discussion or
+from one it was started from **and** ran while other people already took part. A conversation the starter began
+themselves, one handed over from here that they later wrote into directly, and one handed over while they were
+still the only human (it loaded their personal memories) hold what is theirs alone, and the model would answer
+from that history into the discussion. The message then goes to a new conversation with the same agent, and the
+answer says so and names the new conversation, so the work goes on. So the first request to an agent after a
+second person joined starts afresh; repeat what it needs to know. The check is made again when the
+conversation's own turn starts, so a message the starter sends into it, or a person who joins, in the meantime
+is seen as well; this covers a conversation the call has only just started, and the first message to a new
+sub-agent. That also holds when a message of the starter's left the conversation waiting for an approval or ended: the agent is not shown the state of a turn it has
+no part in, and files it named go to the new conversation. If it cannot be checked at that moment whose turn it
+was, the agent is told only that the message was not delivered, and to try again shortly or to leave out the
+`conversationId`.
+
+**When somebody joins later.** A member agent has one conversation per discussion. What it was given while the
+starter was the only reader (tool results, opened library files, the rolling summary) stays in that conversation, so
+the member's next turn after somebody joined runs in a fresh one: with the discussion so far and its files, as on a
+first turn, but without the member's own earlier notes. Follow-up questions after the discussion follow the same rule.
+Every turn stored in the conversation must have been this discussion's and have run while other people already read it;
+a conversation stored by a version that did not record this counts as not shared. The earlier conversation stays on the
+discussion (`memberConversationIds`, key `<member key>:<conversationId>`, its spend in `memberCosts` under the same key;
+the member key is the agent id, or the engine's own key for a role such as the facilitator, `__facilitator`),
+so the cost ceiling and the team budget still count it, and closing, deleting or erasing covers it. A turn that is
+running while somebody joins is finished. One that waits for an approval at that moment does not go on, whoever
+decides it (a person, a timeout, the group itself) and on whichever server: who reads the discussion is asked again
+right before the turn would go on, and once more before its answer is taken into the discussion. The turn is skipped,
+the transcript entry says why, and the discussion continues; the member's next turn is a fresh one. Somebody who
+decided the approval over REST and waits for the reply gets a `409` with the reason. A discussion shared from the
+start, or read by its starter alone, keeps one conversation per member.
+
+**No self-continuation.** A conversation the discussion handed work to does not
+[continue by itself](long-jobs.md#when-a-continuation-does-not-run) while other people read the discussion: that next
+turn would be a private one of the starter.
+
+**Know before you start.** The Manager's group editor says this next to the HUMAN member settings. The roster is
+read once when a turn starts and again whenever a tool acts on personal data or a person's own credential is
+about to be released, so a person who joins while a turn runs is caught there. An answer an asked agent is already
+writing at that moment is still delivered.
 
 ## Facilitator with bounded moves (I12)
 
@@ -457,7 +558,12 @@ arithmetic, roster, entry counts, capped excerpts, *never the full transcript*
 - `ESCALATE_HUMAN` — pauses the discussion (`AWAITING_HUMAN_INPUT`) for the
   configured `escalateTo` principal with the facilitator's question, riding
   I6's pending-input machinery whole; the answer records as a peer-visible
-  `FOLLOW_UP` and the discussion resumes.
+  `FOLLOW_UP` and the discussion resumes. While the move is allowed, that person
+  counts as a [reader of the discussion](#discussions-other-people-take-part-in)
+  from its start. While the group runs as a GROUP member of another discussion
+  the move is **not offered**, and refused if chosen anyway: a nested discussion
+  cannot pause, so nobody is asked, that person does not count as a reader, and
+  the facilitator goes on with another move. The same group started on its own, or by `delegate_to_group`, keeps it.
 
 **Bounds and honesty.** The consult itself is a real LLM turn (counted, cost
 on the I1 ledger, skipped once either budget is gone). Executed non-CONTINUE
@@ -520,6 +626,10 @@ single deterministic skip condition) ⑤ *Synthesis*.
 ```json
 "negotiationConfig": { "maxConcessionsPerMove": 5, "maxLedgerConcessions": 50, "maxRenderedConcessions": 20 }
 ```
+
+In the Manager the limits are under the team's collaboration settings, for a team that negotiates: "Custom
+negotiation limits". Unticked, the form names the defaults that apply. It refuses a number above its ceiling;
+the API accepts one and lowers it to the ceiling.
 
 ## Retro → group memory
 
@@ -595,6 +705,8 @@ claim/lease/retry/dead-letter; the executor branches on
    (the stored config is never written) and the cadence's `maxCostPerRun`
    rides the inherited-ceiling slot: dollar-primary, per the Dream precedent.
    The discussion runs under the cadence *creator's* identity.
+   A cadence that a turn started by a mail added or edited runs without tools: see
+   [the email approval gate](email-integration.md#the-approval-gate-of-a-target).
 4. **Claim** — a conditional store write on `runningDiscussionId`, taken before
    any task turn can complete and without any in-JVM lock. Two pods firing
    concurrently both start a discussion; the one that loses the CAS cancels its
@@ -697,7 +809,9 @@ is legitimate for a team whose approver really is always available.
 **A paused run need not hold the team.** By the rule above, one run waiting on a
 person blocks every later fire of that team until somebody decides or the claim
 TTL reclaims it — and the reclaim then returns all its work to `PENDING`. Two
-group switches change that, both off by default:
+group switches change that, both off by default. In the Manager they are on the group page under **Human
+Approval**, **Edit**, "Standing team: scheduled runs"; they need no approval phase, because a run can also wait
+for a human member, fail or be cancelled:
 
 ```json
 "hitlConfig": {
@@ -737,7 +851,8 @@ group switches change that, both off by default:
   waiting for a decision, return to `PENDING`, untouched and without retry
   feedback. A reject at a `PHASE` pause keeps today's rule — that person declined
   the phase's whole output — and so does a discussion that was deleted, which has
-  no task list to keep anything from. A discussion that fails to read for any
+  no task list to keep anything from. A stopped discussion that
+  [lost its email approval gate](email-integration.md) keeps nothing. A discussion that fails to read for any
   other reason is not treated as deleted: its run keeps its claim and its tasks
   stay `IN_PROGRESS` while each fire retries the read; past the claim TTL it is
   also cancelled, and it is written back once it reads as ended. Deleting such a
@@ -768,7 +883,9 @@ Per-member stats are reliability **recording only** — nothing routes or
 weights on them in v1. A *permanent* group deletion cascades to the workspace;
 a soft (versioned) delete keeps it, because the group can come back. Another
 team or a standalone agent can file tasks into a workspace: see
-[Cross-Team Handoff](team-handoff.md). A backlog task can be a **bet** (hypothesis, metric, review date) and a team
+[Cross-Team Handoff](team-handoff.md). A team's `handoffConfig.onDecision` rule can file a VOTE's winner, or with `topN`
+its top-ranked options as one task each, into another team's backlog when a discussion completes (see
+[Ranked handoff](team-handoff.md#ranked-handoff-topn)). A backlog task can be a **bet** (hypothesis, metric, review date) and a team
 can record the real-world **outcomes** of its work: see [Team Learning Loop](team-learning-loop.md). Not in v1: reputation weighting.
 
 ## Shared artifacts (blackboard-lite)
@@ -897,6 +1014,32 @@ Inline `data` is stored in the blob store owned by the group conversation, so it
 - The per-turn forwarding cap (`eddi.attachments.max-per-turn`, default 5) applies to each member turn. A discussion sharing more than that will have the surplus dropped for that turn, reported in the member's `attachments:errors` — visible in that member's conversation, **not** in the group transcript.
 - `url`-only attachments are not blob-backed and are not re-hydrated after a HITL resume; blob-backed ones are — the discussion's own uploads and the files passed to it by reference, each with its part (`pages`, `unit`, `split`), from the list the group conversation document keeps (`attachmentSelectors`). A discussion stored before that list existed rebuilds only its own uploads.
 - Inline files are held to the 1:1 limits — `eddi.attachments.max-size-bytes` per file, `max-per-conversation` and `max-total-bytes-per-conversation` per discussion, and the owner's per-user quotas — and a refusal answers `400` before the discussion runs. Deleting the discussion deletes its blobs.
+
+### Members sharing files (`attachmentConfig`)
+
+A member can hand a file of its **own** conversation to the discussion with the `shareWithGroup` tool — a PDF a member fetched or was given mid-run, say. The tool takes file names only, as `listAttachments` shows them (a part such as `report.pdf#u3` or `report.pdf#p4-9` too); the discussion it shares with is the one this member turn belongs to, decided by the engine, never an argument. Every other member receives the file on its next turn — at most `eddi.attachments.max-per-turn` files per turn, the rest on the turns after; a task turn that carries its own [file parts](#task-file-parts-tasksattachments) gets only those, so in a `documentSplit` run the file arrives on the member's next turn without task parts. A member that starts later gets it with the discussion's other files on its first turn; the sharer is not sent its own file back. A follow-up question receives pending files the same way. A turn the member conversation drops because it is busy or paused delivers nothing: the files stay pending, and a follow-up reports an error instead of an answer. A share is also refused while the store cannot tell which of the sharer's files are withheld. A view extracted from a file (an image, extracted text) cannot be shared this way; the file itself, or a part of it, can.
+
+```json
+"attachmentConfig": { "allowMemberSharing": true, "maxSharedPerDiscussion": 20 }
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `allowMemberSharing` | off | `true` offers members the tool. |
+| `maxSharedPerDiscussion` | `20` | How many files members may share with one discussion in total, at least 1. A value above `eddi.documents.sharing.max-shared-per-discussion` (default 20) is refused at save; a stored one above a bound lowered later is clamped with a WARN. |
+
+**What `null` means.** `attachmentConfig` is a **switch, not a defaults block**: absent, the tool is never assembled; present with `allowMemberSharing` anything but `true`, it is not assembled either. Both sides must agree: the member agent's own LLM task needs [`documents.sharing.delegation: true`](langchain.md#handing-files-to-a-delegated-agent), and its `documents.sharing` limits (files per call, files per turn — counted together with `converseWithAgent`'s — and hops) apply to every share. The hop limit travels with the file: the other members' turns carry the sharer's effective `sharing.maxDepth` and the hops travelled, so none of them can pass it on further than the sharer could. The limit binds the receiving member's whole conversation, its own files included: once one member has shared under `sharing.maxDepth: 1`, the others can share nothing more, neither with the discussion nor with a delegated agent. Members sharing with each other do not add up hops. `enableBuiltInTools` and `builtInToolsWhitelist` do not gate the tool; the documents block is the agent's opt-in.
+
+**Refusals**, each answered per file in the tool's reply:
+
+- **People outside the file's owner.** When the group has a `HUMAN` member, a file is shared only if every `HUMAN` member is its owner: for a conversation or personal-library file, the member's principal id must equal the user who uploaded or saved it. A team-library file is refused whenever the group has a `HUMAN` member, until team membership can be verified, and so is a file whose owner is not known. Nothing is granted for a refused file.
+- **Not found** — a name that is not a file of the member's own conversation; the same text whether the file exists elsewhere or nowhere.
+- **The cap** — once members have shared `maxSharedPerDiscussion` files with the discussion, every further one.
+- **Already shared** — a file (or the same pages of one) the discussion already has.
+
+The shared files are recorded on the group conversation document (`memberShares`, with the member conversations each has reached, and in `attachmentSelectors`), so a resumed discussion keeps them. The tool works only while the discussion runs on this node, like the task and artifact tools.
+
+In the Manager, the switch "Members may share files" in a group's collaboration settings writes this block; an empty cap is left out, so the default of 20 applies.
 
 ## Nested Groups (Group-of-Groups)
 
@@ -1180,12 +1323,15 @@ verifies nothing: every task of that pass is failed with the note *"Not verified
 cannot honour — which would be skipped again, so the tasks are failed once and no rework starts). A missing
 verdict is never a pass.
 
-**An unparseable verdict** (the verifier answered, but with no JSON array of verdict objects, or with two of
-them) auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the
-reply that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
-`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. A second
-such array does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and the
-policy below applies. It is no longer silent: it is logged as a warning naming the group and counted by
+**An unparseable verdict** (the verifier answered, but the reply holds no one JSON array of verdict objects to read)
+auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the reply
+that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
+`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. Lists that
+only refer to tasks do not compete with a list that carries `passed` (see below). Without such a list, a second array
+naming a `subject` does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and
+the policy below applies. Two or more lists that each carry a `passed` on a task are unreadable under `FAIL` only;
+under `PASS` their rejections and unrejected passes are applied, and unnamed tasks stay `COMPLETED`. An unparseable
+verdict is no longer silent: it is logged as a warning naming the group and counted by
 `eddi_group_verify_unparseable_total`. A steady rate means the moderator's model ignores the verdict format.
 
 That default fails open: a verifier that a reviewed result talks out of the format approves everything. Set
@@ -1195,8 +1341,22 @@ entry with no `passed` field also counts as not passed, where the default reads 
 readable verdict does not name is failed too (the default leaves it `COMPLETED`, unchecked). The VERIFICATION
 transcript entry renders the verdict as applied, with a line for every task the policy failed.
 
+**A verdict is matched by task id.** The built-in VERIFY prompt shows each task's `TASK ID` and asks for it back as
+`"id"`; an entry with the id of a task under review settles that task. When the reply holds a list with a `passed` on a
+task, lists that only refer to tasks (by id, or repeating their labels) are ignored; a list of labels without any
+`passed` is read as the verdict only when no other list decides. Should its `subject`
+be the label of a different task, the entry contradicts itself: a pass then approves none of the tasks it points at, and
+a `"passed": false` fails all of them. When several entries name one task and at least one does so by id, a rejection
+wins over a pass, in whatever order they stand. A reply with two or more lists that each carry a `passed` on a task is
+not read as one verdict: under `PASS` every `"passed": false` in any of them is applied, a pass is applied only where
+none of them rejects the task, and tasks none of them names stay `COMPLETED`; under `FAIL` the reply counts as
+unreadable and every task fails. A custom VERIFY
+`inputTemplate` can show it as `{task.id}` (inside `{#for task in completedTasks}`). An entry without an id, or with
+one that names no task under review, is matched by its `subject`, so custom prompts and models that return only the
+label keep working.
+
 **Two tasks shown with the same label** (`Review\nlogs` and `Review logs` both show as "Review logs") cannot be
-told apart by the verifier, so a verdict naming that label settles neither by name. Under either policy, a
+told apart by that label, so a verdict naming only the label settles neither. Under either policy, a
 `"passed": false` on it fails every task shown that way (each goes back for rework), and a `"passed": true` on it
 approves none of them — the VERIFICATION transcript entry says so (*"Not applied — 2 tasks are shown with this
 label"*) instead of reporting a pass. Such a reply is still a readable verdict, so the `PASS` default never
@@ -1209,7 +1369,7 @@ they are failed).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
+| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. Two rival lists that decide on tasks are the exception under `PASS`: every rejection and each pass no list rejects is applied, and unnamed tasks stay `COMPLETED`. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
 
 Task results reach the verifier, and a dependency's result reaches the task that depends on it, inside a
 ` ``` ` fence (a fence inside the result is broken), under the line that tells the model fenced text is quoted
@@ -1352,7 +1512,11 @@ task source beside `tasks`, at the top level of the group:
     "assign": "ROUND_ROBIN",
     "maxUnitsPerMember": 6,
     "maxParallelUnits": 4,
-    "waitForStructure": true
+    "waitForStructure": true,
+    "merge": {"strategy": "MODERATOR_SYNTHESIS"},
+    "maxCostPerUnit": 0.40,
+    "onUnitFailure": "NOTE_GAP",
+    "retryOnOtherMember": true
   },
   "protocol": {"maxCostPerDiscussion": 5.00}
 }
@@ -1372,10 +1536,23 @@ of its configured `tasks` are resolved under; otherwise they keep the deployment
 | `maxUnitsPerMember` | 6 | Most chapter tasks one member takes (1–50) |
 | `maxParallelUnits` | 4 | Most members working on chapters at the same time (1–100): an EXECUTE wave runs at most this many members, the others' tasks wait for the next wave |
 | `waitForStructure` | `true` | Wait for a document structure that is still being computed. Today the structure is always computed on the spot, so there is nothing to wait for |
+| `merge.strategy` | `MODERATOR_SYNTHESIS` | How the chapter results become the answer: `MODERATOR_SYNTHESIS` — the moderator's SYNTHESIS turn reads them in document order; `CONCATENATE` — the results in document order, each under its heading, *are* the answer, with no model call. See [merging the chapters](#merging-the-chapters-and-when-one-fails) |
+| `maxCostPerUnit` | 0.40 | Most one chapter may cost, in USD, over all its attempts (above 0). A chapter that reaches it gets no further attempt — no retry on another member, no rework |
+| `onUnitFailure` | `NOTE_GAP` | What a chapter that fails for good does: `NOTE_GAP` — the merge names it in place and the run goes on; `FAIL` — the discussion fails |
+| `retryOnOtherMember` | `true` | Retry a failed chapter once on the next member `assign` hands chapters to |
 
-Not available yet, and refused at save: `assign: "BID"`, `merge.*` (`strategy`, `maxInputTokens`),
-`maxCostPerUnit`, `onUnitFailure` and `retryOnOtherMember`. The model accepts the keys, so a client may send
-the full shape; they become available with the ordered merge and the unit failure policy.
+Not available yet, and refused at save: `assign: "BID"`, `merge.strategy: "HIERARCHICAL"` and
+`merge.maxInputTokens` (reducing along the document's outline when the results are too long for one turn).
+The model accepts the keys, so a client may send the full shape.
+
+**In the Manager.** A TASK_FORCE or CUSTOM group's collaboration settings (the group page, **Edit**) hold the panel
+"Split a document across the team": the switch, the instruction with its three placeholders as buttons, assignment,
+merge, chapters per member, parallel chapters, the cost ceiling per chapter, the failure policy and the retry on
+another member, plus the capacity rule for the group's members. A field left empty is not written, so the default
+applies; `split.*` and `waitForStructure` have no control and are kept as stored. Turning the switch off removes
+the block. Two blocks stay, because their split still decides how configured tasks' file parts resolve: one that sets
+`split` is saved with `enabled: false`, and one that was already off when loaded is kept as stored. The estimate is not shown there: there is no endpoint for it, and a run above the ceiling is refused when
+it starts.
 
 **How it runs.** At the PLAN phase (or an EXECUTE phase with no PLAN before it), after the configured `tasks`:
 
@@ -1399,7 +1576,15 @@ the full shape; they become available with the ordered merge and the unit failur
    the discussion already spent exceeds `protocol.maxCostPerDiscussion` (for a nested group, the tighter of its own
    and what its parent had left), the discussion fails before any member turn, with both numbers in an `ERROR`
    transcript entry: *"Document split refused before any model call: the 18 chapter tasks are
-   estimated at $6.20, above protocol.maxCostPerDiscussion of $5.00"*. A member whose model has no price
+   estimated at $6.20, above protocol.maxCostPerDiscussion of $5.00"*. The caller is told the same
+   sentence with the id of the discussion (stored `FAILED`, or `COMPLETED` when a continued discussion had already answered in an earlier round): `POST /groups/{groupId}/conversations` answers
+   **409** (text body, `Location` naming the discussion), the streaming endpoint sends it as the
+   `group_error` event, and the MCP tool `discuss_with_group` answers `errorCode: CONFLICT` with
+   `details.groupConversationId`. `continue` answers the same way when the continuation's PLAN phase refuses on the
+   cumulative cost (REST 409 with `Location`, the MCP tool `continue_group_discussion` `CONFLICT`). Only the discussion's
+   *own* refusal is answered this way: a nested child group that refuses propagates through the parent's member turn
+   and surfaces as an execution failure (REST 5xx, the generic "The group discussion failed." stream event), without the
+   child's discussion id. A member whose model has no price
    makes the estimate "unknown" for it; the run proceeds and the note says so. Only the chapter turns are
    estimated, not a synthesis or verification turn after them; and the estimate is made at the PLAN phase, so in a
    `CUSTOM` group, phases before it have already run. The split may file more tasks than `protocol.maxTurns`
@@ -1413,8 +1598,78 @@ membership can be verified. A document the discussion itself owns (uploaded to i
 values, never part of the template's source, so a title such as `{#eval …}` reaches the member as that text.
 A title is stripped of control characters and cut at 200 characters.
 
-The chapter results go to the synthesis like any task's; merging them in document order with named gaps
-comes with the ordered merge.
+##### Merging the chapters, and when one fails
+
+**In document order.** Members finish in any order; the merge does not. The SYNTHESIS phase after a split
+reads the chapters of the latest split in the order of the document, each headed by its label, title and
+pages, with a chapter that has no result named in place:
+
+```text
+[u3 'Market', p.12–19]
+…the member's summary…
+
+[u7 'Risks', p.80–91: not summarized — Agent not deployed]
+```
+
+- **`MODERATOR_SYNTHESIS`** (default): the moderator is given the question and the chapters in that order,
+  each result between quote fences, and asked to write one answer that follows the document and says where a
+  chapter is missing rather than guessing it. This prompt replaces the default synthesis prompt, which would
+  quote the same results a second time in the order they finished. A SYNTHESIS phase with its own
+  `inputTemplate` keeps it, and the chapters follow it in order. The chapter results share the synthesis
+  prompt's quoting bound: when they are longer together, each is cut to an equal share and none is dropped.
+  A member that requires peer verification is shown a result it cannot verify as a gap.
+- **`CONCATENATE`**: the chapters in that order, under their headings, are the discussion's answer, recorded
+  as a `SYNTHESIS` entry of the engine. No model is called — neither a synthesizer nor a dissent round.
+
+The reason of a gap is always the engine's own words (`Agent not deployed`, `the member's turn failed`,
+`its result was not accepted in verification`, `it did not run before the turn or cost budget ran out`, …),
+never provider or exception text.
+
+**When a chapter fails.** A chapter fails when its member's turn produces nothing (the member is not
+deployed, times out, errors) or throws. Then:
+
+1. With `retryOnOtherMember` (the default) it is handed **once** to the next member `assign` hands chapters
+   to — never a HUMAN member — and runs in the next wave; a `PLAN` note says so. A retry is not a rework:
+   `maxReworks` still counts only what VERIFY sends back, and a VERIFY rejection is never retried on
+   another member.
+2. Failing again (or with no other member to take it), it is a **gap** (`NOTE_GAP`) that the merge names,
+   and the run goes on — even under `protocol.onAgentFailure: ABORT`, which does not apply to chapter tasks.
+   Under `onUnitFailure: FAIL` the discussion fails, naming the chapter and its pages.
+
+**`maxCostPerUnit`** bounds a runaway chapter with the cost the group already tracks per member: after each
+of the chapter's turns, what the member's ledger grew by is added to the chapter. A chapter whose total
+reaches the bound gets no further attempt — no retry, no rework — and a `PLAN` note says so; a result its
+last turn produced is kept, since it is paid for. The check runs after a turn, so one turn can overshoot the
+bound: like `protocol.maxCostPerDiscussion`, it stops further spending rather than cutting a turn short. A
+member whose model has no price costs $0 and is never stopped.
+
+##### The `SUMMARY` cache: a repeat run is free
+
+A completed chapter result is stored on the document as a `SUMMARY` derived file under the key
+
+```text
+sum:<splitHash>:<pages>:<instrHash>:member:<agentId>@<agentVersion>:<model>
+```
+
+— the split, the chapter's pages, the first 16 hex characters of the SHA-256 of the rendered instruction and the member's task input (so\nthe discussion question is part of it),
+the member agent and version that produced it, and its model (`<type>/<model>` of its first LLM task; a
+`:` in any part is percent-encoded). Before a chapter task runs, the engine looks the key up on the
+document; a hit completes the task with the stored result as that member's entry, a `PLAN` note says
+"result reused from the document's summary cache", and **no member turn runs**. So a second identical run
+costs nothing for the chapters it finds.
+
+- **Owner-scoped.** The entry lives on the document's root and belongs to its owner, like every derived file;
+  the lookup is on the root the discussion holds. Two users who uploaded the same bytes have two roots and
+  share nothing. On a team-library document the team shares the cache by construction.
+- **Any change is a miss**: another split, other pages, another instruction, another member agent or version,
+  another model.
+- **Only a first attempt** looks up the cache: a rework (or a task a reviewer sent back) would otherwise get
+  the very result that was not accepted. The result of a rework replaces the stored one.
+- **Not cached:** a GROUP or HUMAN member, a member whose version or model is not known, a result waiting for
+  a person's approval (HITL `TASK`), and identical text already stored under another key (the store keeps
+  one copy per document).
+- A lookup that fails is a miss; a store that fails (a derived-file cap, a quota) is logged and never fails
+  the chapter.
 
 #### Task Dependencies
 
@@ -1536,7 +1791,7 @@ Guardrails for dynamic agent creation are configured per-group via `AgentGroupCo
     "allowedProviders": ["anthropic", "openai"],
     "allowedModels": {
       "anthropic": ["claude-sonnet-4-6"],
-      "openai": ["gpt-4o"]
+      "openai": ["gpt-6.2-sol"]
     }
   }
 }
@@ -1551,6 +1806,7 @@ Guardrails for dynamic agent creation are configured per-group via `AgentGroupCo
 | `maxCreatedAgentsPerDiscussion` | `5` | Cap on new agents created per discussion — counted across **all** members, not per member, including members whose turns run in parallel (each creation claims its slot on the live discussion before the agent is set up); a torn-down agent frees its slot |
 | `maxRecruitedAgentsPerDiscussion` | `10` | Cap on recruited agents per discussion |
 | `delegationTimeoutSeconds` | `60` | How long a delegating agent waits for its delegate's turn. Non-positive falls back to the default |
+| `delegationBudgetShare` | `0.8` | How much of what the caller has left under its cost ceiling one delegation is handed, above `0` up to `1`. With `1`, a delegation that times out ends the caller's turn at its next model round. Ignored without a ceiling; a value out of range falls back to the default |
 | `maxDelegationsPerTask` | `3` | Cap on delegations per task |
 | `maxDelegationDepth` | `3` | How deep a delegation chain may nest before it is refused. The ceiling travels with the chain: each hop applies the stricter of its own limit and the one it was handed, so a delegate with a higher limit cannot extend a chain the originator capped |
 | `allowedDelegationTargets` | `null` (any deployed agent) | Whitelist of agent ids a member may delegate to |
@@ -1658,8 +1914,8 @@ values after inheritance and defaults are applied, not the raw arguments. Omitti
   means *no restriction for that provider*.
 - **No provider named**: the model is about to be paired with the default
   provider, so that provider must itself appear in `allowedModels`. A config
-  restricting `openai` to `gpt-4o-mini` will not silently build an *anthropic*
-  agent running `gpt-4o-mini`.
+  restricting `openai` to `gpt-6-luna` will not silently build an *anthropic*
+  agent running `gpt-6-luna`.
 
 #### Cost ceilings across delegations
 
@@ -1667,10 +1923,10 @@ A delegated turn — `converse_with_agent`, or `create_sub_agent`'s initial mess
 — runs in a conversation of its own, and its spend is held to the caller's
 ceilings:
 
-- **Passed down.** What the caller has left under its effective ceiling
+- **Passed down.** A share (`delegationBudgetShare`, default `0.8`) of what the caller has left under its effective ceiling
   (`maxCostPerConversationUsd`, tightened by a schedule's `maxCostPerFire` or by a
   delegation that reached the caller) — after its recorded spend, the allowances
-  other delegations of the turn still hold, and what the calling tool loop has
+  its other delegations still hold, and what the calling tool loop has
   spent in this run and not yet recorded — travels as the reserved context
   `delegationMaxCostUsd`; the callee's turn is held to it, or to its own ceiling
   when that is tighter. A caller with nothing left does not delegate at all.
@@ -1682,21 +1938,64 @@ ceilings:
 
 A new callee conversation's start turn and its message turn share one allowance:
 what the start turn spent is subtracted before the message turn is sent. A message
-that is skipped on a continued conversation is not charged. A delegation that times out is charged what the callee had recorded when the caller gave up, and the rest of the allowance it handed down is held for the remainder of that caller turn, so the same money is not handed out twice in the turn. That hold is not persisted: spend the callee makes after the caller's turn has ended is not charged back to the caller's conversation (it is still metered to the tenant, and the callee stays held to the allowance passed down).
+that is skipped on a continued conversation is not charged.
 
-A delegated turn that pauses for human approval (`AWAITING_HUMAN`) is not over: a reviewer can resume it within the allowance it was handed. It is charged what it spent so far, and the rest of its allowance stays held for the caller's turn, as for a timeout. A start turn that pauses is reported as `PAUSED_FOR_APPROVAL` with the conversation id, and the message is not sent — also when the start used up the whole allowance.
+**Outstanding allowances.** Under a ceiling, each delegation's allowance is stored (`delegation_allowances`,
+MongoDB collection or PostgreSQL table) when it is admitted, and the record is deleted once the caller's stored
+conversation carries the whole charge (its steps note which delegation was charged how much,
+`audit:delegation_charges`). Until then, what those steps do not carry counts against the caller's ceiling — for the
+caller's next model rounds, for its later turns, and for whoever delegated to the caller:
 
-A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) holds the whole allowance for the rest of the caller's turn, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
+- **Timed out, or paused for approval** (`AWAITING_HUMAN`). The caller is charged what the callee has recorded, and
+  the rest of the allowance stays outstanding. Once the callee's turn has finished — late, or after a reviewer
+  resumed it — only what it really spent counts, from the caller's next turn on. That amount stays with the
+  record rather than in `audit:delegated_cost`, so the ceiling counts it but the conversation's reported cost does
+  not. A delegated turn whose write was never confirmed (`outcome_unknown`, `store_failure`) is treated as a pause.
+- **The caller's turn is not stored** (its write was refused, or its node died after the callee had answered). The
+  charge is lost with the turn, and the record counts what the callee spent.
+- **Nested.** What the callee's own delegations may still cost is counted into the callee's delegation. When the
+  callee returns while one of them is open, the caller keeps holding that part; while that cannot be read, it holds
+  the rest of the allowance.
+- **Cut off by the tool's own timeout** (`defaultToolTimeoutMs` or a `toolTimeoutsMs` entry shorter than
+  `delegationTimeoutSeconds`). Nothing is charged to the caller's step, which may already have been stored; the
+  record accounts for the whole delegation.
+- **A callee that never finishes** (its node died, its turn was discarded). The allowance stops counting after
+  `eddi.delegation.allowance-ttl` (default one hour) from the time the caller stopped waiting; what the callee had
+  stored by then is what counts. A callee that waits for an approval keeps its allowance for as long as it waits.
 
-**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so in five cases the caller's ceiling can be exceeded by the allowance of a delegation whose outcome it never saw — and in three of them repeatedly:
+A start turn that pauses is reported as `PAUSED_FOR_APPROVAL` with the conversation id, and the message is not sent — also when the start used up the whole allowance. A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) leaves the whole allowance outstanding until it expires, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
 
-- a later caller turn, while a timed-out callee is still spending (above): each later turn can hand the same money out again while that callee runs;
-- a later caller turn, while a paused callee waits for its reviewer: the hold ends with the caller's turn (a delegated turn whose write was never confirmed, `outcome_unknown` or `store_failure`, is settled as a pause, since it may have been stored paused), so a later turn can hand the same money out again, and what the callee spends once resumed is not charged back to the caller (a later continuation reads its baseline after the resume);
-- the caller's own next model rounds in the same turn: the tool loop's per-round check counts recorded spend, not holds, so after a timeout the model keeps the turn and can spend up to the held amount while the callee may too;
-- a nested delegation: when the callee's own delegation timed out and the callee then returned, the caller charges only what the callee recorded, not the allowance the callee still holds for its own callee, and releases its own hold; this can repeat for every further delegation of the turn, up to `maxDelegationsPerTask`.
-- a delegation cut off by the tool's own execution timeout (`defaultToolTimeoutMs` or a `toolTimeoutsMs` entry shorter than the delegation timeout; with the defaults, 120 s against 60 s, it is not): the caller's turn goes on without waiting for the cancelled call to settle, so what the callee had spent is charged to the caller's live memory only, and is lost if the caller's step was stored first. Keep a delegating tool's execution timeout above its `delegationTimeoutSeconds`.
+If the allowance cannot be stored, the delegation is refused. So is a message to a continued conversation whose id
+cannot be recorded with the allowance. A delegated turn the callee's user undid and replaced still counts for its
+delegation. A conversation without a ceiling stores nothing. The
+records hold conversation ids and amounts. Deleting a conversation, or erasing its user, deletes those of its own
+delegations and settles those of delegations to it at what it spent; if that cannot be read, the conversation is kept
+for a retry. When a deleted callee still has a delegation of its own open, that record is kept without the deleted
+conversation's id until its cost is final, since the original caller counts it.
 
-The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing these gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation. Until then these five cases are a known limit of the ceiling, accepted by the maintainers; the fix (an outstanding allowance per delegation that is persisted, counted by the round check, by later caller turns and by a nested delegation's caller, and settled when the callee's turn finishes) is tracked in [issue #1615](https://github.com/labsai/EDDI/issues/1615). Do not rely on `maxCostPerConversationUsd` or `maxCostPerFire` as a hard cap for an agent that delegates while these cases can occur; the tenant's monthly budget still meters every callee turn.
+If the stored allowances cannot be read, a conversation under a ceiling makes no paid call: the task serves its
+fallback answer (`llm:spend_refused:<taskId>` with `reason: delegation_accounting_unavailable`), a running tool loop
+stops, and delegations are refused. A read that fails at once is tried a second time first; after that the store is
+asked again after 5 seconds. Conversations without a ceiling are not affected.
+
+**Known limits of the ceiling.**
+
+- A call that is admitted below the ceiling completes, so a conversation can end above its ceiling by one call, and
+  so can each callee above its allowance.
+- A new callee conversation has its id only once its start turn ran. If the id cannot be recorded with the
+  allowance (two attempts), it is sent no message. Only when its start turn paused for approval, or its spend could
+  not be read, can what it spends later go uncounted after the allowance expires.
+- A callee that is still running when its allowance expires can spend after that without it being counted. Keep
+  `eddi.delegation.allowance-ttl` above the longest turn you expect.
+- Delegations made by a conversation's start turn (`CONVERSATION_START`) are held for that turn only: the
+  conversation has no id yet to store an allowance under. What such a callee spends after the caller stopped
+  waiting is not counted.
+- If a callee's own turn is not stored although it answered, what its finished delegations cost can count twice for
+  the original caller, which errs toward stopping early.
+- The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's
+  answer, so a turn another client ran on it in between is charged too, which errs toward stopping early.
+
+The tenant's monthly budget meters every callee turn in any case.
 
 #### Sub-agents outside a group discussion
 
@@ -2084,10 +2383,10 @@ the state it ended in (`CANCELLED`, `COMPLETED`, `FAILED`, …).
 |---|---|---|
 | `POST` | `/groupstore/groups` | Create group config |
 | `GET` | `/groupstore/groups/descriptors` | List group configs (`filter`, `index`, `limit`) |
-| `GET` | `/groupstore/groups/{id}` | Read group config |
-| `PUT` | `/groupstore/groups/{id}` | Update group config |
+| `GET` | `/groupstore/groups/{id}?version=` | Read group config (`version` is required) |
+| `PUT` | `/groupstore/groups/{id}?version=` | Update group config (`version` is required) |
 | `POST` | `/groupstore/groups/{id}?version=` | Duplicate a group config (new id) |
-| `DELETE` | `/groupstore/groups/{id}` | Delete group config (`?permanent=true` also deletes the standing-team workspace) |
+| `DELETE` | `/groupstore/groups/{id}?version=` | Delete group config (`version` is required; `&permanent=true` also deletes the standing-team workspace) |
 | `GET` | `/groupstore/groups/styles` | List discussion styles |
 | `POST` | `/groups/{groupId}/conversations` | Start discussion |
 | `GET` | `/groups/{groupId}/conversations/{id}` | Read transcript |
@@ -2392,6 +2691,18 @@ each of its turns:
   in that member's own conversation history, which its model is shown again on
   later turns until the history window drops it; to keep a leaked key's text
   away from the members, start a new discussion.
+- A **superseded** key (retired without being distrusted, see
+  [Agent Signing Keys → Superseding a key](agent-signing.md#superseding-a-key))
+  is refused too, whatever time an entry claims, once
+  `eddi.agents.signing.retired-key-grace` has passed since it was superseded:
+  entries it signed in a discussion that is still running are then withheld
+  (`SUPERSEDED`). So is an entry signed with a key weaker than its author's
+  [minimum signature algorithm](agent-signing.md#minimum-signature-algorithm)
+  (`BELOW_MINIMUM`), and an agent whose own newest key is below its minimum
+  does not sign. The minimum is the stricter of the author's own, read from its
+  current agent version, and the deployment's
+  `eddi.agents.signing.minimum-algorithm`, so it applies to an agent that
+  declares none.
 - An agent that has been deleted vouches for nothing either, whether it was
   deleted for good or can still be restored. An entry under its id is withheld
   from a verifying member, signed or not, when the discussion shows an agent
@@ -2438,11 +2749,12 @@ each of its turns:
 - The stored transcript is unchanged. Members that do not verify, the Manager,
   SSE and the REST and MCP readers see every entry as stored.
 - Each withheld entry is logged at ERROR the first time, with its index and
-  the reason (`UNSIGNED`, `UNKNOWN_KEY`, `REVOKED`, `OUT_OF_WINDOW`,
+  the reason (`UNSIGNED`, `UNKNOWN_KEY`, `REVOKED`, `SUPERSEDED`,
+  `BELOW_MINIMUM`, `OUT_OF_WINDOW`,
   `BAD_SIGNATURE`, `WRONG_ROUND`, `DUPLICATE`, `ENGINE_SYNTHESIS`,
   `NO_SUCH_AGENT`).
 - **Cost.** A verifying member checks every agent entry before each turn, but
-  each Ed25519 check is remembered on the node, so an entry costs one check
+  each signature check is remembered on the node, so an entry costs one check
   per node, not one per turn. Each pass still reads each distinct speaker's
   current agent version from the store, and every member, verifying or not,
   reads its own once per pass (two passes per turn: prompt and context).
@@ -2471,7 +2783,7 @@ Known bounds, so they are not discovered at runtime:
 | **Nested pauses** | A sub-group that pauses for approval or a human turn is cancelled and its member turn recorded `SKIPPED`. Nested HITL is not supported. |
 | **Groups over the OpenAI-compatible API** | `/v1` exposes deployed *agents* as models. A group is not addressable there; use the REST or MCP surfaces. |
 | **Groups over A2A** | An A2A peer can invoke an agent, not a group. |
-| **Peer verification: what is not signed** | Every prompt a verifying member receives is filtered (see [Signed contributions](#signed-contributions)), but some texts reach it without a signature of their own. The engine's notes are shown to it as the engine's, unauthenticated: a rework or task-failure note names a task's subject only as the group's records count it (`[withheld: this text could not be verified]` once a reader verifies and the subject comes from a plan or task tool that does not verify for every reader), and a verifying facilitator's briefing leaves out the convergence check's reason, which is the judge's reply; the note that a human-assigned task is not reworked still quotes its subject as stored. A task a member files with its task tools, or another team's agent hands off, is not signed: its text is that agent's as the engine recorded it, shown when that agent signs verifiably. A handoff an `onDecision` rule files renders the source team's decision record and names no agent, and one a person accepted from the intake inbox is the reviewer's to vouch for: both reach the run as configured task text. The cadence question quotes the pulled tasks under the user's name, marked as handed off where they were; a handed-off one a verifying member could not take as its agent's is not pulled (it goes to the intake inbox when filed, and waits on the backlog if its agent stops signing). So a team whose members require verification should accept handoffs with `REVIEW` intake, where a person approves the text first. Shared artifacts are not signed, so a member that requires verification gets no artifact tools. Lessons are read back as stored: a team's own lessons stored while none of its readers required verification, the lessons other teams share with it (quoted in its RETRO prompt), and the lessons the team scorecard tool returns for the team and the teams it oversees, which were checked only against the storing team's records rule; reading another team's lessons trusts that team's verification setting. A nested group's answer is shown relabelled, not verified. An agent `create_sub_agent` creates has no signing key and cannot be given one while it runs, so with any verifying reader its contributions are withheld as `UNSIGNED` and count for nothing in the group's records (see [Dynamic Agents](#dynamic-agents)). |
+| **Peer verification: what is not signed** | Every prompt a verifying member receives is filtered (see [Signed contributions](#signed-contributions)), but some texts reach it without a signature of their own. The engine's notes are shown to it as the engine's, unauthenticated: a rework or task-failure note names a task's subject only as the group's records count it (`[withheld: this text could not be verified]` once a reader verifies and the subject comes from a plan or task tool that does not verify for every reader), and a verifying facilitator's briefing leaves out the convergence check's reason, which is the judge's reply; the note that a human-assigned task is not reworked still quotes its subject as stored. A task a member files with its task tools, or another team's agent hands off, is not signed: its text is that agent's as the engine recorded it, shown when that agent signs verifiably. A handoff an `onDecision` rule files renders the source team's decision record and names no agent, and one a person accepted from the intake inbox is the reviewer's to vouch for: both reach the run as configured task text. The cadence question quotes the pulled tasks under the user's name, marked as handed off where they were; a handed-off one a verifying member could not take as its agent's is not pulled (it goes to the intake inbox when filed, and waits on the backlog if its agent stops signing). So a team whose members require verification should accept handoffs with `REVIEW` intake, where a person approves the text first. Shared artifacts are not signed, so a member that requires verification gets no artifact tools. Nor is a file a member shares with `shareWithGroup`: it reaches every member, a verifying one included. Lessons are read back as stored: a team's own lessons stored while none of its readers required verification, the lessons other teams share with it (quoted in its RETRO prompt), and the lessons the team scorecard tool returns for the team and the teams it oversees, which were checked only against the storing team's records rule; reading another team's lessons trusts that team's verification setting. A nested group's answer is shown relabelled, not verified. An agent `create_sub_agent` creates has no signing key and cannot be given one while it runs, so with any verifying reader its contributions are withheld as `UNSIGNED` and count for nothing in the group's records (see [Dynamic Agents](#dynamic-agents)). |
 | **Cross-node tool availability** | The task, artifact and recruit tools resolve the running discussion from an in-process registry. Member turns always run in the same JVM as their orchestrator, so this holds — but a discussion is only "live" on the node running it. |
 
 ## Configuration
@@ -2488,3 +2800,101 @@ secret, or — under the default `eddi.vault.grant-enforcement=enforce` — it w
 not deploy. See
 [secrets-vault.md → Agent Grants](secrets-vault.md#agent-grants-allowedagents).
 
+
+## Delegating to a group (`delegate_to_group`)
+
+A member agent can start **another group's** discussion on a question and receive
+its synthesized answer, with the LLM tool `delegateToGroup(groupId, instruction)`
+(whitelist slug `delegate_to_group`). It is the group counterpart of
+`converseWithAgent`: where that tool consults one agent, this one runs a whole
+discussion — for example a chapter fan-out of a document
+([`documentSplit`](#chapter-tasks-from-one-document-documentsplit)) started by an agent rather than by a
+client.
+
+It is opt-in by absence. The tool is assembled only when **all** of these hold:
+
+- the agent's LLM task has `enableBuiltInTools: true` and its whitelist names
+  `delegate_to_group` (or omits the whitelist — honoured only under a group policy,
+  like the other dynamic-agent tools);
+- a group policy governs the turn, its `dynamicAgents.enabled` and `allowDelegation` are `true`, and its
+  **`dynamicAgents.allowedGroupTargets`** names at least one group. `null` or an
+  empty list means **no** group — unlike `allowedDelegationTargets`, absence never
+  means "any";
+- the discussion the turn belongs to is less deep than `eddi.groups.max-depth`, so
+  one more nesting level can still run.
+
+A standalone conversation (no group policy) never gets the tool: it has no
+`dynamicAgents` block on which an operator could have allowed it.
+
+```json
+{
+  "dynamicAgents": {
+    "enabled": true,
+    "allowedGroupTargets": ["<group id of the chapter team>"],
+    "delegationTimeoutSeconds": 300,
+    "maxDelegationsPerTask": 2
+  }
+}
+```
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `allowedGroupTargets` | `null` (none: the tool is absent) | Group ids this group's members may start a discussion with. At most 50 entries and no blank ids, checked at save. A group stored before the field existed keeps working unchanged: no tool |
+
+**In the UI.** Two places edit the list, both by picking teams by name: the team's settings in Workforce
+(**Dynamic Agents**, below the delegation limits, where the two switches are as well) and the collaboration
+settings of the group page in the Manager. A stored team that no longer exists, or that you cannot see, stays
+in the list, marked, until you remove it. The form warns when `delegationTimeoutSeconds` is not shorter than
+the member's own turn.
+
+When the model calls it, the tool checks, in this order: dynamic agents and delegation enabled;
+the group is on `allowedGroupTargets`; it is not the group of the discussion the
+turn belongs to; the conversation's user may **use** the group (the same USE check
+`converseWithAgent` applies to the agent it consults: the user's own groups, groups shared with them
+directly and published groups count, a share with one of their teams does not); the new discussion, one level deeper than
+the current one, fits `eddi.groups.max-depth`; and `maxDelegationsPerTask`, which
+`delegateToGroup` and `converseWithAgent` count together. A refusal is returned to
+the model as text and starts nothing.
+
+The discussion runs as the conversation's user, under the **group's own** cost
+ceiling (`protocol.maxCostPerDiscussion`). Nothing of the calling discussion is handed
+down: not its remaining budget, not its turn limit, not its cancel (a GROUP member's
+nested discussion inherits all three), and the new discussion's spend is not charged
+back to it. A target group with a `teamBudget` is held to it like a root discussion:
+refused when the team's month is spent (the refusal comes back as text), cut at the
+team ceiling, and its spend charged to that team. The tool
+waits for the answer for up to `delegationTimeoutSeconds`, cut to end five seconds
+(at most half) before the task's tool execution timeout (`toolTimeoutsMs` /
+`defaultToolTimeoutMs`, two minutes by default) so it can still answer. When the
+discussion takes longer, the tool answers with its `groupConversationId` and status
+`IN_PROGRESS`, and the discussion keeps running; its answer is read later through the
+REST API or the MCP tools, as for any discussion — the agent has no tool to fetch it.
+A discussion that paused for a person, failed, was rejected or cancelled is reported
+with its status, never as an answer. The wait also runs inside the calling member's
+own turn, which the calling group bounds with `protocol.agentTimeoutSeconds` (180 s by
+default): keep `delegationTimeoutSeconds` below it, or the member's turn ends before
+the tool can answer.
+
+The discussion views of the Manager and Workforce mark such a discussion as started by a member of another team
+(`delegated: true`); the record does not say which team.
+
+A delegated discussion runs one level deep, so it is a nested discussion for user events: a pause for approval or human input emits no event to the user and cannot be continued or followed up as a nested child; the tool's PAUSED answer is the only signal, and a person must act on it through the group conversation itself.
+
+**Files.** When the agent's [`documents.sharing.delegation`](langchain.md#handing-files-to-a-delegated-agent)
+is on and the conversation holds a stored file, the tool takes a third argument,
+`attachments`: names of files of the conversation, as `listAttachments` shows them
+(or a part such as `report.pdf#u3`). The model never passes a reference or a
+conversation: names are resolved against the conversation's own listing, and the
+rules of a delegation share apply — withheld files are not offered,
+`sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` and the
+part resolution hold. `sharing.maxDepth` holds across the group hop: the
+discussion's members (and the members of its sub-groups) are given the hops the files
+have already travelled and the ceiling they arrived with, so a member that may share
+files onward applies the stricter of that and its own `maxDepth`. The discussion receives the files as stored references taken
+from the calling conversation, which it accepts only when that conversation can
+read them (as for a nested group), and every member is granted them. The result
+names what was handed on, what was refused and why, and anything the discussion did
+not take. Each delivered file is audited and counted under
+`eddi_attachment_shared_total{path="group_delegation"}`. When the wait ends first,
+the files handed over are audited as delivered once the discussion has reported its
+id, without confirming each; if it has not reported one yet, they are not audited.

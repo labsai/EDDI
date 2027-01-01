@@ -155,6 +155,10 @@ class McpResourceBridgeTest {
         var request = ToolExecutionRequest.builder().name("dead_read_resource").arguments("{\"uri\":\"eddi://x\"}").build();
 
         var failure = assertThrows(ToolFailureException.class, () -> bridge.executors().get("dead_read_resource").execute(request, null));
+
+        // Without a uri nothing is sent, so that is a failure too and no answer.
+        var noUri = ToolExecutionRequest.builder().name("dead_read_resource").arguments("{}").build();
+        assertThrows(ToolFailureException.class, () -> bridge.executors().get("dead_read_resource").execute(noUri, null));
         assertTrue(failure.getMessage().startsWith("Error reading resource"), failure.getMessage());
     }
 

@@ -13,6 +13,7 @@ import com.mongodb.WriteError;
 import com.mongodb.bulk.BulkWriteError;
 import com.mongodb.bulk.BulkWriteResult;
 import com.mongodb.bulk.WriteConcernError;
+import com.mongodb.client.AggregateIterable;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
@@ -30,6 +31,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -57,6 +59,31 @@ class AuditStoreTest {
         AuditEntry entry = createEntry("conv-1", "agent-1");
         store.appendEntry(entry);
         verify(collection).insertOne(any(Document.class));
+    }
+
+    @Test
+    @DisplayName("firstSignedSequences — one aggregation, with a bounded branch per conversation")
+    void firstSignedSequences() {
+        AggregateIterable<Document> found = mock(AggregateIterable.class);
+        ArgumentCaptor<List<Document>> pipeline = ArgumentCaptor.captor();
+        when(collection.aggregate(pipeline.capture())).thenReturn(found);
+        doAnswer(call -> {
+            call.<Consumer<Document>>getArgument(0).accept(new Document("conversationId", "conv-2").append("sequence", 4L));
+            return null;
+        }).when(found).forEach(any());
+
+        assertEquals(Map.of("conv-2", 4L), store.firstSignedSequences(List.of("conv-1", "conv-2", "conv-2")));
+
+        List<Document> asked = pipeline.getValue();
+        assertEquals("conv-1", asked.getFirst().get("$match", Document.class).getString("conversationId"));
+        assertTrue(asked.contains(new Document("$limit", 1)));
+        assertEquals(1, asked.stream().filter(stage -> stage.containsKey("$unionWith")).count());
+        List<Document> second = asked.getLast().get("$unionWith", Document.class).getList("pipeline", Document.class);
+        assertEquals("conv-2", second.getFirst().get("$match", Document.class).getString("conversationId"));
+        assertTrue(second.contains(new Document("$limit", 1)));
+
+        assertTrue(store.firstSignedSequences(List.of()).isEmpty());
+        verify(collection, times(1)).aggregate(anyList());
     }
 
     // ==================== appendBatch ====================
@@ -175,6 +202,8 @@ class AuditStoreTest {
                 "per-conversation reads filter and sort together: " + created);
         assertTrue(created.stream().anyMatch(i -> i.contains("conversationId") && i.contains("sequence")),
                 "maxSequence sorts by sequence within a conversation on the submit path: " + created);
+        assertTrue(created.contains("{\"taskId\": 1, \"timestamp\": -1, \"_id\": -1}"),
+                "the listing by task filters and sorts together: " + created);
     }
 
     private static MongoWriteException writeException(int code) {
@@ -497,10 +526,13 @@ class AuditStoreTest {
 
         store.getEntriesByTask("ai.labs.admin", "admin-ann", 0, 10);
         store.getEntriesByTask("ai.labs.admin", null, 0, 10);
+        store.getEntriesByTask("ai.labs.documents.library", null, "00ff", 0, 10);
 
         ArgumentCaptor<Bson> filters = ArgumentCaptor.forClass(Bson.class);
-        verify(collection, times(2)).find(filters.capture());
+        verify(collection, times(3)).find(filters.capture());
         assertEquals(new Document("taskId", "ai.labs.admin").append("userId", "admin-ann"), filters.getAllValues().get(0));
+        assertEquals(new Document("taskId", "ai.labs.documents.library").append("output.documentId", "00ff"), filters.getAllValues().get(2));
         assertEquals(new Document("taskId", "ai.labs.admin"), filters.getAllValues().get(1));
+        verify(iterable, times(3)).sort(new Document("timestamp", -1).append("_id", -1));
     }
 }

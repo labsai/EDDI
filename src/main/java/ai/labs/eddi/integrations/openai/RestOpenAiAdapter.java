@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.openai;
 
 import ai.labs.eddi.engine.internal.SseStreams;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionRequest;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionResponse;
 import ai.labs.eddi.integrations.openai.model.ChatMessage;
@@ -31,6 +32,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
+import java.io.IOException;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import org.jboss.resteasy.reactive.NoCache;
@@ -263,12 +265,15 @@ public class RestOpenAiAdapter {
     private Response streamingResponse(OpenAiConversationBridge.PreparedTurn turn,
                                        String completionId, String model, long created, boolean includeUsage,
                                        SseStreams.Slot slot) {
+        // The body, and the slot's expiry, run after this @OrgBound method has
+        // returned: capture the org now (plan §6.2).
+        OrgPropagation.Captured org = OrgPropagation.capture();
         // A body that never starts in time: the slot frees itself and a stateless
         // turn's
         // throwaway conversation, which only bridge.stream would otherwise have ended,
         // is ended here.
-        slot.onExpired(() -> bridge.abandon(turn));
-        StreamingOutput body = out -> {
+        slot.onExpired(() -> org.run(() -> bridge.abandon(turn)));
+        StreamingOutput turnBody = out -> {
             // The body owns the stream slot from here and frees it in the finally. Start
             // and expiry compete: a body that lost writes nothing, since the slot's
             // capacity may already be another stream's (onExpired settled the turn).
@@ -298,6 +303,18 @@ public class RestOpenAiAdapter {
                 } else {
                     slot.releaseFailed();
                 }
+            }
+        };
+        StreamingOutput body = out -> {
+            try {
+                org.call(() -> {
+                    turnBody.write(out);
+                    return null;
+                });
+            } catch (IOException | RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException(e);
             }
         };
         return Response.ok(body)

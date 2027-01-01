@@ -21,4 +21,5 @@ export const WORKFORCE_SUBPAGES: ReadonlySet<string> = new Set([
   "analytics",
   "chat",
   "memory",
+  "documents",
 ]);

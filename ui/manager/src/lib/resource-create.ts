@@ -38,6 +38,8 @@ export interface InitialResourceFields {
   description?: string;
   /** Only read for a type that `needsServerUrl`. */
   mcpServerUrl?: string;
+  /** Only read for a knowledge base: one that answers nobody but its creator. */
+  ownerOnly?: boolean;
 }
 
 /** The body of the create request for a resource of this type. */
@@ -54,6 +56,9 @@ export function initialResourceBody(
   }
   if (needsServerUrl(typeSlug)) {
     return { mcpServerUrl: fields.mcpServerUrl?.trim() ?? "" };
+  }
+  if (typeSlug === "rag" && fields.ownerOnly) {
+    return { audience: "OWNER" };
   }
   return {};
 }

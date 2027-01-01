@@ -35,9 +35,11 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.memory.IConversationCheckpointStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.OwedMemoryWriter;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.runtime.BoundedLogStore;
@@ -45,6 +47,7 @@ import ai.labs.eddi.engine.runtime.IDatabaseLogs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
@@ -172,6 +175,13 @@ public class GdprComplianceService {
      */
     @Inject
     ErasureGuard erasureGuard;
+
+    /**
+     * Stored allowances of delegations between conversations. Field-injected; null
+     * when the service is built by hand.
+     */
+    @Inject
+    Instance<DelegationLedger> delegationLedger;
 
     /**
      * The keyed pseudonym for database logs, log lines and compliance records (L9).
@@ -864,6 +874,20 @@ public class GdprComplianceService {
                     checkpointsDeleted, pseudonym);
         }
 
+        // 4b-0. Delete the stored allowances of the user's conversations' delegations,
+        // and settle those of delegations to them (from their steps, so before the
+        // snapshots go). They hold conversation ids and amounts.
+        if (delegationLedger != null && delegationLedger.isResolvable()) {
+            for (String convId : conversationIds) {
+                try {
+                    delegationLedger.get().conversationDeleted(convId);
+                } catch (Exception e) {
+                    dependentCleanupIncomplete = true;
+                    recordFailure(failedSteps, "delegationAllowances", e, pseudonym);
+                }
+            }
+        }
+
         // 4b-bis. Delete the vault slots holding the user's scope:"secret" property
         // values. Each auto-vaulted write owns its own slot, named after a hash of
         // the user (AutoVaultedSecrets), so the default tenant is swept for them —
@@ -1073,6 +1097,11 @@ public class GdprComplianceService {
         // reports what the user had when the erasure started.
         try {
             userMemoryStore.deleteAllForUser(userId);
+            if (erasureGuard != null) {
+                // An owed memory that could not be withdrawn is a memory still to remove.
+                // No row count: a turn may write between the delete and the count.
+                erasureGuard.verifyUserErased(OwedMemoryWriter.NAME, userId, () -> 0);
+            }
         } catch (Exception e) {
             recordFailure(failedSteps, "userMemoriesResweep", e, pseudonym);
         }
@@ -1146,7 +1175,9 @@ public class GdprComplianceService {
         // between the run and its retry: with the account gone, the retry would read
         // the id as an address the operator named and reach that address's email
         // ledger, suppression entries and email identities, which the first run kept
-        // because an account had that id.
+        // because an account had that id. The same holds while a removal is still
+        // outstanding: the erasure is repeated to see whether anything is left, so
+        // they are kept then too, and named in `outstanding` rather than as failed.
         // 8a. Record the erasure again, now, before the participants pseudonymise the
         // stored rows: a decision made while the cascade ran is covered by this time,
         // and a projection that inserts such a row either re-checks after this write
@@ -1157,6 +1188,8 @@ public class GdprComplianceService {
         Map<String, Long> additionalDeleted = new LinkedHashMap<>();
         Map<String, Object> participantBases = new LinkedHashMap<>();
         List<String> notices = new ArrayList<>();
+        List<String> reviewItems = new ArrayList<>();
+        List<String> outstanding = new ArrayList<>();
         boolean finalRecordWritten = false;
         for (IGdprParticipant participant : participants()) {
             if (participant.order() >= IGdprParticipant.LAST && !finalRecordWritten) {
@@ -1173,17 +1206,38 @@ public class GdprComplianceService {
                         new IllegalStateException("kept until " + List.copyOf(failedSteps) + " succeed; retry the erasure"), pseudonym);
                 continue;
             }
+            if (participant.order() >= IGdprParticipant.LAST && !outstanding.isEmpty()) {
+                outstanding.add(participant.name() + KEPT_WHILE_OUTSTANDING);
+                continue;
+            }
             // Read before the erase: the basis may come from a record the erase removes.
             collectAuditBasis(participant, userId, participantBases, pseudonym);
             collectNotices(participant, userId, IGdprParticipant.Operation.ERASURE, notices, pseudonym);
             try {
-                long removed = participant.erase(userId);
+                IGdprParticipant.Erased erased = participant.eraseReporting(userId);
+                long removed = erased.removed();
                 additionalDeleted.put(participant.name(), removed);
+                erased.outstanding().forEach(item -> outstanding.add(participant.name() + ": " + item));
                 if (removed > 0) {
-                    LOGGER.infof("[GDPR] Deleted %d %s records [%s]", removed, participant.name(), pseudonym);
+                    LOGGER.infof("[GDPR] %s: %d records [%s]", participant.name(), removed, pseudonym);
                 }
             } catch (Exception e) {
+                if (e instanceof IGdprParticipant.PartlyErasedException partly) {
+                    // Both are true: the step has to be repeated, and this is owed as well.
+                    partly.outstanding().forEach(item -> outstanding.add(participant.name() + ": " + item));
+                }
                 recordFailure(failedSteps, participant.name(), e, pseudonym);
+                continue;
+            }
+            // Its own step: the count above stands whatever happens here, and a list
+            // that could not be read is reported as such, never as an empty one.
+            try {
+                List<String> kept = participant.reviewItems(userId);
+                if (kept != null) {
+                    reviewItems.addAll(kept);
+                }
+            } catch (Exception e) {
+                recordFailure(failedSteps, participant.name() + REVIEW_ITEMS_STEP, e, pseudonym);
             }
         }
         // 8b. And once more after the participants: they pseudonymise every stored row
@@ -1211,7 +1265,7 @@ public class GdprComplianceService {
                 auditPseudonymized, attachmentsDeleted, journalEntriesDeleted,
                 checkpointsDeleted, groupConversationsDeleted, sharedArtifactsDeleted,
                 schedulesDeleted, connectionGrantsDeleted, autoVaultedSecretsDeleted, failedSteps, Instant.now(), additionalDeleted,
-                auditRedacted, notices);
+                auditRedacted, notices, reviewItems, outstanding);
 
         if (result.complete()) {
             LOGGER.infof("[GDPR] Erasure cascade complete [%s]: "
@@ -1221,10 +1275,10 @@ public class GdprComplianceService {
                     mappingsDeleted, groupConversationsDeleted, sharedArtifactsDeleted, schedulesDeleted,
                     connectionGrantsDeleted, logsPseudonymized, auditPseudonymized);
         } else {
-            LOGGER.errorf("[GDPR] Erasure cascade INCOMPLETE [%s] — failed steps: %s. "
+            LOGGER.errorf("[GDPR] Erasure cascade INCOMPLETE [%s] — failed steps: %s, outstanding: %s. "
                     + "memories=%d, conversations=%d, checkpoints=%d, mappings=%d, "
                     + "groupConversations=%d, sharedArtifacts=%d, schedules=%d, connectionGrants=%d, logs=%d, audit=%d",
-                    pseudonym, result.failedSteps(), memoriesDeleted, conversationsDeleted, checkpointsDeleted,
+                    pseudonym, result.failedSteps(), result.outstanding(), memoriesDeleted, conversationsDeleted, checkpointsDeleted,
                     mappingsDeleted, groupConversationsDeleted, sharedArtifactsDeleted, schedulesDeleted,
                     connectionGrantsDeleted, logsPseudonymized, auditPseudonymized);
         }
@@ -1246,10 +1300,18 @@ public class GdprComplianceService {
         auditDetails.put("logsPseudonymized", logsPseudonymized);
         auditDetails.put("auditPseudonymized", auditPseudonymized);
         auditDetails.put("auditRedacted", auditRedacted);
-        additionalDeleted.forEach((participant, removed) -> auditDetails.put(participant + "Deleted", removed));
+        additionalDeleted.forEach((participant, removed) -> auditDetails.put(countKey(participant), removed));
         auditDetails.putAll(participantBases);
         if (!notices.isEmpty()) {
             auditDetails.put("notices", List.copyOf(notices));
+        }
+        if (!reviewItems.isEmpty()) {
+            // The number only: an item names a document, whose name can name the person,
+            // and a ledger entry cannot be corrected later.
+            auditDetails.put("reviewItemsCount", reviewItems.size());
+        }
+        if (!outstanding.isEmpty()) {
+            auditDetails.put("outstandingCount", outstanding.size());
         }
         auditDetails.put("complete", result.complete());
         auditDetails.put("failedSteps", result.failedSteps());
@@ -1257,6 +1319,25 @@ public class GdprComplianceService {
         submitComplianceAuditEntry(AuditLedgerService.GDPR_ERASURE_EVENT, pseudonym, auditDetails);
 
         return result;
+    }
+
+    /**
+     * Follows the name of a participant kept because removals are still
+     * outstanding.
+     */
+    static final String KEPT_WHILE_OUTSTANDING = ": kept on purpose until the removals listed here are made, because a repeated "
+            + "erasure decides by it which mail data belongs to this account. Repeat the erasure once they are made; that removes it.";
+
+    /** Appended to a participant's name when its review items cannot be read. */
+    static final String REVIEW_ITEMS_STEP = "ReviewItems";
+
+    /**
+     * The compliance entry's key of a participant's count: {@code <name>Deleted},
+     * or the name itself when it already says what happened to the records
+     * ({@code teamDocumentsRetained} is not a deletion).
+     */
+    static String countKey(String participant) {
+        return participant.endsWith("Deleted") || participant.endsWith("Retained") ? participant : participant + "Deleted";
     }
 
     /**
@@ -1486,11 +1567,16 @@ public class GdprComplianceService {
      * compliance entry the caller writes.
      */
     private UserDataExport assembleExport(String userId, String pseudonym, Map<String, Object> exportDetails) {
+        // Sections a store error left empty or short. Named in the bundle and in the
+        // audit entry: an empty section otherwise reads as "nothing held".
+        var failedCategories = new LinkedHashSet<String>();
+
         // 1. User memories
         var memories = new ArrayList<UserMemoryEntry>();
         try {
             memories.addAll(userMemoryStore.getAllEntries(userId));
         } catch (Exception e) {
+            failedCategories.add("memories");
             LOGGER.errorf(e, "[GDPR] Failed to export memories [%s]", pseudonym);
         }
 
@@ -1501,6 +1587,9 @@ public class GdprComplianceService {
         try {
             conversationIds = conversationMemoryStore.getConversationIdsByUserId(userId);
         } catch (Exception e) {
+            failedCategories.add("conversations");
+            // Attachments are found through the conversations.
+            failedCategories.add("attachments");
             LOGGER.errorf(e, "[GDPR] Failed to resolve conversation ids for export [%s]", pseudonym);
         }
 
@@ -1549,7 +1638,7 @@ public class GdprComplianceService {
                             snapshot.getAgentId(),
                             snapshot.getAgentVersion(),
                             snapshot.getConversationState(),
-                            snapshot.getConversationOutputs(),
+                            RestrictedTaskErrors.withholdIn(snapshot),
                             descriptor != null ? descriptor.getTitle() : null,
                             descriptor != null && descriptor.isPinned()));
                 } else {
@@ -1573,19 +1662,24 @@ public class GdprComplianceService {
         try {
             managedConversations.addAll(userConversationStore.getAllForUser(userId));
         } catch (Exception e) {
+            failedCategories.add("managedConversations");
             LOGGER.errorf(e, "[GDPR] Failed to export managed conversations [%s]",
                     pseudonym);
         }
         // 4. Audit entries (capped at 10,000 to avoid excessive export size)
+        boolean auditEntriesTruncated = false;
         var auditExportEntries = new ArrayList<UserDataExport.AuditExportEntry>();
         try {
-            var auditEntries = auditStore.getEntriesByUserId(userId, 0, AUDIT_EXPORT_LIMIT);
-            for (var ae : auditEntries) {
+            // One more than the cap, so a full page tells "exactly the cap" from "more".
+            var auditEntries = auditStore.getEntriesByUserId(userId, 0, AUDIT_EXPORT_LIMIT + 1);
+            auditEntriesTruncated = auditEntries.size() > AUDIT_EXPORT_LIMIT;
+            for (var ae : auditEntries.subList(0, Math.min(auditEntries.size(), AUDIT_EXPORT_LIMIT))) {
                 auditExportEntries.add(new UserDataExport.AuditExportEntry(
                         ae.conversationId(), ae.agentId(), ae.taskType(),
                         ae.durationMs(), ae.llmDetail(), ae.timestamp()));
             }
         } catch (Exception e) {
+            failedCategories.add("auditEntries");
             LOGGER.errorf(e, "[GDPR] Failed to export audit entries [%s]",
                     pseudonym);
         }
@@ -1593,7 +1687,6 @@ public class GdprComplianceService {
         // 4b. Group discussions the user started (Art. 15/20 — erased as theirs by
         // step 5c of the cascade, so exported as theirs too), capped like the
         // conversations and reported as truncated when the cap bites.
-        var failedCategories = new ArrayList<String>();
         var groupConversationEntries = new ArrayList<UserDataExport.GroupConversationExportEntry>();
         boolean groupConversationsTruncated = false;
         Set<String> blobOwnerIds = new LinkedHashSet<>(conversationIds);
@@ -1661,12 +1754,14 @@ public class GdprComplianceService {
                     } catch (Exception e) {
                         // Isolate per conversation so one bad lookup doesn't truncate
                         // the whole export (mirrors the conversation-snapshot block above).
+                        failedCategories.add("attachments");
                         LOGGER.warnf("[GDPR] Skipping attachments for conversation %s during export: %s",
                                 convId, e.getMessage());
                     }
                 }
             }
         } catch (Exception e) {
+            failedCategories.add("attachments");
             LOGGER.errorf(e, "[GDPR] Failed to export attachment metadata [%s]", pseudonym);
         }
 
@@ -1683,6 +1778,7 @@ public class GdprComplianceService {
                 }
             }
         } catch (Exception e) {
+            failedCategories.add("connectionGrants");
             LOGGER.errorf(e, "[GDPR] Failed to export connection grants [%s]", pseudonym);
         }
 
@@ -1705,6 +1801,7 @@ public class GdprComplianceService {
         exportDetails.put("conversationsFailed", failedConversationIds.size());
         exportDetails.put("managedConversationsExported", managedConversations.size());
         exportDetails.put("auditEntriesExported", auditExportEntries.size());
+        exportDetails.put("auditEntriesTruncated", auditEntriesTruncated);
         exportDetails.put("attachmentsExported", attachmentEntries.size());
         exportDetails.put("connectionGrantsExported", connectionGrants.size());
         exportDetails.put("groupConversationsExported", groupConversationEntries.size());
@@ -1742,7 +1839,7 @@ public class GdprComplianceService {
                 conversations, managedConversations, auditExportEntries, attachmentEntries,
                 totalConversations, conversationsTruncated, failedConversationIds, connectionGrants, additionalData,
                 groupConversationEntries, groupConversationsTruncated, sharedArtifactEntries, sharedArtifactsTruncated,
-                failedCategories, notices);
+                List.copyOf(failedCategories), notices, auditEntriesTruncated);
     }
 
     // === Right to Restriction of Processing (GDPR Art. 18) ===

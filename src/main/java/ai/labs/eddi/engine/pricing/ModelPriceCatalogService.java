@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.pricing;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.pricing.model.ModelPriceCatalog;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
 import ai.labs.eddi.engine.pricing.model.UnpricedPolicy;
@@ -111,6 +112,10 @@ public class ModelPriceCatalogService {
      */
     @Scheduled(every = "30s", delayed = "30s", identity = "model-price-catalog-refresh", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void refresh() {
+        OrgJobs.run("job:ModelPriceCatalogService.refresh", () -> refreshBound());
+    }
+
+    private void refreshBound() {
         try {
             publish(store.read().orElse(ModelPriceCatalog.EMPTY));
         } catch (RuntimeException e) {

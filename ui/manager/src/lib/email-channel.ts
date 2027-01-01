@@ -1,5 +1,6 @@
 /**
- * The `email` channel integration: EDDI polls an IMAP mailbox and every new mail
+ * The `email` channel integration: EDDI polls a mailbox (IMAP, or Microsoft
+ * Graph with `transport: graph`) and every new mail
  * starts an agent turn. In `trigger` mode no reply is ever sent; in
  * `conversation` mode the agent replies in the thread over SMTP, to the
  * authenticated sender only.
@@ -11,8 +12,26 @@
  * stricter.
  */
 
-/** The keys that are always written, whatever the user chose. */
+/** The keys a fresh integration starts with: the IMAP transport. */
 export const EMAIL_FIXED_KEYS = { transport: "imap" } as const;
+
+/** `imap` (IMAP in, SMTP out) or `graph` (Microsoft Graph: delta in, sendMail out). */
+export const EMAIL_TRANSPORTS = ["imap", "graph"] as const;
+export type EmailTransport = (typeof EMAIL_TRANSPORTS)[number];
+
+/** Keys only the IMAP transport reads; the backend refuses them with a value on a Graph integration. */
+export const EMAIL_IMAP_ONLY_KEYS = ["host", "port", "smtpHost", "smtpPort"] as const;
+
+/** Keys only the Graph transport reads. */
+export const EMAIL_GRAPH_ONLY_KEYS = ["mailbox", "canaryMailbox"] as const;
+
+/** The folder a Graph integration moves processed mail to unless the user names another. */
+export const EMAIL_GRAPH_DEFAULT_MOVE = "move:EDDI Processed";
+
+/** The transport of a platformConfig: `graph` when it says so, in any case, else `imap`. */
+export function emailTransport(pc: Record<string, string>): EmailTransport {
+  return (pc.transport ?? "").trim().toLowerCase() === "graph" ? "graph" : "imap";
+}
 
 export const EMAIL_MODES = ["trigger", "conversation"] as const;
 export type EmailMode = (typeof EMAIL_MODES)[number];
@@ -83,6 +102,8 @@ export const EMAIL_PORTS = ["993", "143"] as const;
 export const EMAIL_ACT_WHEN = ["always", "addressed"] as const;
 export const EMAIL_MAX_ALIASES = 20;
 export const EMAIL_MAX_MENTIONS_PER_TARGET = 10;
+/** Most targets one target may consult (`ChannelTarget.MAX_CONSULTABLE`). */
+export const EMAIL_MAX_CONSULTABLE_PER_TARGET = 10;
 export const EMAIL_IDENTITY_MODES = ["perSender", "integration"] as const;
 export const EMAIL_ATTACHMENT_MODES = ["drop", "metadata", "store"] as const;
 
@@ -136,13 +157,14 @@ export const EMAIL_MAX_TEMPLATE_CHARS = 4000;
 export const EMAIL_MAX_OWNER_ADDRESSES = 5;
 
 /**
- * A fresh email platformConfig: trigger mode, the fixed keys and `actWhen:
- * addressed` — a new mailbox stays quiet on threads it is only copied on. The
- * backend default stays `always`, so an existing integration never changes;
- * every other key is at its backend default.
+ * A fresh email platformConfig: trigger mode and the fixed keys; every other key
+ * is at its backend default. `actWhen` is not preselected: `addressed` counts
+ * only the `To` a sender's DKIM signature covers, so with a provider that does
+ * not sign `To` a first mail to the mailbox would be refused unanswered. The
+ * author chooses it knowingly, under the hint that says so.
  */
 export function initialEmailPlatformConfig(): Record<string, string> {
-  return { mode: "trigger", actWhen: "addressed", ...EMAIL_FIXED_KEYS };
+  return { mode: "trigger", ...EMAIL_FIXED_KEYS };
 }
 
 /**
@@ -152,9 +174,12 @@ export function initialEmailPlatformConfig(): Record<string, string> {
  */
 export function withEmailFixedKeys(pc: Record<string, string>): Record<string, string> {
   const mode = emailMode(pc);
-  const next: Record<string, string> = { ...pc, mode, ...EMAIL_FIXED_KEYS };
+  const transport = emailTransport(pc);
+  const next: Record<string, string> = { ...pc, mode, transport };
   const foreign: readonly string[] = mode === "conversation" ? EMAIL_TRIGGER_ONLY_KEYS : EMAIL_CONVERSATION_KEYS;
   for (const key of foreign) delete next[key];
+  const otherTransport: readonly string[] = transport === "graph" ? EMAIL_IMAP_ONLY_KEYS : EMAIL_GRAPH_ONLY_KEYS;
+  for (const key of otherTransport) delete next[key];
   if (mode === "conversation") delete next.requireAuthentication;
   if (!repliesToThread(next)) {
     for (const key of EMAIL_THREAD_AUDIENCE_KEYS) delete next[key];
@@ -218,6 +243,10 @@ export type EmailProblem =
   | "maxMessageBytes"
   | "inputTemplateTooLong"
   | "maxTurnsPerSenderPerDay"
+  | "maxTurnsPerDay"
+  | "acceptedRecipientsInvalid"
+  | "trustedBounceDomainsInvalid"
+  | "signedRecipientNeedsAuthentication"
   | "dailyCostBudgetUsd"
   | "ownerNotifyTooMany"
   | "ownerNotifyInvalid"
@@ -229,6 +258,10 @@ export type EmailProblem =
   | "replyTemplateTooLong"
   | "aiDisclosureTooLong"
   | "maxRepliesPerThreadPerHour"
+  | "graphMoveRequired"
+  | "mailboxInvalid"
+  | "canaryInvalid"
+  | "canarySameMailbox"
   | "replyAudienceNeedsAddressed"
   | "replyAllowedRecipientsRequired"
   | "replyAllowedRecipientsInvalid"
@@ -244,7 +277,13 @@ export type EmailProblem =
   | "targetAddressInvalid"
   | "targetAddressNotReceived"
   | "targetAddressDuplicate"
-  | "targetAllowedSendersInvalid";
+  | "targetAllowedSendersInvalid"
+  | "consultableUnknown"
+  | "consultableSelf"
+  | "consultableNotAgent"
+  | "consultableTooMany"
+  | "consultableDuplicate"
+  | "consultableObserver";
 
 export function emailConfigProblems(pc: Record<string, string>): EmailProblem[] {
   const problems: EmailProblem[] = [];
@@ -252,16 +291,21 @@ export function emailConfigProblems(pc: Record<string, string>): EmailProblem[] 
   if (!connection) problems.push("connectionRequired");
   else if (connection.includes("${")) problems.push("connectionReference");
 
-  const host = (pc.host ?? "").trim();
-  if (!host) problems.push("hostRequired");
-  else if (IPV4_RE.test(host) || host.includes(":") || host.startsWith("[")) problems.push("hostIpLiteral");
-  else if (!HOST_RE.test(host)) problems.push("hostInvalid");
+  const graph = emailTransport(pc) === "graph";
+  if (graph) {
+    problems.push(...graphProblems(pc));
+  } else {
+    const host = (pc.host ?? "").trim();
+    if (!host) problems.push("hostRequired");
+    else if (IPV4_RE.test(host) || host.includes(":") || host.startsWith("[")) problems.push("hostIpLiteral");
+    else if (!HOST_RE.test(host)) problems.push("hostInvalid");
+  }
 
   const address = (pc.address ?? "").trim();
   if (!address) problems.push("addressRequired");
   else if (!EMAIL_RE.test(address)) problems.push("addressInvalid");
 
-  if (pc.port !== undefined && pc.port.trim() !== "" && !(EMAIL_PORTS as readonly string[]).includes(pc.port.trim())) {
+  if (!graph && pc.port !== undefined && pc.port.trim() !== "" && !(EMAIL_PORTS as readonly string[]).includes(pc.port.trim())) {
     problems.push("port");
   }
 
@@ -279,6 +323,18 @@ export function emailConfigProblems(pc: Record<string, string>): EmailProblem[] 
   if (!intInRange(pc.maxMessageBytes, 1024, 52428800)) problems.push("maxMessageBytes");
   if ((pc.inputTemplate ?? "").length > EMAIL_MAX_TEMPLATE_CHARS) problems.push("inputTemplateTooLong");
   if (!intInRange(pc.maxTurnsPerSenderPerDay, 0, 100000)) problems.push("maxTurnsPerSenderPerDay");
+  if (!intInRange(pc.maxTurnsPerDay, 0, 1000000)) problems.push("maxTurnsPerDay");
+  const accepted = splitList(pc.acceptedRecipients);
+  if (accepted.length > 50 || !accepted.every((a) => !a.includes("*") && EMAIL_RE.test(a))) problems.push("acceptedRecipientsInvalid");
+  const bounceDomains = splitList(pc.trustedBounceDomains);
+  if (bounceDomains.length > 20 || !bounceDomains.every((d) => HOST_RE.test(d))) problems.push("trustedBounceDomainsInvalid");
+  if (
+    emailMode(pc) === "trigger" &&
+    (pc.requireSignedRecipient ?? "").trim().toLowerCase() === "true" &&
+    (pc.requireAuthentication ?? "true").trim().toLowerCase() === "false"
+  ) {
+    problems.push("signedRecipientNeedsAuthentication");
+  }
 
   const budget = (pc.dailyCostBudgetUsd ?? "").trim();
   if (budget !== "" && !(/^\d+(\.\d+)?$/.test(budget) && Number(budget) > 0)) problems.push("dailyCostBudgetUsd");
@@ -292,8 +348,27 @@ export function emailConfigProblems(pc: Record<string, string>): EmailProblem[] 
   if (owners.length > EMAIL_MAX_OWNER_ADDRESSES) problems.push("ownerNotifyTooMany");
   else if (!owners.every((a) => EMAIL_RE.test(a))) problems.push("ownerNotifyInvalid");
 
-  problems.push(...smtpProblems(pc, emailMode(pc) === "conversation"));
+  problems.push(...smtpProblems(pc, emailMode(pc) === "conversation", graph));
   if (emailMode(pc) === "conversation") problems.push(...conversationProblems(pc));
+  return problems;
+}
+
+const OBJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A Graph mailbox reference: an address (user principal name) or an Entra object id. */
+function isMailboxRef(value: string): boolean {
+  return EMAIL_RE.test(value) || OBJECT_ID_RE.test(value);
+}
+
+function graphProblems(pc: Record<string, string>): EmailProblem[] {
+  const problems: EmailProblem[] = [];
+  if (!(pc.processedAction ?? "").trim().toLowerCase().startsWith("move:")) problems.push("graphMoveRequired");
+  const mailbox = (pc.mailbox ?? "").trim();
+  if (mailbox && !isMailboxRef(mailbox)) problems.push("mailboxInvalid");
+  const canary = (pc.canaryMailbox ?? "").trim();
+  const own = (mailbox || (pc.address ?? "")).trim().toLowerCase();
+  if (canary && !isMailboxRef(canary)) problems.push("canaryInvalid");
+  else if (canary && canary.toLowerCase() === own) problems.push("canarySameMailbox");
   return problems;
 }
 
@@ -316,17 +391,51 @@ export function isPlusAddressOf(value: string, base: string): boolean {
 }
 
 /** The email-only rule fields of a target. */
-export const EMAIL_TARGET_RULE_FIELDS = ["mentions", "addresses", "allowedSenders"] as const;
+export const EMAIL_TARGET_RULE_FIELDS = ["mentions", "addresses", "allowedSenders", "consultable"] as const;
+
+/** The parts of a target the email rule checks read. */
+export interface EmailRuleTarget {
+  name?: string;
+  type?: string;
+  targetId?: string;
+  observeMode?: boolean;
+  mentions?: string[];
+  addresses?: string[];
+  allowedSenders?: string[];
+  consultable?: string[];
+}
+
+/**
+ * The problems of a target's `consultable` list (email v2 plan §10.1): each
+ * entry names another AGENT target of the integration with a different agent.
+ */
+function consultableProblems(target: EmailRuleTarget, targets: readonly EmailRuleTarget[]): EmailProblem[] {
+  const names = (target.consultable ?? []).map((n) => n.trim()).filter((n) => n.length > 0);
+  if (names.length === 0) return [];
+  const problems: EmailProblem[] = [];
+  if (names.length > EMAIL_MAX_CONSULTABLE_PER_TARGET) problems.push("consultableTooMany");
+  if (target.type === "GROUP") problems.push("consultableNotAgent");
+  const seen = new Set<string>();
+  for (const name of names) {
+    const key = name.toLowerCase();
+    if (seen.has(key)) problems.push("consultableDuplicate");
+    seen.add(key);
+    const other = targets.find((candidate) => (candidate.name ?? "").toLowerCase() === key);
+    if (!other) problems.push("consultableUnknown");
+    else if (other === target || (other.targetId && other.targetId === target.targetId)) problems.push("consultableSelf");
+    else if (other.type === "GROUP") problems.push("consultableNotAgent");
+    else if (other.observeMode) problems.push("consultableObserver");
+  }
+  return problems;
+}
 
 /**
  * The problems of the targets' email rules (`mentions`, `addresses`,
- * `allowedSenders`) against the integration's `address` and `aliases` — the
- * backend's save-time rules, so the user hears before the round trip.
+ * `allowedSenders`, `consultable`) against the integration's `address` and
+ * `aliases` and the other targets — the backend's save-time rules, so the user
+ * hears before the round trip.
  */
-export function emailTargetProblems(
-  targets: readonly { mentions?: string[]; addresses?: string[]; allowedSenders?: string[] }[],
-  pc: Record<string, string>,
-): EmailProblem[] {
+export function emailTargetProblems(targets: readonly EmailRuleTarget[], pc: Record<string, string>): EmailProblem[] {
   const problems: EmailProblem[] = [];
   const address = (pc.address ?? "").trim();
   const aliases = new Set(splitList(pc.aliases).map((a) => a.toLowerCase()));
@@ -348,6 +457,7 @@ export function emailTargetProblems(
       addresses.add(value);
     }
     if (!(target.allowedSenders ?? []).every((s) => isSenderPattern(s.trim()))) problems.push("targetAllowedSendersInvalid");
+    problems.push(...consultableProblems(target, targets));
   }
   return [...new Set(problems)];
 }
@@ -356,7 +466,9 @@ export function emailTargetProblems(
  * `target` without its email-only fields — what a save of any other channel
  * type sends, since the backend refuses them there.
  */
-export function withoutEmailTargetRules<T extends { mentions?: string[]; addresses?: string[]; allowedSenders?: string[] }>(target: T): T {
+export function withoutEmailTargetRules<T extends { mentions?: string[]; addresses?: string[]; allowedSenders?: string[]; consultable?: string[] }>(
+  target: T,
+): T {
   const next = { ...target };
   for (const field of EMAIL_TARGET_RULE_FIELDS) delete next[field];
   return next;
@@ -375,15 +487,39 @@ export interface EmailControlLike {
 }
 
 /** Problem codes of an `emailControl`; mirrors the backend's save-time rules. */
-export type EmailControlProblem = "smimeConnectionRequired" | "smimeConnectionInvalid";
+export type EmailControlProblem = "smimeConnectionRequired" | "smimeConnectionInvalid" | "smimeNeedsSmtpHost";
 
 const CONNECTION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-export function emailControlProblems(control: EmailControlLike | null | undefined): EmailControlProblem[] {
+/** What {@link emailControlProblems} takes as the SMTP host: undefined over Graph, whose form has no such field to fill. */
+export function emailRelayHost(pc: Record<string, string> | null | undefined): string | undefined {
+  return pc && emailTransport(pc) === "graph" ? undefined : (pc?.smtpHost ?? "");
+}
+
+/** The bare name of a name or `${connection:name}`, as the backend reads the field. */
+function bareConnectionName(value: string): string {
+  const name = value.trim();
+  const open = "${connection:";
+  return name.startsWith(open) && name.endsWith("}") ? name.slice(open.length, -1).trim() : name;
+}
+
+/**
+ * @param smtpHost the integration's SMTP host ({@link emailRelayHost}), when the caller knows it: a signing
+ *   connection needs one (signing applies to mail sent through the relay), in
+ *   trigger mode as well, where the host is otherwise optional.
+ */
+export function emailControlProblems(
+  control: EmailControlLike | null | undefined,
+  smtpHost?: string,
+): EmailControlProblem[] {
   const problems: EmailControlProblem[] = [];
   const connection = (control?.smime?.connection ?? "").trim();
-  if (connection && !CONNECTION_NAME_RE.test(connection)) problems.push("smimeConnectionInvalid");
+  const valid = connection !== "" && CONNECTION_NAME_RE.test(bareConnectionName(connection));
+  if (connection && !valid) problems.push("smimeConnectionInvalid");
   if (smimeSign(control) === "required" && !connection) problems.push("smimeConnectionRequired");
+  if (valid && smimeSign(control) !== false && smtpHost !== undefined && smtpHost.trim() === "") {
+    problems.push("smimeNeedsSmtpHost");
+  }
   return problems;
 }
 
@@ -408,16 +544,21 @@ export function withSmime(
 // eslint-disable-next-line no-control-regex -- control characters are exactly what a header value may not hold
 const CONTROL_RE = /[\u0000-\u001f\u007f\u2028\u2029]/;
 
-/** The SMTP relay: required in conversation mode, optional (self-test only) in trigger mode. */
-function smtpProblems(pc: Record<string, string>, conversation: boolean): EmailProblem[] {
+/**
+ * The SMTP relay: required in conversation mode, optional (self-test only) in trigger mode. A Graph
+ * integration has none (the backend refuses smtpHost and smtpPort there); its sender name still applies.
+ */
+function smtpProblems(pc: Record<string, string>, conversation: boolean, graph: boolean): EmailProblem[] {
   const problems: EmailProblem[] = [];
-  const smtpHost = (pc.smtpHost ?? "").trim();
-  if (!smtpHost) {
-    if (conversation) problems.push("smtpHostRequired");
-  } else if (IPV4_RE.test(smtpHost) || smtpHost.includes(":") || smtpHost.startsWith("[")) problems.push("smtpHostIpLiteral");
-  else if (!HOST_RE.test(smtpHost)) problems.push("smtpHostInvalid");
-  if (pc.smtpPort !== undefined && pc.smtpPort.trim() !== "" && !(EMAIL_SMTP_PORTS as readonly string[]).includes(pc.smtpPort.trim())) {
-    problems.push("smtpPort");
+  if (!graph) {
+    const smtpHost = (pc.smtpHost ?? "").trim();
+    if (!smtpHost) {
+      if (conversation) problems.push("smtpHostRequired");
+    } else if (IPV4_RE.test(smtpHost) || smtpHost.includes(":") || smtpHost.startsWith("[")) problems.push("smtpHostIpLiteral");
+    else if (!HOST_RE.test(smtpHost)) problems.push("smtpHostInvalid");
+    if (pc.smtpPort !== undefined && pc.smtpPort.trim() !== "" && !(EMAIL_SMTP_PORTS as readonly string[]).includes(pc.smtpPort.trim())) {
+      problems.push("smtpPort");
+    }
   }
   const fromName = pc.fromName ?? "";
   if (fromName.length > EMAIL_MAX_FROM_NAME_CHARS || CONTROL_RE.test(fromName)) problems.push("fromNameInvalid");

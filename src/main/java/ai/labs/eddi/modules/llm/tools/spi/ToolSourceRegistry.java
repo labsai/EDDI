@@ -63,7 +63,8 @@ public final class ToolSourceRegistry {
      *            dispatch name → provenance tag, per-tool where the provider
      *            supplied one and {@code provider.source()} otherwise
      * @param toolEndpoints
-     *            dispatch name → {@code "post:/path"}, http source only
+     *            dispatch name → {@code "post:/path"} (http) or
+     *            {@code "readonly:<name>"} (mcp, trusted servers only)
      * @param toolCanonicalNames
      *            dispatch name → configuration slug. Absent, not defaulted, for
      *            sources that supply none: {@code ToolNameResolver.canonical}
@@ -140,6 +141,7 @@ public final class ToolSourceRegistry {
         private final Map<String, String> toolEndpoints = new LinkedHashMap<>();
         private final Map<String, String> toolCanonicalNames = new LinkedHashMap<>();
         private final Map<String, ToolRequestResolver> toolRequestResolvers = new LinkedHashMap<>();
+        private final Map<String, ToolRequestResolver> withdrawnToolResolvers = new LinkedHashMap<>();
         private final List<ProviderFailure> failures = new ArrayList<>();
         private final Map<String, ToolGroup> toolGroups = new LinkedHashMap<>();
         private final List<MandatoryApprovalRule> mandatoryApprovalRules = new ArrayList<>();
@@ -195,6 +197,12 @@ public final class ToolSourceRegistry {
         }
 
         public Assembled build() {
+            // Never for a name another source's tool has taken.
+            withdrawnToolResolvers.forEach((name, resolver) -> {
+                if (!executors.containsKey(name)) {
+                    toolRequestResolvers.putIfAbsent(name, resolver);
+                }
+            });
             return new Assembled(List.copyOf(specs), Map.copyOf(executors), Map.copyOf(toolSources),
                     Map.copyOf(toolEndpoints), Map.copyOf(toolCanonicalNames), Map.copyOf(toolRequestResolvers),
                     List.copyOf(failures), Map.copyOf(toolGroups));
@@ -254,6 +262,13 @@ public final class ToolSourceRegistry {
                     toolGroups.put(name, group);
                 }
             }
+            // A resolver without its tool: the source withdrew the tool this turn, and
+            // can still tell an earlier approved call of it why it cannot run.
+            contribution.toolRequestResolvers().forEach((name, resolver) -> {
+                if (contribution.specs().stream().noneMatch(spec -> name.equals(spec.name()))) {
+                    withdrawnToolResolvers.putIfAbsent(name, resolver);
+                }
+            });
         }
     }
 

@@ -61,6 +61,20 @@ describe("formatInterval", () => {
   });
 });
 
+describe("floating-point noise around zero", () => {
+  // The backend computes the Wilson lower bound of 0 of n as 2.7755575615628914E-17, not 0 (seen live on
+  // MongoDB and PostgreSQL); printed as a ratio it read "0.0%" beside the "0%" of every other zero.
+  it("prints a Wilson bound of 2.8e-17 as the zero it is", () => {
+    expect(formatMeasureValue(2.7755575615628914e-17, "ratio")).toBe("0%");
+    expect(formatInterval({ low: 2.7755575615628914e-17, high: 0.13 }, "ratio")).toBe("0%–13%");
+    expect(formatMeasureValue(-1e-12, "count")).toBe("0");
+  });
+  it("keeps a small but real value", () => {
+    expect(formatMeasureValue(0.0004, "ratio")).toBe("0.0%");
+    expect(formatMeasureValue(0.004, "ratio")).toBe("0.4%");
+  });
+});
+
 describe("deltaTone", () => {
   const th = (higherIsBetter: boolean) => ({ green: 1, red: 2, higherIsBetter });
 

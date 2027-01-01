@@ -442,6 +442,12 @@ public class FacilitatorEngine {
 
     private FacilitatorAction executeEscalate(GroupConversation gc, FacilitatorConfig fc, DiscussionPhase phase,
                                               CheckpointContext ctx, ParsedMove parsed) {
+        // Not refused when the group is saved, because it can also run on its own.
+        if (gc.runsAsMembersTurn()) {
+            recordRejection(gc, fc, phase, ctx, parsed.move().name(), parsed.reason(),
+                    "a nested discussion cannot pause for a person — go on with another move and name the open question in the result");
+            return FacilitatorAction.none();
+        }
         if (fc.escalateTo() == null || fc.escalateTo().isBlank()) {
             recordRejection(gc, fc, phase, ctx, parsed.move().name(), parsed.reason(),
                     "no escalateTo principal configured");
@@ -708,6 +714,9 @@ public class FacilitatorEngine {
                 .append("Respond with ONLY this JSON: {\"move\": \"<MOVE>\", \"args\": {…}, \"reason\": \"<one sentence>\"}\n\n")
                 .append("Moves you may choose:\n");
         for (FacilitatorMove move : fc.allowedMoves()) {
+            if (move == FacilitatorMove.ESCALATE_HUMAN && gc.runsAsMembersTurn()) {
+                continue;
+            }
             sb.append("- ").append(moveContract(move)).append('\n');
         }
 

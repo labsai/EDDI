@@ -1129,7 +1129,7 @@ class PdfStructureExtractorTest {
 
             var bomb = assertThrows(UnreadableDocumentException.class, () -> extractor.blocks(
                     PdfFixtures.flateBomb(8 * 1024 * 1024), page, null, oneMegabyte, false));
-            assertTrue(bomb.getMessage().contains("expands to more than"), bomb.getMessage());
+            assertTrue(bomb.getMessage().contains("this page needs more memory to read than is allowed"), bomb.getMessage());
 
             // Many pages, so the read outlasts one tick of a coarse wall clock.
             var allPages = new DocumentUnit("u1", null, 1, null, 1, 300, 0, 0, 0, 0);

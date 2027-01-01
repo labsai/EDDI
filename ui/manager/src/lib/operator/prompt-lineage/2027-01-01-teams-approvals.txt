@@ -1,0 +1,5 @@
+# Lines of the default operator instructions that revision note 2027-01-01-teams-approvals added. Generated; see history.txt.
+32da17e7
+50bdc8f8
+deb1748a
+e39b99d5

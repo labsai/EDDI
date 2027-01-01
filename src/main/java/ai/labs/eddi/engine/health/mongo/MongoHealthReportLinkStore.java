@@ -73,7 +73,8 @@ public class MongoHealthReportLinkStore implements IHealthReportLinkStore {
     @Override
     public Optional<HealthReportLink> findByTokenHash(String tokenHash) {
         try {
-            // Primary, not the client's "nearest": a lagging secondary would still
+            // Primary, named explicitly whatever the client default: a lagging secondary
+            // would still
             // resolve a revoked token, or miss a link just created, a miss the
             // endpoint's negative cache then remembers.
             return Optional.ofNullable(links.withReadPreference(ReadPreference.primary()).find(eq("tokenHash", tokenHash)).first())

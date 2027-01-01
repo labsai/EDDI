@@ -1,0 +1,3 @@
+Explains new email symptoms: an unproven bounce (BOUNCE_UNVERIFIED) and how an
+admin stops mail to that address, the daily limit for all senders together
+(maxTurnsPerDay), and mail that ran without its sender role's extra rights.

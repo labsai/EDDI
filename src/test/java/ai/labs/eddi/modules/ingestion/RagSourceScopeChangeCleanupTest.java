@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.RunStore;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnector;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
@@ -35,9 +36,11 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -61,18 +64,21 @@ class RagSourceScopeChangeCleanupTest {
     private RecordingEmbeddingStore chunks;
     private IRagStore ragStore;
     private RagSourceIngestionService service;
+    private IngestionPipeline pipeline;
+    private EmbeddingStoreFactory storeFactory;
 
     @BeforeEach
     void setUp() throws Exception {
         // A spy, so a test can make forgetting the content fail.
         stateStore = spy(new InMemoryIngestionStateStore());
         chunks = new RecordingEmbeddingStore();
-        var storeFactory = mock(EmbeddingStoreFactory.class);
+        storeFactory = mock(EmbeddingStoreFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any(), any())).thenReturn(chunks);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
         var connector = mock(SourceConnector.class);
         when(connector.type()).thenReturn(IngestionSource.TYPE_GOOGLE_DRIVE);
-        var pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
+        pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
                 new DocumentExtractors(List.of(new PlainTextExtractor())), mock(EmbeddingModelFactory.class),
                 storeFactory, new SimpleMeterRegistry());
         ragStore = mock(IRagStore.class);
@@ -93,6 +99,14 @@ class RagSourceScopeChangeCleanupTest {
         source.setType(IngestionSource.TYPE_GOOGLE_DRIVE);
         source.setGoogleDrive(drive);
         return source;
+    }
+
+    /** The store of a run that wrote where {@code ranWith} leads now. */
+    private RunStore wroteWith(RagConfiguration ranWith) {
+        var runStore = new RunStore();
+        runStore.opened(pipeline.pinDestination(KB_ID, ranWith));
+        runStore.writing();
+        return runStore;
     }
 
     private static IngestionSource oldScope() {
@@ -154,7 +168,7 @@ class RagSourceScopeChangeCleanupTest {
         IngestionSource narrowed = driveSource(drive -> drive.setFolderIds(List.of("folderHandbooks")));
         String run = oldScopeRunOutlivesTheSave(narrowed);
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run, wroteWith(knowledgeBase(oldScope())));
 
         assertTrue(chunks.segmentsOf("policy-travel").isEmpty(),
                 "a file of the folder taken out of the source is no longer retrievable");
@@ -171,7 +185,7 @@ class RagSourceScopeChangeCleanupTest {
         String run = oldScopeRunOutlivesTheSave(narrowed);
         doThrow(new IllegalStateException("state store unavailable")).when(stateStore).invalidateContent(anyString());
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run, wroteWith(knowledgeBase(oldScope())));
 
         // Removing them under rows that still call handbook-2026 unchanged would leave
         // a file the new scope lists out of the store for good.
@@ -186,7 +200,7 @@ class RagSourceScopeChangeCleanupTest {
         IngestionSource redirected = driveSource(drive -> drive.setMimeTypes(List.of("pdf")));
         String run = oldScopeRunOutlivesTheSave(redirected);
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run, wroteWith(knowledgeBase(oldScope())));
 
         assertTrue(chunks.segmentsOf("policy-travel").isEmpty());
         assertTrue(chunks.segmentsOf("handbook-2026").isEmpty());
@@ -204,7 +218,7 @@ class RagSourceScopeChangeCleanupTest {
         rescheduled.setName("renamed drive");
         String run = oldScopeRunOutlivesTheSave(rescheduled);
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run, wroteWith(knowledgeBase(oldScope())));
 
         assertEquals(1, chunks.segmentsOf("policy-travel").size());
         assertEquals(1, chunks.segmentsOf("handbook-2026").size());
@@ -250,6 +264,60 @@ class RagSourceScopeChangeCleanupTest {
             assertTrue(driveSource(drive -> drive.setFolderIds(List.of())).sameScopeAs(
                     driveSource(drive -> drive.setFolderIds(List.of("0AbCdEfGhIjKlMnOp")))),
                     "no folders and the drive's own id are the same root");
+        }
+
+        private IngestionSource sharePoint(Consumer<IngestionSource.Microsoft365FilesSource> change) {
+            var library = new IngestionSource.Microsoft365FilesSource();
+            library.setConnection("graph-app");
+            library.setSite("contoso.sharepoint.com:/sites/HR");
+            change.accept(library);
+            var source = new IngestionSource();
+            source.setId(SOURCE_ID);
+            source.setName("policies");
+            source.setType(IngestionSource.TYPE_MICROSOFT_365_FILES);
+            source.setMicrosoft365Files(library);
+            return source;
+        }
+
+        @Test
+        @DisplayName("a SharePoint source's connection, site, library and drive id are scope; its limits are not")
+        void sharePointScopeFields() {
+            IngestionSource base = sharePoint(library -> {
+            });
+            assertTrue(base.sameScopeAs(sharePoint(library -> {
+            })));
+            assertFalse(base.sameScopeAs(sharePoint(library -> library.setConnection("other-app"))));
+            assertFalse(base.sameScopeAs(sharePoint(library -> library.setSite("contoso.sharepoint.com:/sites/Legal"))));
+            assertFalse(base.sameScopeAs(sharePoint(library -> library.setDriveName("Policies"))));
+            assertFalse(base.sameScopeAs(sharePoint(library -> {
+                library.setSite(null);
+                library.setDriveId("b!AbCdEf");
+            })));
+            IngestionSource byDriveId = sharePoint(library -> {
+                library.setSite(null);
+                library.setDriveId("b!AbCdEf");
+            });
+            assertFalse(byDriveId.sameScopeAs(sharePoint(library -> {
+                library.setSite(null);
+                library.setDriveId("b!ZyXwVu");
+            })), "another drive id is another library");
+            assertTrue(base.sameScopeAs(sharePoint(library -> library.setSite("Contoso.SharePoint.com:/sites//hr/"))),
+                    "the site is read ignoring case and empty path segments, as the connector addresses it");
+            assertTrue(base.sameScopeAs(sharePoint(library -> library.setDriveName(" documents "))),
+                    "blank means Documents, and the library is looked up ignoring case");
+            assertTrue(base.sameScopeAs(sharePoint(library -> library.setMaxFiles(10))));
+            assertTrue(base.sameScopeAs(sharePoint(library -> library.setMaxFileBytes(1024L))));
+            assertFalse(base.sameScopeAs(oldScope()));
+        }
+
+        @Test
+        @DisplayName("the per-file size cap is read from the block of the source's own type")
+        void maxFileBytesOfTheOwnType() {
+            assertEquals(1024L, sharePoint(library -> library.setMaxFileBytes(1024L)).maxFileBytesOrNull());
+            assertEquals(2048L, driveSource(drive -> drive.setMaxFileBytes(2048L)).maxFileBytesOrNull());
+            IngestionSource switched = sharePoint(library -> library.setMaxFileBytes(1024L));
+            switched.setType(IngestionSource.TYPE_UPLOAD);
+            assertNull(switched.maxFileBytesOrNull(), "a leftover block is not read");
         }
 
         @Test

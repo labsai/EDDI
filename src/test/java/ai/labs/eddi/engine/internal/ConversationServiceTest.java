@@ -4,8 +4,14 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
+import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import java.security.Principal;
 import jakarta.enterprise.inject.Instance;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -47,6 +53,8 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionLimits;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -341,6 +349,131 @@ class ConversationServiceTest {
         }
 
         @Test
+        @DisplayName("a conversation started from inside an agent nobody approved runs its first turn withheld, with or without a caller")
+        void startTurnRunsWithheld() throws Exception {
+            var policy = mock(CallerTokenChainPolicy.class);
+            conversationService.callerTokenChainPolicy = policy;
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            var seen = new ArrayList<Boolean>();
+            doAnswer(inv -> {
+                seen.add(CallerIdentityContext.isCredentialsWithheld());
+                return conversation;
+            }).when(agent).startConversation(eq(USER_ID), anyMap(), any(), isNull());
+
+            for (boolean withholds : new boolean[]{true, false}) {
+                var memory = new ConversationMemory(AGENT_ID, 1, USER_ID);
+                memory.setConversationState(ConversationState.READY);
+                doReturn(memory).when(conversation).getConversationMemory();
+                doReturn(withholds).when(policy).outerChainWithholds();
+
+                conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+
+                assertEquals(withholds, CallerTokenChainPolicy.ranWithheld(memory), "stored with the step, for what continues it");
+            }
+            assertEquals(List.of(true, false), seen);
+            assertFalse(CallerIdentityContext.isCredentialsWithheld());
+        }
+
+        @Test
+        @DisplayName("whether the first turn is withheld is asked once: its caller and its mark cannot differ")
+        void startDecidesTheWithholdingOnce() throws Exception {
+            var policy = mock(CallerTokenChainPolicy.class);
+            conversationService.callerTokenChainPolicy = policy;
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            var memory = new ConversationMemory(AGENT_ID, 1, USER_ID);
+            memory.setConversationState(ConversationState.READY);
+            doReturn(memory).when(conversation).getConversationMemory();
+            var callers = new CallerIdentityContext(null, null);
+            var seen = new ArrayList<CallerIdentity>();
+            doAnswer(inv -> {
+                seen.add(callers.current());
+                return conversation;
+            }).when(agent).startConversation(eq(USER_ID), anyMap(), any(), isNull());
+            // The chain is judged differently a moment later.
+            doReturn(true, false).when(policy).outerChainWithholds();
+
+            callers.bind(new CallerIdentity("token", USER_ID, null, Map.of(), false));
+            try {
+                conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+            } finally {
+                callers.clear();
+            }
+
+            assertTrue(CallerTokenChainPolicy.ranWithheld(memory));
+            assertFalse(seen.getFirst().hasToken());
+            assertTrue(seen.getFirst().credentialsWithheld());
+            assertEquals(USER_ID, seen.getFirst().userId());
+        }
+
+        /**
+         * WP-5a.3: the memory has no provenance while {@code init} runs (it is set
+         * after {@code startConversation} returns), so the start path must hand the
+         * principal's provenance to {@code init} through the properties handler —
+         * otherwise a verified user never sees a document card, or a self-asserted one
+         * always does.
+         */
+        @Test
+        @DisplayName("the start path tells init whether the user is a library user, from the principal that starts it")
+        void startPassesLibraryUser() throws Exception {
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            IConversationMemory memory = mock(IConversationMemory.class);
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(false).when(gdprComplianceService).isProcessingRestricted(USER_ID);
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            ArgumentCaptor<IPropertiesHandler> handlers = ArgumentCaptor.forClass(IPropertiesHandler.class);
+            doReturn(conversation).when(agent).startConversation(eq(USER_ID), anyMap(), handlers.capture(), isNull());
+            doReturn(memory).when(conversation).getConversationMemory();
+            doReturn(ConversationState.READY).when(memory).getConversationState();
+            doReturn(new Stack<>()).when(memory).getRedoCache();
+            doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
+            doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            var principals = mock(ResolutionPrincipalContext.class);
+            when(principals.current()).thenReturn(new ResolutionPrincipal(USER_ID, Provenance.VERIFIED));
+            conversationService.resolutionPrincipalContext = principals;
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+            assertTrue(handlers.getValue().isLibraryUser(), "a verified user");
+
+            // A member of a cadence run that starts after the cadence's creator approved a
+            // phase is started as them, and still recalls no card of theirs.
+            var registry = new LiveDiscussionRegistry();
+            conversationService.liveDiscussionRegistry = registry;
+            var running = new GroupConversation();
+            running.setId("gc-1");
+            registry.register(running);
+            Map<String, Context> member = Map.of("groupConversationId", new Context(Context.ContextType.string, "gc-1"));
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, member);
+            assertTrue(handlers.getValue().isLibraryUser(), "a member of a discussion a user started");
+            running.setRequiresGroupLease(true);
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, member);
+            assertFalse(handlers.getValue().isLibraryUser(), "a member of a cadence run");
+            running.setRound(2);
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, member);
+            assertTrue(handlers.getValue().isLibraryUser(), "a later round is the asking user's");
+
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID,
+                    Map.of(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true")));
+            assertFalse(handlers.getValue().isLibraryUser(), "a verified user's conversation started for an A2A peer");
+
+            when(principals.current()).thenReturn(new ResolutionPrincipal(USER_ID, Provenance.SELF_ASSERTED));
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+            assertFalse(handlers.getValue().isLibraryUser(), "a self-asserted user");
+        }
+
+        @Test
         @DisplayName("an administrator schedule's startup turn records an administrator booking; the plain start does not")
         void startOfAnAdminSchedule_recordsTheAdministratorBooking() throws Exception {
             for (boolean adminSchedule : new boolean[]{true, false}) {
@@ -612,7 +745,7 @@ class ConversationServiceTest {
         void setsStateToEnded() {
             conversationService.endConversation(CONVERSATION_ID);
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(conversationStateCache).put(CONVERSATION_ID, ConversationState.ENDED);
         }
 
@@ -638,7 +771,7 @@ class ConversationServiceTest {
         void endingPaused_auditsAndFiresEvent() throws Exception {
             doReturn(true).when(auditLedgerService).isEnabled();
             // previousState is AWAITING_HUMAN → the pause-terminating branch runs.
-            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             doReturn(createMinimalSnapshot(AGENT_ID, USER_ID)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
             conversationService.endConversation(CONVERSATION_ID, "alice");
@@ -669,7 +802,7 @@ class ConversationServiceTest {
         @DisplayName("G4: the no-arg overload attributes to system:end")
         void noArgOverload_attributesSystemEnd() throws Exception {
             doReturn(true).when(auditLedgerService).isEnabled();
-            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             doReturn(createMinimalSnapshot(AGENT_ID, USER_ID)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
             conversationService.endConversation(CONVERSATION_ID);
@@ -1065,6 +1198,18 @@ class ConversationServiceTest {
         }
 
         @Test
+        @DisplayName("WP-5a.3: only a verified user is a library user, whose first turn may recall document cards")
+        void libraryUserFollowsProvenance() {
+            assertTrue(conversationService.createPropertiesHandler(USER_ID, null, false, Provenance.VERIFIED).isLibraryUser());
+            assertFalse(conversationService.createPropertiesHandler(USER_ID, null, false, Provenance.SELF_ASSERTED).isLibraryUser());
+            assertFalse(conversationService.createPropertiesHandler(USER_ID, null, false, null).isLibraryUser());
+            assertFalse(conversationService.createPropertiesHandler(USER_ID, null, false).isLibraryUser(), "no provenance, no cards");
+            assertFalse(conversationService
+                    .createPropertiesHandler(AgentTestConversations.userIdFor("0123456789abcdef01234567", 0, 1), null, false, Provenance.VERIFIED)
+                    .isLibraryUser(), "no memory store, no cards");
+        }
+
+        @Test
         @DisplayName("undo of an agent-test turn never touches user memory")
         void undoOfAgentTestTurnSkipsUserMemory() {
             var memory = mock(IConversationMemory.class);
@@ -1186,7 +1331,7 @@ class ConversationServiceTest {
                     () -> conversationService.say(CONVERSATION_ID, false, false, null, inputData, false, (s) -> {
                     }));
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(agentFactory, never()).getAgent(any(), anyString(), anyInt());
         }
 
@@ -1200,7 +1345,7 @@ class ConversationServiceTest {
                     () -> conversationService.sayStreaming(CONVERSATION_ID, false, false, null, inputData,
                             mock(IConversationService.StreamingResponseHandler.class)));
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
         }
 
         @Test

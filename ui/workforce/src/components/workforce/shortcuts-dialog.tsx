@@ -93,8 +93,8 @@ export function ShortcutsDialog() {
     },
     {
       key: "N",
-      label: t("Workforce.shortcuts.newBoard", "Assemble Task Force"),
-      context: t("Workforce.shortcuts.fromDashboard", "From dashboard"),
+      label: t("Workforce.shortcuts.newBoard", "New agent team"),
+      context: t("Workforce.shortcuts.fromDashboard", "From Home"),
     },
     {
       key: "?",

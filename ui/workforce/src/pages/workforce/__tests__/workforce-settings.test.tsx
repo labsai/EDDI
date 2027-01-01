@@ -29,7 +29,7 @@ describe("WorkforceSettings", () => {
     renderPage("/workforce/grp1/settings?version=1", <WorkforceSettings />, "/workforce/:boardId/settings");
     
     // Skeleton should be visible
-    expect(screen.queryByText(/Back to Task Force/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-back")).not.toBeInTheDocument();
   });
   it("renders general settings section with name, description, style, max rounds, moderator", async () => {
     renderPage("/workforce/grp1/settings?version=1", <WorkforceSettings />, "/workforce/:boardId/settings");
@@ -52,9 +52,9 @@ describe("WorkforceSettings", () => {
   it("shows add member form when button clicked", async () => {
     const user = userEvent.setup();
     renderPage("/workforce/grp1/settings?version=1", <WorkforceSettings />, "/workforce/:boardId/settings");
-    const addMemberBtn = await screen.findByRole("button", { name: /Add Member/i });
+    const addMemberBtn = await screen.findByTestId("settings-add-member");
     await user.click(addMemberBtn);
-    expect(screen.getByText(/Add Team Member/i)).toBeInTheDocument();
+    expect(screen.getByTestId("settings-add-member-form")).toBeInTheDocument();
     expect(screen.getAllByText("Agent").length).toBeGreaterThan(0);
   });
 
@@ -63,11 +63,11 @@ describe("WorkforceSettings", () => {
     const user = userEvent.setup();
     renderPage("/workforce/grp1/settings?version=1", <WorkforceSettings />, "/workforce/:boardId/settings");
     
-    const nameInput = await screen.findByLabelText(/Task Force Name/i);
+    const nameInput = await screen.findByTestId("settings-name");
     await user.clear(nameInput);
     await user.type(nameInput, "New Name");
 
-    const saveBtn = screen.getByRole("button", { name: /Save Changes/i });
+    const saveBtn = screen.getByTestId("settings-save");
     expect(saveBtn).not.toBeDisabled();
   });
 
@@ -158,14 +158,14 @@ describe("WorkforceSettings", () => {
     renderPage("/workforce/grp1/settings?version=1", <WorkforceSettings />, "/workforce/:boardId/settings");
     await screen.findByDisplayValue("Product Review Panel");
     expect(screen.getByText(/Danger Zone/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Dissolve Task Force" })).toBeInTheDocument();
+    expect(screen.getByTestId("settings-delete-team")).toBeInTheDocument();
   });
 
   it("Save button is disabled when form is not dirty", async () => {
     renderPage("/workforce/grp1/settings?version=1", <WorkforceSettings />, "/workforce/:boardId/settings");
     await screen.findByDisplayValue("Product Review Panel");
     
-    const saveBtn = screen.getByRole("button", { name: /Save Changes/i });
+    const saveBtn = screen.getByTestId("settings-save");
     expect(saveBtn).toBeDisabled();
   });
 });

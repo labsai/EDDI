@@ -3,6 +3,8 @@
    without a running EDDI backend.
 
    Activate by visiting: /chat/demo/showcase
+   Loaded by ChatRoute for that route only: import it nowhere else, or every
+   visitor downloads it.
    ────────────────────────────────────────────── */
 
 import type { ChatMessage, QuickReply, SSEEvent } from "@/types";
@@ -26,7 +28,7 @@ I'm your AI assistant. Here's what I can do:
 
 - Answer questions using **AI-powered reasoning**
 - Render \`inline code\` and code blocks
-- Display math: $E = mc^2$
+- Display math: $$E = mc^2$$
 - Format **bold**, *italic*, and ~~strikethrough~~ text
 - Show [links](https://labs.ai) and lists
 
@@ -163,10 +165,6 @@ Try one of the suggested quick replies to see more features!`,
 }
 
 /* ─── Demo API functions ──────────────────────── */
-
-export function isDemoMode(environment?: string, agentId?: string): boolean {
-  return environment === "demo" && agentId === "showcase";
-}
 
 export async function demoStartConversation(): Promise<{
   conversationId: string;

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.setup;
 
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
@@ -118,6 +119,14 @@ public class ApiAgentSyncService {
     @Inject
     RestLlmStore localLlmStore;
 
+    /**
+     * The local workflow store, for the same reason: the workflow is written back
+     * too. Field-injected; {@code null} in tests built with {@code new}, which
+     * falls back to the loopback read.
+     */
+    @Inject
+    RestWorkflowStore localWorkflowStore;
+
     @Inject
     public ApiAgentSyncService(IRestInterfaceFactory restInterfaceFactory, AgentSetupService setupService) {
         this.restInterfaceFactory = restInterfaceFactory;
@@ -191,7 +200,8 @@ public class ApiAgentSyncService {
         WorkflowConfiguration workflow = null;
         Map<String, GeneratedStep> generatedByGroup = new LinkedHashMap<>();
         for (URI candidate : agent.getWorkflows()) {
-            WorkflowConfiguration read = workflowStore.readWorkflow(idOf(candidate.toString()), versionOf(candidate.toString()));
+            WorkflowConfiguration read = RestWorkflowStore.readUnredacted(localWorkflowStore != null ? localWorkflowStore : workflowStore,
+                    idOf(candidate.toString()), versionOf(candidate.toString()));
             if (read == null || read.getWorkflowSteps() == null) {
                 continue;
             }
@@ -830,7 +840,8 @@ public class ApiAgentSyncService {
     /**
      * Moves the descriptor of the version a {@code PUT} replaced to the version it
      * wrote ({@code Location}), as {@code DocumentDescriptorFilter} does for a
-     * {@code PUT} over HTTP.
+     * {@code PUT} over HTTP. A descriptor an earlier save never moved catches up
+     * from where it is ({@link IDocumentDescriptorStore#advanceDescriptor}).
      *
      * @throws IllegalStateException
      *             when the descriptor cannot be moved: the new version is written
@@ -847,11 +858,16 @@ public class ApiAgentSyncService {
         }
         int previous = written.getVersion() - 1;
         try {
-            DocumentDescriptor descriptor = descriptors.readDescriptor(written.getId(), previous);
-            descriptor.setLastModifiedOn(new Date());
-            descriptor.setResource(URI.create(location));
-            DescriptorAccess.rebuildIndex(descriptor);
-            descriptors.updateDescriptor(written.getId(), previous, descriptor, ChangeKind.UPDATE);
+            try {
+                DocumentDescriptor descriptor = descriptors.readDescriptor(written.getId(), previous);
+                descriptor.setLastModifiedOn(new Date());
+                descriptor.setResource(URI.create(location));
+                DescriptorAccess.rebuildIndex(descriptor);
+                descriptors.updateDescriptor(written.getId(), previous, descriptor, ChangeKind.UPDATE);
+            } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceModifiedException elsewhere) {
+                // Lagging, or moved on already (by this store, or by a concurrent save).
+                descriptors.advanceDescriptor(written.getId(), URI.create(location), ChangeKind.UPDATE);
+            }
         } catch (Exception e) {
             throw new IllegalStateException("Wrote " + LogSanitizer.sanitize(location) + ", but its descriptor could not be moved from version "
                     + previous, e);

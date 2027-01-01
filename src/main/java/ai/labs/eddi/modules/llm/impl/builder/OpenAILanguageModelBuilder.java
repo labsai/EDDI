@@ -125,18 +125,16 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
 
     /**
      * The models {@code api: auto} sends to the Responses API: those OpenAI's model
-     * pages and function-calling guide say call tools only there (gpt-6-astra,
-     * gpt-6.1-sol, gpt-6.1-terra), call them on Chat Completions only with
-     * {@code reasoning_effort: none} (gpt-6-luna), or are not served on Chat
-     * Completions at all (o1-pro, o3-pro). Dated snapshots match too. gpt-6.2-astra
-     * and gpt-6.2-sol are not here: their pages list both APIs and function
-     * calling, and say nothing that limits function tools to Responses (the
-     * gpt-6.2-sol page points to Responses for its built-in tools). Whether their
-     * function tools work on Chat Completions is not confirmed either way, and
-     * {@code api: responses} moves them.
+     * pages, function-calling guide and changelog say call tools only there
+     * (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6.2-astra, gpt-6.2-sol), call
+     * them on Chat Completions only with {@code reasoning_effort: none} (gpt-6-sol,
+     * gpt-6-luna), or are not served on Chat Completions at all (o1-pro, o3-pro).
+     * OpenAI does not say it of gpt-6.3-astra, but serves that model on Responses
+     * too and every astra before it has the limit, so it goes there as well. Dated
+     * snapshots match too.
      */
     static final Pattern RESPONSES_ONLY_TOOL_MODELS = Pattern
-            .compile("^(gpt-6-(astra|luna)|gpt-6\\.1-(sol|terra)|o1-pro|o3-pro)(-\\d{4}-\\d{2}-\\d{2})?$");
+            .compile("^(gpt-6-(astra|sol|luna)|gpt-6\\.1-(sol|terra)|gpt-6\\.2-(astra|sol)|gpt-6\\.3-astra|o1-pro|o3-pro)(-\\d{4}-\\d{2}-\\d{2})?$");
 
     /** The OpenAI reasoning families, which return encrypted reasoning items. */
     private static final Pattern REASONING_MODELS = Pattern.compile("^(o\\d|gpt-5|gpt-6)");

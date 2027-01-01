@@ -232,6 +232,23 @@ class RestRagIngestionInspectionTest {
     }
 
     @Test
+    @DisplayName("an upload and a source run into a knowledge base that is owed a removal are 409 with a stable code and the next step")
+    void ingestionWhileARemovalIsOwedIs409() {
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        rest.vectorSpaceGuard = guard;
+        doThrow(new VectorSpaceGuard.RemovalOwedException("still waiting to be removed; ask an administrator")).when(guard)
+                .requireNoRemovalOwed(KB_ID);
+
+        for (Response response : List.of(rest.runSource(KB_ID, SOURCE_ID, 1),
+                rest.ingestDocument(KB_ID, 1, null, "notes.txt", false, "some text"))) {
+            assertEquals(409, response.getStatus());
+            Map<?, ?> body = (Map<?, ?>) response.getEntity();
+            assertEquals(VectorSpaceGuard.RemovalOwedException.CODE, body.get("code"));
+            assertTrue(String.valueOf(body.get("error")).contains("administrator"), String.valueOf(body));
+        }
+    }
+
+    @Test
     @DisplayName("the vector-space endpoint shows both spaces and what to do when they differ")
     void vectorSpaceStatus() {
         VectorSpaceGuard guard = mock(VectorSpaceGuard.class);

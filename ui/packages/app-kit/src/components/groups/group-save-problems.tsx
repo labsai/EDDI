@@ -26,7 +26,7 @@ export function GroupSaveProblems({
       data-testid={testId}
     >
       <p className="text-xs font-semibold text-destructive">
-        {t("groups.saveProblem.title", "This group cannot be created yet:")}
+        {t("groups.saveProblem.title", "This team cannot be created yet:")}
       </p>
       <ul className="space-y-1">
         {problems.map((problem) => (

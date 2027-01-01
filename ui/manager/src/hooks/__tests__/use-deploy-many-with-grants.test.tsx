@@ -114,6 +114,23 @@ describe("runDeployManyWithGrants", () => {
     calls = [];
   });
 
+  it("an agent that would be refused anyway is neither asked about nor deployed; the others are", async () => {
+    const refusal = { code: "DEPLOY_NOT_PERMITTED", blocking: true, message: "Connection 'crm' is not shared with you." };
+    serve({ preflights: { [A]: { ...needsKey(KEY), notices: [refusal] }, [B]: { ...needsKey(OTHER_KEY), enforcement: "WARN" } } });
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+
+    await screen.findByTestId(`grant-issue-${OTHER_KEY}`);
+    expect(screen.queryByTestId(`grant-issue-${KEY}`)).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("grant-required-deploy-anyway"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("outcomes")).toHaveTextContent(`${A}:failed,${B}:deployed,${C}:deployed`),
+    );
+    expect(calls).not.toContain(`deploy ${A}`);
+  });
+
   it("asks ONCE for the shared key, appends every agent, and only then deploys", async () => {
     serve({ preflights: { [A]: needsKey(KEY), [B]: needsKey(KEY), [C]: needsKey(KEY) } });
     const user = userEvent.setup();

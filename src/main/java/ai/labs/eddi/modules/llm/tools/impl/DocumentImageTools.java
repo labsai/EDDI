@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
@@ -19,6 +20,8 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
@@ -86,6 +89,7 @@ public class DocumentImageTools {
     private final DocumentTools documentTools;
     private final SplitConfig split;
     private final EffectiveDocumentsConfig.Images images;
+    private final EffectiveDocumentsConfig.Tables tables;
     private final TurnCounter extractions;
     private final int maxExtractionsPerTurn;
 
@@ -95,26 +99,29 @@ public class DocumentImageTools {
      * @param split
      *            the task's split; {@code null} for the defaults
      * @param images
-     *            the task's effective {@code images} block; its mode must be set
+     *            the task's effective {@code images} block
+     * @param tables
+     *            the task's effective {@code tables} block; null renders no table
      * @param extractions
      *            the task's count this turn ({@link TurnCounter#onStep})
      * @param maxExtractionsPerTurn
      *            {@code eddi.documents.tools.max-image-extractions-per-turn}
      */
     public DocumentImageTools(IConversationMemory memory, IAttachmentStore store, DocumentStructureService structure,
-            DocumentTools documentTools, SplitConfig split, EffectiveDocumentsConfig.Images images, TurnCounter extractions,
-            int maxExtractionsPerTurn) {
+            DocumentTools documentTools, SplitConfig split, EffectiveDocumentsConfig.Images images, EffectiveDocumentsConfig.Tables tables,
+            TurnCounter extractions, int maxExtractionsPerTurn) {
         this.memory = Objects.requireNonNull(memory, "memory");
         this.store = Objects.requireNonNull(store, "store");
         this.structure = Objects.requireNonNull(structure, "structure");
         this.documentTools = Objects.requireNonNull(documentTools, "documentTools");
         this.split = split != null ? split : SplitConfig.defaults();
         this.images = Objects.requireNonNull(images, "images");
+        this.tables = tables;
         this.extractions = extractions != null ? extractions : TurnCounter.local();
         this.maxExtractionsPerTurn = maxExtractionsPerTurn;
     }
 
-    @Tool("Extracts the figures (embedded images) of one chapter (unit) or page range of a PDF in this conversation and records each "
+    @Tool("Extracts the figures (embedded images and, where this agent renders them, rendered pages, figures or tables) of one chapter (unit) or page range of a PDF in this conversation and records each "
             + "as a file of this conversation, named in the result, so that it can be handed to another agent (converseWithAgent "
             + "attachments). Returns the figures' names, pages, sizes and captions as text. You cannot see the images in this turn: "
             + "tool results are text only. Do not describe what a figure shows. An image reaches a model when another agent receives "
@@ -145,11 +152,13 @@ public class DocumentImageTools {
         AttachmentSelector selector;
         UnitBlocks read;
         try {
-            selector = structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split);
-            read = structure.blocks(selector, conversationId, split, images);
+            ReadTime time = ReadTime.of(memory);
+            selector = structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split, time);
+            read = structure.blocks(selector, conversationId, split, images, null, tables, ExtractionLimits.defaults(),
+                    time);
         } catch (SelectorException e) {
-            return "Could not extract images from " + DocumentTools.echo(requested) + " of '" + root.displayName() + "': " + e.getMessage()
-                    + ".";
+            return "Could not extract images from " + DocumentTools.echo(requested) + " of '" + root.displayName() + "': "
+                    + documentTools.reason(root, e);
         } catch (RuntimeException e) {
             LOGGER.warnf("extractDocumentImages failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
@@ -207,10 +216,23 @@ public class DocumentImageTools {
         return out.toString();
     }
 
-    private static void appendErrors(StringBuilder out, List<String> errors) {
+    private void appendErrors(StringBuilder out, List<String> errors) {
         for (String error : errors) {
             out.append('\n').append("Note: ").append(error);
         }
+        if (asksForRenders() && !PdfPageRenderer.availability().available()) {
+            out.append('\n').append("Note: ").append(RENDERING_UNAVAILABLE);
+        }
+    }
+
+    /** Said when this agent asks for renderings and the server cannot make them. */
+    static final String RENDERING_UNAVAILABLE = "Page rendering is not available on this server, so rendered pages, figures and "
+            + "tables are not included; only images the PDF embeds are.";
+
+    private boolean asksForRenders() {
+        boolean pages = images.pageRender() != null && images.pageRender() != EffectiveDocumentsConfig.PageRender.NEVER;
+        boolean tableImages = tables != null && tables.image() != null && tables.image() != EffectiveDocumentsConfig.TableImage.NEVER;
+        return pages || tableImages;
     }
 
     /**

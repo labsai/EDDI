@@ -211,11 +211,11 @@ class VisibleTextOnlySettingTest {
         AtomicBoolean failTombstone = new AtomicBoolean();
         stateStore = new InMemoryIngestionStateStore() {
             @Override
-            public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+            public synchronized void markTombstoned(String sourceId, String runId, List<String> documentIds) {
                 if (failTombstone.getAndSet(false)) {
                     throw new IllegalStateException("state store is unwell");
                 }
-                super.markTombstoned(sourceId, documentIds);
+                super.markTombstoned(sourceId, runId, documentIds);
             }
         };
         var source = visibleOnlyWebSource();

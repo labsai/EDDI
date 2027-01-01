@@ -13,10 +13,11 @@
  *  - import React, react-query, react-i18next, react-router-dom, sonner and
  *    lucide-react directly.
  */
-export { Button, Badge, activeLocale, type BadgeProps } from "@eddi/ui";
+export { Button, Badge, activeLocale, isRtlLanguage, type BadgeProps } from "@eddi/ui";
 export { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 export { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
 export { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 export { ErrorState } from "@/components/shared/error-state";
+export { EmptyState } from "@/components/shared/empty-state";
 export { cn, formatDuration, formatUsd } from "@eddi/app-kit/lib/utils";
 export { api, ApiClientError, getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";

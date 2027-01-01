@@ -293,11 +293,32 @@ public final class CredentialDestinations {
     }
 
     /**
+     * What a text of the caller's that holds a plaintext credential is compared as
+     * where it is a destination: itself when it names an origin, because only that
+     * is compared. Any other text is compared as a whole, credential included, so
+     * it becomes one that equals no stored value: a changed destination.
+     */
+    public static String comparedWithoutCredential(String text) {
+        if (originOf(text) != null) {
+            return text;
+        }
+        return isAbsolute(text) ? "://" + NOT_COMPARED : NOT_COMPARED;
+    }
+
+    private static final String NOT_COMPARED = "<holds a credential>";
+
+    /**
      * Where a value sends a request: the origin ({@code scheme://host:port}) of an
      * absolute URL — a different path on the same origin is the same destination —
      * and otherwise the value itself.
      */
     public static String destinationOf(String value) {
+        String origin = originOf(value);
+        return origin != null ? origin : value.trim();
+    }
+
+    /** {@code null} when the value does not name a host that can be read. */
+    private static String originOf(String value) {
         String trimmed = value.trim();
         if (isAbsolute(trimmed)) {
             try {
@@ -310,7 +331,7 @@ public final class CredentialDestinations {
                 // a template or otherwise not a URI: compared as written
             }
         }
-        return trimmed;
+        return null;
     }
 
     /**

@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import static org.mockito.Mockito.withSettings;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import ai.labs.eddi.secrets.VaultHostAllowlist;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -637,4 +641,36 @@ class LlmTaskTest {
         assertTrue(records.stream().anyMatch(r -> r.isWarning() && r.message().endsWith("using " + defaultLimit)), records.toString());
     }
 
+    @SuppressWarnings("unchecked")
+    @Test
+    void execute_restrictedModelTemplatedFromEditorVariable_isNotBuilt() throws Exception {
+        doReturn(currentStep).when(memory).getCurrentStep();
+        IData<List<String>> actionsData = mock(IData.class);
+        doReturn(actionsData).when(currentStep).getLatestData(MemoryKeys.ACTIONS);
+        doReturn(List.of("anyAction")).when(actionsData).getResult();
+        doReturn(new HashMap<String, Object>()).when(memoryItemConverter).convert(any());
+        doReturn(Map.of()).when(promptSnippetService).getAll();
+        doReturn(Map.of()).when(globalVariableResolver).getTemplateData();
+        doReturn("hello").when(templatingEngine).processTemplate(anyString(), any());
+        doReturn("steered-model").when(templatingEngine).processTemplate(eq("{vars.m}"), any());
+        doReturn("bedrock").when(globalVariableResolver).resolveValue(anyString());
+        var registry = mock(ChatModelRegistry.class, withSettings().useConstructor(new HashMap<>(), globalVariableResolver,
+                mock(SecretResolver.class), null, mock(VaultHostAllowlist.class)).defaultAnswer(CALLS_REAL_METHODS));
+        var task = new Task();
+        task.setActions(List.of("*"));
+        task.setId("test");
+        task.setType("bedrock");
+        task.setParameters(Map.of("systemMessage", "hello", "modelId", "{vars.m}"));
+        var withRegistry = new LlmTask(resourceClientLibrary, dataFactory, memoryItemConverter, templatingEngine, jsonSerialization,
+                prePostUtils, registry, apiCallExecutor, restAgentStore, restWorkflowStore, ragContextProvider, tokenCounterFactory,
+                conversationSummarizer, promptSnippetService, globalVariableResolver, counterweightService, identityMaskingService,
+                mock(AgentOrchestrator.class), new ConversationHistoryBuilder(), new SimpleMeterRegistry(),
+                new CallerIdentityContext(null, null));
+
+        LifecycleException refusal = assertThrows(LifecycleException.class,
+                () -> withRegistry.execute(memory, new LlmConfiguration(List.of(task))));
+
+        assertTrue(refusal.getMessage().contains("modelId"), refusal.getMessage());
+        verify(registry, never()).getOrCreate(anyString(), any(), any());
+    }
 }

@@ -5,14 +5,18 @@
 package ai.labs.eddi.modules.ingestion;
 
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -98,7 +102,88 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         if (sourceId == null || documentId == null) {
             return Optional.empty();
         }
-        return Optional.ofNullable(documents.get(key(sourceId, documentId)));
+        return Optional.ofNullable(documents.get(key(sourceId, documentId))).map(this::withChain);
+    }
+
+    /** Folder chains, kept beside the rows as production keeps them on the row. */
+    private final Map<String, String> folderChains = new HashMap<>();
+
+    /** Change-feed cursors, one per source. */
+    private final Map<String, String> changeCursors = new HashMap<>();
+
+    private DocumentState withChain(DocumentState state) {
+        String documentKey = key(state.sourceId(), state.documentId());
+        String chain = folderChains.get(documentKey);
+        Work row = work.get(documentKey);
+        return new DocumentState(state.sourceId(), state.documentId(), state.contentHash(), state.etag(),
+                state.lastModified(), state.firstIngestedAt(), state.lastIngestedAt(), state.lastRunId(),
+                state.missedRuns(), state.tombstoned(), state.citationHash(), chain, pending(row),
+                deletionPending(row));
+    }
+
+    private static boolean pending(Work row) {
+        // A poisoned row is still retryable work: it counts as held.
+        return row != null && (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED
+                || row.state == WorkState.POISON);
+    }
+
+    private static boolean deletionPending(Work row) {
+        return row != null && (pending(row) || row.state == WorkState.POISON) && DELETE_TOKEN.equals(row.token);
+    }
+
+    @Override
+    public synchronized Optional<String> changeCursor(String sourceId) {
+        return Optional.ofNullable(changeCursors.get(sourceId));
+    }
+
+    @Override
+    public synchronized boolean recordChangeCursor(String sourceId, String expected, String cursor) {
+        if (!Objects.equals(changeCursors.get(sourceId), expected)) {
+            return false;
+        }
+        if (cursor == null) {
+            changeCursors.remove(sourceId);
+        } else {
+            changeCursors.put(sourceId, cursor);
+        }
+        return true;
+    }
+
+    @Override
+    public synchronized List<FolderMember> documentsUnderFolder(String sourceId, String folderId,
+                                                                String afterDocumentId, int limit) {
+        if (folderId == null || folderId.isEmpty()) {
+            return List.of();
+        }
+        String segment = "/" + folderId + "/";
+        List<FolderMember> members = new ArrayList<>();
+        for (DocumentState state : documents.values()) {
+            String documentKey = key(state.sourceId(), state.documentId());
+            String chain = folderChains.get(documentKey);
+            if (!state.sourceId().equals(sourceId) || chain == null || !chain.contains(segment)) {
+                continue;
+            }
+            Work row = work.get(documentKey);
+            boolean pending = pending(row);
+            if (state.tombstoned() && !pending) {
+                continue;
+            }
+            if (afterDocumentId != null && state.documentId().compareTo(afterDocumentId) <= 0) {
+                continue;
+            }
+            members.add(new FolderMember(state.documentId(), chain, deletionPending(row)));
+        }
+        members.sort(Comparator.comparing(FolderMember::documentId));
+        return members.size() > Math.max(1, limit) ? List.copyOf(members.subList(0, Math.max(1, limit))) : members;
+    }
+
+    @Override
+    public synchronized void recordFolderChain(String sourceId, String documentId, String runId,
+                                               String folderChain) {
+        String documentKey = key(sourceId, documentId);
+        if (documents.containsKey(documentKey) && owns(documentKey, runId)) {
+            folderChains.put(documentKey, folderChain);
+        }
     }
 
     /**
@@ -134,6 +219,78 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
         documents.put(documentKey, new DocumentState(sourceId, documentId, contentHash,
                 etag, lastModified, firstIngestedAt, now, runId, 0, false, citationHash));
+        appendChunkRun(documentKey, runId, KEPT_CHUNK_RUNS);
+        chunkRunsComplete.add(documentKey);
+    }
+
+    private void appendChunkRun(String documentKey, String runId, int kept) {
+        List<String> known = chunkRuns.computeIfAbsent(documentKey, any -> new ArrayList<>());
+        known.add(runId);
+        known.subList(0, Math.max(0, known.size() - kept)).clear();
+    }
+
+    /** Documents whose {@link #chunkRuns} count. */
+    private final Set<String> chunkRunsComplete = new HashSet<>();
+    /** The runs that may have written each document's chunks. */
+    private final Map<String, List<String>> chunkRuns = new HashMap<>();
+
+    @Override
+    public synchronized Optional<Set<String>> chunkRuns(String sourceId, String documentId) {
+        String documentKey = key(sourceId, documentId);
+        return Optional.ofNullable(chunkRuns.get(documentKey)).filter(any -> chunkRunsComplete.contains(documentKey)).map(Set::copyOf);
+    }
+
+    /** For a test: a document as ingested before the runs were recorded. */
+    public synchronized void forgetChunkRuns(String sourceId, String documentId) {
+        chunkRuns.remove(key(sourceId, documentId));
+        chunkRunsComplete.remove(key(sourceId, documentId));
+    }
+
+    @Override
+    public synchronized void startPublishing(String sourceId, String documentId, String runId) {
+        recordContentVersion(sourceId, documentId, runId, null, null, null);
+        String documentKey = key(sourceId, documentId);
+        if (documents.containsKey(documentKey) && owns(documentKey, runId)) {
+            if (chunkRuns.getOrDefault(documentKey, List.of()).size() >= MAX_CHUNK_RUNS) {
+                chunkRunsComplete.remove(documentKey);
+            }
+            appendChunkRun(documentKey, runId, MAX_CHUNK_RUNS);
+        }
+    }
+
+    /** What each source owes that its work queue cannot hold. */
+    private final Map<String, Set<OwedRemoval>> owedRemovals = new HashMap<>();
+
+    private boolean running(String sourceId, String runId) {
+        IngestionRun run = runId == null ? null : runs.get(runId);
+        return run != null && run.sourceId().equals(sourceId) && run.status() == IngestionRun.Status.RUNNING;
+    }
+
+    @Override
+    public synchronized boolean oweRemovals(String sourceId, String runId, List<OwedRemoval> removals) {
+        IIngestionStateStore.requireFenceFor(runId, removals);
+        if (runId != null && !running(sourceId, runId)) {
+            return false;
+        }
+        Set<OwedRemoval> owed = owedRemovals.computeIfAbsent(sourceId, any -> new LinkedHashSet<>());
+        for (OwedRemoval removal : removals) {
+            if (owed.size() < MAX_OWED_REMOVALS) {
+                owed.add(removal);
+            }
+        }
+        return owed.containsAll(removals);
+    }
+
+    @Override
+    public synchronized List<OwedRemoval> owedRemovals(String sourceId) {
+        return List.copyOf(owedRemovals.getOrDefault(sourceId, Set.of()));
+    }
+
+    @Override
+    public synchronized void settleOwedRemovals(String sourceId, String runId, List<OwedRemoval> removals) {
+        if (running(sourceId, runId) && owedRemovals.containsKey(sourceId)) {
+            removals.forEach(owedRemovals.get(sourceId)::remove);
+        }
     }
 
     @Override
@@ -226,10 +383,10 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+    public synchronized void markTombstoned(String sourceId, String runId, List<String> documentIds) {
         for (String documentId : documentIds) {
             DocumentState state = documents.get(key(sourceId, documentId));
-            if (state == null) {
+            if (state == null || !owns(key(sourceId, documentId), runId)) {
                 continue;
             }
             documents.put(key(sourceId, documentId), new DocumentState(state.sourceId(), state.documentId(),
@@ -252,6 +409,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public synchronized void invalidateContent(String sourceId) {
+        clearCursors(sourceId);
+        chunkRunsComplete.removeIf(documentKey -> documentKey.startsWith(sourceId + KEY_SEPARATOR));
         for (Map.Entry<String, DocumentState> entry : documents.entrySet()) {
             DocumentState state = entry.getValue();
             if (state.sourceId().equals(sourceId)) {
@@ -295,6 +454,78 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     @Override
     public synchronized void recordStoreFingerprint(String sourceId, String fingerprint) {
         storeFingerprints.put(sourceId, fingerprint);
+    }
+
+    /** Per source and month; not touched by purgeSource, as in production. */
+    private final Map<String, Double> spend = new HashMap<>();
+
+    @Override
+    public synchronized double monthlySpend(String sourceId, YearMonth month) {
+        return spend.getOrDefault(key(sourceId, month.toString()), 0.0);
+    }
+
+    @Override
+    public synchronized void addSpend(String sourceId, YearMonth month, double usd) {
+        if (usd > 0 && Double.isFinite(usd)) {
+            spend.merge(key(sourceId, month.toString()), usd, Double::sum);
+        }
+    }
+
+    /** Per source, per partition. */
+    private final Map<String, Map<String, PartitionCursor>> cursors = new HashMap<>();
+
+    @Override
+    public synchronized List<PartitionCursor> cursors(String sourceId) {
+        return List.copyOf(cursors.getOrDefault(sourceId, Map.of()).values());
+    }
+
+    @Override
+    public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor,
+                                           Instant listingStartedAt, String runId) {
+        if (cursor == null || cursor.length() > MAX_CURSOR_LENGTH || runId == null) {
+            return false;
+        }
+        // The fence both backends apply: only the source's RUNNING run may write.
+        IngestionRun run = runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        cursors.computeIfAbsent(sourceId, k -> new LinkedHashMap<>())
+                .put(partitionId, new PartitionCursor(partitionId, cursor, listingStartedAt, Instant.now()));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+        IngestionRun run = runId == null ? null : runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        clearCursor(sourceId, partitionId);
+        return true;
+    }
+
+    @Override
+    public synchronized void clearCursor(String sourceId, String partitionId) {
+        Map<String, PartitionCursor> forSource = cursors.get(sourceId);
+        if (forSource != null) {
+            forSource.remove(partitionId);
+        }
+    }
+
+    @Override
+    public synchronized void clearCursors(String sourceId) {
+        cursors.remove(sourceId);
+    }
+
+    @Override
+    public synchronized boolean clearCursorsOwnedBy(String sourceId, String runId) {
+        IngestionRun run = runId == null ? null : runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        cursors.remove(sourceId);
+        return true;
     }
 
     @Override
@@ -364,7 +595,11 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             documents.remove(documentKey);
             fencingRunIds.remove(documentKey);
             fencingGenerations.remove(documentKey);
+            folderChains.remove(documentKey);
+            chunkRuns.remove(documentKey);
+            chunkRunsComplete.remove(documentKey);
         }
+        owedRemovals.remove(sourceId);
         long claimGeneration = runGenerations.getOrDefault(claimId, 0L);
         runs.values().removeIf(run -> run.sourceId().equals(sourceId)
                 && runGenerations.getOrDefault(run.runId(), 0L) < claimGeneration);
@@ -372,6 +607,10 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         stateGenerations.remove(sourceId);
         resolvedScopes.remove(sourceId);
         scopeSignatures.remove(sourceId);
+        // A cursor vouches for the state just purged: kept, the next run would resume a
+        // change feed over an empty source and never list what came before it.
+        cursors.remove(sourceId);
+        changeCursors.remove(sourceId);
         return PurgeOutcome.PURGED;
     }
 
@@ -392,7 +631,15 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public synchronized void recordPendingCleanup(PendingCleanup cleanup) {
-        pendingCleanups.put(cleanup.cleanupKey(), cleanup);
+        PendingCleanup earlier = pendingCleanups.get(cleanup.cleanupKey());
+        pendingCleanups.put(cleanup.cleanupKey(),
+                cleanup.erasureToken() == null && earlier != null ? linked(cleanup, earlier.erasureToken()) : cleanup);
+    }
+
+    private static PendingCleanup linked(PendingCleanup cleanup, String token) {
+        return new PendingCleanup(cleanup.cleanupKey(), cleanup.ragConfigId(), cleanup.knowledgeBase(), cleanup.source(),
+                cleanup.recordedAt(), cleanup.destination(), cleanup.attempts(), cleanup.lastAttemptAt(), cleanup.vectorsRemoved(),
+                cleanup.recordId(), cleanup.stateGeneration(), token, cleanup.contentForgotten());
     }
 
     @Override
@@ -412,6 +659,30 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 .sorted(SWEEP_ORDER)
                 .limit(limit)
                 .toList();
+    }
+
+    @Override
+    public synchronized List<String> knowledgeBasesOwed(String cleanupKeyPrefix) {
+        return pendingCleanups.values().stream().filter(cleanup -> cleanup.cleanupKey().startsWith(cleanupKeyPrefix))
+                .map(PendingCleanup::ragConfigId).distinct().toList();
+    }
+
+    @Override
+    public synchronized void linkPendingCleanupsToErasure(String ragConfigId, String erasureToken) {
+        pendingCleanups(ragConfigId).forEach(cleanup -> pendingCleanups.put(cleanup.cleanupKey(), linked(cleanup, erasureToken)));
+    }
+
+    @Override
+    public synchronized List<String> knowledgeBasesOwedWithoutLink() {
+        return pendingCleanups.values().stream()
+                .filter(cleanup -> cleanup.erasureToken() == null && !cleanup.isWholeKnowledgeBase() && !cleanup.isByHand())
+                .map(PendingCleanup::ragConfigId).distinct().toList();
+    }
+
+    @Override
+    public synchronized List<String> knowledgeBasesOwedToErasure(String erasureToken) {
+        return pendingCleanups.values().stream().filter(cleanup -> erasureToken.equals(cleanup.erasureToken()))
+                .map(PendingCleanup::ragConfigId).distinct().toList();
     }
 
     /**
@@ -438,7 +709,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
                 cleanup.knowledgeBase(), cleanup.source(), existing.recordedAt(),
                 existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts() + 1, at,
-                existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration()));
+                existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration(), existing.erasureToken(),
+                existing.contentForgotten()));
         return true;
     }
 
@@ -456,7 +728,21 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
                 existing.knowledgeBase(), existing.source(), existing.recordedAt(),
                 existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts(),
-                existing.lastAttemptAt(), true, existing.recordId(), existing.stateGeneration()));
+                existing.lastAttemptAt(), true, existing.recordId(), existing.stateGeneration(), existing.erasureToken(),
+                existing.contentForgotten()));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markPendingCleanupContentForgotten(PendingCleanup cleanup) {
+        PendingCleanup existing = pendingCleanups.get(cleanup.cleanupKey());
+        if (!cleanup.sameRecord(existing)) {
+            return false;
+        }
+        pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
+                existing.knowledgeBase(), existing.source(), existing.recordedAt(), existing.destination(), existing.attempts(),
+                existing.lastAttemptAt(), existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration(),
+                existing.erasureToken(), true));
         return true;
     }
 
@@ -477,7 +763,18 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         return documents.values().stream()
                 .filter(state -> state.sourceId().equals(sourceId))
                 .limit(Math.max(1, limit))
+                .map(this::withChain)
                 .toList();
+    }
+
+    @Override
+    public synchronized long countHeldDocuments(String sourceId, int limit) {
+        return documents.values().stream()
+                .filter(state -> state.sourceId().equals(sourceId) && !SWEEP_MARKER.equals(state.documentId()))
+                .map(this::withChain)
+                .filter(DocumentState::holdsAnything)
+                .limit(Math.max(1, limit))
+                .count();
     }
 
     @Override
@@ -485,13 +782,19 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         documents.values().removeIf(state -> state.sourceId().equals(sourceId));
         runs.values().removeIf(run -> run.sourceId().equals(sourceId));
         storeFingerprints.remove(sourceId);
+        cursors.remove(sourceId);
         stateGenerations.remove(sourceId);
         resolvedScopes.remove(sourceId);
         scopeSignatures.remove(sourceId);
+        changeCursors.remove(sourceId);
         String prefix = sourceId + KEY_SEPARATOR;
+        folderChains.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         fencingRunIds.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         fencingGenerations.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         work.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
+        chunkRuns.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
+        chunkRunsComplete.removeIf(documentKey -> documentKey.startsWith(prefix));
+        owedRemovals.remove(sourceId);
     }
 
     @Override
@@ -541,7 +844,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 run.documentsSkipped(),
                 run.stopReason() != null ? run.stopReason() : existing.stopReason(),
                 run.trigger() != null ? run.trigger() : existing.trigger(),
-                run.documentsThrottled(), run.resumeAfter()));
+                run.documentsThrottled(), run.resumeAfter(),
+                run.changeFeed() != null ? run.changeFeed() : existing.changeFeed(), run.changesSeen(),
+                run.media()));
     }
 
     @Override
@@ -555,7 +860,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 progress.documentsUnchanged(), progress.documentsFailed(), progress.documentsTombstoned(),
                 progress.segmentsStored(), progress.costUsd(), existing.error(), progress.documentsSkipped(),
                 existing.stopReason(), progress.trigger() != null ? progress.trigger() : existing.trigger(),
-                progress.documentsThrottled(), existing.resumeAfter()));
+                progress.documentsThrottled(), existing.resumeAfter(), existing.changeFeed(), existing.changesSeen(),
+                progress.media()));
     }
 
     @Override
@@ -591,7 +897,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         }
         runs.put(runId, new IngestionRun(run.runId(), run.sourceId(), run.status(), startedAt, run.finishedAt(),
                 run.documentsSeen(), run.documentsIngested(), run.documentsUnchanged(), run.documentsFailed(),
-                run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error()));
+                run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error(), run.documentsSkipped(),
+                run.stopReason(), run.trigger(), run.documentsThrottled(), run.resumeAfter(), run.changeFeed(),
+                run.changesSeen(), run.media()));
     }
 
     /**
@@ -619,7 +927,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                         run.startedAt(), Instant.now(), run.documentsSeen(), run.documentsIngested(),
                         run.documentsUnchanged(), run.documentsFailed(), run.documentsTombstoned(),
                         run.segmentsStored(), run.costUsd(),
-                        "Run abandoned — no completion recorded before the stale threshold"));
+                        "Run abandoned — no completion recorded before the stale threshold",
+                        run.documentsSkipped(), run.stopReason(), run.trigger(), run.documentsThrottled(), run.resumeAfter(),
+                        run.changeFeed(), run.changesSeen(), run.media()));
                 reaped.add(run.runId());
             }
         }
@@ -700,24 +1010,27 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         if (requests.size() > MAX_ENQUEUE_BATCH) {
             throw new IllegalArgumentException("At most " + MAX_ENQUEUE_BATCH + " documents are queued at a time");
         }
-        enqueued.addAll(requests);
-        List<EnqueueOutcome> outcomes = new ArrayList<>();
+        // Every payload, before the collapse drops any: as both database stores do.
         for (WorkRequest request : requests) {
-            outcomes.add(enqueueOne(sourceId, runId, request, now));
+            if (request.payload() != null && request.payload().length() > MAX_PAYLOAD_LENGTH) {
+                throw new IllegalArgumentException("A work payload is limited to " + MAX_PAYLOAD_LENGTH + " characters");
+            }
         }
-        return outcomes;
+        enqueued.addAll(requests);
+        return IngestionWorkQueue.lastPerDocument(requests,
+                latest -> latest.stream().map(request -> enqueueOne(sourceId, runId, request, now)).toList());
     }
 
     private EnqueueOutcome enqueueOne(String sourceId, String runId, WorkRequest request, Instant now) {
-        if (request.payload() != null && request.payload().length() > MAX_PAYLOAD_LENGTH) {
-            throw new IllegalArgumentException("A work payload is limited to " + MAX_PAYLOAD_LENGTH + " characters");
-        }
         String documentKey = key(sourceId, request.documentId());
         DocumentState existing = documents.get(documentKey);
         if (existing == null) {
             documents.put(documentKey, new DocumentState(sourceId, request.documentId(), null, null, null, null,
                     null, runId, 0, true, null));
             fencingRunIds.put(documentKey, runId);
+            if (request.folderChain() != null) {
+                folderChains.put(documentKey, request.folderChain());
+            }
             Work row = new Work(sourceId, request.documentId());
             arm(row, request, now, 1);
             work.put(documentKey, row);
@@ -727,11 +1040,15 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             return EnqueueOutcome.FENCED;
         }
         documents.put(documentKey, withRunId(existing, runId));
+        if (request.folderChain() != null) {
+            folderChains.put(documentKey, request.folderChain());
+        }
         Work row = work.computeIfAbsent(documentKey, ignored -> new Work(sourceId, request.documentId()));
         boolean doneNeverIngested = row.state == WorkState.DONE && existing.lastIngestedAt() == null;
         boolean equal = (row.state == WorkState.PENDING || row.state == WorkState.CLAIMED
                 || row.state == WorkState.POISON || doneNeverIngested)
-                && Objects.equals(row.token, request.versionToken());
+                && Objects.equals(row.token, request.versionToken())
+                && (!DELETE_TOKEN.equals(row.token) || Objects.equals(row.payload, request.payload()));
         if (equal) {
             return EnqueueOutcome.ALREADY_QUEUED;
         }
@@ -773,7 +1090,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 due.add(row);
             }
         }
-        due.sort(Comparator.comparing((Work row) -> row.notBefore, Comparator.nullsFirst(Comparator.naturalOrder()))
+        due.sort(Comparator.comparing((Work row) -> !DELETE_TOKEN.equals(row.token))
+                .thenComparing(row -> row.notBefore, Comparator.nullsFirst(Comparator.naturalOrder()))
                 .thenComparing(row -> row.documentId));
         List<WorkClaim> claims = new ArrayList<>();
         for (Work row : due) {
@@ -863,13 +1181,60 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now) {
+        int resumed = 0;
+        for (Work row : work.values()) {
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.PENDING && deferredUntil.equals(row.notBefore)
+                    && owns(key(sourceId, row.documentId), runId)) {
+                row.notBefore = now;
+                resumed++;
+            }
+        }
+        return resumed;
+    }
+
+    @Override
+    public synchronized int deferDueWork(String sourceId, String runId, Instant notBefore) {
+        int deferred = 0;
+        for (Work row : work.values()) {
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.PENDING && !DELETE_TOKEN.equals(row.token)
+                    && owns(key(sourceId, row.documentId), runId)
+                    && (row.notBefore == null || row.notBefore.isBefore(notBefore))) {
+                row.notBefore = notBefore;
+                deferred++;
+            }
+        }
+        return deferred;
+    }
+
+    @Override
+    public synchronized boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
+        String documentKey = key(sourceId, documentId);
+        Work row = work.get(documentKey);
+        if (row == null || !owns(documentKey, runId) || !DELETE_TOKEN.equals(row.token)
+                || (row.state != WorkState.PENDING && row.state != WorkState.CLAIMED && row.state != WorkState.POISON)) {
+            return false;
+        }
+        row.state = null;
+        row.payload = null;
+        row.notBefore = null;
+        row.attempts = 0;
+        row.lastError = null;
+        row.claimedBy = null;
+        row.claimUntil = null;
+        return true;
+    }
+
+    @Override
     public synchronized int cancelUnlistedWork(String sourceId, String runId) {
         int cancelled = 0;
         for (Map.Entry<String, Work> entry : work.entrySet()) {
             Work row = entry.getValue();
             DocumentState state = documents.get(entry.getKey());
             if (!row.sourceId.equals(sourceId) || !owns(entry.getKey(), runId)
-                    || (row.state != WorkState.PENDING && row.state != WorkState.POISON)
+                    || (row.state != WorkState.PENDING && row.state != WorkState.POISON
+                            && !(row.state == WorkState.CLAIMED && !runId.equals(row.claimedBy)))
+                    || DELETE_TOKEN.equals(row.token)
                     || (state != null && runId.equals(state.lastRunId()))) {
                 continue;
             }
@@ -883,6 +1248,25 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             cancelled++;
         }
         return cancelled;
+    }
+
+    @Override
+    public synchronized boolean cancelWork(String sourceId, String documentId, String runId) {
+        String documentKey = key(sourceId, documentId);
+        Work row = work.get(documentKey);
+        boolean inherited = row != null && row.state == WorkState.CLAIMED && !runId.equals(row.claimedBy);
+        if (row == null || !owns(documentKey, runId)
+                || (row.state != WorkState.PENDING && row.state != WorkState.POISON && !inherited)) {
+            return false;
+        }
+        row.state = null;
+        row.payload = null;
+        row.notBefore = null;
+        row.attempts = 0;
+        row.lastError = null;
+        row.claimedBy = null;
+        row.claimUntil = null;
+        return true;
     }
 
     @Override
@@ -918,6 +1302,49 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             }
         }
         return new WorkCounts(queued, waiting, inFlight, done, failed, next);
+    }
+
+    @Override
+    public synchronized boolean completeWorkPricedOut(String sourceId, String documentId, String claimer,
+                                                      long workVersion, long costMicros) {
+        Work row = held(sourceId, documentId, claimer, workVersion);
+        if (!completeWork(sourceId, documentId, claimer, workVersion)) {
+            return false;
+        }
+        row.lastError = IngestionWorkQueue.pricedOutNote(costMicros);
+        return true;
+    }
+
+    @Override
+    public synchronized int forgetPricedOut(String sourceId, String runId, long affordableMicros) {
+        String limit = IngestionWorkQueue.pricedOutNote(affordableMicros);
+        int forgotten = 0;
+        for (var entry : work.entrySet()) {
+            Work row = entry.getValue();
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.DONE && owns(entry.getKey(), runId)
+                    && row.lastError != null && row.lastError.startsWith(IngestionWorkQueue.PRICED_OUT_PREFIX)
+                    && row.lastError.compareTo(limit) <= 0) {
+                row.token = "";
+                row.lastError = null;
+                forgotten++;
+            }
+        }
+        return forgotten;
+    }
+
+    @Override
+    public synchronized int rearmFailedDeletions(String sourceId, String runId, Instant now) {
+        int rearmed = 0;
+        for (var entry : work.entrySet()) {
+            Work row = entry.getValue();
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.POISON && owns(entry.getKey(), runId)
+                    && IngestionWorkQueue.DELETE_TOKEN.equals(row.token)) {
+                row.state = WorkState.PENDING;
+                row.notBefore = now;
+                rearmed++;
+            }
+        }
+        return rearmed;
     }
 
     @Override

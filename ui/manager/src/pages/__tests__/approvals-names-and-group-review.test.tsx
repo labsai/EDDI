@@ -138,8 +138,8 @@ describe("ApprovalsPage — which agent or group is this?", () => {
     serve({ regular: [{ ...base, conversationId: "conv-1", agentId: "agent-a" }] });
     renderWithProviders(<ApprovalsPage />);
     const table = await screen.findByTestId("approval-queue-table");
-    expect(table.className).toContain("max-md:block");
-    expect(table.querySelector("thead")!.className).toContain("max-md:hidden");
+    expect(table.className).toContain("max-xl:block");
+    expect(table.querySelector("thead")!.className).toContain("max-xl:hidden");
   });
 });
 
@@ -217,5 +217,20 @@ describe("ApprovalsPage — reviewing a group pause", () => {
     await waitFor(() => expect(within(row).getByTestId("approval-details-pending")).toBeInTheDocument());
     expect(within(row).getByTestId("approve-button")).toBeDisabled();
     expect(within(row).getByTestId("reject-button")).not.toBeDisabled();
+  });
+});
+
+describe("ApprovalsPage — a human turn's group", () => {
+  it("is never asked for without a version, which the server refuses", async () => {
+    const reads: string[] = [];
+    server.events.on("request:start", ({ request }) => {
+      const url = new URL(request.url);
+      if (/\/groupstore\/groups\/grp1$/.test(url.pathname)) reads.push(url.search);
+    });
+    serve({ groups: [{ ...base, conversationId: "gc-1", groupId: "grp1", pauseType: "HUMAN_TURN", pendingMemberId: "agent-a" }] });
+    renderWithProviders(<ApprovalsPage />);
+    await waitFor(() => expect(reads).toContain("?version=2"));
+    expect(reads).not.toContain("");
+    server.events.removeAllListeners("request:start");
   });
 });

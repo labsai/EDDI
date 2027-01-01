@@ -595,6 +595,20 @@ class ConversationStepRunnerLeaseTest {
     }
 
     @Test
+    @DisplayName("a dead letter records that its turn runs with credentials withheld, and nothing otherwise")
+    void deadLetterRecordsWithholding() throws Exception {
+        ConversationService service = describingService();
+        IAgent plainAgent = agentExpectingSecrets(false);
+        IConversationMemory turnMemory = mock(IConversationMemory.class);
+        when(turnMemory.getAgentId()).thenReturn("agent1");
+        var hello = new InputData("hello", Map.of());
+
+        assertEquals(true, CallerIdentityContext.withCredentialsWithheldIf(true,
+                () -> service.describeTurn(Environment.production, turnMemory, ID, hello, false, plainAgent).get("credentialsWithheld")));
+        assertFalse(service.describeTurn(Environment.production, turnMemory, ID, hello, false, plainAgent).containsKey("credentialsWithheld"));
+    }
+
+    @Test
     @DisplayName("a turn without a resolved agent is treated as one that expects secrets")
     void unresolvedAgentFailsClosed() throws Exception {
         ConversationService service = describingService();

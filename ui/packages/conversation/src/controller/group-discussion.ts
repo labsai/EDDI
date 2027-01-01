@@ -35,6 +35,7 @@ import type {
   HumanInputRequestedPayload,
   RetroRecordedPayload,
   ArtifactUpdatedPayload,
+  TeamHandoffPayload,
   CostUpdatedPayload,
   MemberToolCallPayload,
   StanceUpdatedPayload,
@@ -151,6 +152,11 @@ export interface GroupStreamState {
    */
   artifactUpdates: ArtifactUpdatedPayload[];
   /**
+   * Every `team_handoff` event this stream has seen. NOT terminal; the persisted
+   * `handoffState.filed` carries the same handoffs after a reload.
+   */
+  teamHandoffs: TeamHandoffPayload[];
+  /**
    * Ledger key → that key's CUMULATIVE cost in USD, from `cost_updated`.
    *
    * Keyed rather than summed-on-arrival on purpose: the backend records by
@@ -259,6 +265,7 @@ const initialState: GroupStreamState = {
   humanInputRequest: null,
   retroRecorded: [],
   artifactUpdates: [],
+  teamHandoffs: [],
   memberCosts: new Map(),
   stances: new Map(),
   memberToolCalls: new Map(),
@@ -284,6 +291,7 @@ function freshState(): GroupStreamState {
     convergence: new Map(),
     retroRecorded: [],
     artifactUpdates: [],
+    teamHandoffs: [],
     memberCosts: new Map(),
     stances: new Map(),
     memberToolCalls: new Map(),
@@ -653,6 +661,7 @@ export class GroupDiscussion<A = unknown> {
       humanInputRequest: null,
       retroRecorded: [],
       artifactUpdates: [],
+      teamHandoffs: [],
     }));
     await this.consume(this.transport.continueRound(this.groupId, gcId, question, abort.signal), abort);
   }
@@ -1555,6 +1564,16 @@ export function applyGroupStreamEvent(
         setState((s) => ({ ...s, artifactUpdates: [...s.artifactUpdates, payload] }));
       } catch (e) {
         console.warn('[SSE] Failed to parse artifact_updated event:', e);
+      }
+      return false;
+    }
+
+    case "team_handoff": {
+      try {
+        const payload: TeamHandoffPayload = JSON.parse(event.data);
+        setState((s) => ({ ...s, teamHandoffs: [...s.teamHandoffs, payload] }));
+      } catch (e) {
+        console.warn('[SSE] Failed to parse team_handoff event:', e);
       }
       return false;
     }

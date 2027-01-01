@@ -12,6 +12,7 @@ import { DecisionRecordCard } from "@eddi/conversation/team";
 import { StructuredEntryBody } from "@eddi/conversation/team";
 import { entryBodyToMarkdown, isStructuredBody, readMessageBody } from "@eddi/conversation/team";
 import { isImageMime, formatBytes } from "../../lib/api/attachments";
+import { AttachmentReadingNote } from "./attachment-chip";
 import type { OwnRating, RatingInput, RatingProfile } from "../../lib/api/ratings";
 import { ChatStepRating } from "./chat-rating";
 import { Bot, User, Copy, Check, FileText, AlertTriangle } from "lucide-react";
@@ -75,6 +76,8 @@ interface ChatMessageProps {
    * (sanitised) only when true. Off by default; otherwise it is shown as text.
    */
   enableRawHtml?: boolean;
+  /** The host's control under a sent attachment ("Save to library"). Stable across renders. */
+  renderAttachmentAction?: (attachment: MessageAttachment) => ReactNode;
 }
 
 export const ChatMessage = memo(function ChatMessage({
@@ -85,6 +88,7 @@ export const ChatMessage = memo(function ChatMessage({
   onRateStep,
   actions,
   enableRawHtml = false,
+  renderAttachmentAction,
 }: ChatMessageProps) {
   const isUser = message.role === "user";
   const [hovered, setHovered] = useState(false);
@@ -176,14 +180,14 @@ export const ChatMessage = memo(function ChatMessage({
           {isUser ? (
             <div className="flex flex-col gap-2">
               {message.attachments?.length ? (
-                <MessageAttachments attachments={message.attachments} />
+                <MessageAttachments attachments={message.attachments} renderAction={renderAttachmentAction} />
               ) : null}
               {message.content && (
-                <p className="whitespace-pre-wrap">{message.content}</p>
+                <p dir="auto" className="whitespace-pre-wrap">{message.content}</p>
               )}
             </div>
           ) : (
-            <div className="prose prose-sm dark:prose-invert max-w-none overflow-hidden [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
+            <div dir="auto" className="prose prose-sm dark:prose-invert max-w-none overflow-hidden [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
               {verdict ? (
                 <div className="flex flex-col gap-3" data-testid="chat-verdict">
                   <DecisionRecordCard decision={verdictToDecision(verdict)} className="not-prose" />
@@ -300,13 +304,20 @@ function GuardrailNotices({ notices }: { notices: NonNullable<ChatMessageType["g
 // ==================== Attachments ====================
 
 /** Render the attachments a user sent with a message (image thumbnails / file chips). */
-export function MessageAttachments({ attachments }: { attachments: MessageAttachment[] }) {
+export function MessageAttachments({
+  attachments,
+  renderAction,
+}: {
+  attachments: MessageAttachment[];
+  renderAction?: (attachment: MessageAttachment) => ReactNode;
+}) {
   const { t } = useTranslation();
   return (
     <div className="flex flex-wrap gap-2" data-testid="message-attachments">
       {attachments.map((att, i) => {
         const showImage = isImageMime(att.mimeType) && att.previewUrl;
-        const tooLarge = att.forwardableInline === false;
+        // A document that is read in the background reaches the agent that way.
+        const tooLarge = att.forwardableInline === false && !att.reading;
         return (
           <div key={`${att.fileName}-${i}`} className="flex flex-col gap-1">
             {showImage ? (
@@ -329,6 +340,7 @@ export function MessageAttachments({ attachments }: { attachments: MessageAttach
                 </div>
               </div>
             )}
+            {att.reading && <AttachmentReadingNote document={att.reading} sent className="text-[11px] opacity-90" />}
             {tooLarge && (
               <span
                 className="inline-flex items-center gap-1 text-[10px] text-warn-200/90"
@@ -338,6 +350,7 @@ export function MessageAttachments({ attachments }: { attachments: MessageAttach
                 {t("chat.attachNotForwarded", "Not sent to model")}
               </span>
             )}
+            {renderAction?.(att)}
           </div>
         );
       })}
@@ -360,7 +373,7 @@ export function ChatNotice({ content }: { content: string }) {
       data-testid="chat-notice"
     >
       <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
-      <span className="max-w-[min(75%,40rem)] whitespace-pre-wrap text-center">{content}</span>
+      <span dir="auto" className="max-w-[min(75%,40rem)] whitespace-pre-wrap text-center">{content}</span>
       <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
     </div>
   );

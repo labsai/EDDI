@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 import ai.labs.eddi.configs.migration.IMigrationLogStore;
 import ai.labs.eddi.configs.migration.model.MigrationLog;
@@ -106,6 +107,10 @@ public class AttachmentGrantBackfill {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:AttachmentGrantBackfill.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         Thread.ofVirtual().name("attachment-grant-backfill").start(this::runOnce);
     }
 

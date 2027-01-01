@@ -182,35 +182,38 @@ public class RestDocumentDescriptorStore implements IRestDocumentDescriptorStore
 
         try {
             version = patchTargetVersion(id, version);
-            DocumentDescriptor documentDescriptor = documentDescriptorStore.readDescriptor(id, version);
             DocumentDescriptor patch = patchInstruction.getDocument();
-
-            if (patchInstruction.getOperation() == PatchInstruction.PatchOperation.SET) {
-                if (patch == null) {
-                    throw new BadRequestException("A SET patch must carry a 'document' with the fields to update.");
-                }
-                if (patch.getName() != null) {
-                    documentDescriptor.setName(patch.getName());
-                }
-                if (patch.getDescription() != null) {
-                    documentDescriptor.setDescription(patch.getDescription());
-                }
-            } else {
-                boolean namesFields = patch != null && (patch.getName() != null || patch.getDescription() != null);
-                if (!namesFields || patch.getName() != null) {
-                    documentDescriptor.setName("");
-                }
-                if (!namesFields || patch.getDescription() != null) {
-                    documentDescriptor.setDescription("");
-                }
+            boolean set = patchInstruction.getOperation() == PatchInstruction.PatchOperation.SET;
+            if (set && patch == null) {
+                throw new BadRequestException("A SET patch must carry a 'document' with the fields to update.");
             }
 
-            // Name/description only; ownership is untouched here. The index is rebuilt so
-            // a descriptor predating it converges on this write rather than waiting for
-            // the backfill migration.
-            accessGuard.stampModification(documentDescriptor);
-            documentDescriptorStore.setDescriptor(id, version, documentDescriptor, ChangeKind.RENAME);
-            requireStillCurrent(id, version);
+            documentDescriptorStore.modifyDescriptor(id, version, stored -> {
+                if (set) {
+                    if (patch.getName() != null) {
+                        stored.setName(patch.getName());
+                    }
+                    if (patch.getDescription() != null) {
+                        stored.setDescription(patch.getDescription());
+                    }
+                } else {
+                    boolean namesFields = patch != null && (patch.getName() != null || patch.getDescription() != null);
+                    if (!namesFields || patch.getName() != null) {
+                        stored.setName("");
+                    }
+                    if (!namesFields || patch.getDescription() != null) {
+                        stored.setDescription("");
+                    }
+                }
+                // Name/description only; ownership is untouched here. The index is rebuilt so
+                // a descriptor predating it converges on this write rather than waiting for
+                // the backfill migration.
+                accessGuard.stampModification(stored);
+                return stored;
+            }, ChangeKind.RENAME);
+        } catch (IResourceStore.ResourceModifiedException e) {
+            // A PUT on the resource moved the descriptor on after patchTargetVersion.
+            throw conflict("The descriptor of '" + id + "' moved on while it was being patched; nothing was changed. Re-read and patch again.");
         } catch (IResourceStore.ResourceStoreException e) {
             log.error(e.getLocalizedMessage(), e);
             throw new InternalServerErrorException(e.getLocalizedMessage(), e);
@@ -339,21 +342,6 @@ public class RestDocumentDescriptorStore implements IRestDocumentDescriptorStore
         String message = "Version " + version + " of '" + id + "' is not its current version; patch the current version ("
                 + (live != null && live.getVersion() != null ? live.getVersion() : current.getVersion()) + ").";
         throw conflict(message);
-    }
-
-    /**
-     * A {@code PUT} on the resource that lands between {@link #patchTargetVersion}
-     * and the write moves the descriptor on, and the rename then went into the
-     * history row of the version it was aimed at, answered with 204. Checked after
-     * the write, as {@code ResourceSharingService.writeBack} does, and reported as
-     * the 409 it is, so the client can re-read and retry.
-     */
-    private void requireStillCurrent(String id, Integer writtenVersion) throws IResourceStore.ResourceNotFoundException {
-        IResourceStore.IResourceId current = documentDescriptorStore.getCurrentResourceId(id);
-        if (writtenVersion != null && current != null && current.getVersion() != null && !current.getVersion().equals(writtenVersion)) {
-            throw conflict("The descriptor of '" + id + "' moved to version " + current.getVersion()
-                    + " while it was being patched; the change did not reach it. Re-read and patch again.");
-        }
     }
 
     private static WebApplicationException conflict(String message) {

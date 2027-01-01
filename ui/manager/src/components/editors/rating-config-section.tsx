@@ -7,6 +7,7 @@ import { ChipInput } from "@eddi/app-kit/components/shared/chip-input";
 import { RATING_LIMITS } from "@eddi/app-kit/lib/api/ratings";
 import { ratingConfigErrors, type RatingConfigError } from "@/lib/rating-config";
 import { EditorSection } from "@eddi/app-kit/components/editors/editor-section";
+import { ScreenLink } from "@/components/agents/screen-link";
 
 const fieldClass =
   "w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[invalid=true]:border-destructive";
@@ -23,6 +24,7 @@ export const RatingConfigSection = memo(function RatingConfigSection({
   disabled = false,
   modified = false,
   onValidityChange,
+  agentId,
 }: {
   agent: Agent;
   onChange: AgentEdit;
@@ -30,6 +32,8 @@ export const RatingConfigSection = memo(function RatingConfigSection({
   modified?: boolean;
   /** Told whether the section holds a value the backend would refuse. */
   onValidityChange?: (invalid: boolean) => void;
+  /** Narrows the Feedback page to this agent. */
+  agentId?: string;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -93,7 +97,7 @@ export const RatingConfigSection = memo(function RatingConfigSection({
 
   return (
     <EditorSection
-      label={t("agentDetail.rating.title", "Ratings")}
+      label={t("agentDetail.rating.title", "Feedback ratings")}
       icon={Star}
       accent="text-warn-500"
       variant="card"
@@ -107,6 +111,13 @@ export const RatingConfigSection = memo(function RatingConfigSection({
             "Let the people chatting rate the conversation and, if you like, single replies. You see the results on the Feedback page. Covers conversations on the version this change creates and later ones.",
           )}
         </p>
+        {agentId && (
+          <ScreenLink
+            to={`/manage/feedback?agentId=${encodeURIComponent(agentId)}&tab=all`}
+            label={t("agentDetail.links.feedback", "Open this agent's feedback")}
+            testId="feedback-link"
+          />
+        )}
 
         <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
           <input

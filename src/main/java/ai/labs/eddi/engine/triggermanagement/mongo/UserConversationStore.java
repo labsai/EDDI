@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.triggermanagement.mongo;
 
+import org.bson.conversions.Bson;
+import ai.labs.eddi.engine.org.OrgCollections;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.ResourceAlreadyExistsException;
@@ -62,6 +64,20 @@ public class UserConversationStore implements IUserConversationStore {
         collection.createIndex(Indexes.ascending(CONVERSATION_ID_FIELD));
     }
 
+    /**
+     * Every filter on this store's collections goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /** Every document this store writes carries the bound org (plan §8.1). */
+    private static Document stamped(Document document) {
+        return OrgCollections.stamp(document);
+    }
+
     @Override
     public UserConversation readUserConversation(String intent, String userId) throws IResourceStore.ResourceStoreException {
         RuntimeUtilities.checkNotNull(intent, INTENT_FIELD);
@@ -82,7 +98,7 @@ public class UserConversationStore implements IUserConversationStore {
     public UserConversation readUserConversationByConversationId(String conversationId) throws IResourceStore.ResourceStoreException {
         RuntimeUtilities.checkNotNull(conversationId, CONVERSATION_ID_FIELD);
         try {
-            Document document = collection.find(new Document(CONVERSATION_ID_FIELD, conversationId)).first();
+            Document document = collection.find(scoped(new Document(CONVERSATION_ID_FIELD, conversationId))).first();
             if (document == null) {
                 return null;
             }
@@ -120,9 +136,9 @@ public class UserConversationStore implements IUserConversationStore {
         RuntimeUtilities.checkNotNull(userId, USER_ID_FIELD);
         RuntimeUtilities.checkNotNull(conversationId, CONVERSATION_ID_FIELD);
         try {
-            return collection.deleteOne(new Document(INTENT_FIELD, intent)
+            return collection.deleteOne(scoped(new Document(INTENT_FIELD, intent)
                     .append(USER_ID_FIELD, userId)
-                    .append(CONVERSATION_ID_FIELD, conversationId)).getDeletedCount() > 0;
+                    .append(CONVERSATION_ID_FIELD, conversationId))).getDeletedCount() > 0;
         } catch (RuntimeException e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
         }
@@ -133,9 +149,9 @@ public class UserConversationStore implements IUserConversationStore {
         RuntimeUtilities.checkNotNull(intent, INTENT_FIELD);
         RuntimeUtilities.checkNotNull(userId, USER_ID_FIELD);
         try {
-            return collection.updateOne(new Document(INTENT_FIELD, intent)
+            return collection.updateOne(scoped(new Document(INTENT_FIELD, intent)
                     .append(USER_ID_FIELD, userId)
-                    .append(SILENT_OBSERVER_FIELD, true),
+                    .append(SILENT_OBSERVER_FIELD, true)),
                     new Document("$unset", new Document(SILENT_OBSERVER_FIELD, ""))).getModifiedCount() > 0;
         } catch (RuntimeException e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
@@ -144,14 +160,14 @@ public class UserConversationStore implements IUserConversationStore {
 
     @Override
     public long deleteAllForUser(String userId) {
-        return collection.deleteMany(new Document(USER_ID_FIELD, userId)).getDeletedCount();
+        return collection.deleteMany(scoped(new Document(USER_ID_FIELD, userId))).getDeletedCount();
     }
 
     @Override
     public List<UserConversation> getAllForUser(String userId) throws IResourceStore.ResourceStoreException {
         try {
             List<UserConversation> results = new ArrayList<>();
-            collection.find(new Document(USER_ID_FIELD, userId))
+            collection.find(scoped(new Document(USER_ID_FIELD, userId)))
                     .forEach(doc -> {
                         try {
                             results.add(documentBuilder.build(doc, UserConversation.class));
@@ -174,7 +190,7 @@ public class UserConversationStore implements IUserConversationStore {
             filter.put(USER_ID_FIELD, userId);
 
             try {
-                Document document = source.find(filter).first();
+                Document document = source.find(scoped(filter)).first();
                 if (document == null) {
                     return null;
                 }
@@ -190,7 +206,7 @@ public class UserConversationStore implements IUserConversationStore {
             filter.put(INTENT_FIELD, userConversation.getIntent());
             filter.put(USER_ID_FIELD, userConversation.getUserId());
 
-            Document existing = collection.find(filter).first();
+            Document existing = collection.find(scoped(filter)).first();
             if (existing != null) {
                 // a user conversation with the given intent was found, so we throw an error
                 String message = "UserConversation with intent=%s does already exist";
@@ -201,7 +217,7 @@ public class UserConversationStore implements IUserConversationStore {
             // no user conversation with the given intent has been found, so we create a new
             // one
             try {
-                collection.insertOne(createDocument(userConversation));
+                collection.insertOne(stamped(createDocument(userConversation)));
             } catch (MongoWriteException e) {
                 // The read above and this insert are not atomic: a concurrent create
                 // for the same (intent, userId) lands in between and the unique index
@@ -217,7 +233,7 @@ public class UserConversationStore implements IUserConversationStore {
         }
 
         void deleteUserConversation(String intent, String userId) {
-            collection.deleteOne(new Document(INTENT_FIELD, intent).append(USER_ID_FIELD, userId));
+            collection.deleteOne(scoped(new Document(INTENT_FIELD, intent).append(USER_ID_FIELD, userId)));
         }
 
         private Document createDocument(UserConversation userConversation) throws IResourceStore.ResourceStoreException {

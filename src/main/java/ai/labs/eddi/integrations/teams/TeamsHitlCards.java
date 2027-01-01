@@ -22,7 +22,7 @@ import java.util.Map;
  * shows only what the agent author controls (the pause reason, the tools to be
  * called by name) and never the user's message or a tool's arguments.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 public final class TeamsHitlCards {
 

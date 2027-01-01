@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.utils;
 
+import ai.labs.eddi.configs.changes.ConfigChangeHistory;
+import ai.labs.eddi.configs.changes.IConfigChangeStore;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -13,6 +16,9 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * The page ceiling every listing shares (L10 of the 2026-10-15 security
@@ -56,6 +62,19 @@ class PageBoundsTest {
         // The endpoints normalise a non-positive limit to their own default.
         assertDoesNotThrow(() -> PageBounds.require(0, 0));
         assertDoesNotThrow(() -> PageBounds.require(0, -5));
+    }
+
+    @Test
+    @DisplayName("an endpoint's own default page stays within a ceiling set below it")
+    void changeHistoryDefaultStaysWithinTheCeiling() {
+        PageBounds.overrideMaxLimit(5);
+        IConfigChangeStore store = mock(IConfigChangeStore.class);
+        ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
+        when(guard.seesEverything()).thenReturn(true);
+
+        new ConfigChangeHistory(store, guard).read("eddi://ai.labs.llm/llmstore/llms/", "id", 1, null);
+
+        verify(store).history("id", 5, 5);
     }
 
     @Test

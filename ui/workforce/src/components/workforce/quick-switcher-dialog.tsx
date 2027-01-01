@@ -1,10 +1,11 @@
 import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Bot, Brain, Loader2, MessageSquare, MessageSquarePlus, Search, Users } from "lucide-react";
+import { Bot, Brain, LibraryBig, Loader2, MessageSquare, MessageSquarePlus, Search, Users } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useDeployedAgents } from "@eddi/app-kit/hooks/use-chat";
+import { useAgentDisplayNames } from "@/hooks/use-agent-display-names";
 import { useWorkforceSessions } from "@/hooks/use-workforce-sessions";
 import { useConversationSearch, useSearchedSessions } from "@/hooks/use-conversation-search";
 import { MAX_CONVERSATION_SEARCH_LENGTH } from "@eddi/app-kit/lib/api/conversations";
@@ -14,7 +15,7 @@ import { NEW_CHAT_STATE } from "@/lib/workforce-keyboard";
 /** One row of the switcher: where it goes and how it reads. */
 interface SwitcherItem {
   id: string;
-  kind: "new" | "memory" | "chat" | "team" | "agent";
+  kind: "new" | "memory" | "documents" | "chat" | "team" | "agent";
   label: string;
   detail?: string;
   go: () => void;
@@ -42,6 +43,7 @@ export function QuickSwitcherDialog({ onClose }: { onClose: (restoreFocus: boole
   const [active, setActive] = useState(0);
   const { sessions } = useWorkforceSessions();
   const { data: agents } = useDeployedAgents();
+  const displayNames = useAgentDisplayNames();
   const search = useConversationSearch(query);
   const found = useSearchedSessions(search);
 
@@ -55,6 +57,7 @@ export function QuickSwitcherDialog({ onClose }: { onClose: (restoreFocus: boole
       { id: "new", kind: "new", label: t("Workforce.switcher.newChat", "New chat"), go: open("/workforce", NEW_CHAT_STATE) },
       // What the person's agents remember about them (T2.4).
       { id: "memory", kind: "memory", label: t("Workforce.memory.title"), go: open("/workforce/memory") },
+      { id: "documents", kind: "documents", label: t("documentLibrary.title"), go: open("/workforce/documents") },
       ...sessions.map<SwitcherItem>((s) => ({
         id: `${s.kind}:${s.id}`,
         kind: s.kind,
@@ -65,7 +68,7 @@ export function QuickSwitcherDialog({ onClose }: { onClose: (restoreFocus: boole
       ...(agents ?? []).map<SwitcherItem>((a) => ({
         id: `agent:${a.id}`,
         kind: "agent",
-        label: a.name || a.id,
+        label: displayNames.get(a.id) || a.name || a.id,
         detail: t("Workforce.switcher.chatWith", "Chat with this agent"),
         go: open(`/workforce/chat?agentId=${encodeURIComponent(a.id)}`),
       })),
@@ -88,7 +91,7 @@ export function QuickSwitcherDialog({ onClose }: { onClose: (restoreFocus: boole
         go: open(s.href),
       }));
     return [...shown, ...byTitle];
-  }, [sessions, agents, found, query, t, i18n.language, navigate, onClose]);
+  }, [sessions, agents, displayNames, found, query, t, i18n.language, navigate, onClose]);
 
   const current = Math.min(active, Math.max(items.length - 1, 0));
 
@@ -120,7 +123,7 @@ export function QuickSwitcherDialog({ onClose }: { onClose: (restoreFocus: boole
   };
 
   const icon = (kind: SwitcherItem["kind"]) =>
-    kind === "new" ? MessageSquarePlus : kind === "memory" ? Brain : kind === "team" ? Users : kind === "agent" ? Bot : MessageSquare;
+    kind === "new" ? MessageSquarePlus : kind === "memory" ? Brain : kind === "documents" ? LibraryBig : kind === "team" ? Users : kind === "agent" ? Bot : MessageSquare;
 
   return (
     <>

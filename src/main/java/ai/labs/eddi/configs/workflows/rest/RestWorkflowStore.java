@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.workflows.rest;
 
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.runtime.IWorkflowFactory;
 import ai.labs.eddi.configs.LenientConfigWrite;
@@ -11,6 +13,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
@@ -26,6 +29,7 @@ import org.jboss.logging.Logger;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.net.URI;
@@ -146,7 +150,28 @@ public class RestWorkflowStore implements IRestWorkflowStore {
 
     @Override
     public WorkflowConfiguration readWorkflow(String id, Integer version) {
+        WorkflowConfiguration stored = restVersionInfo.read(id, version);
+        // A step's inline config can hold a credential (a parser step's
+        // semanticFallback), so the rule of RestLlmStore.readLlm applies: only an
+        // administrator reads a literal one.
+        return resourceAccessGuard.isAdmin() ? stored : ConfigSecretRedactor.redact(stored, WorkflowConfiguration.class);
+    }
+
+    /**
+     * {@link #readWorkflow} without the read-redaction, for server-side work that
+     * compares against the stored document or writes it back. The same access check
+     * applies. See {@code RestLlmStore#readUnredacted}.
+     */
+    public WorkflowConfiguration readUnredacted(String id, Integer version) {
         return restVersionInfo.read(id, version);
+    }
+
+    /**
+     * {@link #readUnredacted} when {@code store} is this bean — in production it
+     * always is — and the ordinary read otherwise (a test double).
+     */
+    public static WorkflowConfiguration readUnredacted(IRestWorkflowStore store, String id, Integer version) {
+        return store instanceof RestWorkflowStore local ? local.readUnredacted(id, version) : store.readWorkflow(id, version);
     }
 
     @Override
@@ -155,7 +180,19 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             restVersionInfo.requireEditAccess(id);
             requireAccessToReferences(workflowConfiguration, referencedIdsOfStoredVersion(id, version));
         }
+        // A document read through the redacted view must not be stored with the
+        // marker in place of the credential.
+        RedactionMarkerGuard.requireNone(workflowConfiguration);
+        ownerGuard.requireMayBind(workflowConfiguration, referencedIdsOfStoredVersion(id, version));
         return restVersionInfo.update(id, version, workflowConfiguration);
+    }
+
+    /** Who may bind a knowledge base with audience {@code OWNER}. */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
     }
 
     /**
@@ -334,21 +371,29 @@ public class RestWorkflowStore implements IRestWorkflowStore {
     @Override
     public Response updateResourceInWorkflow(String id, Integer version, URI resourceURI) {
         // Must carry a real version, not merely a '?' — same guard and same reason as
-        // the agent-store variant: a stored reference is matched by everything before
-        // the query and then replaced by this URI, so '...?other=2' would overwrite a
-        // versioned reference with a versionless one.
-        String resourceURIWithoutVersion = RestUtilities.pathWithoutVersionQuery(resourceURI);
-        if (resourceURIWithoutVersion == null) {
+        // the agent-store variant: a stored reference to the same resource is replaced
+        // by this URI, so '...?other=2' would overwrite a versioned reference with a
+        // versionless one.
+        if (RestUtilities.pathWithoutVersionQuery(resourceURI) == null) {
             return Response.status(BAD_REQUEST)
                     .entity("resourceURI must carry a version, e.g. '...?version=2'")
                     .type(MediaType.TEXT_PLAIN).build();
         }
 
+        // A stored reference may be relative, but what replaces it is written for the
+        // engine, which loads complete URIs only.
+        if (!RestUtilities.isCompleteResourceUri(resourceURI)) {
+            return Response.status(BAD_REQUEST)
+                    .entity("resourceURI must be the complete URI of the resource, e.g. 'eddi://ai.labs.llm/llmstore/llms/<id>?version=2'")
+                    .type(MediaType.TEXT_PLAIN).build();
+        }
+        List<String> resource = RestUtilities.resourcePath(resourceURI);
+
         boolean updated = false;
-        WorkflowConfiguration workflowConfig = readWorkflow(id, version);
+        WorkflowConfiguration workflowConfig = readUnredacted(id, version);
         for (WorkflowStep workflowStep : workflowConfig.getWorkflowSteps()) {
             Map<String, Object> workflowStepConfig = workflowStep.getConfig();
-            if (updateResourceURI(resourceURI, resourceURIWithoutVersion, workflowStepConfig)) {
+            if (updateResourceURI(resourceURI, resource, workflowStepConfig)) {
                 updated = true;
             }
 
@@ -370,7 +415,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
                             && elementMap.get(KEY_CONFIG) instanceof Map<?, ?> configMap) {
                         @SuppressWarnings("unchecked")
                         var config = (Map<String, Object>) configMap;
-                        if (updateResourceURI(resourceURI, resourceURIWithoutVersion, config)) {
+                        if (updateResourceURI(resourceURI, resource, config)) {
                             updated = true;
                         }
                     }
@@ -386,14 +431,14 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         }
     }
 
-    private boolean updateResourceURI(URI resourceURI, String resourceURIWithoutVersion, Map<String, Object> config) {
+    private static boolean updateResourceURI(URI resourceURI, List<String> resource, Map<String, Object> config) {
         // Null-tolerant on both sides: a step may have no config at all, and a
         // present-but-null "uri" (JSON `"uri": null`) used to NPE on uri.toString().
         if (config == null) {
             return false;
         }
         Object uri = config.get(KEY_URI);
-        if (uri != null && uri.toString().startsWith(resourceURIWithoutVersion)) {
+        if (uri != null && !resource.isEmpty() && resource.equals(RestUtilities.resourcePath(uri))) {
             // found resource URI to update
             config.put(KEY_URI, resourceURI);
             return true;
@@ -404,6 +449,8 @@ public class RestWorkflowStore implements IRestWorkflowStore {
 
     @Override
     public Response createWorkflow(WorkflowConfiguration workflowConfiguration) {
+        RedactionMarkerGuard.requireNone(workflowConfiguration);
+        ownerGuard.requireMayBind(workflowConfiguration, Set.of());
         requireAccessToReferences(workflowConfiguration, Set.of());
         return restVersionInfo.create(workflowConfiguration);
     }
@@ -752,9 +799,11 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         version = restVersionInfo.validateParameters(id, version);
         try {
             WorkflowConfiguration workflowConfig = workflowStore.read(id, version);
+            RedactionMarkerGuard.requireNone(workflowConfig);
             // The copy is the caller's, so it may only keep references the caller could
             // have written into a new workflow; a deep copy additionally reads each of
             // them to duplicate it.
+            ownerGuard.requireMayBind(workflowConfig, Set.of());
             requireAccessToReferences(workflowConfig, Set.of());
             if (deepCopy) {
                 for (var workflowStep : workflowConfig.getWorkflowSteps()) {
@@ -846,6 +895,11 @@ public class RestWorkflowStore implements IRestWorkflowStore {
                 createDocumentDescriptorForDuplicate(documentDescriptorStore, resourceAccessGuard, oldResourceId.getId(), oldResourceId.getVersion(),
                         newResourceLocation);
             }
+        } catch (WebApplicationException refused) {
+            // A store's own answer (a 403 from CallerTokenAuthorPolicy for a caller-token
+            // configuration, a 404) keeps its status: wrapped, a deep copy the caller
+            // may not make answered 500 where the shallow copy answered 403.
+            throw refused;
         } catch (Exception e) {
             throw new ServiceException(e.getLocalizedMessage(), e);
         }

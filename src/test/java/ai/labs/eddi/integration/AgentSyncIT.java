@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integration;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -250,7 +252,7 @@ public class AgentSyncIT extends BaseIntegrationIT {
         // This used to be refused with 207, telling the operator to hand-edit the
         // target — adding a step on the source could not be promoted at all.
         Response response = sync(targetAgentId);
-        response.then().statusCode(201);
+        assertEquals(201, response.statusCode(), response.body().asString());
         assertEquals(0, response.jsonPath().getList("failures").size(), response.body().asString());
 
         String targetApiCalls = targetExtensionUri("eddi://ai.labs.httpcalls");
@@ -501,11 +503,27 @@ public class AgentSyncIT extends BaseIntegrationIT {
                 .jsonPath().getString("workflowSteps.find { it.type == '" + stepType + "' }.config.uri");
     }
 
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     /**
      * Appends a step to the source's first workflow and moves the agent onto it.
+     * <p>
+     * Through the document's structure, not its text: the step used to be spliced
+     * in before the closing bracket and brace at the end of the body, which assumed
+     * {@code workflowSteps} is the last property. It no longer is — the store adds
+     * {@code callerTokenAuthor} after it — and the splice then changed nothing, so
+     * the sync that followed correctly found nothing to promote.
      */
     private void addSourceStep(String stepJson) {
-        editSourceWorkflow(workflow -> workflow.replaceFirst("\\]\\s*}\\s*$", "," + stepJson + "]}"));
+        editSourceWorkflow(workflow -> {
+            try {
+                ObjectNode document = (ObjectNode) JSON.readTree(workflow);
+                document.withArray("workflowSteps").add(JSON.readTree(stepJson));
+                return JSON.writeValueAsString(document);
+            } catch (Exception e) {
+                throw new IllegalStateException("could not add a step to the source workflow: " + workflow, e);
+            }
+        });
     }
 
     private void repointSourceStep(String from, String to) {
@@ -517,7 +535,11 @@ public class AgentSyncIT extends BaseIntegrationIT {
                 .jsonPath().getString("workflows[0]");
         String workflow = given().get("/workflowstore/workflows/" + idOf(workflowUri) + VERSION_STRING + versionOf(workflowUri))
                 .body().asString();
-        String written = given().body(edit.apply(workflow)).contentType(ContentType.JSON)
+        String edited = edit.apply(workflow);
+        // An edit that changes nothing would leave every later assertion to fail for a
+        // reason that has nothing to do with the sync.
+        assertNotEquals(workflow, edited, "the edit left the source workflow as it was: " + workflow);
+        String written = given().body(edited).contentType(ContentType.JSON)
                 .put("/workflowstore/workflows/" + idOf(workflowUri) + VERSION_STRING + versionOf(workflowUri))
                 .then().statusCode(200).extract().header("location");
         String agent = given().get("/agentstore/agents/" + sourceAgentId + VERSION_STRING + sourceAgentVersion).body().asString()

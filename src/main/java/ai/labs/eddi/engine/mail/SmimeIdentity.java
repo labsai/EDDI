@@ -52,7 +52,7 @@ public record SmimeIdentity(PrivateKey privateKey, List<X509Certificate> chain) 
     static final int MAX_MATERIAL_CHARS = 256 * 1024;
 
     /** At most this many certificates are read from one input. */
-    static final int MAX_CERTIFICATES = 10;
+    public static final int MAX_CERTIFICATES = 10;
 
     public SmimeIdentity {
         Objects.requireNonNull(privateKey, "privateKey");

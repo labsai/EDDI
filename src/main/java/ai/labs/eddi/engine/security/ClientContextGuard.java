@@ -89,6 +89,12 @@ public class ClientContextGuard {
      */
     public static final String KEY_DELEGATION_MAX_COST = "delegationMaxCostUsd";
     /**
+     * Written by the delegation tools beside {@link #KEY_DELEGATION_MAX_COST}: the
+     * id of the delegation's stored allowance ({@code DelegationLedger}), by which
+     * the callee's steps are recognised.
+     */
+    public static final String KEY_DELEGATION_ALLOWANCE = "delegationAllowanceId";
+    /**
      * Written by the schedule executor; names the run a scheduled fire belongs to,
      * which {@code toolQuotas} rules with {@code window: "RUN"} count per. From a
      * client, a fresh value each turn reset every such quota.
@@ -130,6 +136,38 @@ public class ClientContextGuard {
     public static final String KEY_EMAIL_REPLY_REVIEW = EmailReplyReview.CONTEXT_KEY;
 
     /**
+     * Written by the email channel; the grant of the {@code sendMail} tool to one
+     * mail turn ({@link SendOutGrant}). A client value could name its own
+     * requester, so only EDDI may set it.
+     */
+    public static final String KEY_EMAIL_SEND_OUT = SendOutGrant.CONTEXT_KEY;
+
+    /**
+     * Written by the email inbound processor; names the integration a mail's turn
+     * came from. (The {@code mail} context itself is not reserved: this guard also
+     * strips every key that starts with a reserved one, and {@code mail…} is too
+     * common a client key to take away. Its one trusted reader — the consultations
+     * of {@code EmailConsults} — acts only for email identities, which no client
+     * can own.)
+     */
+    public static final String KEY_EMAIL_INTEGRATION = "emailIntegration";
+
+    /**
+     * Written by the delegation tools on the conversation an agent hands work to
+     * from a group discussion: the discussion whose participants read the answer
+     * ({@code DiscussionAudience}). Rules that depend on who is listening follow
+     * it; a client value could name a discussion with a friendlier roster.
+     */
+    public static final String KEY_ORIGIN_GROUP_CONVERSATION_ID = "originGroupConversationId";
+
+    /**
+     * Written by the schedule executor on the turn a fired check-back starts
+     * ({@code schedule_followup}): how many check-backs in a row led to it. The
+     * booking tool counts from it, so a client value would reset the chain.
+     */
+    public static final String KEY_FOLLOW_UP_DEPTH = "followUpDepth";
+
+    /**
      * Every context key only EDDI itself may set. Case-sensitive names; every
      * consumer looks them up exactly ({@code IConversationStep#getData},
      * {@code IConversationStepStack#getExactDataPerStep}). A client key that merely
@@ -138,8 +176,10 @@ public class ClientContextGuard {
      */
     public static final Set<String> RESERVED_KEYS = Set.of(KEY_GROUP_ID, KEY_GROUP_CONVERSATION_ID, KEY_GROUP_DEPTH,
             KEY_GROUP_TRANSCRIPT, KEY_DYNAMIC_AGENT_CONFIG, KEY_DYNAMIC_CREATED_AGENT_IDS, KEY_DELEGATION_DEPTH, KEY_SELF_CONTINUATION,
-            KEY_DELEGATION_MAX_COST, KEY_SCHEDULE_FIRE_ID, KEY_SCHEDULE_MAX_COST_PER_FIRE, KEY_TURN_ORIGIN, KEY_ATTACHMENT_SHARE_DEPTH,
-            KEY_EMAIL_APPROVAL, KEY_TOOL_CEILING, KEY_EMAIL_REPLY_REVIEW);
+            KEY_DELEGATION_MAX_COST, KEY_DELEGATION_ALLOWANCE, KEY_SCHEDULE_FIRE_ID, KEY_SCHEDULE_MAX_COST_PER_FIRE, KEY_TURN_ORIGIN,
+            KEY_ATTACHMENT_SHARE_DEPTH,
+            KEY_EMAIL_INTEGRATION, KEY_EMAIL_APPROVAL, KEY_TOOL_CEILING, KEY_EMAIL_REPLY_REVIEW,
+            KEY_EMAIL_SEND_OUT, KEY_FOLLOW_UP_DEPTH, KEY_ORIGIN_GROUP_CONVERSATION_ID);
 
     /**
      * Prefix of the context entries {@code OutputGenerationTask} turns into the

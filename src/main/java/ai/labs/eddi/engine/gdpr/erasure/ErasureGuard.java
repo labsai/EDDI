@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.gdpr.erasure;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.gdpr.erasure.IErasureTombstoneStore.Kind;
@@ -204,6 +205,10 @@ public class ErasureGuard {
      * fails the start instead of every later guarded write and erasure.
      */
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:ErasureGuard.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         LOGGER.debugf("Erasure guard ready (tombstone retention %s)", retention);
     }
 
@@ -322,6 +327,36 @@ public class ErasureGuard {
         }
     }
 
+    /**
+     * Forgets the pending removal of a row, if one is recorded, for a writer that
+     * has since checked the row's user and found it not erased: an
+     * {@link #afterWrite} that could not read the tombstones records such a
+     * removal, and its retry would delete what is written again.
+     *
+     * @throws RuntimeException
+     *             when the store failed; the row must not be relied on yet
+     */
+    public void cancelPendingRemoval(String writer, String rowId) {
+        if (store.removePendingRemoval(writer, rowId)) {
+            metrics.pendingRemoval(ErasureMetrics.PENDING_CLEARED);
+        }
+    }
+
+    /**
+     * Records, ahead of the attempt, a removal a user erasure owes: something it is
+     * about to delete and could not find again if that stopped part way (the stored
+     * bytes and jobs of a document whose record goes first). It stays until
+     * {@code writer} removed it, and keeps every erasure of the user failed
+     * meanwhile. Idempotent.
+     *
+     * @throws RuntimeException
+     *             when it cannot be recorded: the caller must then delete nothing
+     */
+    public void recordPendingRemoval(String writer, String rowId, String userId) {
+        store.addPendingRemoval(new PendingRemoval(writer, rowId, userKey(KvKeys.sha256(userId)), null, clock.instant()));
+        metrics.pendingRemoval(ErasureMetrics.PENDING_RECORDED);
+    }
+
     private void recordPending(String writer, String rowId, String userKey, String conversationId) {
         try {
             store.addPendingRemoval(new PendingRemoval(writer, rowId, userKey, conversationId, clock.instant()));
@@ -385,6 +420,21 @@ public class ErasureGuard {
             LOGGER.warnf("Erasure tombstones could not be read; withholding a row from a reader: %s", e.toString());
             return true;
         }
+    }
+
+    /**
+     * Whether a permanent delete of the conversation has begun (it has a
+     * conversation tombstone that has not expired). For a synchronous writer of
+     * conversation data: the tombstone is written before anything is deleted, so a
+     * writer that asks <em>after</em> it committed either sees it, or committed
+     * before the delete scanned, and the delete removes the data.
+     *
+     * @throws RuntimeException
+     *             when the tombstones cannot be read
+     */
+    public boolean isConversationErased(String conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        return erased(null, conversationId, null);
     }
 
     // ------------------------------------------------------------ erasure side

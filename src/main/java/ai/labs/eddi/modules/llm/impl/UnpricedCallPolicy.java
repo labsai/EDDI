@@ -73,18 +73,40 @@ public final class UnpricedCallPolicy {
     static LlmSpendGate.Refusal check(PriceOverride own, String provider, String model, IConversationMemory memory, boolean callerCeiling,
                                       String site, PriceCatalogSnapshot catalog) {
         try {
-            UnpricedPolicy policy = catalog.effectivePolicy();
-            if (policy == UnpricedPolicy.ALLOW) {
+            if (catalog.effectivePolicy() == UnpricedPolicy.ALLOW || ModelPriceResolver.isPriced(own, provider, model, catalog)) {
                 return null;
             }
-            if (ModelPriceResolver.isPriced(own, provider, model, catalog)) {
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Unpriced-call policy check failed: %s", e.getMessage());
+            return null;
+        }
+        return refuseUnpriced(provider, model, memory, callerCeiling, site, catalog,
+                "add a price to the config or the Model Prices catalog.");
+    }
+
+    /**
+     * {@link #check} for a transcription with no {@code pricePerMinute}: it is
+     * metered by duration only, so a catalog entry with token prices for the same
+     * model name does not price it.
+     */
+    static LlmSpendGate.Refusal checkTranscriptionWithoutPrice(String provider, String model, IConversationMemory memory, boolean callerCeiling,
+                                                               String site) {
+        return refuseUnpriced(provider, model, memory, callerCeiling, site, ModelPriceCatalogs.current(),
+                "set bridge.audio.pricePerMinute; token prices do not price a transcription.");
+    }
+
+    private static LlmSpendGate.Refusal refuseUnpriced(String provider, String model, IConversationMemory memory, boolean callerCeiling,
+                                                       String site, PriceCatalogSnapshot catalog, String remedy) {
+        try {
+            UnpricedPolicy policy = catalog.effectivePolicy();
+            if (policy == UnpricedPolicy.ALLOW) {
                 return null;
             }
             if (policy == UnpricedPolicy.REFUSE_WHEN_BUDGETED && !budgeted(memory, callerCeiling)) {
                 return null;
             }
             String detail = "The model '" + provider + "/" + model + "' has no price and unpricedPolicy=" + policy
-                    + " refuses unpriced calls; add a price to the config or the Model Prices catalog.";
+                    + " refuses unpriced calls; " + remedy;
             Metrics.globalRegistry.counter("eddi.llm.pricing.refused", "site", site, "reason", policy.name().toLowerCase(Locale.ROOT)).increment();
             LOGGER.warnf("Refused an unpriced model call at %s: %s/%s (policy %s)", site, provider, model, policy);
             return new LlmSpendGate.Refusal(REASON, detail);

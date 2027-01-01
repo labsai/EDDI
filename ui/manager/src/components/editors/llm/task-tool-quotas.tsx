@@ -80,7 +80,7 @@ export function TaskToolQuotas({ task, onChange, readOnly }: TaskSectionProps) {
       <p id={hintId} className="text-[10px] leading-relaxed text-muted-foreground">
         {t(
           "llmEditor.toolQuotasHint",
-          "Cap how often a tool may run: per user within a time window, counted across conversations, or per run (one scheduled fire, group discussion or conversation). A call over its cap is not run and the model is told the limit is final. Tools in the same pool share one counter and must share limit and window.",
+          "Cap how often a tool may run: per user within a time window, counted across conversations, or per run (one scheduled fire, team discussion or conversation). A call over its cap is not run and the model is told the limit is final. Tools in the same pool share one counter and must share limit and window.",
         )}
       </p>
       <div className="flex flex-wrap items-center gap-2">
@@ -220,7 +220,7 @@ export function TaskToolQuotas({ task, onChange, readOnly }: TaskSectionProps) {
         <p className="text-[10px] text-warn-700 dark:text-warn-400" role="status" data-testid="task-tool-quotas-run-note">
           {t(
             "llmEditor.toolQuotasRunNote",
-            "A per-run cap bounds an autonomous run (a schedule or a group cadence). It is not an abuse limit for end users — use a fixed window for that.",
+            "A per-run cap bounds an autonomous run (a schedule or a team cadence). It is not an abuse limit for end users — use a fixed window for that.",
           )}
         </p>
       )}

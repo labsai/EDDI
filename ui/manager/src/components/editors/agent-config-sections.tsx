@@ -12,10 +12,6 @@ import {
   Sparkles,
   ShieldBan,
   Cable,
-  Hash,
-  Copy,
-  Check,
-  Lightbulb,
   Trash2,
   AlertTriangle,
   Search,
@@ -25,8 +21,18 @@ import {
   Repeat,
 } from "lucide-react";
 import type { AgentEdit } from "@/lib/agent-draft";
+import { ScreenLink } from "@/components/agents/screen-link";
+import { isSecretReference } from "@eddi/app-kit/lib/secret-reference";
 import { useSkills } from "@eddi/app-kit/hooks/use-capabilities";
-import type { Agent, AgentPublicKey, ChannelConnector } from "@eddi/app-kit/lib/api/agents";
+import {
+  DEFAULT_SIGNATURE_ALGORITHM,
+  SIGNATURE_ALGORITHMS,
+  signatureAlgorithmRank,
+  type Agent,
+  type AgentPublicKey,
+  type ChannelConnector,
+  type SignatureAlgorithm,
+} from "@eddi/app-kit/lib/api/agents";
 import {
   DEFAULT_MAX_REVISIONS_PER_TURN,
   MAX_NOTIFY_RECIPIENTS,
@@ -37,6 +43,7 @@ import {
   type HitlRejectionAction,
   type ToolApprovalsConfig,
 } from "@eddi/app-kit/lib/api/hitl";
+import { hasPauseSettings, withoutPauseSettings } from "@/lib/hitl-oversight-config";
 import { mergeNotify, parseNotifyRecipients } from "@eddi/app-kit/lib/hitl-notify";
 import { SlackNotifyField } from "@eddi/app-kit/components/hitl/slack-notify-field";
 import { parseCostCeiling } from "@/lib/cost-ceiling";
@@ -47,7 +54,8 @@ import { EditorSection } from "@eddi/app-kit/components/editors/editor-section";
 import { ToolApprovalsEditor } from "./tool-approvals-editor";
 import { ApprovalContextEditor } from "@eddi/app-kit/components/editors/approval-context-editor";
 import { approvalContextHasErrors } from "@eddi/app-kit/lib/hitl-approval-context";
-import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
+import { DreamDetailFields, DreamScheduleNote, MemoryWriteAccessFields, OwnMemoryRules } from "./user-memory-fields";
+import { dreamMinEntriesInvalid, dreamTargetInvalid } from "@/lib/user-memory-config";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { Button } from "@eddi/ui";
 import { toast } from "sonner";
@@ -134,15 +142,20 @@ function DraftNumberInput({
 type SecurityFlag = "signInterAgentMessages" | "requirePeerVerification";
 
 /**
- * The page's "Generate signing key" and "Revoke" actions. Absent hides the
- * buttons: both endpoints are admin-only, since whoever can mint or retire a
- * key decides what signs as the agent.
+ * The page's signing-key actions: generate, supersede, revoke, and the minimum
+ * signature algorithm. Absent hides the buttons: the endpoints are admin-only,
+ * since whoever can mint or retire a key decides what signs as the agent.
  */
 export interface SigningKeyAction {
-  onGenerate: () => void;
+  /** Generates a key of `algorithm`. */
+  onGenerate: (algorithm: SignatureAlgorithm) => void;
   /** Revokes key `keyVersion` (0 = the legacy `identity.publicKey`). */
   onRevoke: (keyVersion: number) => void;
-  /** True while a key is being generated or revoked. */
+  /** Supersedes key `keyVersion` (0 = the legacy `identity.publicKey`). Absent hides Supersede. */
+  onSupersede?: (keyVersion: number) => void;
+  /** Sets the agent's minimum signature algorithm; `"none"` removes it. Absent makes the minimum read-only. */
+  onSetMinimumAlgorithm?: (algorithm: SignatureAlgorithm | "none") => void;
+  /** True while a key change is in flight. */
   pending: boolean;
   /** Why changing keys is not possible right now; the buttons are disabled while set. */
   disabledReason?: string;
@@ -169,6 +182,11 @@ function newestSigningKey(keys: AgentPublicKey[]): AgentPublicKey | undefined {
   return newest;
 }
 
+/** Whether `k` is in use: declared, neither revoked nor superseded. */
+function isCurrentKey(k: AgentPublicKey): boolean {
+  return !k.revoked && k.supersededAtMs == null;
+}
+
 export const SecurityIdentitySection = memo(function SecurityIdentitySection({
   agent,
   onChange,
@@ -189,7 +207,75 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
   const signingWithoutKey = !!agent.security?.signInterAgentMessages && !hasUsableKey;
   /** The key the admin asked to revoke, awaiting confirmation. */
   const [revokeVersion, setRevokeVersion] = useState<number | null>(null);
+  /** The key the admin asked to supersede, awaiting confirmation. */
+  const [supersedeVersion, setSupersedeVersion] = useState<number | null>(null);
+  /** The lower floor the admin picked, awaiting confirmation. */
+  const [lowerFloorTo, setLowerFloorTo] = useState<SignatureAlgorithm | "none" | null>(null);
   const keyButtonsDisabled = disabled || !!signingKeyAction?.pending || !!signingKeyAction?.disabledReason;
+  // The backend refuses a new key weaker than the agent's floor or than its
+  // newest key (a legacy-only agent's newest key is Ed25519), so those choices
+  // are not offered. A deployment-wide floor is not known here; the backend's
+  // refusal names it.
+  const floor = agent.security?.minimumSignatureAlgorithm;
+  const floorRank = floor ? signatureAlgorithmRank(floor) : -1;
+  const weakestAllowedRank = Math.max(0, floorRank, signingKey ? signatureAlgorithmRank(signingKey.algorithm) : 0);
+  const [chosenAlgorithm, setChosenAlgorithm] = useState<SignatureAlgorithm>(DEFAULT_SIGNATURE_ALGORITHM);
+  const algorithm =
+    signatureAlgorithmRank(chosenAlgorithm) >= weakestAllowedRank
+      ? chosenAlgorithm
+      : (SIGNATURE_ALGORITHMS[Math.min(weakestAllowedRank, SIGNATURE_ALGORITHMS.length - 1)] ?? DEFAULT_SIGNATURE_ALGORITHM);
+  // A key can be superseded only while a newer key is current, as the backend checks.
+  const newestCurrentVersion = keys.reduce(
+    (highest, k) => (isCurrentKey(k) && (k.version ?? 0) > highest ? (k.version ?? 0) : highest),
+    0,
+  );
+  const legacySuperseded = agent.identity?.publicKeySupersededAtMs != null;
+
+  function supersedeButton(keyVersion: number) {
+    if (!signingKeyAction?.onSupersede || newestCurrentVersion <= keyVersion) return null;
+    return (
+      <button
+        type="button"
+        onClick={() => setSupersedeVersion(keyVersion)}
+        disabled={keyButtonsDisabled}
+        title={signingKeyAction.disabledReason}
+        className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+        data-testid={`supersede-signing-key-${keyVersion}`}
+      >
+        {t("agentDetail.supersedeSigningKey", "Supersede")}
+      </button>
+    );
+  }
+
+  function algorithmBadge(name: string | undefined, testId: string) {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center rounded border border-border px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground"
+        dir="ltr"
+        data-testid={testId}
+      >
+        {name ?? "Ed25519"}
+      </span>
+    );
+  }
+
+  function supersededBadge(testId: string) {
+    return (
+      <span className="shrink-0 text-[9px] font-medium text-muted-foreground" data-testid={testId}>
+        {t("agentDetail.keySuperseded", "Superseded")}
+      </span>
+    );
+  }
+
+  /** Raising the floor is applied at once; lowering or removing it asks first. */
+  function chooseFloor(value: string) {
+    if (!signingKeyAction?.onSetMinimumAlgorithm) return;
+    const next = value === "none" ? "none" : (value as SignatureAlgorithm);
+    const nextRank = next === "none" ? -1 : signatureAlgorithmRank(next);
+    if (nextRank === floorRank) return;
+    if (nextRank < floorRank) setLowerFloorTo(next);
+    else signingKeyAction.onSetMinimumAlgorithm(next);
+  }
 
   function revokeButton(keyVersion: number) {
     if (!signingKeyAction) return null;
@@ -216,7 +302,8 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
 
   return (
     <EditorSection
-      label={t("agentDetail.securityIdentity", "Security & Identity")}
+      label={t("agentDetail.securityIdentity", "Identity & signing")}
+      toggleTestId="identity-signing-toggle"
       icon={ShieldCheck}
       accent="text-rose-500"
       variant="card"
@@ -277,9 +364,11 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
                   <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
                     {t("agentDetail.legacyKey", "Legacy key (v0)")}
                   </span>
+                  {algorithmBadge("Ed25519", "signing-key-algorithm-0")}
                   <span className="flex-1 truncate font-mono text-[10px] text-muted-foreground" dir="ltr">
                     {legacyKey.slice(0, 24)}…
                   </span>
+                  {legacySuperseded ? supersededBadge("signing-key-superseded-0") : supersedeButton(0)}
                   {revokeButton(0)}
                 </div>
               )}
@@ -291,6 +380,7 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
                   <span className="inline-flex items-center rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
                     {t("agentDetail.keyVersion", "Key v{{version}}", { version: k.version ?? ki })}
                   </span>
+                  {algorithmBadge(k.algorithm, `signing-key-algorithm-${k.version ?? ki}`)}
                   <span className="flex-1 truncate font-mono text-[10px] text-muted-foreground" dir="ltr">
                     {k.publicKeyB64 ? `${k.publicKeyB64.slice(0, 24)}…` : "—"}
                   </span>
@@ -305,11 +395,14 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
                     </>
                   ) : (
                     <>
-                      {k.validUntilMs != null && k.validUntilMs > 0 && k.validUntilMs < Date.now() && (
-                        <span className="text-[9px] text-destructive font-medium">
-                          {t("agentDetail.keyExpired", "Expired")}
-                        </span>
-                      )}
+                      {k.supersededAtMs != null
+                        ? supersededBadge(`signing-key-superseded-${k.version}`)
+                        : k.validUntilMs != null &&
+                          k.validUntilMs > 0 &&
+                          k.validUntilMs < Date.now() && (
+                            <span className="text-[9px] text-destructive font-medium">{t("agentDetail.keyExpired", "Expired")}</span>
+                          )}
+                      {k.version != null && k.supersededAtMs == null && supersedeButton(k.version)}
                       {k.version != null && revokeButton(k.version)}
                     </>
                   )}
@@ -325,7 +418,7 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
               type="button"
               variant="outline"
               size="sm"
-              onClick={signingKeyAction.onGenerate}
+              onClick={() => signingKeyAction.onGenerate(algorithm)}
               disabled={keyButtonsDisabled}
               className="shrink-0 gap-1"
               data-testid="generate-signing-key"
@@ -333,11 +426,26 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
               {t("agentDetail.generateSigningKey", "Generate signing key")}
             </Button>
+            <select
+              value={algorithm}
+              onChange={(e) => setChosenAlgorithm(e.target.value as SignatureAlgorithm)}
+              disabled={keyButtonsDisabled}
+              aria-label={t("agentDetail.keyAlgorithm", "Signature algorithm")}
+              className="h-8 shrink-0 rounded-md border border-input bg-background px-2 text-xs"
+              dir="ltr"
+              data-testid="signing-key-algorithm-select"
+            >
+              {SIGNATURE_ALGORITHMS.map((name, rank) => (
+                <option key={name} value={name} disabled={rank < weakestAllowedRank}>
+                  {name}
+                </option>
+              ))}
+            </select>
             <p className="text-[10px] text-muted-foreground" data-testid="generate-signing-key-hint">
               {signingKeyAction.disabledReason ??
                 t(
                   "agentDetail.generateSigningKeyHint",
-                  "Creates a new Ed25519 key pair and saves it as a new agent version. The private key stays in the secrets vault; the agent signs with the newest key.",
+                  "Creates a new key pair of the chosen algorithm and saves it as a new agent version. The private key stays in the secrets vault; the agent signs with the newest key. Ed25519 is classical; ML-DSA-65 and ML-DSA-87 are post-quantum, with signatures of about 4 KB and 6 KB. An algorithm weaker than the agent's newest key or its minimum is not offered. Upgrade every node of a cluster before generating the first ML-DSA key.",
                 )}
             </p>
           </div>
@@ -359,6 +467,45 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
           onConfirm={() => {
             if (revokeVersion !== null) signingKeyAction.onRevoke(revokeVersion);
             setRevokeVersion(null);
+          }}
+          isPending={signingKeyAction.pending}
+        />
+      )}
+
+      {signingKeyAction && (
+        <AlertDialog
+          open={supersedeVersion !== null}
+          onOpenChange={(open) => !open && setSupersedeVersion(null)}
+          title={t("agentDetail.supersedeSigningKeyConfirm", "Supersede signing key v{{version}}?", { version: supersedeVersion ?? 0 })}
+          description={t(
+            "agentDetail.supersedeSigningKeyDesc",
+            "Use this to retire a key that was not compromised, for example after moving to a stronger algorithm. Audit entries it signed stay verifiable and are reported as signed with a legacy key. In team discussions its signatures are refused after a short grace period, whatever time they claim, so finish running discussions first. Its private key is deleted from the vault once no deployed agent version signs with it. This cannot be undone. If the key may have leaked, revoke it instead.",
+          )}
+          confirmLabel={t("agentDetail.supersedeSigningKey", "Supersede")}
+          cancelLabel={t("common.cancel", "Cancel")}
+          onConfirm={() => {
+            if (supersedeVersion !== null) signingKeyAction.onSupersede?.(supersedeVersion);
+            setSupersedeVersion(null);
+          }}
+          isPending={signingKeyAction.pending}
+        />
+      )}
+
+      {signingKeyAction && (
+        <AlertDialog
+          open={lowerFloorTo !== null}
+          onOpenChange={(open) => !open && setLowerFloorTo(null)}
+          title={t("agentDetail.lowerMinimumAlgorithmConfirm", "Lower the minimum signature algorithm?")}
+          description={t(
+            "agentDetail.lowerMinimumAlgorithmDesc",
+            "Signatures made with weaker keys of this agent are accepted again, and a weaker key can be generated for it. The change is saved as a new agent version and recorded in the audit ledger.",
+          )}
+          confirmLabel={t("agentDetail.lowerMinimumAlgorithm", "Lower")}
+          cancelLabel={t("common.cancel", "Cancel")}
+          variant="destructive"
+          onConfirm={() => {
+            if (lowerFloorTo !== null) signingKeyAction.onSetMinimumAlgorithm?.(lowerFloorTo);
+            setLowerFloorTo(null);
           }}
           isPending={signingKeyAction.pending}
         />
@@ -388,8 +535,8 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
         )}
 
         {([
-          ["signInterAgentMessages", t("agentDetail.signA2A", "Sign group-conversation messages"), t("agentDetail.signA2ADesc", "Sign this agent's group-conversation messages with its newest signing key")],
-          ["requirePeerVerification", t("agentDetail.requirePeer", "Require peer verification"), t("agentDetail.requirePeerDesc", "Check the signatures of earlier speakers' messages before this agent replies in a group conversation. Other agents' messages that do not verify are withheld from it. In a group, once any member, the moderator or the facilitator requires verification, votes, negotiation tables and lessons count only signed entries for everyone, so every agent that writes there should sign. A verifying agent gets no artifact tools. In every conversation, 1:1 chats included, it is shown no group- or global-visible memory about the user that another agent wrote")],
+          ["signInterAgentMessages", t("agentDetail.signA2A", "Sign team discussion messages"), t("agentDetail.signA2ADesc", "Sign this agent's team discussion messages with its newest signing key")],
+          ["requirePeerVerification", t("agentDetail.requirePeer", "Require peer verification"), t("agentDetail.requirePeerDesc", "Check the signatures of earlier speakers' messages before this agent replies in a team discussion. Other agents' messages that do not verify are withheld from it. In a team, once any member, the moderator or the facilitator requires verification, votes, negotiation tables and lessons count only signed entries for everyone, so every agent that writes there should sign. A verifying agent gets no artifact tools. In every conversation, 1:1 chats included, it is shown no team- or global-visible memory about the user that another agent wrote")],
         ] as const).map(([field, label, desc]) => (
           <label key={field} className="flex items-start gap-2.5 py-1">
             <input
@@ -406,6 +553,38 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
             </div>
           </label>
         ))}
+
+        {/* Not part of the draft: the floor changes through its own admin call,
+            which saves a new agent version, like a key change. */}
+        <div className="flex items-start gap-2.5 py-1" data-testid="minimum-algorithm">
+          <select
+            value={floor ?? "none"}
+            onChange={(e) => chooseFloor(e.target.value)}
+            disabled={!signingKeyAction?.onSetMinimumAlgorithm || keyButtonsDisabled}
+            title={signingKeyAction?.disabledReason}
+            aria-label={t("agentDetail.minimumAlgorithm", "Minimum signature algorithm")}
+            className="h-7 shrink-0 rounded-md border border-input bg-background px-2 text-xs"
+            dir="ltr"
+            data-testid="minimum-algorithm-select"
+          >
+            <option value="none">{t("agentDetail.minimumAlgorithmNone", "None")}</option>
+            {SIGNATURE_ALGORITHMS.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+            {floor && floorRank < 0 && <option value={floor}>{floor}</option>}
+          </select>
+          <div>
+            <span className="text-xs font-medium text-foreground">{t("agentDetail.minimumAlgorithm", "Minimum signature algorithm")}</span>
+            <p className="text-[10px] text-muted-foreground">
+              {t(
+                "agentDetail.minimumAlgorithmDesc",
+                "Signatures of this agent made with a weaker key are refused in team discussions and reported as a legacy key by audit verification, and no weaker key can be generated for it. Changing it saves a new agent version at once (administrators only). An agent that signs needs a key at least this strong first.",
+              )}
+            </p>
+          </div>
+        </div>
       </div>
     </EditorSection>
   );
@@ -799,15 +978,39 @@ export const UserMemorySection = memo(function UserMemorySection({
   onChange,
   disabled = false,
   modified = false,
-}: AgentSectionProps) {
+  onValidityChange,
+  openByDefault = false,
+}: AgentSectionProps & {
+  /** Told whether the section holds a value the backend would refuse. */
+  onValidityChange?: (invalid: boolean) => void;
+  /** Opens the section on first show, whatever it holds. */
+  openByDefault?: boolean;
+}) {
   const { t } = useTranslation();
 
   const enabled = agent.enableMemoryTools ?? false;
   const cfg = agent.userMemoryConfig ?? {};
+  // Everything but the write guardrails applies as soon as the block is declared.
+  const declared = agent.userMemoryConfig != null;
+  // Switching the rules off and on again must not lose them.
+  const lastConfig = useRef(agent.userMemoryConfig);
+  if (declared) lastConfig.current = agent.userMemoryConfig;
   // Stored by an earlier version of this select ("most_relevant"), or by hand.
   const recallOrderUnknown = cfg.recallOrder != null && !MEMORY_RECALL_ORDERS.includes(cfg.recallOrder);
   const dream = cfg.dream ?? {};
   const guardrails = cfg.guardrails ?? {};
+  const invalid = dreamTargetInvalid(dream) || dreamMinEntriesInvalid(dream);
+  useEffect(() => {
+    onValidityChange?.(invalid);
+    return () => onValidityChange?.(false);
+  }, [invalid, onValidityChange]);
+
+  function setOwnRules(on: boolean) {
+    if (on) return patch({ userMemoryConfig: lastConfig.current ?? {} });
+    const next = { ...agent };
+    delete next.userMemoryConfig;
+    onChange(next);
+  }
 
   function patch(updates: Partial<Agent>) {
     onChange({ ...agent, ...updates });
@@ -832,7 +1035,7 @@ export const UserMemorySection = memo(function UserMemorySection({
       accent="text-teal-500"
       variant="card"
       modified={modified}
-      defaultOpen={enabled}
+      defaultOpen={openByDefault || enabled || declared}
     >
       <div className="space-y-4" data-testid="user-memory-section">
         <p className="text-[10px] text-muted-foreground leading-relaxed">
@@ -851,7 +1054,9 @@ export const UserMemorySection = memo(function UserMemorySection({
           {t("agentDetail.enableMemoryTools", "Enable Memory Tools")}
         </label>
 
-        {enabled && (
+        {!enabled && <OwnMemoryRules checked={declared} onChange={setOwnRules} disabled={disabled} />}
+
+        {(enabled || declared) && (
           <div className="space-y-4 rounded-lg border border-teal-500/20 bg-teal-500/5 p-4">
             {/* Core settings */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 *:min-w-0">
@@ -868,7 +1073,7 @@ export const UserMemorySection = memo(function UserMemorySection({
                 >
                   {/* The backend's Property.Visibility: self, group, global. */}
                   <option value="self">{t("agentDetail.visibilitySelf", "self")}</option>
-                  <option value="group">{t("agentDetail.visibilityGroup", "group")}</option>
+                  <option value="group">{t("agentDetail.visibilityGroup", "agent team")}</option>
                   <option value="global">{t("agentDetail.visibilityGlobal", "global")}</option>
                   {/* A stored value that is none of them is shown as what it is:
                       a select with no matching option displays its FIRST one. */}
@@ -953,7 +1158,8 @@ export const UserMemorySection = memo(function UserMemorySection({
               </div>
             </div>
 
-            {/* Guardrails */}
+            {/* Guardrails: only the memory tools enforce them */}
+            {enabled && (
             <div className="space-y-2 border-t border-teal-500/20 pt-3">
               <h4 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 {t("agentDetail.guardrails", "Write Guardrails")}
@@ -972,13 +1178,21 @@ export const UserMemorySection = memo(function UserMemorySection({
                   <DraftNumberInput disabled={disabled} value={guardrails.maxWritesPerTurn ?? 10} onCommit={(v) => patchGuardrails({ maxWritesPerTurn: v })} fallback={10} className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
                 </div>
               </div>
+              <MemoryWriteAccessFields
+                guardrails={guardrails}
+                defaultVisibility={cfg.defaultVisibility ?? "self"}
+                onChange={patchGuardrails}
+                disabled={disabled}
+              />
             </div>
+            )}
 
             {/* Dream Consolidation */}
             <div className="space-y-2 border-t border-teal-500/20 pt-3">
               <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
                 <input
                   type="checkbox"
+                  data-testid="dream-enabled"
                   checked={dream.enabled ?? false}
                   onChange={() => patchDream({ enabled: !(dream.enabled ?? false) })}
                   disabled={disabled}
@@ -991,7 +1205,8 @@ export const UserMemorySection = memo(function UserMemorySection({
                 {t("agentDetail.dreamDesc", "Background LLM job that resolves contradictions, prunes stale entries, and optionally summarizes interactions.")}
               </p>
 
-              {dream.enabled && (
+              {/* A refused value stays on screen: it still blocks the save. */}
+              {(dream.enabled || invalid) && (
                 <div className="space-y-3 ps-5">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 *:min-w-0">
                     <div>
@@ -1004,7 +1219,7 @@ export const UserMemorySection = memo(function UserMemorySection({
                     </div>
                     <div>
                       <label className="mb-0.5 block text-[10px] text-muted-foreground">{t("agentDetail.dreamLlmModel", "LLM Model")}</label>
-                      <DraftInput disabled={disabled} type="text" value={dream.llmModel ?? "claude-sonnet-5-5"} onCommit={(v) => patchDream({ llmModel: v })} placeholder="claude-sonnet-5-5" className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring" />
+                      <DraftInput disabled={disabled} type="text" data-testid="dream-model" value={dream.llmModel ?? "claude-sonnet-4-6"} onCommit={(v) => patchDream({ llmModel: v })} placeholder="claude-sonnet-4-6" className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring" />
                     </div>
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 *:min-w-0">
@@ -1017,16 +1232,18 @@ export const UserMemorySection = memo(function UserMemorySection({
                       <DraftNumberInput disabled={disabled} value={dream.pruneStaleAfterDays ?? 90} onCommit={(v) => patchDream({ pruneStaleAfterDays: v })} fallback={90} className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
                     </div>
                   </div>
-                  <div className="flex gap-4">
+                  <DreamScheduleNote />
+                  <div className="flex flex-wrap gap-4">
                     <label className="inline-flex items-center gap-1.5 text-xs text-foreground">
                       <input disabled={disabled} type="checkbox" checked={dream.detectContradictions ?? true} onChange={(e) => patchDream({ detectContradictions: e.target.checked })} className="h-3.5 w-3.5 rounded border-input accent-primary" />
                       {t("agentDetail.detectContradictions", "Detect contradictions")}
                     </label>
                     <label className="inline-flex items-center gap-1.5 text-xs text-foreground">
-                      <input disabled={disabled} type="checkbox" checked={dream.summarizeInteractions ?? false} onChange={(e) => patchDream({ summarizeInteractions: e.target.checked })} className="h-3.5 w-3.5 rounded border-input accent-primary" />
+                      <input disabled={disabled} type="checkbox" data-testid="dream-summarize" checked={dream.summarizeInteractions ?? false} onChange={(e) => patchDream({ summarizeInteractions: e.target.checked })} className="h-3.5 w-3.5 rounded border-input accent-primary" />
                       {t("agentDetail.summarizeInteractions", "Summarize interactions")}
                     </label>
                   </div>
+                  <DreamDetailFields dream={dream} onChange={patchDream} disabled={disabled} />
                 </div>
               )}
             </div>
@@ -1177,6 +1394,7 @@ export const LimitsSection = memo(function LimitsSection({
   return (
     <EditorSection
       label={t("agentDetail.limits", "Limits")}
+      toggleTestId="limits-toggle"
       icon={Gauge}
       accent="text-sky-500"
       variant="card"
@@ -1383,6 +1601,7 @@ export const HitlConfigSection = memo(function HitlConfigSection({
   onValidityChange,
   onTimeoutValidityChange,
   onToolApprovalsValidityChange,
+  openByDefault = false,
 }: AgentSectionProps & {
   /**
    * Told whether the recipients box holds a list that cannot be saved. An
@@ -1403,18 +1622,24 @@ export const HitlConfigSection = memo(function HitlConfigSection({
    * (its timeout has the same shape: an invalid one never reaches the draft).
    */
   onToolApprovalsValidityChange?: (invalid: boolean) => void;
+  /** Opens the section on first show, whatever it holds. */
+  openByDefault?: boolean;
 }) {
   const { t } = useTranslation();
   const recipientsId = useId();
 
   const hitl: AgentHitlConfig = agent.hitlConfig ?? {};
-  const enabled = !!agent.hitlConfig;
+  // Review and oversight have their own section and work without these settings.
+  // Switched on next to them, but nothing chosen yet, the config alone does not show it.
+  const [switchedOn, setSwitchedOn] = useState(false);
+  const enabled = !!agent.hitlConfig && (switchedOn || hasPauseSettings(agent.hitlConfig));
 
   function patchHitl(updates: Partial<AgentHitlConfig>) {
     onChange({ ...agent, hitlConfig: { ...hitl, ...updates } });
   }
 
   function setEnabled(on: boolean) {
+    setSwitchedOn(on);
     if (on) {
       onChange({
         ...agent,
@@ -1422,7 +1647,9 @@ export const HitlConfigSection = memo(function HitlConfigSection({
       });
     } else {
       const next = { ...agent };
-      delete next.hitlConfig;
+      const kept = withoutPauseSettings(agent.hitlConfig);
+      if (kept) next.hitlConfig = kept;
+      else delete next.hitlConfig;
       onChange(next);
     }
   }
@@ -1528,21 +1755,22 @@ export const HitlConfigSection = memo(function HitlConfigSection({
 
   return (
     <EditorSection
-      label={t("agentDetail.hitlConfig", "Human-in-the-Loop")}
+      label={t("agentDetail.hitlConfig", "Approvals")}
       icon={Hand}
       accent="text-warn-500"
       variant="card"
       modified={modified}
-      defaultOpen={enabled}
+      defaultOpen={openByDefault || enabled}
       toggleTestId="hitl-config-toggle"
     >
       <div className="space-y-4" data-testid="hitl-config-section">
         <p className="text-[10px] text-muted-foreground leading-relaxed">
           {t(
             "agentDetail.hitlConfigDesc",
-            "When this agent pauses a conversation for human approval, these settings control how long to wait and what happens if no decision is made in time.",
+            "Human-in-the-loop: when this agent pauses a conversation for human approval, these settings control how long to wait and what happens if no decision is made in time.",
           )}
         </p>
+        <ScreenLink to="/manage/approvals" label={t("agentDetail.links.approvals", "Open Approvals")} testId="approvals-link" />
 
         <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
           <input
@@ -1555,6 +1783,15 @@ export const HitlConfigSection = memo(function HitlConfigSection({
           />
           {t("agentDetail.hitlEnable", "Configure human-approval timeouts")}
         </label>
+        {/* Next to review or oversight, all-default pause settings are stored like none at all. */}
+        {enabled && !hasPauseSettings(agent.hitlConfig) && (
+          <p className="text-[10px] text-warn-700 dark:text-warn-400" data-testid="hitl-defaults-not-stored">
+            {t(
+              "agentDetail.hitlDefaultsNotStored",
+              "While these settings all hold the server defaults (wait indefinitely, skip on rejection), nothing extra is stored for them, and this switch reads off again once saved.",
+            )}
+          </p>
+        )}
 
         {enabled && (
           <div className="space-y-3 ps-5">
@@ -1824,7 +2061,8 @@ export const SessionManagementSection = memo(function SessionManagementSection({
 
   return (
     <EditorSection
-      label={t("agentDetail.sessionManagement", "Session Management")}
+      label={t("agentDetail.sessionManagement", "Checkpoints")}
+      toggleTestId="session-management-toggle"
       icon={Fingerprint}
       accent="text-teal-500"
       variant="card"
@@ -1911,301 +2149,20 @@ export const SessionManagementSection = memo(function SessionManagementSection({
           )}
         </div>
 
-        {/* Forking (not yet wired) */}
-        <div className="border-t border-border pt-3 space-y-2">
-          <label
-            className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground cursor-not-allowed"
-            title={t("agentDetail.forkingDisabledTooltip", "Available in a future release")}
-          >
-            <input
-              type="checkbox"
-              checked={sm.forkingEnabled ?? false}
-              disabled
-              className="h-3.5 w-3.5 rounded border-input accent-primary opacity-50"
-              data-testid="forking-enabled"
-            />
-            {t("agentDetail.forkingEnabled", "Session Forking")}
-            <span className="text-[9px] font-normal text-muted-foreground/70">
-              ({t("agentDetail.comingSoon", "coming soon")})
-            </span>
-          </label>
-          <p className="text-[10px] text-muted-foreground ps-5">
-            {t(
-              "agentDetail.forkingNote",
-              "Session forking endpoint (POST /v6/conversations/:id/fork) is not yet available."
-            )}
-          </p>
-        </div>
       </div>
     </EditorSection>
   );
 });
 
-// ─── Channel Connectors ────────────────────────────────────────────────────
+// ─── Channels ──────────────────────────────────────────────────────────────
 
-/** Webhook URL for Slack Events API — same endpoint for all agents. */
-function useWebhookUrl() {
-  return typeof window !== "undefined"
-    ? `${window.location.origin}/integrations/slack/events`
-    : "";
-}
-
-/** Collapsible setup guide shown at the top of the channels section. */
-function SlackSetupGuide() {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const webhookUrl = useWebhookUrl();
-  const [copied, setCopied] = useState(false);
-
-  function copyUrl() {
-    navigator.clipboard.writeText(webhookUrl).then(() => {
-      setCopied(true);
-      toast.success(t("agentDetail.slackWebhookCopied", "Webhook URL copied"));
-      setTimeout(() => setCopied(false), 2000);
-    }).catch(() => {
-      toast.error(t("common.copyFailed", "Failed to copy to clipboard"));
-    });
-  }
-
-  return (
-    <div className="rounded-lg border border-indigo-500/20 bg-indigo-500/5">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 px-4 py-2.5 text-start"
-      >
-        <Lightbulb className="h-4 w-4 text-indigo-500 shrink-0" />
-        <span className="flex-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-          {t("agentDetail.slackSetupGuide", "Slack Setup Guide")}
-        </span>
-        <Cable className={`h-3.5 w-3.5 text-indigo-500/50 transition-transform ${open ? "rotate-180" : ""}`} />
-      </button>
-
-      {open && (
-        <div className="space-y-4 border-t border-indigo-500/20 px-4 py-3">
-          {/* Webhook URL */}
-          <div>
-            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              {t("agentDetail.slackWebhookUrl", "Webhook URL")}
-            </label>
-            <div className="flex items-center gap-1.5">
-              <code className="flex-1 rounded-md border border-input bg-background px-2.5 py-1.5 font-mono text-xs text-foreground break-all">
-                {webhookUrl}
-              </code>
-              <button
-                type="button"
-                onClick={copyUrl}
-                className="shrink-0 rounded-md border border-input p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
-                title={t("common.copy", "Copy")}
-              >
-                {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-          </div>
-
-          {/* Steps */}
-          <ol className="space-y-1.5 text-xs text-muted-foreground">
-            <li className="flex items-start gap-2">
-              <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-[10px] font-bold text-indigo-500">1</span>
-              {t("agentDetail.slackStep1", "Create a Slack App at api.slack.com/apps and install it to your workspace.")}
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-[10px] font-bold text-indigo-500">2</span>
-              {t("agentDetail.slackStep2", "Copy the Bot Token (xoxb-…) and Signing Secret into the {{productName}} vault and configure channels below.")}
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-[10px] font-bold text-indigo-500">3</span>
-              <span>
-                {t("agentDetail.slackStep3", "Then enable Event Subscriptions in your Slack App, paste the Webhook URL above, and subscribe to:")}
-                <code className="ms-1 rounded bg-muted px-1 py-0.5 font-mono text-[10px]">app_mention</code>,{" "}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">message.im</code>
-              </span>
-            </li>
-          </ol>
-
-          <p className="text-[10px] text-muted-foreground/70 leading-relaxed">
-            {t("agentDetail.slackSetupNote", "Important: Configure the channel below before enabling Event Subscriptions — Slack sends a URL verification challenge that requires the signing secret to be configured in {{productName}}.")}
-          </p>
-
-          {/* Required scopes */}
-          <div>
-            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              {t("agentDetail.slackRequiredScopes", "Required Bot Token Scopes")}
-            </label>
-            <div className="flex flex-wrap gap-1">
-              {["app_mentions:read", "chat:write", "channels:history", "groups:history", "im:history", "mpim:history"].map((scope) => (
-                <code key={scope} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                  {scope}
-                </code>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Single Slack channel connector card. */
-function SlackChannelCard({
-  channel,
-  index,
-  onUpdate,
-  onRemove,
-  disabled,
-}: {
-  channel: ChannelConnector;
-  index: number;
-  onUpdate: (idx: number, config: Record<string, string>) => void;
-  onRemove: (idx: number) => void;
-  disabled: boolean;
-}) {
-  const { t } = useTranslation();
-  const cfg = useMemo(() => channel.config ?? {}, [channel.config]);
-
-  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const channelId = cfg.channelId ?? "";
-
-  function setGroupId(v: string) {
-    if (!v) {
-      // Remove an empty groupId to keep the config clean
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { groupId: _discarded, ...rest } = cfg;
-      onUpdate(index, rest);
-    } else {
-      onUpdate(index, { ...cfg, groupId: v });
-    }
-  }
-
-  function handleSecretChange(key: "botToken" | "signingSecret", value: string) {
-    onUpdate(index, { ...cfg, [key]: value });
-  }
-
-  const channelIdValid = !channelId || /^C[A-Z0-9]+$/.test(channelId);
-
-  return (
-    <div className="rounded-lg border border-border bg-background" data-testid={`slack-channel-${index}`}>
-      {/* Card header */}
-      <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <Hash className="h-4 w-4 text-indigo-500" />
-          <span className="text-xs font-semibold text-foreground">
-            {t("agentDetail.slackChannel", "Slack Channel")}
-          </span>
-          {channelId && (
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-              {channelId}
-            </code>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowDeleteDialog(true)}
-          disabled={disabled}
-          className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors disabled:opacity-50"
-          title={t("agentDetail.removeChannel", "Remove channel")}
-          data-testid={`remove-channel-${index}`}
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-      {/* Card body */}
-      <div className="space-y-3 p-4">
-        {/* Channel ID */}
-        <div>
-          <label className="mb-1 block text-[10px] font-medium text-muted-foreground">
-            {t("agentDetail.channelId", "Channel ID")} <span className="text-destructive">*</span>
-          </label>
-          <input
-            type="text"
-            value={channelId}
-            onChange={(e) => onUpdate(index, { ...cfg, channelId: e.target.value })}
-            disabled={disabled}
-            placeholder="C0123ABCDEF"
-            className={`h-8 w-full rounded-md border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60 ${
-              channelIdValid ? "border-input" : "border-warn-500"
-            }`}
-            data-testid={`channel-id-${index}`}
-          />
-          {!channelIdValid && (
-            <p className="mt-0.5 text-[10px] text-warn-600 dark:text-warn-400">
-              {t("agentDetail.channelIdHint", "Channel IDs start with C followed by uppercase alphanumeric characters")}
-            </p>
-          )}
-        </div>
-
-        {/* Bot Token */}
-        <div>
-          <label className="mb-1 block text-[10px] font-medium text-muted-foreground">
-            {t("agentDetail.botToken", "Bot Token")} <span className="text-destructive">*</span>
-          </label>
-          <SecretKeyPicker
-            value={cfg.botToken ?? ""}
-            onChange={(v) => handleSecretChange("botToken", v)}
-            readOnly={disabled}
-            placeholder={t("agentDetail.botTokenPlaceholder", "xoxb-… or ${vault:slack-bot-token}")}
-            testId={`bot-token-${index}`}
-          />
-          <p className="mt-0.5 text-[10px] text-muted-foreground/70">
-            {t("agentDetail.botTokenHint", "Slack Bot User OAuth Token. Use a vault reference for security.")}
-          </p>
-        </div>
-
-        {/* Signing Secret */}
-        <div>
-          <label className="mb-1 block text-[10px] font-medium text-muted-foreground">
-            {t("agentDetail.signingSecret", "Signing Secret")} <span className="text-destructive">*</span>
-          </label>
-          <SecretKeyPicker
-            value={cfg.signingSecret ?? ""}
-            onChange={(v) => handleSecretChange("signingSecret", v)}
-            readOnly={disabled}
-            placeholder={t("agentDetail.signingSecretPlaceholder", "Hex string or ${vault:slack-signing-secret}")}
-            testId={`signing-secret-${index}`}
-          />
-          <p className="mt-0.5 text-[10px] text-muted-foreground/70">
-            {t("agentDetail.signingSecretHint", "From your Slack App's Basic Information page. Use a vault reference for security.")}
-          </p>
-        </div>
-
-        {/* Group ID (optional) */}
-        <div>
-          <label className="mb-1 block text-[10px] font-medium text-muted-foreground">
-            {t("agentDetail.groupIdOptional", "Group ID (optional)")}
-          </label>
-          <input
-            type="text"
-            value={cfg.groupId ?? ""}
-            onChange={(e) => setGroupId(e.target.value)}
-            disabled={disabled}
-            placeholder={t("agentDetail.groupIdPlaceholder", "Multi-agent group config ID")}
-            className="h-8 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
-            data-testid={`group-id-${index}`}
-          />
-          <p className="mt-0.5 text-[10px] text-muted-foreground/70">
-            {t("agentDetail.groupIdHint", "Set this to enable \"group: question\" multi-agent discussions from this Slack channel.")}
-          </p>
-        </div>
-      </div>
-
-      <AlertDialog
-        open={showDeleteDialog}
-        onOpenChange={setShowDeleteDialog}
-        title={t("agentDetail.removeChannelConfirm", "Remove this Slack channel connector?")}
-        description={t("agentDetail.removeChannelDesc", "This action will permanently disconnect this channel.")}
-        confirmLabel={t("common.delete", "Delete")}
-        cancelLabel={t("common.cancel", "Cancel")}
-        onConfirm={() => {
-          onRemove(index);
-          setShowDeleteDialog(false);
-        }}
-        isPending={disabled}
-      />
-    </div>
-  );
-}
-
+/**
+ * Channels are standalone integrations now (Channels page). `channels` on the
+ * agent is deprecated, so the section points there and offers only Remove for
+ * entries an agent document still carries. Such an entry can be live: the server
+ * migrates once, and the router keeps answering Slack through an entry no
+ * channel covers. The notice and the dialog have to say so.
+ */
 export const ChannelsSection = memo(function ChannelsSection({
   agent,
   onChange,
@@ -2213,105 +2170,80 @@ export const ChannelsSection = memo(function ChannelsSection({
   modified = false,
 }: AgentSectionProps) {
   const { t } = useTranslation();
-
+  const [removing, setRemoving] = useState<number | null>(null);
   const channels: ChannelConnector[] = agent.channels ?? [];
-  const slackChannels = channels.filter((c) => c.type === "slack");
-  const hasChannels = slackChannels.length > 0;
 
-  function addSlackChannel() {
-    const newChannel: ChannelConnector = {
-      type: "slack",
-      config: { channelId: "", botToken: "", signingSecret: "" },
-    };
-    onChange({ ...agent, channels: [...channels, newChannel] });
-  }
-
-  function updateChannel(idx: number, config: Record<string, string>) {
-    // idx is relative to slackChannels — map back to the full channels array
-    let slackIdx = 0;
-    const updated = channels.map((c) => {
-      if (c.type === "slack") {
-        if (slackIdx === idx) {
-          slackIdx++;
-          return { ...c, config };
-        }
-        slackIdx++;
-      }
-      return c;
-    });
-    onChange({ ...agent, channels: updated });
-  }
-
-  function removeChannel(idx: number) {
-    let slackIdx = 0;
-    const updated = channels.filter((c) => {
-      if (c.type === "slack") {
-        if (slackIdx === idx) {
-          slackIdx++;
-          return false;
-        }
-        slackIdx++;
-      }
-      return true;
-    });
-    onChange({ ...agent, channels: updated });
+  /** A credential is never printed: only a reference to one is. */
+  function secret(value: string | undefined): string {
+    if (!value) return t("agentDetail.channelsCard.notSet", "Not set");
+    return isSecretReference(value) ? value : t("agentDetail.channelsCard.hidden", "Stored value (hidden)");
   }
 
   return (
     <EditorSection
-      label={t("agentDetail.channels", "Channel Connectors")}
+      label={t("agentDetail.channelsCard.title", "Channels")}
       icon={Cable}
       accent="text-indigo-500"
       variant="card"
       modified={modified}
-      defaultOpen={hasChannels}
+      defaultOpen
     >
-      <div className="space-y-4" data-testid="channels-section">
-        {/* Setup guide */}
-        <SlackSetupGuide />
-
-        {/* Channel description */}
-        <p className="text-[10px] text-muted-foreground leading-relaxed">
-          {t("agentDetail.channelsDesc", "Connect this agent to Slack channels. Each channel connector is independently configured with its own credentials, supporting multi-workspace setups.")}
+      <div className="space-y-3" data-testid="channels-section">
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {t("agentDetail.channelsCard.description", "Slack, email and other channels are set up on the Channels page, where each channel points to the agent that answers.")}
         </p>
+        <ScreenLink to="/manage/channels" label={t("agentDetail.channelsCard.open", "Manage channels")} testId="channels-link" />
 
-        {/* Empty state */}
-        {!hasChannels && (
-          <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border py-8 text-center">
-            <Cable className="h-8 w-8 text-muted-foreground/30" />
-            <p className="mt-2 text-sm font-medium text-muted-foreground">
-              {t("agentDetail.noChannels", "No channels configured")}
+        {channels.length > 0 && (
+          <div className="space-y-2 rounded-lg border border-warn-500/30 p-3" data-testid="legacy-channels">
+            <p className="text-xs text-foreground">
+              {t("agentDetail.channelsCard.legacy", "This agent document still holds channel entries in the old format. An entry may still be in use: Slack messages are answered through it when no channel on the Channels page has the same channel ID. Before you remove an entry, check that page and create the channel if it is missing. Entries can no longer be edited here.")}
             </p>
-            <p className="mt-0.5 max-w-xs text-xs text-muted-foreground/70">
-              {t("agentDetail.noChannelsDesc", "Add a Slack channel to let users interact with this agent from Slack.")}
-            </p>
+            {channels.map((channel, index) => (
+              <div key={index} className="flex items-start justify-between gap-3 rounded-md border border-border p-3" data-testid={`legacy-channel-${index}`}>
+                <dl className="min-w-0 space-y-0.5 text-xs">
+                  {[
+                    [t("agentDetail.channelsCard.type", "Type"), channel.type],
+                    [t("agentDetail.channelsCard.channelId", "Channel ID"), channel.config?.channelId],
+                    [t("agentDetail.channelsCard.teamId", "Agent team ID"), channel.config?.groupId],
+                    [t("agentDetail.channelsCard.botToken", "Bot token"), channel.config && "botToken" in channel.config ? secret(channel.config.botToken) : undefined],
+                    [t("agentDetail.channelsCard.signingSecret", "Signing secret"), channel.config && "signingSecret" in channel.config ? secret(channel.config.signingSecret) : undefined],
+                  ]
+                    .filter(([, value]) => value)
+                    .map(([label, value]) => (
+                      <div key={label} className="flex flex-wrap gap-2">
+                        <dt className="text-muted-foreground">{label}</dt>
+                        <dd className="break-all font-mono text-foreground">
+                          <bdi dir="ltr">{value}</bdi>
+                        </dd>
+                      </div>
+                    ))}
+                </dl>
+                <Button size="sm" variant="outline" onClick={() => setRemoving(index)} disabled={disabled} data-testid={`remove-channel-${index}`}>
+                  <Trash2 aria-hidden="true" />
+                  {t("agentDetail.channelsCard.remove", "Remove")}
+                </Button>
+              </div>
+            ))}
           </div>
         )}
-
-        {/* Channel cards */}
-        {slackChannels.map((channel, idx) => (
-          <SlackChannelCard
-            key={`slack-chan-${idx}`}
-            channel={channel}
-            index={idx}
-            onUpdate={updateChannel}
-            onRemove={removeChannel}
-            disabled={disabled}
-          />
-        ))}
-
-        {/* Add channel button */}
-        <button
-          type="button"
-          onClick={addSlackChannel}
-          disabled={disabled}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-indigo-500/30 bg-indigo-500/5 px-4 py-2.5 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-500/10 hover:border-indigo-500/50 disabled:opacity-50 dark:text-indigo-400"
-          data-testid="add-slack-channel-btn"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {t("agentDetail.addSlackChannel", "Add Slack Channel")}
-        </button>
       </div>
+
+      <AlertDialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoving(null);
+        }}
+        title={t("agentDetail.channelsCard.removeTitle", "Remove this legacy channel entry?")}
+        description={t("agentDetail.channelsCard.removeDesc", "If no channel on the Channels page has this channel ID, the agent stops answering there. The entry is removed from the agent document when you save, and this takes effect once the agent is deployed.")}
+        confirmLabel={t("agentDetail.channelsCard.remove", "Remove")}
+        cancelLabel={t("common.cancel", "Cancel")}
+        onConfirm={() => {
+          onChange({ ...agent, channels: channels.filter((_, i) => i !== removing) });
+          setRemoving(null);
+        }}
+        isPending={disabled}
+      />
     </EditorSection>
   );
 });

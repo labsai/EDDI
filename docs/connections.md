@@ -144,7 +144,10 @@ client authentication: the signature is the proof. The resulting access token go
 through the same grant cache and single-flight as `client_credentials` — minted on
 first use, sealed in the vault, served until shortly before it expires, then minted
 again — so httpcalls, MCP, A2A, ingestion and the mail transports gain it without
-change. A rejected assertion (`invalid_grant`, e.g. a revoked key or a skewed clock)
+change. When Google Drive or Microsoft Graph refuses a stored token earlier (`401`), it is
+dropped and the call is tried once with a new one, unless the token is less than a minute
+old. Every other caller (httpcalls, MCP, A2A, the IMAP and SMTP logins, channels) reports the
+refusal and keeps the token until it expires. A rejected assertion (`invalid_grant`, e.g. a revoked key or a skewed clock)
 marks the grant `REFRESH_FAILED`, and the next call simply mints again.
 
 `OAUTH2_JWT_BEARER` is `SERVICE`-bound only. Without domain-wide delegation the
@@ -173,6 +176,7 @@ leak.
     "privateKey": "${vault:graph-app-key}",
     "certificateThumbprint": "AB:CD:…",
     "certificateThumbprintHeader": "x5t#S256",
+    "clientAssertionAlgorithm": "PS256",
     "scopes": ["https://graph.microsoft.com/.default"]
   },
   "baseUrlAllowlist": ["https://graph.microsoft.com"]
@@ -196,16 +200,48 @@ header and no `client_secret` are sent.
   show it) or base64url. It is public. Name the digest when you compute it, because
   `openssl` defaults to SHA-1: `openssl x509 -in cert.pem -noout -fingerprint -sha256` for
   `x5t#S256`, `-sha1` for `x5t`. **`certificateThumbprintHeader`** picks the JOSE
-  header: `x5t#S256` (SHA-256, the default and what Entra documents today) or `x5t`
-  (SHA-1, still accepted by Entra and AD FS). The digest length must match the header —
-  a SHA-1 thumbprint under `x5t#S256` is refused at save time with a message saying so.
-  Leave the thumbprint out for a provider that identifies the key by `privateKeyId`
-  (`kid`) instead.
+  header: `x5t#S256` (SHA-256, the default and the header Entra's certificate-credentials
+  page documents) or `x5t` (SHA-1, still accepted by Entra and AD FS). The digest length
+  must match the header — a SHA-1 thumbprint under `x5t#S256` is refused at save time with
+  a message saying so. Leave the thumbprint out for a provider that identifies the key by
+  `privateKeyId` (`kid`) instead.
+* **`clientAssertionAlgorithm`** picks how the assertion is signed: `RS256`
+  (RSASSA-PKCS1-v1_5 with SHA-256, the default) or `PS256` (RSASSA-PSS with SHA-256,
+  MGF1 with SHA-256 and a 32-byte salt, as RFC 7518 §3.5 defines it). Both use the same
+  RSA key of at least 2048 bits, so switching needs no new certificate. Leaving the field
+  out, or `null`, means `RS256`, so existing connections sign as before. Any other value
+  is refused at save time, and so is `PS256` on a connection that signs no client
+  assertion (a client-secret flow, or `OAUTH2_JWT_BEARER`, whose grant assertion is
+  always `RS256`). Microsoft Entra's
+  [certificate-credentials page](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials)
+  (updated 2026-12-05) names `PS256` with PSS padding for the client assertion, while its
+  client-credentials page still shows an `RS256` sample. A new Entra connection made from
+  the Manager's template therefore starts on `PS256`; an existing one keeps `RS256` until
+  someone changes it. If a tenant refuses one algorithm with an error naming it, switch to
+  the other. Both are RSA, so neither is post-quantum safe; no identity provider we know
+  of accepts an ML-DSA assertion yet. [Cryptography → OAuth client assertions](cryptography.md#oauth-client-assertions)
+  **Mixed versions:** a build from before this field existed drops it when it reads and writes a
+  connection back, or imports an archive holding one, so the connection comes back on `RS256`.
+  Do not edit or import PS256 connections with a pre-upgrade server or Manager; after a rollback
+  or a mixed-version window, check that each PS256 connection still says `PS256` and set it again
+  if not.
+  has the threat model.
+* **The key size.** Any RSA key of at least 2048 bits signs; below 3072 bits EDDI logs a
+  WARN once per connection. To refuse shorter keys, set
+  `eddi.connections.jwt.min-rsa-bits=3072` ([Configuration Reference](configuration-reference.md)).
+  It applies to every signed assertion, Google service-account keys included, and Google
+  issues those as RSA-2048, so raise it only where none is in use. For a certificate you
+  generate yourself, choose the size when you create it
+  (`openssl req -x509 -newkey rsa:3072 -nodes -keyout key.pem -out cert.pem -days 365 -subj "/CN=eddi"`;
+  OpenSSL 3 writes `key.pem` as the unencrypted PKCS#8 the vault expects). Entra's
+  certificate-credentials page states no key size, so check that your tenant accepts it.
 
 The Manager's **New connection** dialog offers both shapes as templates
 ("Google service account (JSON key)", "Microsoft Entra app with a certificate"). They
 are JSON files under `ui/manager/src/lib/connection-presets/`, not code — a template
-only pre-fills the form, and the document it produces is validated like any other.
+only pre-fills the form, and the document it produces is validated like any other. The
+Entra template sets `clientAssertionAlgorithm` to `PS256` and the thumbprint header to
+`x5t#S256`.
 
 ### An S/MIME signing certificate
 
@@ -229,7 +265,9 @@ a server — the key signs inside EDDI, and only the public certificate travels 
 - `smimeSigning.certificate` is a `${vault:…}` reference to either a **PKCS#12 keystore, base64-encoded**, or **PEM
   text** with the private key (PKCS#8, PKCS#1 or SEC1, optionally encrypted) followed by the certificate chain.
   `smimeSigning.password` (optional, also a reference) unlocks the keystore or an encrypted key. Literals are refused,
-  as for every secret-bearing field.
+  as for every secret-bearing field. PEM text keeps its line breaks: in the Manager's **Add Secret** dialog (and
+  the S/MIME form's "Create new secret") pasting a multi-line value switches the field to a text area, or tick
+  **Multi-line value**; over REST send the value with its `\n`s.
 - `binding` is `SERVICE` only: the certificate belongs to a mailbox, and the email transport uses it outside any
   conversation.
 - `baseUrlAllowlist` names the **SMTP relays** whose mail it may sign (`smtps://<host>` or `smtp://<host>:587`); an
@@ -331,6 +369,18 @@ not survive a HITL pause, so the system releasing an approved tool call must att
 again. Where approvals surface in the integrating platform's own UI — and its backend
 makes the resume call — this is the request it was already going to send.
 
+**Not in a group discussion other people take part in.** In a turn that answers into
+such a discussion the connection is refused (`NO_VERIFIED_PRINCIPAL`), as a `PER_USER`
+connection is, even when the request carried the credential: what the others wrote
+steers the call, and they read its result. A discussion whose participants cannot be
+read counts as one. When the agent called an `httpcalls` tool, the refusal comes back
+to it as that tool's error, with the reason, and the turn goes on. A call that a
+behavior rule triggers fails its turn like any other failed call. Only where the
+refusal itself reaches a REST caller is it
+[HTTP 409](#when-a-refusal-escapes-to-a-rest-caller). The person can ask in a private chat with the agent, or an
+administrator binds the connection to `SERVICE`. See
+[Group Conversations](group-conversations.md#discussions-other-people-take-part-in).
+
 **Withheld from discovery.** An MCP `initialize`/`tools/list` handshake or an A2A
 agent-card fetch is cached and replayed for every conversation that follows, so a
 `CALLER_SUPPLIED` connection resolves to nothing there. Whichever caller happened to
@@ -428,6 +478,7 @@ characters.
 | A2A `apiKey` | ✅ Resolved per call (same discovery rule) |
 | Mail login — the system mailer (`eddi.mail.smtp.connection`) and an [email channel](email-integration.md)'s mailbox | ✅ A `BASIC` connection logs in with username and password; an OAuth connection supplies a bare access token for XOAUTH2. `CALLER_SUPPLIED`, and `PER_USER` for a mailbox, are refused (`UNSUPPORTED_PLACEMENT`). A `MAILBOX` connection logs in **only** an email channel's mailbox, with that mailbox's own grant |
 | Anything else with a `MAILBOX` connection — httpcall headers, MCP, A2A, discovery, ingestion, the system mailer | ❌ Refused (`UNSUPPORTED_PLACEMENT`) before any token is fetched |
+| httpcall header, but the reference comes out of a **stored value** — a vault secret whose value is itself `${connection:…}` | ❌ Refused. Write the reference in the header itself, or put it in a `${vars:…}` variable. The chat user is asked to enter their own key; the log and the task error name the header and the reason |
 | httpcall path / query / body | ❌ Refused at build time |
 | LLM, embedding, vector-store parameters | ❌ Refused — see [Limitations](#limitations) |
 
@@ -435,6 +486,30 @@ A credential in a URL or a query string is written to ingress logs, proxy logs
 and browser history before the provider ever sees it. A credential in a body is
 not one the provider will read. All three are refused rather than sent as literal
 text and answered with an unexplained 401.
+
+### Naming a connection is using it
+
+A deployed agent sends a connection's credential for everyone who chats with it.
+So with workspaces enforced, **deploying an agent needs use access to every
+connection its configuration names** — in an API call header, an MCP server's or
+an A2A agent's `apiKey`, or behind a `${vars:…}` that holds the reference. This
+is the rule a channel integration and an ingestion source already apply when they
+are saved. An administrator is exempt, and nothing is checked without workspace
+enforcement.
+
+A deploy that fails the rule answers **403** and lists every connection concerned
+at once, in one sentence that reads the same for a connection that does not exist
+and one that was not shared with you. The next step is in it: ask each connection's
+owner or an administrator to share it with you (use access), or ask an
+administrator to deploy. The deployment preflight
+(`GET /administration/{environment}/deploy/{agentId}/preflight`) reports the same
+refusal as a blocking notice (`DEPLOY_NOT_PERMITTED`) before anything is deployed.
+
+Agents that are already deployed keep running: the check is made when somebody
+deploys, and a restart redeploys with no caller to ask. After upgrading, review
+deployed agents for `${connection:` references their editors were never given.
+A global variable that is changed *after* a deploy to name another connection is
+not seen until the next deploy.
 
 ### The value must be the reference, and nothing else
 
@@ -764,6 +839,132 @@ turning it on. It is also the status whose body actually arrives, since the erro
 mapper copies a message into the response only for 4xx — a 503 here delivered an
 empty body and left the one sentence naming the setting in the server log.
 
+### Who may build agents that use them
+
+A linked account is the user's own: their mail, their files, their tickets. The
+connection's `baseUrlAllowlist` says where the token may be sent. It does not say
+where the *answer* goes next — the agent's author decides that, with the next
+call in the workflow — and the person chatting is never asked.
+
+So a `PER_USER` connection, and a `CALLER_SUPPLIED` one, is used **only from an
+agent version and a workflow version that were saved by an author role**
+(`eddi.caller-identity.author-roles`, default `eddi-admin`). This is the rule
+`${caller:token}` is released under, for the same reason, and it uses the same
+mark on each stored version. Among the agent's other workflows, one that no
+author saved counts as soon as a configuration it runs names any connection,
+because a language-model step finds its tools across all of the agent's
+workflows. A `${vars:…}` reference that stands for a connection counts too, also
+through another variable. The variable is read at each call, so a change applies at
+once. A variable the call's own credential came from counts for that call whatever
+it holds by then. Other variables, such as a base URL or a model name, are no
+reason to refuse; the server log names the workflow and the variable that is.
+The credential of an MCP server or an A2A peer is bound when the turn starts, so
+a changed variable reaches it with the next turn, not in a later call of the same
+one. When a configuration cannot be read at the moment, the call is refused with
+a request to try again; nothing is remembered and no approval is needed. A turn that runs with the caller's credentials withheld — a member turn
+of a group nobody vouched for, an agent called by such an agent — uses no linked
+account either. That is decided where the turn is started, also when nobody is
+signed in at that moment (a self-continuation, an approval somebody else decided,
+a group discussion somebody else resumed), and it stays with the work: the resume
+of such a turn after an approval, a rerun of it (whoever asks), the continuations
+and check-backs it schedules, its replay from the dead letters, and a group
+discussion it starts or continues run without linked accounts too, even if the calling agent has been approved
+since. A turn the person starts afterwards is judged on its own. `SERVICE`
+connections are not affected, and nothing is checked with
+`authorization.enabled=false`.
+
+**Your own account in your own agent needs no approval.** A `PER_USER` call still
+goes through when the person whose account it uses is the person who saved this
+agent version and every one of its workflow versions that no author saved, and
+the conversation's user id is authenticated as theirs. Nobody else's
+configuration is then involved in where that account's data goes, so an editor
+can build an agent and try it with their own linked account. Each agent and
+workflow version records who saved it (`savedBy`, set by the store, whatever the
+body says). The value is a keyed one-way token of the user id (the deployment's
+erasure token), never the id itself, so stored versions and exports name nobody
+and an erasure has nothing to rewrite; without the deployment's salt nobody is
+recorded. A version saved by somebody else, by nobody signed in, or before the
+field existed does not count. Nor does a version the cascade wrote when somebody
+else changed a configuration further down: a cascade only moves version numbers,
+so it keeps the writer when that is the caller and records none otherwise. The
+writer then saves the agent again to go on trying it. Anybody else chatting with the same agent is
+refused until it is approved. This does not apply to `CALLER_SUPPLIED`
+credentials, which belong to whoever sent the request.
+
+What each person sees:
+
+| Who | When | What |
+| --- | --- | --- |
+| Whoever saves an API-call, MCP-call or language-model configuration that names such a connection, without an author role | on saving | the save goes through; the answer carries `X-Eddi-Warnings: PERSONAL_ACCOUNTS_NEED_APPROVAL` and a `warnings` sentence, which the Manager shows above the editor. Never a refusal |
+| The agent's author | before deploying: `GET /administration/{environment}/deploy/{agentId}/preflight` | a notice `PERSONAL_ACCOUNTS_NEED_APPROVAL` naming the connections and the approval call. Not blocking. In the Manager a dialog opens where the deployment is started: whoever holds an author role sees what an approval vouches for and can approve and deploy the approved version; anyone else gets a request to copy for an administrator. Both may deploy the version as it is, and the same version is not asked about again |
+| The agent's author | on deploying | the deploy goes through; the answer carries `X-Eddi-Warnings: PERSONAL_ACCOUNTS_NEED_APPROVAL` and the same sentence in `warnings` |
+| An administrator | at startup, after an upgrade | a `[PERSONAL-ACCOUNT]` warning that lists every agent concerned with its connections |
+| The person chatting | when a call would have used their account | the call is refused like any other refused connection (`NOT_PERMITTED`), with one plain sentence: the connection was not used because the assistant has not been approved to act with people's own accounts, and an administrator can approve it. No setting or role name is in it |
+
+**Approving an agent** is one call for an author role:
+
+```
+GET  /agentstore/agents/{agentId}/personal-accounts?version=3            → what it would vouch for
+POST /agentstore/agents/{agentId}/personal-accounts/approval?version=3   → {"approvedVersion": 4, …}
+```
+
+The first names the personal-account connections and the agent and workflow
+versions no author saved, and says in `mayApprove` whether the caller holds an
+author role; the Manager's dialog offers the approval by that answer. The second
+vouches for them: each of those workflows is
+saved again, unchanged, as a new version, and the agent as a new version that uses
+them — exactly what an administrator re-saving them by hand does. Nothing is
+marked in place and nothing is deployed; deploy the approved version afterwards.
+Check first what the agent runs: every call, and where each one sends its data.
+
+**The approval also releases `${caller:token}`.** The mark an approval sets is
+the one that lets an agent forward the sign-in token of whoever chats with it. An
+agent whose configuration contains `${caller:token}` is therefore reported with
+`alsoForwardsSignInToken: true` — by the `GET`, in the approval's answer and in
+the Manager's dialog — together with a sentence saying so, so that whoever
+approves sees everything they vouch for. Check where each of those calls sends
+the token.
+
+The approval reads and checks every workflow before it writes anything, so a
+refusal (`409`, or `503` when a workflow cannot be read) leaves nothing changed.
+If a write fails afterwards, the answer says so with `approved: false` and lists
+the workflows that were already saved again in `workflowsSavedAgain`; the agent
+itself is then not saved and not approved. An error answer with `approved: true`
+means the opposite: `approvedVersion` is stored, and the sentence names what is
+left. With `deployable: false` that version cannot be used yet: repeat the call for
+`approvedVersion`, which finishes it. Repeating the call is always safe: a workflow
+that an earlier attempt saved again is taken as it is, not saved a second time.
+The approval is for that version only. A later change by someone without an author
+role needs a new approval; an agent that did not change is never asked again. The
+call answers **409** when the version is not the agent's current one, or when the
+agent pins a workflow at an older version than that workflow's current one and
+the two differ.
+
+**After upgrading.** No connection document changes. Agents whose current version
+or workflows were last saved by an editor stop using linked accounts until an
+administrator approves them; the startup warning lists them. Versions saved before
+author marks existed are refused too, unless
+`eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts them. That accepts
+every such version unseen, also one an editor saved; if you set it to bridge the
+approvals, remove it once they are made.
+
+**What remains.** An approval vouches for the documents as they were saved. An
+approved agent whose other call takes its target from a `${vars:…}` value or a
+prompt snippet still follows a later change to that value by anyone who may edit
+it. The same holds for an MCP server's or A2A peer's `apiKey` in an approved
+document: only an administrator may store a variable that holds a connection, but
+the variable the key names may be pointed at such a variable by its editors. The
+connection's `baseUrlAllowlist` applies as always. The rule for one's own account trusts the person to
+have looked at what they save: someone who saves a copy of another person's agent
+and chats with it uses their own account in it.
+
+**Outside a conversation** nothing changed for people: a personal account was
+never used there. MCP and A2A discovery (also the Manager's tool discovery, which
+refuses a `${connection:…}` altogether) is sent without a per-user credential, as
+before; a document source reads its owner's files through its own path, which
+this rule does not touch; scheduled turns and test conversations run as
+conversations and are judged like any other.
+
 ### When a refusal escapes to a REST caller
 
 A connection refusal reaching a REST boundary is answered with the status that
@@ -774,6 +975,7 @@ describes it, message included:
 | `INVALID_CONFIGURATION`, `TARGET_NOT_ALLOWED`, `UNSUPPORTED_PLACEMENT`, `NO_CALLER_CREDENTIAL` | **400** |
 | `NOT_FOUND` — no connection of that name in this tenant | **404** |
 | `NOT_CONNECTED`, `NO_VERIFIED_PRINCIPAL`, `GRANT_UNUSABLE` | **409** |
+| `SECRET_NOT_GRANTED`, `NOT_PERMITTED` — the agent may not use the vault secret behind the connection, or has not been approved to act with people's own accounts | **403** |
 | `TOKEN_ENDPOINT_UNAVAILABLE` | **503** |
 
 The three "you have not linked an account" reasons are **409** rather than 401 or
@@ -953,8 +1155,8 @@ stored expired, so it is never served unverified and the next request refreshes 
 again.
 
 **When the grant goes bad.** A missing grant and one Google rejected (`invalid_grant`, so the
-grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll backs off,
-the integration's owners are told once a day (`mailbox_not_linked`), and the Manager marks the
+grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll waits one
+poll interval (never an escalated backoff, so a re-link is picked up by the next poll), the integration's owners are told once a day (`mailbox_not_linked`), and the Manager marks the
 mailbox for re-linking. Re-linking replaces the grant.
 
 **What it is not.** Not a person's mailbox, and not domain-wide delegation. Deleting an email
@@ -1041,7 +1243,7 @@ Failure semantics distinguish two cases that a naive implementation conflates:
 
 | Provider says | EDDI does |
 | --- | --- |
-| `invalid_grant` / `invalid_client` / `unauthorized_client` | Marks the grant `REFRESH_FAILED`. The user must reconnect. |
+| `invalid_grant` / `invalid_client` / `unauthorized_client` | Marks the grant `REFRESH_FAILED`. The user must reconnect. A service account has no user: the error names its client id and its secret or key, and the next use tries again. |
 | Timeout, 5xx, rate limit, connection refused | **Nothing.** The grant stays usable and the next request retries. |
 
 Conflating them logs every user of a connection out during a five-minute provider
@@ -1168,7 +1370,12 @@ release serves traffic:
 
 ```sql
 ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
 ```
+
+The second column records the organization a grant belongs to, always `default` in this
+release. `connection_name_claims` needs it as well, and four more columns (see
+[Export and import](#export-and-import)).
 
 Until then every grant read and write of the new replicas fails (`Failed to create the
 connection_grants schema`), and every connection call with them. Replicas of the
@@ -1389,7 +1596,17 @@ it leaves depends on how far it got:
   over. On PostgreSQL the marks are four columns (`relied_on_connection_id`,
 `withdrawing_connection_id`, `reliants` — the provisional reliances, `TEXT[]` — and
 `abandoned_connection_id`) the store adds to `connection_name_claims` on its first
-start; a database role without DDL rights needs them added by hand.
+start; a database role without DDL rights needs them added by hand, together with the
+`org_id` column every insert names. Run this as the table's owner before the first replica
+of the new release starts:
+
+```sql
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS relied_on_connection_id VARCHAR(64);
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS withdrawing_connection_id VARCHAR(64);
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS reliants TEXT[];
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS abandoned_connection_id VARCHAR(64);
+ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+```
 
 ## Security rules
 
@@ -1402,6 +1619,9 @@ start; a database role without DDL rights needs them added by hand.
 | `POST`, `PUT`, `DELETE` and the duplicate `POST /{id}` | `eddi-admin` only |
 | `GET /connectionstore/connections/jsonSchema` | `eddi-admin` only |
 | `POST /connections/{name}/authorize`, `GET /connections/mine`, `DELETE /connections/{name}/grant` | any authenticated user — see [Per-user accounts](#per-user-accounts) |
+| `GET /agentstore/agents/{id}/personal-accounts` — which personal-account connections an agent version names, and whether it may use them | `eddi-admin`, `eddi-editor` with edit access to the agent |
+| `POST /agentstore/agents/{id}/personal-accounts/approval` — approve an agent version to act with people's own accounts | an author role (`eddi.caller-identity.author-roles`, default `eddi-admin`) — see [Who may build agents that use them](#who-may-build-agents-that-use-them) |
+| Deploying an agent that names a connection | use access to each connection, with workspaces enforced — see [Naming a connection is using it](#naming-a-connection-is-using-it) |
 | `POST /connections/{name}/mailbox-grants/authorize`, `POST …/mailbox-grants/unlink`, `GET /connections/{name}/mailbox-grants` | `eddi-admin` only — see [Dedicated mailboxes](#dedicated-mailboxes-mailbox) |
 
 Writes are admin-only because a connection is an egress channel plus a
@@ -1528,7 +1748,7 @@ who can read the endpoint.
 
 | Metric | Tags | `outcome` values |
 | --- | --- | --- |
-| `eddi.connection.resolve.count` | `authType`, `binding`, `outcome` | `success`, plus the lower-cased refusal reason: `not_found`, `invalid_configuration`, `no_verified_principal`, `not_connected`, `no_caller_credential`, `grant_unusable`, `target_not_allowed`, `token_endpoint_unavailable`, `unsupported_placement` |
+| `eddi.connection.resolve.count` | `authType`, `binding`, `purpose` (`call`, or `ingestion` for a run reading its owner's account), `outcome` | `success`, plus the lower-cased refusal reason: `not_found`, `invalid_configuration`, `no_verified_principal`, `not_connected`, `no_caller_credential`, `grant_unusable`, `target_not_allowed`, `token_endpoint_unavailable`, `unsupported_placement` |
 | `eddi.connection.resolve.time` | `authType`, `binding` | — |
 | `eddi.connection.grant.missing.count` | `binding` | — (incremented alongside a `not_connected` resolve: the per-user "not connected yet" signal) |
 | `eddi.connection.oauth.authorize.count` | `outcome`, `authType` | `issued` |
@@ -1575,6 +1795,10 @@ Three of those are worth knowing by name:
   connection, any key the type does not declare is refused at save time, and
   the credential is resolved on every send against the real destination. The
   email channel already worked this way.
+* **Personal knowledge bases** — the one place a `PER_USER` grant is used without
+  the person present: a source that reads its owner's own OneDrive. See
+  [`rag.md`](rag.md#a-persons-own-onedrive-drive-me). Nothing from such a
+  knowledge base is retrieved in a group conversation.
 * **Group conversations and `PER_USER`** — whose token a group member should spend
   is an open question, and nothing in the group path answers it. A member
   conversation is opened under the group conversation's own `userId`, so it takes
@@ -1583,7 +1807,10 @@ Three of those are worth knowing by name:
   a parent turn for the same user, `SELF_ASSERTED` — and therefore refused — on an
   asynchronous or scheduled discussion, where nobody is present to verify anything.
   That is an accident of when the discussion starts rather than a decision about
-  whose authority a debating agent carries. Decide before relying on it.
+  whose authority a debating agent carries. Decide before relying on it. What is
+  settled: once somebody other than the starter takes part, neither `PER_USER` nor
+  `CALLER_SUPPLIED` is used
+  ([details](group-conversations.md#discussions-other-people-take-part-in)).
 * **No dynamic client registration** (RFC 7591). An admin registers the client
   once and stores the id and secret.
 * **Live sync does not carry connections.** Agent ZIP export and import do (see
@@ -1604,3 +1831,4 @@ Three of those are worth knowing by name:
 - `mcpcalls` configurations — connecting to somebody else's MCP server, whose `apiKey` accepts a connection reference
 - [HITL](hitl.md) — approving a connection-backed call before it runs
 - [Google Workspace](google-workspace.md) — a worked `PER_USER` recipe: Gmail and Drive as LLM tools on each user's own account
+- [OneDrive tools](onedrive-tools.md) — the same pattern against Microsoft Graph: read-only file search on each user's own OneDrive

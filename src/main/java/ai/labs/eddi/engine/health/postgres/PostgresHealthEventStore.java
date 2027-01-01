@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.health.model.HealthUsageQuery;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.email.ledger.PostgresLateIndexes;
 import io.quarkus.arc.DefaultBean;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -32,6 +33,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -126,6 +128,8 @@ public class PostgresHealthEventStore implements IHealthEventStore {
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
     private final AtomicBoolean lateIndexBuildStarted = new AtomicBoolean();
+    /** Opened on shutdown: a late index build waiting for its next retry ends. */
+    private final CountDownLatch stopping = new CountDownLatch(1);
 
     /**
      * Where the late index build runs: a virtual thread. Replaced in tests
@@ -137,6 +141,11 @@ public class PostgresHealthEventStore implements IHealthEventStore {
     @Inject
     public PostgresHealthEventStore(Instance<DataSource> dataSourceInstance) {
         this.dataSourceInstance = dataSourceInstance;
+    }
+
+    @PreDestroy
+    void stopLateIndexBuild() {
+        stopping.countDown();
     }
 
     private synchronized void ensureSchema() {
@@ -165,13 +174,13 @@ public class PostgresHealthEventStore implements IHealthEventStore {
         if (lateIndexBuildStarted.compareAndSet(false, true)) {
             DataSource dataSource = dataSourceInstance.get();
             indexBuildLauncher.accept(() -> PostgresLateIndexes.buildWithRetries(dataSource::getConnection, INDEX_LOCK_CLASS, LATE_INDEXES,
-                    "Agent Health event", "The per-agent pending-event cap scans the pending events until then"));
+                    "Agent Health event", "The per-agent pending-event cap scans the pending events until then", stopping));
         }
     }
 
     /**
      * Runs the late index build with {@code launcher} instead of on a virtual
-     * thread — for tests, which build it synchronously ({@code Runnable::run}). Set
+     * thread — for tests, which record the task and build the index themselves. Set
      * before the first call.
      */
     public PostgresHealthEventStore withIndexBuildLauncher(Consumer<Runnable> launcher) {

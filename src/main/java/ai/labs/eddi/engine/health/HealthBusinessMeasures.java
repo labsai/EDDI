@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.health;
 
 import ai.labs.eddi.configs.agents.model.HealthConfig;
 import ai.labs.eddi.engine.health.model.HealthEventCount;
+import ai.labs.eddi.engine.health.report.HealthMessageCode;
 import ai.labs.eddi.engine.health.report.HealthReports.BreakdownEntry;
 import ai.labs.eddi.engine.health.report.HealthReports.Measure;
 
@@ -38,6 +39,10 @@ public final class HealthBusinessMeasures {
     static final String HINT_UNAVAILABLE = "Business events could not be read";
     static final String HINT_RETENTION = "Business events are kept as long as turn rows (eddi.health.facts-retention)";
 
+    static final HealthHint NONE = HealthHint.of(HealthMessageCode.BUSINESS_NO_EVENTS, HINT_NONE);
+    static final HealthHint UNAVAILABLE = HealthHint.of(HealthMessageCode.BUSINESS_EVENTS_UNAVAILABLE, HINT_UNAVAILABLE);
+    static final HealthHint RETENTION = HealthHint.of(HealthMessageCode.BUSINESS_EVENTS_RETENTION, HINT_RETENTION);
+
     private HealthBusinessMeasures() {
     }
 
@@ -57,7 +62,7 @@ public final class HealthBusinessMeasures {
      *            why there are no counts, when {@code current} is {@code null}
      */
     public static List<Measure> measures(Map<String, String> declared, Collection<HealthEventCount> current, Collection<HealthEventCount> baseline,
-                                         double exposureRatio, String hint) {
+                                         double exposureRatio, HealthHint hint) {
         List<Measure> measures = new ArrayList<>();
         if (declared == null) {
             return measures;
@@ -69,12 +74,13 @@ public final class HealthBusinessMeasures {
     }
 
     static Measure measure(String type, String outcome, Collection<HealthEventCount> current, Collection<HealthEventCount> baseline,
-                           double exposureRatio, String hint) {
+                           double exposureRatio, HealthHint hint) {
         String label = outcome == null || HealthConfig.NO_OUTCOME.equals(outcome) ? type : type + " → " + outcome;
         if (current == null) {
+            HealthHint why = hint == null ? UNAVAILABLE : hint;
             return new Measure(PREFIX + type, label, HealthDefaults.INFORMATIONAL, false, "count", null, 0, null, null, null, false, true, "GREY",
                     null,
-                    null, hint == null ? HINT_UNAVAILABLE : hint);
+                    null, why.text(), why.messages());
         }
         long byReference = 0;
         long byConversation = 0;
@@ -106,6 +112,6 @@ public final class HealthBusinessMeasures {
                 new BreakdownEntry("byConversationId", "Matched by conversation id", (double) byConversation, byConversation),
                 new BreakdownEntry("valueSum", "Sum of values", valued > 0 ? sum : null, valued));
         return new Measure(PREFIX + type, label, HealthDefaults.INFORMATIONAL, false, "count", (double) count, count, null, before, delta,
-                significant, true, "GREY", null, breakdown, count == 0 ? HINT_NONE : null);
+                significant, true, "GREY", null, breakdown, count == 0 ? NONE.text() : null, count == 0 ? NONE.messages() : null);
     }
 }

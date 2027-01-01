@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { screen, fireEvent } from "@testing-library/react";
 import { renderWithProviders, renderPage } from "@eddi/app-kit/test/test-utils";
 
-import { QuickActions } from "@/components/workforce/quick-actions";
+import { HomeAuthorSection } from "@/components/workforce/home-author-section";
 import { WorkforceBottomTabs } from "@/components/workforce/workforce-bottom-tabs";
 
 /**
@@ -32,78 +32,68 @@ beforeEach(() => {
   mockNavigate.mockClear();
 });
 
-describe("QuickActions tiles", () => {
-  /** label fragment -> expected href */
-  const EXPECTED: Array<[RegExp, string]> = [
-    [/assemble task force/i, "/workforce/new"],
-    [/chat with agent/i, "/workforce/chat"],
-    [/view insights/i, "/workforce/analytics"],
-    [/manage workforce/i, "/manage/agents"],
-  ];
+describe("Home's author section", () => {
+  beforeEach(() => localStorage.removeItem("workforce-home-author-open"));
 
-  for (const [label, href] of EXPECTED) {
-    it(`"${label.source}" links to ${href}`, () => {
-      renderWithProviders(<QuickActions />, { initialRoute: "/workforce" });
-      const link = screen.getByText(label).closest("a");
-      expect(link).not.toBeNull();
-      expect(link).toHaveAttribute("href", href);
-    });
-  }
+  it('"Manage agents" links to the Manager\'s agent list, not to the page it sits on', () => {
+    // A "Manage" tile once pointed at "/workforce" — the page hosting it — so
+    // clicking it navigated to the current route and appeared to do nothing.
+    renderWithProviders(<HomeAuthorSection />, { initialRoute: "/workforce" });
+    fireEvent.click(screen.getByTestId("home-author-toggle"));
+    expect(screen.getByTestId("home-manage-agents")).toHaveAttribute("href", "/manage/agents");
+  });
 
-  it("no tile links to the dashboard it is rendered on", () => {
-    // "Manage Workforce" pointed at "/workforce" — the page hosting the tile —
-    // so clicking it navigated to the current route and appeared to do nothing.
-    const { container } = renderWithProviders(<QuickActions />, {
-      initialRoute: "/workforce",
-    });
-    const hrefs = [...container.querySelectorAll("a")].map((a) =>
-      a.getAttribute("href"),
-    );
-    expect(hrefs).not.toContain("/workforce");
-    expect(hrefs).toHaveLength(4);
+  it("is closed until asked for, mounts nothing while closed and remembers the choice", () => {
+    const first = renderWithProviders(<HomeAuthorSection />, { initialRoute: "/workforce" });
+    const toggle = screen.getByTestId("home-author-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("home-manage-agents")).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    first.unmount();
+
+    renderWithProviders(<HomeAuthorSection />, { initialRoute: "/workforce" });
+    expect(screen.getByTestId("home-author-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("home-manage-agents")).toBeInTheDocument();
   });
 });
 
 describe("WorkforceBottomTabs", () => {
-  it("Threads targets the board from a board sub-page", () => {
+  it("Team targets the board from a board sub-page", () => {
     renderPage(
       "/workforce/board123/history",
       <WorkforceBottomTabs />,
       "/workforce/:boardId/history",
     );
-    fireEvent.click(screen.getByText(/threads/i));
+    fireEvent.click(screen.getByText("Team"));
     // Never "/workforce/board123/thread/" — that has no :memberId, matches no
     // route, and fell through to the catch-all redirect to /welcome.
     expect(mockNavigate).toHaveBeenCalledWith("/workforce/board123");
   });
 
-  it("Threads carries ?version= through so the board is not pinned to v1", () => {
+  it("Team carries ?version= through so the board is not pinned to v1", () => {
     renderPage(
       "/workforce/board123/history?version=7",
       <WorkforceBottomTabs />,
       "/workforce/:boardId/history",
     );
-    fireEvent.click(screen.getByText(/threads/i));
+    fireEvent.click(screen.getByText("Team"));
     expect(mockNavigate).toHaveBeenCalledWith("/workforce/board123?version=7");
   });
 
-  it("Threads is disabled on the board root, where it would be a no-op", () => {
+  it("Team is the current page on the board root, where a tap does nothing", () => {
     // Navigating to the location already displayed changes nothing visible and
-    // pushes a duplicate history entry — the dead-control problem this branch
-    // fixed for the "Manage Workforce" tile.
+    // pushes a duplicate history entry.
     renderPage("/workforce/board123", <WorkforceBottomTabs />, "/workforce/:boardId");
-    const threads = screen.getByText(/threads/i).closest("button");
-    expect(threads).toBeDisabled();
-    fireEvent.click(threads!);
+    const team = screen.getByText("Team").closest("button");
+    expect(team).toHaveAttribute("aria-current", "page");
+    fireEvent.click(team!);
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
-  it("Threads is disabled on the dashboard, where no board is in scope", () => {
+  it("offers no Team tab on Home, where no team is open", () => {
     renderPage("/workforce", <WorkforceBottomTabs />, "/workforce");
-    const threads = screen.getByText(/threads/i).closest("button");
-    expect(threads).toBeDisabled();
-    fireEvent.click(threads!);
-    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(screen.queryByText("Team")).not.toBeInTheDocument();
   });
 
   it.each(["new", "analytics", "chat"])(
@@ -114,7 +104,7 @@ describe("WorkforceBottomTabs", () => {
         <WorkforceBottomTabs />,
         `/workforce/${subpage}`,
       );
-      expect(screen.getByText(/threads/i).closest("button")).toBeDisabled();
+      expect(screen.queryByText("Team")).not.toBeInTheDocument();
     },
   );
 

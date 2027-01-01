@@ -4,8 +4,11 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import java.util.HashMap;
+import java.util.Map;
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -21,12 +24,14 @@ import org.jboss.logging.Logger;
 import javax.sql.DataSource;
 import java.sql.*;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * PostgreSQL-backed tenant quota store. Uses
@@ -42,6 +47,8 @@ import java.util.List;
  * <li>{@code tenant_quotas} — quota configuration</li>
  * <li>{@code tenant_usage} — usage counters in wall-clock-aligned windows (day,
  * minute, calendar month)</li>
+ * <li>{@code tenant_agent_reservations} — agents being deployed, until their
+ * deployment is recorded</li>
  * </ul>
  *
  * @since 6.0.0
@@ -78,6 +85,16 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             )
             """;
 
+    /** One row per deployment that is being recorded. */
+    private static final String CREATE_AGENT_RESERVATIONS_TABLE = """
+            CREATE TABLE IF NOT EXISTS tenant_agent_reservations (
+                token VARCHAR(64) PRIMARY KEY,
+                tenant_id VARCHAR(255) NOT NULL,
+                agent_id VARCHAR(255) NOT NULL,
+                expires_at BIGINT NOT NULL
+            )
+            """;
+
     /** Tables created before cost reservations existed get the columns. */
     private static final String ADD_RESERVATION_COLUMNS = """
             ALTER TABLE tenant_usage
@@ -106,14 +123,21 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 reserved_since = CASE WHEN %1$s <= 0 THEN ? ELSE reserved_since END,
                 reserved_usd = %1$s + ?,
                 reserved_last_at = ?
-            WHERE tenant_id = ? AND cost_month = ?
+            WHERE tenant_id = ? AND cost_month >= ?
               AND monthly_cost_usd + %1$s + ? <= ?
             RETURNING reserved_since
             """.formatted(EFFECTIVE_RESERVED);
 
+    /**
+     * Rolls an earlier month, or none, but never a later one: a call that read its
+     * clock just before the month turned, or a node whose clock lags, would zero
+     * what others already spent in the new month. Such a call counts into the later
+     * month instead, as for {@link #INCREMENT_CONVERSATIONS}. {@code yyyy-MM} sorts
+     * as text.
+     */
     private static final String ROLL_MONTH = """
             UPDATE tenant_usage SET monthly_cost_usd = 0.0, cost_month = ?
-            WHERE tenant_id = ? AND cost_month IS DISTINCT FROM ?
+            WHERE tenant_id = ? AND (cost_month IS NULL OR cost_month < ?)
             """;
 
     private static final String RELEASE_COST = """
@@ -198,10 +222,26 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             WHERE tenant_usage.minute_start < ?
             """;
 
+    /** The ids of the charges {@link #tryAddCostOnce} has added. */
+    private static final String CREATE_CHARGES_TABLE = """
+            CREATE TABLE IF NOT EXISTS tenant_cost_charges (
+                tenant_id TEXT NOT NULL,
+                charge_id TEXT NOT NULL,
+                expires_at BIGINT NOT NULL,
+                PRIMARY KEY (tenant_id, charge_id)
+            )
+            """;
+
+    /** For the sweep of expired ids. */
+    private static final String CREATE_CHARGES_INDEX = """
+            CREATE INDEX IF NOT EXISTS idx_tenant_cost_charges_expiry ON tenant_cost_charges (expires_at)
+            """;
+
+    /** See {@link #ROLL_MONTH} for why a later month is kept. */
     private static final String ADD_COST = """
             UPDATE tenant_usage SET
-                monthly_cost_usd = CASE WHEN cost_month = ? THEN monthly_cost_usd + ? ELSE ? END,
-                cost_month = ?
+                monthly_cost_usd = CASE WHEN cost_month >= ? THEN monthly_cost_usd + ? ELSE ? END,
+                cost_month = GREATEST(cost_month, ?)
             WHERE tenant_id = ?
             RETURNING monthly_cost_usd
             """;
@@ -249,7 +289,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
     /**
      * Test-only constructor taking the clock, so a test can pin "now".
      */
-    PostgresTenantQuotaStore(Instance<DataSource> dataSourceInstance, Clock clock) {
+    public PostgresTenantQuotaStore(Instance<DataSource> dataSourceInstance, Clock clock) {
         this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
         this.defaultTenantId = null;
         this.defaultQuota = null;
@@ -274,6 +314,9 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 // one round trip: a table created before cost reservations existed gets its two
                 // columns
                 stmt.execute(CREATE_USAGE_TABLE + ";\n" + ADD_RESERVATION_COLUMNS);
+                stmt.execute(CREATE_AGENT_RESERVATIONS_TABLE);
+                stmt.execute(CREATE_CHARGES_TABLE);
+                stmt.execute(CREATE_CHARGES_INDEX);
             });
             LOGGER.info("PostgresTenantQuotaStore initialized (tables=tenant_quotas, tenant_usage)");
 
@@ -480,7 +523,8 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 result.add(toQuota(rs));
             }
         } catch (SQLException e) {
-            LOGGER.warnf("Failed to list quotas: %s", sanitize(e.getMessage()));
+            LOGGER.errorf("Failed to list quotas: %s", sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_READ, e);
         }
         return result;
     }
@@ -501,6 +545,11 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                     ps.setString(1, tenantId);
                     ps.executeUpdate();
                 }
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM tenant_agent_reservations WHERE tenant_id = ?")) {
+                    ps.setString(1, tenantId);
+                    ps.executeUpdate();
+                }
                 conn.commit();
             } catch (SQLException e) {
                 conn.rollback();
@@ -509,8 +558,9 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 conn.setAutoCommit(true);
             }
         } catch (SQLException e) {
-            LOGGER.warnf("Failed to delete quota for tenant '%s': %s",
+            LOGGER.errorf("Failed to delete quota for tenant '%s': %s",
                     sanitize(tenantId), sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_CHANGED, e);
         }
     }
 
@@ -608,6 +658,106 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
         }
 
         return QuotaCheckResult.denied("API rate limit reached (" + limit + "/min)");
+    }
+
+    private static final long CHARGE_ID_SWEEP_MS = Duration.ofMinutes(10).toMillis();
+
+    private final AtomicLong nextChargeSweepAt = new AtomicLong();
+
+    @Override
+    public CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit) {
+        if (ITenantQuotaStore.tooLate(month, clock.instant())) {
+            return CostPosting.PERIOD_CLOSED;
+        }
+        try {
+            ensureSchema();
+            try (Connection conn = dataSourceInstance.get().getConnection()) {
+                boolean autoCommit = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                CostPosting posting;
+                try {
+                    posting = addCostOnce(conn, tenantId, chargeId, month, cost, limit);
+                    conn.commit();
+                } catch (SQLException e) {
+                    conn.rollback();
+                    throw e;
+                } finally {
+                    conn.setAutoCommit(autoCommit);
+                }
+                forgetExpiredCharges(conn);
+                return posting;
+            }
+        } catch (SQLException | QuotaAccountingUnavailableException e) {
+            LOGGER.errorf("Failed to add a charge for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            return CostPosting.UNAVAILABLE;
+        }
+    }
+
+    /** In one transaction; the usage row's lock serialises postings per tenant. */
+    private CostPosting addCostOnce(Connection conn, String tenantId, String chargeId, YearMonth month, double cost, double limit)
+            throws SQLException {
+        String monthKey = month.toString();
+        try (PreparedStatement ps = conn.prepareStatement(ENSURE_USAGE_ROW)) {
+            ps.setString(1, tenantId);
+            ps.setLong(2, clock.instant().truncatedTo(ChronoUnit.DAYS).toEpochMilli());
+            ps.setLong(3, clock.instant().truncatedTo(ChronoUnit.MINUTES).toEpochMilli());
+            ps.executeUpdate();
+        }
+        String counterMonth;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT cost_month FROM tenant_usage WHERE tenant_id = ? FOR UPDATE")) {
+            ps.setString(1, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    // resetUsage or deleteQuota removed it in between; posted again later.
+                    return CostPosting.UNAVAILABLE;
+                }
+                counterMonth = rs.getString(1);
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM tenant_cost_charges WHERE tenant_id = ? AND charge_id = ?")) {
+            ps.setString(1, tenantId);
+            ps.setString(2, chargeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return CostPosting.ALREADY_RECORDED;
+                }
+            }
+        }
+        if (counterMonth != null && counterMonth.compareTo(monthKey) > 0) {
+            return CostPosting.PERIOD_CLOSED;
+        }
+        try (PreparedStatement ps = conn
+                .prepareStatement("INSERT INTO tenant_cost_charges (tenant_id, charge_id, expires_at) VALUES (?, ?, ?)")) {
+            ps.setString(1, tenantId);
+            ps.setString(2, chargeId);
+            ps.setLong(3, ITenantQuotaStore.chargeIdsExpireAt(month).toEpochMilli());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(ADD_COST)) {
+            ps.setString(1, monthKey);
+            ps.setDouble(2, cost);
+            ps.setDouble(3, cost);
+            ps.setString(4, monthKey);
+            ps.setString(5, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && limit >= 0 && rs.getDouble(1) >= limit ? CostPosting.RECORDED_OVER_BUDGET : CostPosting.RECORDED;
+            }
+        }
+    }
+
+    /** After the posting has committed: a failure is only logged. */
+    private void forgetExpiredCharges(Connection conn) {
+        long now = clock.millis();
+        long due = nextChargeSweepAt.get();
+        if (now < due || !nextChargeSweepAt.compareAndSet(due, now + CHARGE_ID_SWEEP_MS)) {
+            return;
+        }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM tenant_cost_charges WHERE expires_at < ?")) {
+            ps.setLong(1, now);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            LOGGER.debugf("Could not delete expired charge ids; retried later: %s", sanitize(e.getMessage()));
+        }
     }
 
     @Override
@@ -753,6 +903,143 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
         }
     }
 
+    // ─── Agent slots ───
+
+    /**
+     * The lock on the tenant's usage row orders the reservations of all nodes: the
+     * next one reads only after this transaction has committed its row.
+     */
+    @Override
+    public Map<String, String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+        ensureSchema();
+        long now = clock.millis();
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                Map<String, String> earlier = reserveAgentSlot(conn, tenantId, agentId, token, now, now + ttl.toMillis());
+                conn.commit();
+                return earlier;
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            } finally {
+                conn.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            LOGGER.errorf("Failed to reserve an agent slot for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    private Map<String, String> reserveAgentSlot(Connection conn, String tenantId, String agentId, String token, long now, long expiresAt)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(ENSURE_USAGE_ROW)) {
+            ps.setString(1, tenantId);
+            ps.setLong(2, Instant.ofEpochMilli(now).truncatedTo(ChronoUnit.DAYS).toEpochMilli());
+            ps.setLong(3, Instant.ofEpochMilli(now).truncatedTo(ChronoUnit.MINUTES).toEpochMilli());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT tenant_id FROM tenant_usage WHERE tenant_id = ? FOR UPDATE")) {
+            ps.setString(1, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    // Removed in between (deleteQuota): without the row there is no lock.
+                    throw new SQLException("no usage row to lock");
+                }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM tenant_agent_reservations WHERE tenant_id = ? AND expires_at <= ?")) {
+            ps.setString(1, tenantId);
+            ps.setLong(2, now);
+            ps.executeUpdate();
+        }
+        Map<String, String> earlier = unexpiredSlots(conn, tenantId, now);
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO tenant_agent_reservations (token, tenant_id, agent_id, expires_at) VALUES (?, ?, ?, ?)")) {
+            ps.setString(1, token);
+            ps.setString(2, tenantId);
+            ps.setString(3, agentId);
+            ps.setLong(4, expiresAt);
+            ps.executeUpdate();
+        }
+        return earlier;
+    }
+
+    private static Map<String, String> unexpiredSlots(Connection conn, String tenantId, long now) throws SQLException {
+        Map<String, String> slots = new HashMap<>();
+        try (PreparedStatement ps = conn
+                .prepareStatement("SELECT token, agent_id FROM tenant_agent_reservations WHERE tenant_id = ? AND expires_at > ?")) {
+            ps.setString(1, tenantId);
+            ps.setLong(2, now);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    slots.put(rs.getString(1), rs.getString(2));
+                }
+            }
+        }
+        return slots;
+    }
+
+    @Override
+    public boolean renewAgentSlot(String tenantId, String token, Duration ttl) {
+        ensureSchema();
+        long now = clock.millis();
+        long heldUntil;
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("""
+                        WITH held AS (
+                            SELECT token, expires_at FROM tenant_agent_reservations
+                            WHERE token = ? AND tenant_id = ? AND expires_at > ? FOR UPDATE
+                        )
+                        UPDATE tenant_agent_reservations r SET expires_at = ? FROM held
+                        WHERE r.token = held.token RETURNING held.expires_at
+                        """)) {
+            ps.setString(1, token);
+            ps.setString(2, tenantId);
+            ps.setLong(3, now);
+            ps.setLong(4, now + ttl.toMillis());
+            try (ResultSet before = ps.executeQuery()) {
+                if (!before.next()) {
+                    return false;
+                }
+                heldUntil = before.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+        if (heldUntil > clock.millis()) {
+            return true;
+        }
+        // It lapsed while the call was under way, so another deployment may not have
+        // counted it.
+        releaseAgentSlot(tenantId, token);
+        return false;
+    }
+
+    @Override
+    public Map<String, String> agentSlots(String tenantId) {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            return unexpiredSlots(conn, tenantId, clock.millis());
+        } catch (SQLException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    @Override
+    public void releaseAgentSlot(String tenantId, String token) {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("DELETE FROM tenant_agent_reservations WHERE token = ? AND tenant_id = ?")) {
+            ps.setString(1, token);
+            ps.setString(2, tenantId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
     // ─── Usage Reporting ───
 
     @Override
@@ -768,7 +1055,8 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 }
             }
         } catch (SQLException e) {
-            LOGGER.warnf("Failed to read usage for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            LOGGER.errorf("Failed to read usage for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_READ, e);
         }
         return UsageSnapshot.empty(tenantId);
     }
@@ -783,7 +1071,8 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     String monthKey = rs.getString("cost_month");
-                    if (monthKey != null && monthKey.equals(YearMonth.now(clock.withZone(ZoneOffset.UTC)).toString())) {
+                    // A later month counts, see ROLL_MONTH.
+                    if (monthKey != null && monthKey.compareTo(YearMonth.now(clock.withZone(ZoneOffset.UTC)).toString()) >= 0) {
                         return rs.getDouble("monthly_cost_usd");
                     }
                 }
@@ -809,6 +1098,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             LOGGER.infof("Reset usage counters for tenant '%s'", sanitize(tenantId));
         } catch (SQLException e) {
             LOGGER.errorf("Failed to reset usage for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_CHANGED, e);
         }
     }
 
@@ -845,7 +1135,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 tenantId,
                 dayStartMs < currentDayStartMs ? 0 : rs.getInt("conversations_today"),
                 minuteStartMs < currentMinuteStartMs ? 0 : rs.getInt("api_calls_this_minute"),
-                costMonth.equals(currentMonth) ? rs.getDouble("monthly_cost_usd") : 0.0,
+                costMonth.isBefore(currentMonth) ? 0.0 : rs.getDouble("monthly_cost_usd"),
                 Instant.ofEpochMilli(minuteStartMs),
                 Instant.ofEpochMilli(dayStartMs),
                 costMonth,

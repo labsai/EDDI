@@ -79,8 +79,8 @@ describe("CommandPalette", () => {
   it("shows Quick Actions section", () => {
     useCommandPalette.setState({ isOpen: true });
     renderWithProviders(<CommandPalette />);
-    expect(screen.getByText("Create New Agent")).toBeInTheDocument();
-    expect(screen.getByText("Open Chat")).toBeInTheDocument();
+    expect(screen.getByTestId("palette-action-create-agent")).toBeInTheDocument();
+    expect(screen.getByTestId("palette-action-open-chat")).toBeInTheDocument();
   });
 
   it("shows keyboard shortcuts in footer", () => {

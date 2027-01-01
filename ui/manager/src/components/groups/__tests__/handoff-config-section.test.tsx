@@ -1,9 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { HandoffConfigSection } from "@eddi/app-kit/components/groups/handoff-config-section";
 import { handoffProblems, type GroupHandoffConfig } from "@eddi/app-kit/lib/api/team-handoffs";
+
+// The team list is refused here, so a target is typed by id; choosing one by
+// name is covered in group-target-picker.test.tsx.
+vi.mock("@eddi/app-kit/hooks/use-group-options", () => ({
+  useGroupOptions: () => ({ data: undefined, isLoading: false, isError: true, error: null, refetch: vi.fn() }),
+}));
 
 /** Controlled harness: the section is a pure view of `value`. */
 function Harness({ initial, spy }: { initial: GroupHandoffConfig | null; spy: (next: GroupHandoffConfig | null) => void }) {
@@ -45,7 +51,7 @@ describe("HandoffConfigSection", () => {
     fireEvent.click(screen.getByTestId("adv-handoff-add-target"));
     const row = screen.getByTestId("adv-handoff-target-0");
     fireEvent.change(row.querySelector('input[aria-label="alias"]')!, { target: { value: "account-desk" } });
-    fireEvent.change(row.querySelector('input[aria-label="target group id"]')!, { target: { value: "g-desk" } });
+    fireEvent.change(within(row).getByTestId("group-select-id"), { target: { value: "g-desk" } });
     expect(last(spy)!.targets).toEqual([{ alias: "account-desk", groupId: "g-desk", description: "" }]);
   });
 
@@ -82,6 +88,21 @@ describe("HandoffConfigSection", () => {
     ]);
   });
 
+  it("sets a rule's topN and drops the key again when the field is emptied (absent = winner only)", () => {
+    const spy = vi.fn();
+    renderWithProviders(
+      <Harness
+        initial={{ targets: [{ alias: "desk", groupId: "g" }], onDecision: [{ target: "desk", decisionTypes: ["VOTE"], subjectTemplate: "s" }] }}
+        spy={spy}
+      />,
+    );
+    const field = screen.getByTestId("adv-handoff-rule-0-topn");
+    fireEvent.change(field, { target: { value: "5" } });
+    expect(last(spy)!.onDecision![0]).toEqual({ target: "desk", decisionTypes: ["VOTE"], subjectTemplate: "s", topN: 5 });
+    fireEvent.change(field, { target: { value: "" } });
+    expect(last(spy)!.onDecision![0]).not.toHaveProperty("topN");
+  });
+
   it("explains every shape problem in a sentence, and none for a valid config", () => {
     const bad: GroupHandoffConfig = {
       targets: [
@@ -95,7 +116,7 @@ describe("HandoffConfigSection", () => {
     renderWithProviders(<Harness initial={bad} spy={vi.fn()} />);
     const text = screen.getByTestId("adv-handoff-problems").textContent!;
     expect(text).toContain("Team 1: the alias must be 1-40 characters");
-    expect(text).toContain("Team 1: enter the id of the group");
+    expect(text).toContain("Team 1: enter the id of the team it hands off to.");
     expect(text).toContain("Team 3: the alias 'ok' is used twice.");
     expect(text).toContain("Accepted source 1 must be agent:<id> or group:<id>");
     expect(text).toContain("Accepted source 3 is listed twice.");
@@ -123,6 +144,22 @@ describe("handoffProblems", () => {
     expect(handoffProblems({ toolParticipants: "ROLE:" }).map((p) => p.code)).toEqual(["role"]);
     const many = Array.from({ length: 21 }, (_, i) => ({ alias: `t${i}`, groupId: "g" }));
     expect(handoffProblems({ targets: many }).map((p) => p.code)).toContain("tooManyTargets");
+  });
+
+  it("bounds topN to 1-10 and requires VOTE for it, mirroring the backend", () => {
+    const rule = (topN: number, types: ("VOTE" | "VERDICT")[] = ["VOTE"]) => ({
+      targets: [{ alias: "desk", groupId: "g" }],
+      onDecision: [{ target: "desk", decisionTypes: types, subjectTemplate: "Research {decision.candidate}", topN }],
+    });
+    for (const ok of [1, 5, 10]) expect(handoffProblems(rule(ok))).toEqual([]);
+    for (const bad of [0, 11, 2.5]) expect(handoffProblems(rule(bad)).map((p) => p.code)).toEqual(["ruleTopN"]);
+    expect(handoffProblems(rule(3, ["VERDICT"])).map((p) => p.code)).toEqual(["ruleTopN"]);
+    const sameText = { targets: [{ alias: "desk", groupId: "g" }], onDecision: [{ target: "desk", decisionTypes: ["VOTE" as const], subjectTemplate: "Research {decision.winner}", topN: 3 }] };
+    expect(handoffProblems(sameText).map((p) => p.code)).toEqual(["ruleTopN"]);
+    const inDescription = { targets: [{ alias: "desk", groupId: "g" }], onDecision: [{ target: "desk", decisionTypes: ["VOTE" as const], subjectTemplate: "Research", descriptionTemplate: "{decision.candidate}", topN: 3 }] };
+    expect(handoffProblems(inDescription).map((p) => p.code)).toEqual(["ruleTopN"]);
+    const late = { targets: [{ alias: "desk", groupId: "g" }], onDecision: [{ target: "desk", decisionTypes: ["VOTE" as const], subjectTemplate: "x".repeat(101) + "{decision.candidate}", topN: 3 }] };
+    expect(handoffProblems(late).map((p) => p.code)).toEqual(["ruleTopN"]);
   });
 
   it("does not check that a target group exists (an imported agent may name one this instance lacks)", () => {

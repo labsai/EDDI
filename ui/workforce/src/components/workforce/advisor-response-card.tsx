@@ -348,7 +348,7 @@ const AdvisorResponseCard = memo(function AdvisorResponseCard({
                   isCollapsible && !isExpanded && "max-h-36",
                 )}
               >
-                <div className="prose prose-sm dark:prose-invert max-w-none overflow-hidden [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
+                <div dir="auto" className="prose prose-sm dark:prose-invert max-w-none overflow-hidden [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
                   <ConversationMarkdown escapeRawHtml>
                     {truncateContent(readable!, t("groups.contentTruncated", "[Content truncated]"))}
                   </ConversationMarkdown>

@@ -313,6 +313,24 @@ public final class ConfigReferenceGuard {
     }
 
     /**
+     * Whether {@code template} names a property whose value was vaulted for this
+     * conversation's user ({@link Property#getAutoVaulted()}).
+     */
+    static boolean namesAutoVaulted(String template, Map<String, Property> conversationProperties) {
+        if (template == null || conversationProperties == null) {
+            return false;
+        }
+        Matcher access = PROPERTY_ACCESS.matcher(template);
+        while (access.find()) {
+            Property property = conversationProperties.get(access.group(1));
+            if (property != null && Boolean.TRUE.equals(property.getAutoVaulted())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * The key name of a reference body under {@code tenantId}, or {@code null} when
      * the body names another tenant. A default-tenant reference is written in the
      * short form, without a prefix.

@@ -149,23 +149,20 @@ class SecretVaultIntegrationTest {
      * with itself.
      */
     private void setupSecretMocking() {
-        doAnswer(inv -> {
+        lenient().when(persistence.insertSecretIfAbsent(any())).thenAnswer(inv -> {
             EncryptedSecret secret = inv.getArgument(0);
-            secretStore.put(secret.getTenantId() + "/" + secret.getKeyName(), copyOf(secret));
-            return null;
-        }).when(persistence).upsertSecret(any());
+            return secretStore.putIfAbsent(secret.getTenantId() + "/" + secret.getKeyName(), copyOf(secret)) == null;
+        });
 
-        // Update-only, as both real stores implement it: true when the row exists (a
-        // same-value rotation included), false only when it is gone. Left unstubbed, a
-        // mock answers false for every rotation, which store() now reads as a delete.
+        // Update-only, as both real stores implement it: the replaced row when it
+        // exists (a same-value rotation included), empty only when it is gone.
         lenient().when(persistence.updateSecretIfPresent(any())).thenAnswer(inv -> {
             EncryptedSecret secret = inv.getArgument(0);
             String key = secret.getTenantId() + "/" + secret.getKeyName();
             if (!secretStore.containsKey(key)) {
-                return false;
+                return Optional.empty();
             }
-            secretStore.put(key, copyOf(secret));
-            return true;
+            return Optional.of(secretStore.put(key, copyOf(secret)));
         });
 
         when(persistence.findSecret(anyString(), anyString())).thenAnswer(inv -> {
@@ -529,7 +526,7 @@ class SecretVaultIntegrationTest {
         @DisplayName("persistence failure on store throws SecretProviderException")
         void persistenceFailureOnStore() {
             setupDekMocking();
-            doThrow(new PersistenceException("DB down")).when(persistence).upsertSecret(any());
+            doThrow(new PersistenceException("DB down")).when(persistence).insertSecretIfAbsent(any());
             when(persistence.findSecret(anyString(), anyString())).thenReturn(Optional.empty());
 
             assertThrows(ISecretProvider.SecretProviderException.class,

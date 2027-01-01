@@ -45,4 +45,9 @@ public final class SpendControlChangeJson {
             throw new IllegalStateException("Could not serialize a value", e);
         }
     }
+
+    /** Whether the stored {@code text} is this change, however it is spelled. */
+    public static boolean holds(String text, SpendControlChange change) {
+        return write(read(text)).equals(write(change));
+    }
 }

@@ -5,7 +5,7 @@ import {
   MoreVertical,
   ExternalLink,
 } from "lucide-react";
-import { cn } from "@eddi/app-kit/lib/utils";
+import { cn, formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import type { AgentDescriptor } from "@eddi/app-kit/lib/api/agents";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -32,7 +32,7 @@ export function ResourceCard({
   // pass it and silently get the unrestricted menu back.
   const access = accessFor(item.callerLevel);
   const Icon = getResourceTypeIcon(typeSlug);
-  const timeAgo = formatTimeAgo(item.lastModifiedOn);
+  const timeAgo = formatRelativeTime(item.lastModifiedOn, 30);
 
   return (
     <div
@@ -114,7 +114,7 @@ export function ResourceCard({
       <div className="mt-4 flex-1">
         <Link
           to={`/manage/resources/${typeSlug}/${item.id}`}
-          className="text-lg font-semibold text-foreground hover:text-primary transition-colors"
+          className="wrap-anywhere text-lg font-semibold text-foreground hover:text-primary transition-colors"
         >
           {item.name || t("resources.unnamed", "Unnamed Resource")}
           <ExternalLink className="ms-1 inline h-3.5 w-3.5 opacity-0 group-hover:opacity-50" />
@@ -132,6 +132,7 @@ export function ResourceCard({
         <span
           className="text-xs text-muted-foreground"
           title={new Date(item.lastModifiedOn).toLocaleString()}
+          data-testid="resource-card-updated"
         >
           {timeAgo}
         </span>
@@ -141,18 +142,4 @@ export function ResourceCard({
       </div>
     </div>
   );
-}
-
-function formatTimeAgo(timestamp: number): string {
-  const now = Date.now();
-  const diff = now - timestamp;
-  const minutes = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  if (hours < 24) return `${hours}h ago`;
-  if (days < 30) return `${days}d ago`;
-  return new Date(timestamp).toLocaleDateString();
 }

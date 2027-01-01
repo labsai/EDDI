@@ -177,7 +177,6 @@
 /* Chat prose overrides */
 @layer components {
   .prose pre {
-    background-color: var(--color-muted);
     border: 1px solid var(--color-border);
   }
 
@@ -410,6 +409,33 @@
 
 .prose > :last-child {
   margin-bottom: 0;
+}
+
+/* Code blocks follow the app's theme. The typography plugin's `pre` colours are
+   made for a dark block (near-white text on gray-800), so on the light muted
+   background most surfaces give it, plain identifiers vanished. Set through the
+   plugin's own variables and unlayered, so the `[&_pre]:bg-*` a surface picks
+   still wins for the background. highlight.js tokens keep their own colours. */
+.prose {
+  --tw-prose-pre-code: var(--color-foreground);
+  --tw-prose-pre-bg: var(--color-muted);
+}
+
+/* Inline code is marked by its font and background; the typography plugin's
+   literal backticks around it read as unrendered markdown. */
+.prose code::before,
+.prose code::after {
+  content: none;
+}
+
+/* A message takes its direction from its own text (`dir="auto"`); code, inline
+   and in blocks, and formulas inside a right-to-left one still read left to
+   right. */
+.prose code,
+.prose pre,
+.prose .katex {
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 /* Wide code never widens the message. Five of the twelve set this; the rest let

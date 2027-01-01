@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.setup;
 
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -35,6 +37,7 @@ import org.mockito.ArgumentCaptor;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -192,6 +195,28 @@ class ApiAgentSyncServiceTest {
         verify(llmStore, never()).updateLlm(anyString(), anyInt(), any());
         verify(workflowStore, never()).updateWorkflow(anyString(), anyInt(), any());
         verify(agentStore, never()).updateAgent(anyString(), anyInt(), any(), anyBoolean());
+    }
+
+    /**
+     * The descriptor can have been moved between this read and write, by the store
+     * or by a concurrent save: not an error, and the version is still claimed.
+     */
+    @Test
+    void anOvertakenDescriptorMoveIsHandedToAdvanceDescriptor() throws Exception {
+        var descriptors = mock(IDocumentDescriptorStore.class);
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create(LLM_LOC));
+        when(descriptors.readDescriptor(LLM_ID, 1)).thenReturn(descriptor);
+        when(descriptors.updateDescriptor(eq(LLM_ID), eq(1), any(), any()))
+                .thenThrow(new IResourceStore.ResourceModifiedException("moved"));
+        String location = "eddi://ai.labs.llm/llmstore/llms/" + LLM_ID + "?version=2";
+        var response = mock(Response.class);
+        when(response.getHeaderString("Location")).thenReturn(location);
+        when(response.getStatus()).thenReturn(200);
+
+        ApiAgentSyncService.advanceDescriptor(descriptors, response);
+
+        verify(descriptors).advanceDescriptor(LLM_ID, URI.create(location), ChangeKind.UPDATE);
     }
 
     /**
@@ -537,6 +562,26 @@ class ApiAgentSyncServiceTest {
         ArgumentCaptor<LlmConfiguration> written = ArgumentCaptor.forClass(LlmConfiguration.class);
         verify(llmStore).updateLlm(eq(LLM_ID), eq(1), written.capture());
         assertEquals("sk-literal-llm-key-0123456789abcdef", written.getValue().tasks().getFirst().getParameters().get("apiKey"));
+    }
+
+    @Test
+    @DisplayName("the workflow sync rewrites is read unredacted, so a literal in one of its steps survives")
+    void workflowIsReadUnredacted() throws Exception {
+        WorkflowConfiguration workflow = workflowStore.readWorkflow(WORKFLOW_ID, 1);
+        var step = workflow.getWorkflowSteps().getFirst();
+        var config = new HashMap<>(step.getConfig());
+        config.put("apiKey", "sk-fixture-literal-0123456789abcdef");
+        step.setConfig(config);
+        when(workflowStore.readWorkflow(WORKFLOW_ID, 1)).thenThrow(new AssertionError("the redacted copy must not be read"));
+        RestWorkflowStore local = mock(RestWorkflowStore.class);
+        when(local.readUnredacted(any(), any())).thenReturn(workflow);
+        service.localWorkflowStore = local;
+
+        service.sync(AGENT_ID, request(SPEC_V2, null, null));
+
+        ArgumentCaptor<WorkflowConfiguration> written = ArgumentCaptor.forClass(WorkflowConfiguration.class);
+        verify(workflowStore).updateWorkflow(anyString(), anyInt(), written.capture());
+        assertEquals("sk-fixture-literal-0123456789abcdef", written.getValue().getWorkflowSteps().getFirst().getConfig().get("apiKey"));
     }
 
     @Test

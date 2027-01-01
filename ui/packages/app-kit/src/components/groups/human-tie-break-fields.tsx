@@ -97,7 +97,7 @@ export function HumanTieBreakFields({ idx, tieBreak, members, hasModerator, onCh
         {deciderMissing
           ? t(
               "groupTieBreak.deciderRequired",
-              "Name a decider — the group does not have exactly one HUMAN member to default to.",
+              "Name a decider — the team does not have exactly one HUMAN member to default to.",
             )
           : t(
               "groupTieBreak.note",

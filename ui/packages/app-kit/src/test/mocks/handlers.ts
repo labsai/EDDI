@@ -8,6 +8,7 @@ import { teamHandoffHandlers } from "./team-handoff-handlers";
 import { modelPriceHandlers } from "./model-prices-handlers";
 import { spendControlHandlers } from "./spend-control-handlers";
 import { teamBudgetHandlers } from "./team-budget-handlers";
+import { documentLibraryHandlers, isSavedToLibrary } from "./document-library-handlers";
 import { userEventHandlers } from "./user-event-handlers";
 import { MOCK_SUITE, buildMockRuns, buildRunningRun } from "./agent-test-fixtures";
 import { MOCK_CATALOG_AGENTS, MOCK_CATALOG_GROUPS } from "./catalog-fixtures";
@@ -382,7 +383,7 @@ const EMPTY_CONFIGS: Record<string, object> = {
   // PropertySetterConfiguration
   propertysetter: { setOnActions: [] },
   // McpCallsConfiguration
-  mcpcalls: { transport: "http", timeoutMs: 30000, exposeResources: false, mcpCalls: [] },
+  mcpcalls: { transport: "http", timeoutMs: 30000, exposeResources: false, trustToolHints: false, mcpCalls: [] },
   // RagConfiguration
   rag: {
     embeddingProvider: "openai",
@@ -798,6 +799,32 @@ function verdictConversation() {
  * A deployment that records ownership but does not enforce it — the backend's
  * own default, and therefore this suite's.
  */
+const CONFIG_CHANGES = [
+  {
+    resourceVersion: 2,
+    kind: "UPDATE",
+    at: "2026-12-20T09:15:00.123Z",
+    origin: "API",
+    actorLabel: "Alice Example",
+    note: "Lower temperature for the support bot",
+    client: "manager",
+    changesetId: "0f8e6c1e-2b8d-4d5e-9a57-3c1f4b0a9e21",
+    basedOnVersion: 1,
+    redacted: false,
+  },
+  {
+    resourceVersion: 1,
+    kind: "CREATE",
+    at: "2026-12-19T08:00:00.000Z",
+    origin: "IMPORT",
+    actorLabel: "anonymous",
+    syntheticActor: "anonymous",
+    via: "zip import",
+    changesetId: "7c0c2d3a-8f1b-4c55-b1de-2f60a1f3c9d4",
+    redacted: false,
+  },
+];
+
 const WORKSPACES_DISABLED = {
   enabled: false,
   // `principal` and `defaultSpace` are deliberately ABSENT rather than null.
@@ -806,6 +833,8 @@ const WORKSPACES_DISABLED = {
   // nulls would let a `=== null` check pass here and fail in production.
   spaces: [] as { id: string; kind: string; label: string }[],
   seesEverything: true,
+  // `eddi.config-changes.note.*` at its defaults.
+  changeNotes: { mode: "optional", maxLength: 280 },
 };
 
 /** Where an E2E spec plants the workspace context it wants. */
@@ -1090,6 +1119,21 @@ function emailRolesState(id: string) {
   return state;
 }
 
+// Send-out settings per email integration, kept across a save so a re-read returns what was written.
+const emailSendOutByIntegration = new Map<string, { version: number; sendOut: Record<string, unknown>; internalDomains: string[] }>();
+function emailSendOutState(id: string) {
+  let state = emailSendOutByIntegration.get(id);
+  if (!state) {
+    state = {
+      version: 1,
+      sendOut: { enabled: true, outboundRecipients: ["jane@customer-a.com"], approveInternal: "new" },
+      internalDomains: ["contoso.com"],
+    };
+    emailSendOutByIntegration.set(id, state);
+  }
+  return state;
+}
+
 export const handlers = [
   // The server-side update-check switch: on by default, like the real backend.
   http.get("*/administration/update-check", () =>
@@ -1118,6 +1162,7 @@ export const handlers = [
   ...spendControlHandlers,
   // Per-team monthly budgets: /groupstore/groups/{id}/budget* and /administration/team-budgets*.
   ...teamBudgetHandlers,
+  ...documentLibraryHandlers,
   // The per-user event stream: GET /me/events (ready, then whatever pushMockUserEvent sends).
   ...userEventHandlers,
 
@@ -1131,6 +1176,12 @@ export const handlers = [
   // reads a seed from localStorage, which a spec plants with
   // `page.addInitScript` before the app boots. Confined to the mock layer on
   // purpose — the application code has no idea this exists.
+  // `ConfigChangeView`, NON_NULL: an absent field is left out of the row. As an
+  // editor who is not an administrator reads it.
+  http.get("*/:store/:plural/:id/changes", ({ request }) =>
+    HttpResponse.json(new URL(request.url).searchParams.get("index") === "0" ? CONFIG_CHANGES : []),
+  ),
+
   http.get("*/workspaces", () => HttpResponse.json(readWorkspaceSeed() ?? WORKSPACES_DISABLED)),
 
   // The sharing family, keyed by resource id. Answers for an unshared,
@@ -1680,14 +1731,51 @@ export const handlers = [
   // with the new identity.keys entry, and Location names the agent version it
   // was saved as.
   http.post("*/agentstore/agents/:id/signing-keys", ({ request, params }) => {
-    const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+    const query = new URL(request.url).searchParams;
+    const version = Number(query.get("version") ?? "1");
     return HttpResponse.json(
-      { version: 1, publicKeyB64: "MCowBQYDK2VwAyEAmockPublicKeyForTestsOnly00000000000=", validFromMs: Date.now(), validUntilMs: 0, revoked: false },
+      {
+        version: 1,
+        publicKeyB64: "MCowBQYDK2VwAyEAmockPublicKeyForTestsOnly00000000000=",
+        validFromMs: Date.now(),
+        validUntilMs: 0,
+        revoked: false,
+        algorithm: query.get("algorithm") ?? "ML-DSA-65",
+      },
       {
         status: 200,
         headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=${version + 1}` },
       },
     );
+  }),
+
+  // Supersede a signing key: 200 with the superseded entry; Location names the
+  // agent version that records it.
+  http.post("*/agentstore/agents/:id/signing-keys/:keyVersion/supersede", ({ request, params }) => {
+    const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+    return HttpResponse.json(
+      {
+        version: Number(params.keyVersion),
+        publicKeyB64: "MCowBQYDK2VwAyEAmockPublicKeyForTestsOnly00000000000=",
+        validFromMs: 0,
+        validUntilMs: 0,
+        revoked: false,
+        algorithm: "Ed25519",
+        supersededAtMs: Date.now(),
+      },
+      { status: 200, headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=${version + 1}` } },
+    );
+  }),
+
+  // Set the minimum signature algorithm ("none" removes it): 200 with the value
+  // now stored; Location names the agent version that records it.
+  http.post("*/agentstore/agents/:id/minimum-signature-algorithm/:algorithm", ({ request, params }) => {
+    const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+    const algorithm = String(params.algorithm);
+    return HttpResponse.json(algorithm === "none" ? {} : { minimumSignatureAlgorithm: algorithm }, {
+      status: 200,
+      headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=${version + 1}` },
+    });
   }),
 
   // Revoke a signing key: 200 with the revoked entry; Location names the agent
@@ -3451,6 +3539,16 @@ export const handlers = [
         maxRounds: 1,
         phases: null,
         protocol: { agentTimeoutSeconds: 120, onAgentFailure: "RETRY", maxRetries: 3, onMemberUnavailable: "SKIP" },
+        // WP-3.5: a chapter fan-out over the audit report, with a key the
+        // Manager's panel does not render (`split`) that must survive a save.
+        documentSplit: {
+          enabled: true,
+          split: { strategy: "OUTLINE" },
+          perUnitInstruction: "Review '{unit.title}' (pages {unit.pages}) of {document.name} for findings.",
+          maxUnitsPerMember: 4,
+          merge: { strategy: "CONCATENATE" },
+        },
+        attachmentConfig: { allowMemberSharing: true, maxSharedPerDiscussion: 10 },
       },
       grp7: {
         name: "Customer Feedback Analysis",
@@ -4580,6 +4678,27 @@ function findMockSecret(tenantId: unknown, keyName: unknown): MockSecret | undef
 }
 
 export const secretsHandlers = [
+  // The author's view: names and a state, as `RestSecretKeys` derives it.
+  http.get("*/secretstore/keys", ({ request }) => {
+    const query = new URL(request.url).searchParams;
+    const usage = query.get("usage") ?? "agent";
+    // A knowledge base is built outside any agent, so only an open grant admits it.
+    const agentId = usage === "knowledge-base" ? null : query.get("agentId");
+    const keys = secretsState
+      .filter((s) => s.tenantId === "default")
+      .map((s) => {
+        // Agent grants do not apply to a channel's credentials or a signing secret,
+        // and a signing secret is never sent anywhere, so it needs no host limit.
+        const open =
+          usage === "channel" || usage === "signing" || !s.allowedAgents?.length || s.allowedAgents.includes("*");
+        const granted = open || (agentId !== null && s.allowedAgents.includes(agentId));
+        const sendable = usage === "signing" || Boolean(s.allowedHosts?.length);
+        const state = !granted ? "AGENT_NOT_GRANTED" : sendable ? "AVAILABLE" : "NO_HOST_LIMIT";
+        return { keyName: s.keyName, state, ...(state === "AVAILABLE" ? { description: s.description } : {}) };
+      });
+    return HttpResponse.json({ keys, incomplete: false, workspacesEnforced: false });
+  }),
+
   // List secrets (tenant-scoped, no agentId)
   http.get("*/secretstore/secrets/:tenantId", ({ params, request }) => {
     // Skip the health endpoint
@@ -4974,6 +5093,21 @@ export const auditHandlers = [
 
   // Administrative actions (EDDI 6.6+) — before `/:conversationId`, which would
   // otherwise match the literal segment. `actor` is the server's only filter.
+  // `IRestAuditCheckpoints.StatusView` as a deployment with the default settings
+  // answers it: switched off, nothing stored, both sinks off. NON_NULL, so
+  // `latest` is absent.
+  http.get("*/auditstore/checkpoints/status", () =>
+    HttpResponse.json({
+      enabled: false,
+      intervalSeconds: 3600,
+      checkpoints: 0,
+      keys: [],
+      publications: [
+        { sink: "log", enabled: false },
+        { sink: "webhook", enabled: false },
+      ],
+    }),
+  ),
   http.get("*/auditstore/admin-actions", ({ request }) => {
     const url = new URL(request.url);
     const actor = url.searchParams.get("actor");
@@ -5845,16 +5979,46 @@ export const backupSyncHandlers = [
     );
   }),
 
+  // RestAttachmentUpload.AttachmentLimits, as a deployment with large uploads off answers.
+  http.get("*/conversations/attachment-limits", () => {
+    return HttpResponse.json({
+      maxSizeBytes: 20 * 1024 * 1024,
+      maxPerTurn: 5,
+      largeMaxSizeBytes: 0,
+      largeMimeTypes: [],
+      urlUploads: false,
+    });
+  }),
+
   http.get("*/conversations/:conversationId/attachments", ({ params }) => {
-    return HttpResponse.json([
-      {
-        storageRef: "attachment-1",
-        filename: "document.pdf",
-        mimeType: "application/pdf",
-        sizeBytes: 102400,
-        conversationId: params.conversationId,
-      },
-    ]);
+    return HttpResponse.json(
+      [
+        {
+          storageRef: "attachment-1",
+          filename: "document.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 102400,
+          conversationId: params.conversationId,
+        },
+      ].filter((file) => !isSavedToLibrary(params.conversationId, file.storageRef)),
+    );
+  }),
+
+  // RestAttachmentUpload.StructureResponse of an ordinary PDF: never read in the background.
+  http.get("*/conversations/:conversationId/attachments/:storageRef/structure", () => {
+    return HttpResponse.json({
+      fileName: "document.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 102400,
+      pageCount: null,
+      state: "not_started",
+      message: "not started yet.",
+      pagesDone: 0,
+      pagesTotal: null,
+      failedWindows: [],
+      outline: [],
+      units: [],
+    });
   }),
 
   http.delete("*/conversations/:conversationId/attachments/:storageRef", ({ params }) => {
@@ -5985,6 +6149,91 @@ export const backupSyncHandlers = [
   http.get("*/channelstore/channels/:id/email-roles", ({ params }) => {
     const state = emailRolesState(params.id as string);
     return HttpResponse.json({ version: state.version, senderRoles: state.senderRoles, rolePolicies: state.rolePolicies });
+  }),
+
+  // The policy of an email integration in plain words (email plan v3 §11): what
+  // EmailPolicySummary derives from the stored version — codes, params, English text.
+  http.get("*/channelstore/channels/:id/email-policy", ({ params }) => {
+    // Built from the same per-integration state the roles and send-out mocks keep, and the
+    // targets of the mock integration, so a save elsewhere in the tab changes what is read here.
+    const roles = emailRolesState(params.id as string);
+    const sendOut = emailSendOutState(params.id as string);
+    const on = sendOut.sendOut.enabled === true && Array.isArray(sendOut.sendOut.outboundRecipients) && sendOut.sendOut.outboundRecipients.length > 0;
+    const statements = [
+      { code: "senders.allowlistDropped", params: {}, text: "Only senders on the allowlist reach an agent; mail from unknown senders is dropped." },
+      { code: "senders.unauthenticatedDropped", params: {}, text: "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is dropped." },
+      ...roles.senderRoles.map((r) => ({
+        code: "roles.reachOnly",
+        params: { role: r.role, targets: ["intake"] },
+        text: `Role ${r.role} can reach only intake.`,
+      })),
+      { code: "roles.unrestricted", params: { role: "default" }, text: "Other authenticated senders (role default) can reach every target, with the agent's own tools." },
+      { code: "replies.none", params: {}, text: "Trigger mode: EDDI never replies to the sender." },
+      on
+        ? { code: "sendOut.on", params: { roles: [] }, text: "Send-out agents may mail only addresses on the outbound recipient list." }
+        : { code: "sendOut.off", params: {}, text: "No mail goes to third parties." },
+    ];
+    return HttpResponse.json({
+      version: Math.max(roles.version, sendOut.version),
+      mode: "trigger",
+      emailControl: { senderRoles: roles.senderRoles, rolePolicies: roles.rolePolicies, sendOut: sendOut.sendOut, internalDomains: sendOut.internalDomains },
+      effective: {
+        requireAuthentication: true,
+        senderAllowlist: ["*@supplier-a.example"],
+        senderBlocklist: [],
+        notAllowlisted: "drop",
+        unauthenticated: "drop",
+        rolesActive: roles.senderRoles.length > 0,
+        replyReview: "never",
+        sendOut: {
+          enabled: sendOut.sendOut.enabled === true,
+          outboundRecipients: sendOut.sendOut.outboundRecipients ?? [],
+          approveInternal: sendOut.sendOut.approveInternal ?? "new",
+          maxPerDay: 20,
+          copyRequester: true,
+          allowReplies: false,
+          replyWindow: "P14D",
+          internalDomains: sendOut.internalDomains,
+          reachable: on,
+        },
+      },
+      targets: [{ name: "intake", type: "AGENT", approvalPolicy: "none", readOnlyTools: [], allowedSenders: [], sendOutTarget: false, defaultTarget: true }],
+      summary: { text: statements.map((x) => x.text).join(" "), statements },
+    });
+  }),
+
+  // The send-out settings of an email integration (email plan v3 §10): read, and
+  // a replace that writes the next version.
+  http.get("*/channelstore/channels/:id/email-send-out", ({ params }) => {
+    const state = emailSendOutState(params.id as string);
+    return HttpResponse.json({ version: state.version, sendOut: state.sendOut, internalDomains: state.internalDomains });
+  }),
+
+  http.put("*/channelstore/channels/:id/email-send-out", async ({ request, params }) => {
+    const change = (await request.json()) as {
+      expectedVersion: number;
+      sendOut: Record<string, unknown> | null;
+      internalDomains: string[] | null;
+    };
+    const state = emailSendOutState(params.id as string);
+    if (change.expectedVersion !== state.version) {
+      // A stale writer: the real endpoint answers 409 with the current settings and keeps them.
+      return HttpResponse.json({ version: state.version, sendOut: state.sendOut, internalDomains: state.internalDomains }, { status: 409 });
+    }
+    const previousVersion = state.version;
+    // A merge patch: what the request omits keeps its stored value.
+    state.sendOut = { ...state.sendOut, ...(change.sendOut ?? {}) };
+    if (change.internalDomains) state.internalDomains = change.internalDomains;
+    state.version = previousVersion + 1;
+    return HttpResponse.json({
+      previousVersion,
+      version: state.version,
+      changed: true,
+      sendOut: state.sendOut,
+      internalDomains: state.internalDomains,
+      changes: ["sendOut.enabled"],
+      warnings: [],
+    });
   }),
 
   http.put("*/channelstore/channels/:id/email-roles", async ({ request, params }) => {

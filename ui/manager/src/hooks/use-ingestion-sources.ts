@@ -12,6 +12,7 @@ import {
   previewSource,
   purgeSource,
   retryFailedDocuments,
+  resetSourceCursor,
   runSource,
   searchKnowledgeBase,
   type CronPreview,
@@ -129,6 +130,20 @@ export function usePurgeIngestionSource(kbId: string | undefined, version: numbe
       // Purging forgets what was indexed, so every file reads as not indexed
       // again — the list said "indexed" until the page was reloaded.
       queryClient.invalidateQueries({ queryKey: ingestionKeys.files(kbId ?? "", sourceId, version) });
+    },
+  });
+}
+
+/**
+ * Resets a source's change cursors, so its next run lists it in full. Nothing in
+ * the knowledge base changes until that run, so only the run history is refetched.
+ */
+export function useResetSourceCursor(kbId: string | undefined, version: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (sourceId: string) => resetSourceCursor(kbId as string, sourceId, version),
+    onSuccess: (_result, sourceId) => {
+      queryClient.invalidateQueries({ queryKey: ingestionKeys.runs(kbId ?? "", sourceId, version) });
     },
   });
 }

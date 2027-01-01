@@ -109,4 +109,22 @@ class SlackWorkspaceVerifierTest {
         assertEquals(REFUSED, verifier.verify("xoxb-fixture", null));
         verify(slack, never()).workspaceOf(any());
     }
+
+    @Test
+    @DisplayName("the workspace of a token is what Slack names for it, from the same cache; a refusal and an outage say so")
+    void workspaceOfAToken() {
+        when(slack.workspaceOf("Bearer xoxb-own")).thenReturn(Optional.of("TOWN01"));
+        when(slack.workspaceOf("Bearer xoxb-revoked")).thenReturn(Optional.empty());
+        when(slack.workspaceOf("Bearer xoxb-odd")).thenReturn(Optional.of("T1:U2"));
+        when(slack.workspaceOf("Bearer xoxb-down")).thenThrow(new SlackDeliveryException("timeout"));
+
+        assertEquals(new SlackWorkspaceVerifier.Workspace(VERIFIED, "TOWN01"), verifier.workspaceOf("xoxb-own"));
+        assertEquals(VERIFIED, verifier.verify("xoxb-own", "TOWN01"));
+        verify(slack, times(1)).workspaceOf("Bearer xoxb-own");
+        assertEquals(REFUSED, verifier.workspaceOf("xoxb-revoked").outcome());
+        assertEquals(REFUSED, verifier.workspaceOf("xoxb-odd").outcome(), "only a well-formed workspace id becomes part of a user id");
+        assertEquals(UNAVAILABLE, verifier.workspaceOf("xoxb-down").outcome());
+        assertEquals(REFUSED, verifier.workspaceOf(null).outcome());
+        assertEquals(REFUSED, verifier.workspaceOf(" ").outcome());
+    }
 }

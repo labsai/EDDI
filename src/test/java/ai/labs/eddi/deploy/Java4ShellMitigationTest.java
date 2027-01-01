@@ -32,9 +32,8 @@ import static org.junit.jupiter.api.Assertions.fail;
  * while the pinned bases carried OpenJDK 25.0.5 (EDDI, demo) and 21.0.12.1
  * (Keycloak 26.8.0). The fixes are 25.0.5.1 and 21.0.13.1, and the pins now
  * carry them (UBI openjdk-25-runtime 1.24-21, Temurin 25.0.5.1+2, Keycloak
- * 26.8.2 rebuilt on 2026-11-19), confirmed with {@code java -version} on
- * 2026-11-21. The flag and this test are removed together, in a change of their
- * own.
+ * 26.8.4), confirmed with {@code java -version}, last on 2026-12-25. The flag
+ * and this test are removed together, in a change of their own.
  *
  * <p>
  * Dropping the flag fails nothing else: the JVM runs, every test passes, and

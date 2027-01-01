@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.pricing.SpendEvent;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.modules.llm.impl.UnpricedCallPolicy;
@@ -12,8 +13,10 @@ import ai.labs.eddi.modules.llm.pricing.PriceOverride;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
@@ -376,6 +379,9 @@ public class DreamService {
         // Engine keys (conversation:*) are not memories either: the store refuses them,
         // so a consolidation over one would fail, and they are never loaded (A6).
         entries = entries.stream().filter(entry -> !IUserMemoryStore.isRefusedWriteKey(entry.key())).toList();
+        // A document library's memory cards are the library's: metadata kept in step
+        // with the document, never pruned, merged or rewritten by a consolidation.
+        entries = entries.stream().filter(entry -> !isDocumentCard(entry)).toList();
         if (dreamConfig.isCrossAgentMaintenance()) {
             return entries;
         }
@@ -391,6 +397,13 @@ public class DreamService {
                     + "the user's memories across agents.", foreign, entries.size(), LogSanitizer.sanitize(agentId));
         }
         return owned;
+    }
+
+    /**
+     * A document library's memory card (WP-5a.3): its key or its category says so.
+     */
+    static boolean isDocumentCard(UserMemoryEntry entry) {
+        return UserMemoryWriteRules.isDocumentCardKey(entry.key()) || UserMemoryWriteRules.isDocumentCategory(entry.category());
     }
 
     /**
@@ -754,6 +767,8 @@ public class DreamService {
                 break;
             }
             SummarizationService.SummarizationResult llmResult;
+            // Counted before the call: one that fails may have been billed all the same.
+            llmCallsMade++;
             try {
                 llmResult = summarizationService.summarizeWithUsage(
                         content, instructions,
@@ -780,7 +795,6 @@ public class DreamService {
                         "Memory consolidation LLM call failed (" + config.getLlmProvider() + "/" + config.getLlmModel() + "): "
                                 + e.getMessage());
             }
-            llmCallsMade++;
             estimatedCostAccumulated += estimateCost(llmResult, content.length(), config.getInputPricePer1M(), config.getOutputPricePer1M());
             meterTenantCost(llmResult, content.length(), config);
 
@@ -824,10 +838,10 @@ public class DreamService {
                     if (policy == SummaryCitations.OnValidationFailure.retry_once && estimatedCostAccumulated < config.getMaxCostPerRun()
                             && !(config.isMaxSummarizationCallsSet() && llmCallsMade >= config.getMaxSummarizationCalls())
                             && !tenantBudgetSpent(userId)) {
+                        llmCallsMade++;
                         try {
                             var second = summarizationService.summarizeWithUsage(content, instructions + citationRetryFeedback(check),
                                     config.getLlmProvider(), config.getLlmModel(), config.getParameters(), SecretAccess.agent(agentId));
-                            llmCallsMade++;
                             estimatedCostAccumulated += estimateCost(second, content.length(), config.getInputPricePer1M(),
                                     config.getOutputPricePer1M());
                             meterTenantCost(second, content.length(), config);
@@ -877,6 +891,15 @@ public class DreamService {
                 LOGGER.warnf("[DREAM] Consolidation of group '%s' for user='%s' repeated %d of %d originals verbatim and "
                         + "dropped the rest, which were not duplicates. Skipping the group.", LogSanitizer.sanitize(group.getKey()),
                         LogSanitizer.sanitize(userId), consolidated.size(), groupEntries.size());
+                continue;
+            }
+
+            // 5c. A consolidated key in the document library's namespace would create or
+            // overwrite a memory card, which only the library writes.
+            if (consolidated.stream().anyMatch(c -> UserMemoryWriteRules.isDocumentCardKey(c.key()))) {
+                LOGGER.warnf("[DREAM] Consolidation of group '%s' for user='%s' named a key starting with '%s', which belongs to the "
+                        + "document library. Skipping the group.", LogSanitizer.sanitize(group.getKey()), LogSanitizer.sanitize(userId),
+                        UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
                 continue;
             }
 
@@ -1178,6 +1201,9 @@ public class DreamService {
             if (current instanceof SocketTimeoutException || current instanceof TimeoutException || current instanceof ConnectException) {
                 return true;
             }
+            if (LlmFailureClassifier.isDroppedConnection(current)) {
+                return true;
+            }
             String message = current.getMessage();
             if (message != null && TRANSIENT_LLM_FAILURE.matcher(message).find()) {
                 return true;
@@ -1276,7 +1302,7 @@ public class DreamService {
         if (tenantQuotaService == null) {
             return false;
         }
-        QuotaCheckResult check = tenantQuotaService.checkCostBudget(tenantQuotaService.getDefaultTenantId());
+        QuotaCheckResult check = tenantQuotaService.checkCostBudget(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()));
         if (check.allowed()) {
             return false;
         }
@@ -1310,7 +1336,7 @@ public class DreamService {
         }
         double charge = cost + pendingTenantCost.getAndSet(0.0);
         try {
-            QuotaCheckResult result = tenantQuotaService.recordCost(tenantQuotaService.getDefaultTenantId(), charge);
+            QuotaCheckResult result = tenantQuotaService.recordCost(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), charge);
             if (result.accountingUnavailable()) {
                 pendingTenantCost.accumulateAndGet(charge, Double::sum);
                 LOGGER.warnf("[DREAM] Could not charge $%.6f of consolidation to the tenant cost budget — quota accounting unavailable; "
@@ -1319,7 +1345,8 @@ public class DreamService {
             meterRegistry.counter("eddi.tenant.cost.metering", "outcome",
                     result.accountingUnavailable() ? "unavailable" : result.allowed() ? "recorded" : "over_budget").increment();
             if (!result.accountingUnavailable() && spendSinks != null) {
-                spendSinks.fire(new SpendEvent(tenantQuotaService.getDefaultTenantId(), null, null, null, null, null, null, SpendEvent.Kind.DREAM,
+                spendSinks.fire(new SpendEvent(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), null, null, null, null, null, null,
+                        SpendEvent.Kind.DREAM,
                         "dream", charge, 0, llmResult != null ? llmResult.inputTokens() : 0, llmResult != null ? llmResult.outputTokens() : 0,
                         Instant.now()));
             }

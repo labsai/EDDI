@@ -84,8 +84,9 @@ class SpaceResourcesCreateGrantTest {
         when(guard.hasAccess("hiddenAgent", AccessLevel.VIEW)).thenReturn(false);
 
         vault = mock(ISecretProvider.class);
+        when(vault.store(any(), any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
         when(vault.isAvailable()).thenReturn(true);
-        when(vault.getMetadata(REFERENCE)).thenThrow(new ISecretProvider.SecretNotFoundException("absent")).thenReturn(
+        when(vault.getStoredMetadata(REFERENCE)).thenThrow(new ISecretProvider.SecretNotFoundException("absent")).thenReturn(
                 new SecretMetadata(TENANT, "openai", Instant.EPOCH, null, null, null, "key", List.of("ownAgent"), List.of("api.openai.com")));
 
         checker = mock(VaultGrantChecker.class);
@@ -149,6 +150,20 @@ class SpaceResourcesCreateGrantTest {
         assertNotNull(warning);
         assertTrue(warning.contains("visibleAgent"), warning);
         assertFalse(warning.contains("hiddenAgent"), warning);
+    }
+
+    @Test
+    @DisplayName("under warn an omitted list is defaulted for a new row only, so a concurrent create keeps its grant")
+    void warnDefaultAppliesToACreateOnly() throws Exception {
+        when(vault.storeGrantingAllOnCreate(any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
+        sut = new RestSpaceResources(guard, vault, mock(SecretResolver.class), mock(IGlobalVariableStore.class),
+                mock(GlobalVariableResolver.class), "warn");
+
+        Response response = sut.storeSecret(SPACE, "openai", new IRestSpaceResources.SecretWrite("sk-test", "key", null));
+
+        assertEquals(200, response.getStatus());
+        verify(vault).storeGrantingAllOnCreate(REFERENCE, "sk-test", "key", null);
+        verify(vault, never()).store(any(), anyString(), any(), any(), any());
     }
 
     @Test

@@ -20,6 +20,13 @@ export { looksLikeCode, looksLikeHtml, looksLikeMath } from "./markdown/markdown
 export { Message, MessageAttachments, GuardrailNotes, type MessageProps } from "./components/Message";
 export { MessageList, type MessageListProps } from "./components/MessageList";
 export { Composer, discardAttachment, DISCARD_RETRY_MS, type ComposerProps } from "./components/Composer";
+export { DocumentReadingNote, type DocumentReadingNoteProps } from "./components/DocumentReadingNote";
+export {
+  describeAttachmentFailure,
+  describeSize,
+  describeSizeProblem,
+  type AttachmentFailure,
+} from "./components/attachment-text";
 export { SecretInput } from "./components/SecretInput";
 export { QuickReplies } from "./components/QuickReplies";
 export { ThinkingIndicator, TypingIndicator, indicatorStatusText, guardrailActive } from "./components/ActivityIndicator";

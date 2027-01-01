@@ -19,6 +19,8 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
@@ -48,6 +50,8 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -218,6 +222,37 @@ class UpgradeExecutorAgentSettingsRefusalTest {
         verify(ragStore, never()).create(any());
         verify(wfStore, never()).create(any());
         verify(agentStore, never()).updateAgent(anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a knowledge base an upgrade creates does not store two sources under one redacted id")
+    void createdKnowledgeBaseGetsSourceIds() throws Exception {
+        var ragStore = writableRagStore();
+        var config = new RagConfiguration();
+        config.setSources(List.of(redactedSource("one"), redactedSource("two")));
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(config);
+        givenAgent();
+        when(agentStore.updateAgent(eq(AGENT_ID), eq(1), any(), any())).thenReturn(Response.ok().build());
+        givenPreview(withNewWorkflowAndRag(agentUpdate()));
+        var source = newWorkflowWithRag();
+
+        try {
+            withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, writableWorkflowStore()),
+                    () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+        } catch (RuntimeException e) {
+            // What follows the create is not this test's subject.
+        }
+
+        verify(ragStore).create(config);
+        assertFalse(config.getSources().get(0).getId().contains(SecretScrubber.REDACTED));
+        assertNotEquals(config.getSources().get(0).getId(), config.getSources().get(1).getId());
+    }
+
+    private static IngestionSource redactedSource(String name) {
+        var source = new IngestionSource();
+        source.setName(name);
+        source.setId(SecretScrubber.REDACTED);
+        return source;
     }
 
     // ==================== fixtures ====================

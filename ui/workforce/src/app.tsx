@@ -3,10 +3,12 @@ import { Routes, Route, Navigate, useLocation, useParams } from "react-router-do
 import { PageLoader } from "@eddi/app-kit/components/layout/page-loader";
 import { ErrorBoundary } from "@eddi/app-kit/components/ui/error-boundary";
 import { NavigationGuardDialog } from "@eddi/app-kit/components/shared/navigation-guard-dialog";
+import { ChangeNotePrompt } from "@eddi/app-kit/components/shared/change-note-prompt";
 import { NotFoundPage } from "@eddi/app-kit/pages/not-found";
 import { lazyPage } from "@eddi/app-kit/lib/lazy-page";
 import { WorkforceLayout } from "@/components/workforce/workforce-layout";
 import { AuthorRoute } from "@/components/workforce/author-route";
+import { WorkforceAccessGate } from "@/components/workforce/workforce-access-gate";
 
 /**
  * Workforce's route table: everything under `/workforce`.
@@ -32,6 +34,7 @@ const WorkforceHistory = lazyPage(() => import("@/pages/workforce/workforce-hist
 const WorkforceAnalytics = lazyPage(() => import("@/pages/workforce/workforce-analytics"), "WorkforceAnalytics");
 const WorkforceChat = lazyPage(() => import("@/pages/workforce/workforce-chat"), "WorkforceChat");
 const WorkforceMemory = lazyPage(() => import("@/pages/workforce/workforce-memory"), "WorkforceMemory");
+const WorkforceDocuments = lazyPage(() => import("@/pages/workforce/workforce-documents"), "WorkforceDocuments");
 
 /** Redirect /Workforce/* (capital W) → /workforce/* preserving sub-paths */
 function WorkforceRedirect() {
@@ -46,13 +49,15 @@ export function App() {
     <ErrorBoundary resetKey={location.key}>
       <Suspense fallback={<PageLoader />}>
         <Routes>
-          <Route path="/workforce" element={<WorkforceLayout />}>
+          <Route path="/workforce" element={<WorkforceAccessGate><WorkforceLayout /></WorkforceAccessGate>}>
             <Route index element={<WorkforceDashboard />} />
             <Route path="new" element={<AuthorRoute><WorkforceWizard /></AuthorRoute>} />
             <Route path="analytics" element={<AuthorRoute><WorkforceAnalytics /></AuthorRoute>} />
             <Route path="chat" element={<WorkforceChat />} />
             {/* The signed-in person's own memory (T2.4) — every role has one. */}
             <Route path="memory" element={<WorkforceMemory />} />
+            {/* The person's document library, and their teams'. */}
+            <Route path="documents" element={<WorkforceDocuments />} />
             <Route path=":boardId" element={<WorkforceBoard />} />
             <Route path=":boardId/thread/:memberId" element={<WorkforceThread />} />
             <Route path=":boardId/settings" element={<AuthorRoute><WorkforceSettings /></AuthorRoute>} />
@@ -70,6 +75,7 @@ export function App() {
         </Routes>
       </Suspense>
       <NavigationGuardDialog />
+      <ChangeNotePrompt client="workforce" />
     </ErrorBoundary>
   );
 }

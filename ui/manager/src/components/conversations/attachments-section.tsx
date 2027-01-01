@@ -8,9 +8,43 @@ import {
   useConversationAttachments,
   useDeleteAttachment,
   useDeleteAllAttachments,
+  useDocumentReading,
   type ConversationAttachment,
 } from "@/hooks/use-attachments";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
+import { AttachmentReadingNote } from "@eddi/app-kit/components/chat/attachment-chip";
+
+/** The files the server has a reading state for. */
+function isPdf(mimeType?: string): boolean {
+  return mimeType?.trim().toLowerCase().startsWith("application/pdf") ?? false;
+}
+
+/**
+ * The states that say nothing about this file: a PDF nobody asked to read in the
+ * background is `not_started` — every ordinary one, which the agent gets whole —
+ * and on a server without background reading every PDF is `unavailable`.
+ */
+const SILENT_STATES = new Set(["not_started", "unavailable"]);
+
+/**
+ * Where the background reading of a large PDF stands, followed until it ends.
+ * No turn stream is open on this page, so the note asks the server.
+ */
+function PdfReadingState({ conversationId, storageRef }: { conversationId: string; storageRef: string }) {
+  const { data, isSuccess, isFetchedAfterMount } = useDocumentReading(conversationId, storageRef);
+  // An answer kept from an earlier visit may be older than what the note saw since,
+  // and a refresh that failed leaves that answer in place.
+  if (!isSuccess || !isFetchedAfterMount || SILENT_STATES.has(data.state)) return null;
+  return (
+    <AttachmentReadingNote
+      // The note follows the state from the one it starts with.
+      key={data.state}
+      document={{ conversationId, storageRef, state: data.state }}
+      current={data}
+      className="block truncate text-[11px] text-muted-foreground"
+    />
+  );
+}
 
 /**
  * Operator surface for the attachments a conversation owns — browse, download and
@@ -134,6 +168,9 @@ export function AttachmentsSection({ conversationId }: { conversationId: string 
                   {att.mimeType ?? "—"}
                   {att.sizeBytes != null && ` · ${formatBytes(att.sizeBytes)}`}
                 </p>
+                {isPdf(att.mimeType) && (
+                  <PdfReadingState conversationId={conversationId} storageRef={att.storageRef} />
+                )}
               </div>
               <button
                 type="button"

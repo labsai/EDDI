@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Bot,
-  ArrowLeft,
   RefreshCw,
   Circle,
   Clock,
@@ -297,7 +296,7 @@ export function ConversationMonitoringPage() {
         <div>
           <h1 className="flex items-center gap-2 text-3xl font-bold text-foreground">
             <Radio className="h-8 w-8 text-primary" />
-            {t("conversations.monitorTitle", "Active Conversations")}
+            {t("conversations.monitorTitle", "Active conversations")}
           </h1>
           <p className="mt-1 text-muted-foreground">
             {t(
@@ -306,13 +305,6 @@ export function ConversationMonitoringPage() {
             )}
           </p>
         </div>
-        <Link
-          to="/manage/conversations"
-          className="inline-flex items-center gap-2 rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-secondary/50"
-        >
-          <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
-          {t("conversations.backToList", "Back to conversations")}
-        </Link>
       </div>
 
       {/* Agent + version selector */}

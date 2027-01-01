@@ -48,11 +48,26 @@ import java.time.Instant;
  * @param retentionDays
  *            its own retention, {@code null} for the deployment default,
  *            {@code 0} for none
+ * @param approvedBy
+ *            who confirmed a team add that needed a mandatory approval: the
+ *            user themselves or an administrator acting for them; {@code null}
+ *            otherwise (a personal document, a direct add over REST)
+ * @param onBehalfOf
+ *            the user an administrator confirmed the add for; {@code null} when
+ *            no administrator did
  * @since 6.8.0
  */
 public record LibraryEntry(String storageRef, String title, String slug, OwnerScope scope, String ownerKey, String agentScope,
         String contributedBy, String filename, String mimeType, long sizeBytes, Integer pageCount, Instant savedAt,
-        Instant lastAccessedAt, Instant removedAt, Integer retentionDays) {
+        Instant lastAccessedAt, Instant removedAt, Integer retentionDays, String approvedBy, String onBehalfOf) {
+
+    /** Without approval attribution: a personal document, or one added directly. */
+    public LibraryEntry(String storageRef, String title, String slug, OwnerScope scope, String ownerKey, String agentScope,
+            String contributedBy, String filename, String mimeType, long sizeBytes, Integer pageCount, Instant savedAt,
+            Instant lastAccessedAt, Instant removedAt, Integer retentionDays) {
+        this(storageRef, title, slug, scope, ownerKey, agentScope, contributedBy, filename, mimeType, sizeBytes, pageCount, savedAt,
+                lastAccessedAt, removedAt, retentionDays, null, null);
+    }
 
     /** Whether it is soft-removed: hidden, and purged after a grace period. */
     public boolean removed() {

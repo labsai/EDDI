@@ -188,8 +188,8 @@ class BoundedLogStoreTest {
 
         /**
          * A flush blocked on the database for longer than a mark lives: the mark's
-         * lifetime must be measured from when it gets the monitor, and the queue
-         * rewrite must not depend on it.
+         * lifetime must be measured from when it gets the lock, and the queue rewrite
+         * must not depend on it.
          */
         @Test
         void aMarkPlacedBehindAFlushBlockedPastTheWindowStillPseudonymisesTheQueue() throws Exception {
@@ -221,17 +221,17 @@ class BoundedLogStoreTest {
                 // queued while the flush is stuck: not in its batch
                 dbStore.publish(entryOf("alice", "WARN"));
 
-                // loaded now, so the only thing the marker can block on is the flush's monitor
+                // loaded now, so the only thing the marker can wait for is the flush's lock
                 Thread marker = new Thread(mark);
                 marker.start();
-                // waits until the marker sits on the flush's monitor (it has already been
+                // waits until the marker waits for the flush's lock (it has already been
                 // called) — bounded, so a marker that never gets there fails the test
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-                while (marker.getState() != Thread.State.BLOCKED && marker.getState() != Thread.State.TERMINATED
+                while (marker.getState() != Thread.State.TIMED_WAITING && marker.getState() != Thread.State.TERMINATED
                         && System.nanoTime() < deadline) {
                     Thread.onSpinWait();
                 }
-                assertEquals(Thread.State.BLOCKED, marker.getState());
+                assertEquals(Thread.State.TIMED_WAITING, marker.getState());
                 // the flush stays stuck for longer than a mark lives
                 clock.advance(BoundedLogStore.ERASED_USER_REWRITE_WINDOW.plusMinutes(5));
             } finally {
@@ -264,7 +264,7 @@ class BoundedLogStoreTest {
             try {
                 new Thread(flush).start();
                 assertTrue(flushEntered.await(30, TimeUnit.SECONDS));
-                // the queue is drained and the flush holds the store's monitor
+                // the queue is drained and the flush holds its lock
 
                 new Thread(shutdown).start();
 

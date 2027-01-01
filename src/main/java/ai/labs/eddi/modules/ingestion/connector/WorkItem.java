@@ -70,6 +70,20 @@ public record WorkItem(String documentId, String versionToken, Action action, St
     }
 
     /** What discovery learned about a document. */
+    /**
+     * The hint a connector sets on a media file's item — the modality id
+     * ({@code image}). The framework keys a media document's version under its
+     * media settings ({@code versionToken|media:<signature>}), and must know at the
+     * listing, before the fetch, that an item is media.
+     */
+    public static final String HINT_MEDIA = "eddi.media";
+
+    /**
+     * The hint with a media file's stored size in bytes, where the listing knows
+     * it.
+     */
+    public static final String HINT_MEDIA_BYTES = "eddi.media.bytes";
+
     public enum Action {
         /** New or possibly changed: ingest it unless its version says otherwise. */
         UPSERT,
@@ -119,6 +133,16 @@ public record WorkItem(String documentId, String versionToken, Action action, St
     /** A document the provider confirmed unchanged. */
     public static WorkItem unchanged(String documentId, Partition partition) {
         return new WorkItem(documentId, null, Action.UNCHANGED, partition.id(), Map.of(), null);
+    }
+
+    /**
+     * A media file the source no longer reads — media was switched off, the file is
+     * still there. Removed like a deleted document, except on a vector store that
+     * cannot delete: its entries then stay retrievable, so its row is not retired.
+     */
+    public static WorkItem withdrawMedia(String documentId, Partition partition, String modality, String folderIds) {
+        return new WorkItem(documentId, null, Action.DELETE, partition.id(), Map.of(HINT_MEDIA, modality), null,
+                folderIds == null ? null : new Citation(null, null, folderIds));
     }
 
     /** A document removed at the source. */

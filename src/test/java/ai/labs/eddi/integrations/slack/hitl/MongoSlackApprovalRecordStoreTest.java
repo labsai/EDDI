@@ -131,6 +131,17 @@ class MongoSlackApprovalRecordStoreTest extends MongoTestBase {
     }
 
     @Test
+    void deleteCard_removesOnlyTheNamedCardsRecord() {
+        store.tryRecord(INT, SUBJECT, "1000", "card-1000", "C_APPROVAL");
+        // A refusal of an older card, or one without an id, removes nothing.
+        assertFalse(store.deleteCard(INT, SUBJECT, "1000", "card-older"));
+        assertFalse(store.deleteCard(INT, SUBJECT, "1000", null));
+        assertEquals(1, store.findBySubject(INT, SUBJECT).size());
+        assertTrue(store.deleteCard(INT, SUBJECT, "1000", "card-1000"));
+        assertTrue(store.findBySubject(INT, SUBJECT).isEmpty());
+    }
+
+    @Test
     void markPosted_keepsTheCardTs_andFindPostedListsOnlyTrackedCards() {
         store.tryRecord(INT, SUBJECT, "1000", "card-1000", "C_APPROVAL");
         store.tryRecord(INT, "untracked", "1000", "card-u", "C_APPROVAL");

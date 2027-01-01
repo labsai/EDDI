@@ -419,3 +419,62 @@ describe("TeamBudgetsTable", () => {
     expect(screen.queryByTestId("team-budget-adjust-studio")).toBeNull();
   });
 });
+
+/**
+ * The server omits null fields, so a team without a budget arrives with no
+ * `capUsd` key at all. A cap of 0 is a cap and must still be shown.
+ */
+describe.each([
+  ["null", { capUsd: null }, null],
+  ["absent", {}, null],
+  ["0", { capUsd: 0 }, "$0.00"],
+  ["a normal cap", { capUsd: 35 }, "$35.00"],
+])("a team whose capUsd is %s", (_name, cap, shown) => {
+  const snapshot = {
+    groupId: "studio", groupName: "Content Studio", month: "2026-11", adjustmentUsd: 0, spentUsd: 0,
+    exhausted: false, resetsAt: "2026-12-01T00:00:00Z", limitedBy: "NONE", ...cap,
+  };
+
+  beforeEach(() => {
+    auth.admin = true;
+    useGroupList();
+  });
+
+  it("is shown on the card only when there is a cap", async () => {
+    let answered = 0;
+    server.use(
+      http.get("*/groupstore/groups/:groupId/budget", () => {
+        answered++;
+        return HttpResponse.json(snapshot);
+      }),
+    );
+    renderPage("/x", <TeamBudgetCard groupId="studio" />);
+    if (shown === null) {
+      await waitFor(() => expect(answered).toBe(1));
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(screen.queryByTestId("team-budget-card")).toBeNull();
+    } else {
+      expect(await screen.findByTestId("team-budget-cap")).toHaveTextContent(shown);
+    }
+  });
+
+  it("is listed in the table only when there is a cap", async () => {
+    // A capped neighbour: its row says the answer arrived. The empty state is
+    // also what the table shows before it, so it proves nothing on its own.
+    const capped = { ...snapshot, groupId: "anchor", groupName: "Anchor", capUsd: 10 };
+    server.use(
+      http.get("*/administration/team-budgets", () =>
+        HttpResponse.json({ month: "2026-11", teams: [snapshot, capped] }),
+      ),
+    );
+    renderPage("/manage/quotas", <TeamBudgetsTable />);
+    expect(await screen.findByTestId("team-budget-row-anchor")).toBeInTheDocument();
+    if (shown === null) {
+      expect(screen.queryByTestId("team-budget-row-studio")).toBeNull();
+    } else {
+      expect(screen.getByTestId("team-budget-row-cap-studio")).toHaveTextContent(shown);
+    }
+  });
+});

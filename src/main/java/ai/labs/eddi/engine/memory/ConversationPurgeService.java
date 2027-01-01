@@ -9,6 +9,7 @@ import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.ErasureIncompleteException;
 import ai.labs.eddi.engine.health.HealthDirtyDays;
@@ -83,6 +84,13 @@ public class ConversationPurgeService {
      */
     @Inject
     Instance<StandaloneDynamicAgents> standaloneDynamicAgents;
+
+    /**
+     * Allowances of delegations from and to the conversation. Field-injected for
+     * the same reason; null when the service is built by hand.
+     */
+    @Inject
+    Instance<DelegationLedger> delegationLedger;
 
     /**
      * Agent Health turn rows of an agent-test conversation, deleted with it (best
@@ -210,7 +218,7 @@ public class ConversationPurgeService {
             return; // the store answers null for a conversation that does not exist
         }
         String userId = snapshot.getUserId();
-        String expectedPrefix = AgentTestConversations.USER_ID_PREFIX + runId + ":";
+        String expectedPrefix = AgentTestConversations.userIdPrefixOf(runId);
         if (userId == null || !userId.startsWith(expectedPrefix)) {
             throw new PurgeRefusedException("Conversation " + sanitize(conversationId) + " is not a conversation of agent test run "
                     + sanitize(runId) + "; refusing to delete it.");
@@ -337,8 +345,11 @@ public class ConversationPurgeService {
         if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
             standaloneDynamicAgents.get().cleanup(conversationId);
         }
-        conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
+        // The snapshot goes last: the retention sweep, a user erasure and the clean-up
+        // of an agent test run find the conversation by it, and so does the check of an
+        // owner who repeats the delete.
         conversationDescriptorStore.deleteAllDescriptor(conversationId);
+        conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
         // Once more, after the snapshot: a write that had started before the seal above
         // was waited for, but the conversation's turn may be running on another node,
         // where only its cancel signal stops it. Best effort — nothing is left to retry
@@ -482,8 +493,9 @@ public class ConversationPurgeService {
 
     /**
      * Deletes everything stored about the conversation outside its snapshot and
-     * descriptors - attachments, memory checkpoints, HITL tool-journal entries.
-     * Every part is attempted even when an earlier one fails.
+     * descriptors - attachments, memory checkpoints, HITL tool-journal entries,
+     * delegation allowances. Every part is attempted even when an earlier one
+     * fails.
      *
      * @return false when any part could not be deleted - the caller must then keep
      *         the snapshot and descriptors, which a retry needs to find the
@@ -493,7 +505,27 @@ public class ConversationPurgeService {
         boolean attachments = deleteAttachments(conversationId);
         boolean checkpoints = deleteCheckpoints(conversationId);
         boolean journal = deleteToolJournal(conversationId);
-        return attachments && checkpoints && journal;
+        boolean delegations = settleDelegations(conversationId);
+        return attachments && checkpoints && journal && delegations;
+    }
+
+    /**
+     * Settles the allowances of delegations to the conversation - read from its
+     * steps, so before the snapshot goes - and deletes those of its own.
+     *
+     * @return false when the store failed
+     */
+    private boolean settleDelegations(String conversationId) {
+        if (delegationLedger == null || !delegationLedger.isResolvable()) {
+            return true;
+        }
+        try {
+            delegationLedger.get().conversationDeleted(conversationId);
+            return true;
+        } catch (Exception e) {
+            LOGGER.warnf("Failed to delete the delegation allowances of conversation %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
+            return false;
+        }
     }
 
     /**

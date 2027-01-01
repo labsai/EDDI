@@ -48,7 +48,7 @@ public final class PlainTextMailRenderer {
     /** Subject characters kept; RFC 5322 caps a line at 998 octets. */
     static final int MAX_SUBJECT_LENGTH = 900;
 
-    private static final Pattern REPLY_PREFIX = Pattern.compile("^\\s*(?:(?:re|aw|sv|antw|vs|odp)\\s*(?:\\[\\d+\\]|\\(\\d+\\))?\\s*:\\s*)+",
+    private static final Pattern REPLY_PREFIX = Pattern.compile("^\\s*+(?:(?:re|aw|sv|antw|vs|odp)\\s*+(?:\\[\\d++\\]|\\(\\d++\\))?+\\s*+:\\s*+)++",
             Pattern.CASE_INSENSITIVE);
 
     private static final Session SESSION = Session.getInstance(new Properties());

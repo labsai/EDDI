@@ -3,7 +3,11 @@ import { toast } from "sonner";
 import { AlertDialog } from "../ui/alert-dialog";
 import { useResumeGroupDeleteEndingConversations } from "../../hooks/use-groups";
 import { offerEndMemberConversations, useEndMemberConversationsStore } from "../../hooks/use-end-member-conversations";
-import { describeGroupDeleteError, memberLabel } from "../../lib/group-delete-errors";
+import { describeConversationsLeftOpen, describeGroupDeleteError, memberLabel } from "../../lib/group-delete-errors";
+import { GroupDeleteAfterMembersError, GroupMembersDeleteError } from "../../lib/api/groups";
+
+/** For a message that names API calls to make: it stays until it is closed. */
+const UNTIL_CLOSED = { duration: Infinity, closeButton: true };
 
 /**
  * The question a group-and-members delete asks when the backend refused some
@@ -36,19 +40,26 @@ export function EndMemberConversationsPromptHost() {
   function confirm() {
     if (!pending) return;
     const { groupId, version, config, error, onDeleted } = pending;
+    /** Members deleted now whose conversations could not all be ended: nobody else will say so. */
+    const warnLeftOpen = (agentIds: readonly string[]) => {
+      if (agentIds.length === 0) return;
+      toast.warning(describeConversationsLeftOpen(error.memberNames, agentIds, t), UNTIL_CLOSED);
+    };
     resume.mutate(
       { groupId, version, config, previous: error },
       {
-        onSuccess: () => {
+        onSuccess: (leftOpen) => {
           setPending(null);
           onDeleted();
+          warnLeftOpen(leftOpen);
         },
         onError: (err) => {
           setPending(null);
+          if (err instanceof GroupMembersDeleteError) warnLeftOpen(err.conversationsLeftOpen);
           // A member that gained conversations since is asked about again;
           // anything else is reported.
           if (offerEndMemberConversations(err, { groupId, version, config, onDeleted })) return;
-          toast.error(describeGroupDeleteError(err, t));
+          toast.error(describeGroupDeleteError(err, t), err instanceof GroupDeleteAfterMembersError ? UNTIL_CLOSED : undefined);
         },
       },
     );

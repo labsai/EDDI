@@ -107,7 +107,8 @@ export function TaskResponseValidationSection({ task, onChange, readOnly }: Task
 
   return (
     <EditorSection
-      label={t("llmEditor.responseValidation", "Response Validation & Recovery")}
+      label={t("llmEditor.responseValidation", "Check the answer and recover")}
+      toggleTestId="llm-section-validation-toggle"
       icon={ShieldCheck}
       accent="text-emerald-500"
       defaultOpen={enabled || task.streamingTimeoutSeconds != null}

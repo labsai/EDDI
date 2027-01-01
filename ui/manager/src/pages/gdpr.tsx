@@ -115,6 +115,12 @@ export function GdprPage() {
           toast.info(
             t("gdpr.noDataFoundToast", "No data found for this user id — nothing was deleted."),
           );
+        } else if (data.complete && data.reviewItems?.length) {
+          // Complete for the cascade, not for the person: what was kept still has
+          // to be looked at.
+          toast.warning(
+            t("gdpr.reviewToast", "Erasure finished, but kept documents still need review."),
+          );
         } else if (data.complete) {
           toast.success(
             t("gdpr.deleteSuccess", "User data deleted successfully"),
@@ -167,7 +173,7 @@ export function GdprPage() {
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-500/10">
             <ShieldUser className="h-5 w-5 text-red-500" />
           </div>
-          {t("gdpr.title", "Privacy & Compliance")}
+          {t("gdpr.title", "Privacy")}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {t(
@@ -367,6 +373,25 @@ export function GdprPage() {
               {exportSummary.omittedCategories.join(", ")}
             </p>
           )}
+          {exportSummary.failedCategories.length > 0 && (
+            <p className="text-xs text-foreground" data-testid="gdpr-failed-categories">
+              {t("gdpr.failedCategories", {
+                sections: exportSummary.failedCategories
+                  .map((name) => t(`gdpr.section.${name}`, name))
+                  .join(", "),
+                defaultValue:
+                  "Missing because the database could not be read: {{sections}}. Export again in a few minutes; if they are still missing, check the server log.",
+              })}
+            </p>
+          )}
+          {exportSummary.auditEntriesTruncated && (
+            <p className="text-xs text-foreground" data-testid="gdpr-audit-truncated">
+              {t(
+                "gdpr.auditEntriesTruncated",
+                "Only the newest 10,000 audit entries are included. Get the older ones from the audit ledger.",
+              )}
+            </p>
+          )}
           {exportSummary.conversationsTruncated && (
             <p className="text-xs text-foreground" data-testid="gdpr-conversations-truncated">
               {t("gdpr.conversationsTruncated", {
@@ -437,7 +462,7 @@ export function GdprPage() {
           {/* The counters below are all non-zero on a partial run too, so
               without this the panel reads as a success that merely deleted
               less. Art. 17 is not fulfilled while a step is outstanding. */}
-          {!result.complete && (
+          {!result.complete && (result.failedSteps.length > 0 || !result.outstanding?.length) && (
             <div className="space-y-2" data-testid="gdpr-failed-steps">
               <p className="text-xs text-destructive">
                 {t(
@@ -450,6 +475,49 @@ export function GdprPage() {
                   <li key={step} data-testid={`gdpr-failed-step-${step}`}>
                     <code className="font-mono">{step}</code>
                     <span className="text-muted-foreground"> — {failedStepExplanation(t, step)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {!!result.outstanding?.length && (
+            <div className="space-y-2" data-testid="gdpr-outstanding">
+              <p className="text-xs text-destructive">
+                {t(
+                  "gdpr.outstandingBody",
+                  "This data is still stored. Do not report the erasure as fulfilled until it is gone. Do what each entry below says, then repeat the erasure to complete it.",
+                )}
+              </p>
+              <ul className="max-h-48 list-disc space-y-1 overflow-y-auto ps-5 text-xs text-foreground">
+                {result.outstanding.map((item, index) => (
+                  <li key={index} className="break-words">
+                    {item}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {!!result.reviewItems?.length && (
+            <div
+              className="space-y-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2"
+              data-testid="gdpr-review-items"
+            >
+              <p className="flex items-center gap-2 text-xs font-semibold text-warning">
+                <AlertTriangle className="h-4 w-4" />
+                {t("gdpr.reviewTitle", "Documents still need review")}
+              </p>
+              <p className="text-xs text-foreground">
+                {t(
+                  "gdpr.reviewBody",
+                  "These documents were kept and can still contain this user's data. Review each one before you report the erasure as fulfilled.",
+                )}
+              </p>
+              <ul className="max-h-48 list-disc space-y-1 overflow-y-auto ps-5 text-xs text-foreground">
+                {result.reviewItems.map((item, index) => (
+                  <li key={index} className="break-all">
+                    <code className="font-mono">{item}</code>
                   </li>
                 ))}
               </ul>
@@ -504,7 +572,7 @@ export function GdprPage() {
               value={result.checkpointsDeleted}
             />
             <ResultCard
-              label={t("gdpr.groupConversationsDeleted", "Group Conversations Deleted")}
+              label={t("gdpr.groupConversationsDeleted", "Team discussions deleted")}
               value={result.groupConversationsDeleted}
             />
             <ResultCard
@@ -515,6 +583,14 @@ export function GdprPage() {
               label={t("gdpr.schedulesDeleted", "Schedules Deleted")}
               value={result.schedulesDeleted}
             />
+            {/* Reported only by a server with team libraries. */}
+            {typeof result.additionalDeleted?.teamDocumentsDeleted === "number" && (
+              <ResultCard
+                label={t("gdpr.teamDocumentsDeleted", "Team Documents Deleted")}
+                value={result.additionalDeleted.teamDocumentsDeleted}
+                testId="gdpr-team-documents-deleted"
+              />
+            )}
           </div>
         </div>
       )}
@@ -567,6 +643,8 @@ export function GdprPage() {
 /** True when the erasure cascade found nothing for the id — every counter it
  *  reported is zero. Counters an older EDDI omits are ignored, not read as 0. */
 function isNothingFound(r: GdprDeletionResult): boolean {
+  // Something was found if it was kept for review, whatever the counters say.
+  if (r.reviewItems?.length || r.outstanding?.length) return false;
   const counters = [
     r.memoriesDeleted,
     r.conversationsDeleted,
@@ -579,6 +657,8 @@ function isNothingFound(r: GdprDeletionResult): boolean {
     r.groupConversationsDeleted,
     r.sharedArtifactsDeleted,
     r.schedulesDeleted,
+    // Counted by cascade participants, such as teamDocumentsDeleted.
+    ...Object.values(r.additionalDeleted ?? {}),
   ].filter((v): v is number => typeof v === "number");
   return counters.length > 0 && counters.every((v) => v === 0);
 }

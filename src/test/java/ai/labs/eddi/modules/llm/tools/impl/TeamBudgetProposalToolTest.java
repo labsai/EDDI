@@ -158,6 +158,18 @@ class TeamBudgetProposalToolTest {
     }
 
     @Test
+    void inADiscussionOtherPeopleRead_onlyTheOwnTeamCanBeNamed() throws Exception {
+        var scope = new AgentOpsScope(List.of("studio", "radar"), id -> true, "studio", () -> true);
+        var tool = new TeamBudgetProposalTool(scope, null, service, () -> caller, "agent-1", "conv-1", CLOCK);
+
+        JsonNode out = parse(tool.proposeTransfer("radar", "studio", 5.0, "x"));
+
+        assertFalse(out.get("applied").asBoolean());
+        assertTrue(out.get("message").asText().contains("other teams are not shown"), out.toString());
+        assertEquals(30.0, service.snapshot("radar").capUsd());
+    }
+
+    @Test
     void aTransferMovesCapBetweenTheTeams() throws Exception {
         JsonNode out = parse(tool().proposeTransfer("radar", "studio", 10.0, "radar is idle"));
 

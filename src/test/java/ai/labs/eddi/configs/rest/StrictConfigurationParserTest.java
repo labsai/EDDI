@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.rest;
 
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.propertysetter.model.PropertySetterConfiguration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.ws.rs.BadRequestException;
@@ -11,6 +13,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,6 +62,14 @@ class StrictConfigurationParserTest {
     void byteEntryPointAgrees() {
         assertThrows(BadRequestException.class,
                 () -> parser.rejectUnknownFields(UNKNOWN_FIELD_PAYLOAD.getBytes(), PropertySetterConfiguration.class));
+    }
+
+    @Test
+    @DisplayName("an enum with a JSON spelling is named as a client writes it, not by its constant names")
+    void enumValuesInTheirJsonSpelling() {
+        assertEquals("expected one of [true, \"required\", false]", StrictConfigurationParser.expected(EmailControl.SignMode.class));
+        assertEquals("expected one of [\"none\", \"actions\", \"firstContact\", \"everyTurn\"]",
+                StrictConfigurationParser.expected(ChannelTarget.ApprovalPolicy.class));
     }
 
     @Test

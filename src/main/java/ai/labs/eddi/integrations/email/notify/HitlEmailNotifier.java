@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.events.HitlPauseCommittedEvent;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.mail.MessageIds;
@@ -26,6 +27,7 @@ import ai.labs.eddi.engine.mail.SystemMailer;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
@@ -53,7 +55,6 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -474,6 +475,10 @@ public class HitlEmailNotifier {
     @Scheduled(every = "${eddi.email.ledger.sweep-interval:30s}", delayed = "30s", identity = "email-ledger-sweeper",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweep() {
+        OrgJobs.run("job:HitlEmailNotifier.sweep", () -> sweepBound());
+    }
+
+    private void sweepBound() {
         sweep(Instant.now());
     }
 
@@ -694,7 +699,7 @@ public class HitlEmailNotifier {
      * address, so its token for the same person differs.
      */
     String recipientPseudonym(String recipient) {
-        return pseudonymizer.pseudonymFor(recipient.toLowerCase(Locale.ROOT));
+        return pseudonymizer.pseudonymFor(AddressNormalizer.lowerCase(recipient));
     }
 
     private static String truncate(String value, int max) {

@@ -7,6 +7,7 @@ import { ThemeProvider } from "@eddi/ui";
 import { AgentDetailPage } from "@/pages/agent-detail";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { http, HttpResponse } from "msw";
+import { openTab } from "./open-tab";
 
 function renderAgentDetail(id = "agent1") {
   const queryClient = new QueryClient({
@@ -31,6 +32,7 @@ function renderAgentDetail(id = "agent1") {
 
 /** Wait for section to load, then expand the A2A collapsible header */
 async function expandA2ASection() {
+  await openTab("publishing");
   const section = await screen.findByTestId("a2a-section");
   const header = section.querySelector("button");
   if (header) {
@@ -157,6 +159,7 @@ describe("AgentDetailPage", () => {
   // ─── A2A section ────────────────────────────────────────────────────────
   it("renders A2A protocol section", async () => {
     renderAgentDetail();
+    await openTab("publishing");
     await waitFor(() => {
       expect(screen.getByTestId("a2a-section")).toBeInTheDocument();
     });
@@ -200,23 +203,18 @@ describe("AgentDetailPage", () => {
   });
 
   // ─── Channels ───────────────────────────────────────────────────────────
-  it("renders channels section with add button", async () => {
-    renderAgentDetail();
-    // Channel Connectors section is collapsed by default (no channels) — expand it
-    const header = await screen.findByText("Channel Connectors");
-    await userEvent.click(header);
-    await waitFor(() => {
-      expect(screen.getByTestId("channels-section")).toBeInTheDocument();
-      expect(screen.getByTestId("add-slack-channel-btn")).toBeInTheDocument();
-    });
+  it("points to the Channels page and offers no way to add a channel here", async () => {
+    renderAgentDetail("agent2");
+    await openTab("publishing");
+    const section = await screen.findByTestId("channels-section");
+    expect(within(section).getByRole("link", { name: /manage channels/i })).toHaveAttribute("href", "/manage/channels");
+    expect(screen.queryByTestId("add-slack-channel-btn")).not.toBeInTheDocument();
   });
 
-  it("shows Slack channel data for agent3", async () => {
+  it("shows the agent document's legacy channel entries for agent3", async () => {
     renderAgentDetail("agent3");
-    await waitFor(() => {
-      expect(screen.getByTestId("slack-channel-0")).toBeInTheDocument();
-      expect(screen.getByTestId("channel-id-0")).toHaveValue("C0123ABCDEF");
-    });
+    await openTab("publishing");
+    expect(await screen.findByTestId("legacy-channels")).toHaveTextContent("C0123ABCDEF");
   });
 
   // ─── Back link ──────────────────────────────────────────────────────────
@@ -449,7 +447,7 @@ describe("AgentDetailPage", () => {
     renderAgentDetail();
     await waitFor(() => {
       expect(screen.getByTestId("open-studio-btn")).toBeInTheDocument();
-      expect(screen.getByText("Open in Studio")).toBeInTheDocument();
+      expect(screen.getByTestId("open-studio-btn")).toHaveTextContent("Open in Studio");
     });
   });
 
@@ -634,14 +632,16 @@ describe("AgentDetailPage", () => {
   // ─── Security & Identity section ──────────────────────────────────────
   it("renders Security & Identity section", async () => {
     renderAgentDetail("agent1");
+    await openTab("safety");
     await waitFor(() => {
-      expect(screen.getByText("Security & Identity")).toBeInTheDocument();
+      expect(screen.getByText("Identity & signing")).toBeInTheDocument();
     });
   });
 
   // ─── Capabilities section ──────────────────────────────────────────────
   it("renders Capabilities section", async () => {
     renderAgentDetail("agent1");
+    await openTab("publishing");
     await waitFor(() => {
       expect(screen.getByText("Capabilities")).toBeInTheDocument();
     });
@@ -650,6 +650,7 @@ describe("AgentDetailPage", () => {
   // ─── User Memory section ──────────────────────────────────────────────
   it("renders User Memory section", async () => {
     renderAgentDetail("agent1");
+    await openTab("memory");
     await waitFor(() => {
       expect(screen.getByText("User Memory")).toBeInTheDocument();
     });
@@ -713,6 +714,7 @@ describe("AgentDetailPage", () => {
   // ─── Raw Configuration section ──────────────────────────────────────────
   it("expands raw config section and shows JSON content", async () => {
     renderAgentDetail("agent1");
+    await openTab("advanced");
     const user = userEvent.setup();
 
     await waitFor(() => {

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.api;
 
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.internal.GroupApprovalRequest;
@@ -80,6 +81,15 @@ public interface IGroupConversationService {
      */
     GroupConversation readGroupConversation(String groupConversationId)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #readGroupConversation} from the authoritative copy, for a decision
+     * that must not act on a stale replica read. Defaults to the plain read.
+     */
+    default GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return readGroupConversation(groupConversationId);
+    }
 
     /**
      * Delete a group conversation and cascade-delete member conversations.
@@ -224,6 +234,28 @@ public interface IGroupConversationService {
             IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException;
 
     /**
+     * Whether the member turn {@code gc} waits on belongs to somebody who has been
+     * taken out of the group since ({@code GroupHumanMembers}): that person may no
+     * longer read the prompt or answer. Never true for a tie-break or a
+     * facilitator's escalation, whose addressee need not be a member.
+     */
+    default boolean isPendingMemberRemoved(GroupConversation gc) {
+        return pendingMember(gc) == GroupHumanMembers.PendingMember.REMOVED;
+    }
+
+    /**
+     * Whether the member turn {@code gc} waits on still belongs to the person it
+     * waits on, from <b>one</b> read of the group: a member, taken out of the group
+     * since, or unknown because the configuration could not be read. An access
+     * decision asks this once and admits the person only on
+     * {@link GroupHumanMembers.PendingMember#MEMBER}; asking twice could read two
+     * different answers and match neither refusal.
+     */
+    default GroupHumanMembers.PendingMember pendingMember(GroupConversation gc) {
+        return GroupHumanMembers.PendingMember.MEMBER;
+    }
+
+    /**
      * As {@link #submitHumanInput(String, String, String, String)}, with the
      * {@code choice} a tie-break answer carries ({@code tiePolicy: HUMAN_DECIDES}).
      * A tie-break needs {@code choice} — exactly one of the tied options — and
@@ -335,6 +367,25 @@ public interface IGroupConversationService {
     }
 
     /**
+     * The stored discussion was started by a team schedule that a mail added or
+     * changed, but no longer carries its email approval gate: an EDDI version that
+     * does not know the gate saved it without one. It never goes on, whoever asks
+     * and however often, because its members' tool calls would run without
+     * approval. The message is written for the caller and names no id.
+     *
+     * @since 6.8.0
+     */
+    class GroupEmailGateLostException extends GroupDiscussionException {
+        public static final String MESSAGE = "This discussion comes from a team schedule that an email added or changed, and it "
+                + "has lost its approval gate: an older EDDI version saved it without one. It cannot go on, because its agents' tool calls would run without "
+                + "approval. Its transcript is kept. Cancel it if it is still paused, and start a new discussion.";
+
+        public GroupEmailGateLostException() {
+            super(MESSAGE);
+        }
+    }
+
+    /**
      * A group HITL decision named a pause ({@code HitlDecision.pauseId}) that is no
      * longer the discussion's current one: it was resumed and has paused again on
      * something the reviewer never saw. A {@link GroupDiscussionException} so every
@@ -436,6 +487,39 @@ public interface IGroupConversationService {
 
         public GroupExecutionException(String message, Throwable cause) {
             super(message, cause);
+        }
+    }
+
+    /**
+     * The discussion was refused by a deterministic rule before any member turn —
+     * today the document split's pre-flight cost estimate above
+     * {@code protocol.maxCostPerDiscussion}. Its message is written for the caller
+     * (both amounts, no request text); the discussion ends with that message in an
+     * ERROR transcript entry, and {@link #getGroupConversationId()} names it. REST
+     * answers {@code 409} and MCP {@code CONFLICT}, with the id, the stream sends
+     * the message as its {@code group_error}.
+     * <p>
+     * A {@link GroupExecutionException} so every caller that does not know this
+     * type (a parent group running this one as a member, the follow-up paths) keeps
+     * treating it exactly as before.
+     */
+    class DiscussionRefusedException extends GroupExecutionException {
+        private final String groupConversationId;
+
+        public DiscussionRefusedException(String groupConversationId, String message) {
+            super(message);
+            this.groupConversationId = groupConversationId;
+        }
+
+        public String getGroupConversationId() {
+            return groupConversationId;
+        }
+
+        /** The refusal with the stored discussion's id, as the caller is told it. */
+        public String callerMessage() {
+            // Names no state: a first leg is stored FAILED, a continuation or HITL resume
+            // whose earlier round answered is stored COMPLETED (failConversation).
+            return getMessage() + ". See group conversation " + groupConversationId + ".";
         }
     }
 

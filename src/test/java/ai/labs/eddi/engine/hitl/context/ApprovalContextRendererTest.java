@@ -29,9 +29,6 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("ApprovalContextRenderer")
@@ -228,20 +225,20 @@ class ApprovalContextRendererTest {
     }
 
     @Test
-    @DisplayName("tool arguments come from the REDACTED text; the raw arguments are never read")
-    void rawArgumentsAreNeverRead() {
-        PendingToolCall call = spy(call("c1", "publish_linkedin_post", "{\"text\":\"hello world\",\"visibility\":\"PUBLIC\"}", "mcp:publish_*"));
-        call.setArgumentsRaw("{\"text\":\"hello world\",\"apiKey\":\"RAW-ONLY-VALUE\"}");
+    @DisplayName("tool arguments are redacted copies of what will run; no secret of the raw arguments is shown")
+    void rawSecretsAreNeverShown() {
+        PendingToolCall call = call("c1", "publish_linkedin_post", "{\"text\":\"hello world\",\"visibility\":\"PUBLIC\"}", "mcp:publish_*");
+        call.setArgumentsRaw("{\"text\":\"hello world\",\"visibility\":\"PUBLIC\",\"apiKey\":\"RAW-ONLY-VALUE\"}");
         var cfg = new ToolApprovalsConfig();
         cfg.setRules(List.of(rule("mcp:publish_*", block("Post", "{call.args.text} / {call.args.visibility} / {call.arguments}", null))));
         pauseWith(cfg, call);
 
         var ctx = renderer.renderForConversation(memory, null, null);
 
-        verify(call, never()).getArgumentsRaw();
         String text = ctx.getItems().get(0).getText();
         assertTrue(text.startsWith("hello world / PUBLIC / "), text);
         assertFalse(text.contains("RAW-ONLY-VALUE"));
+        assertTrue(text.contains("\"apiKey\":\"<REDACTED>\""), "the argument itself is listed: " + text);
     }
 
     @Test

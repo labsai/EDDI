@@ -1367,6 +1367,25 @@ class WebCrawlerTest {
         }
 
         @Test
+        @DisplayName("a sitemap with more markup than is parsed means the source was not covered, closed or not")
+        void sitemapOverTheTagLimitIsNotCoverage() {
+            String markup = "< ".repeat(WebCrawler.MAX_SITEMAP_TAGS);
+            FakeSite site = new FakeSite()
+                    .robots(SITE, "User-agent: *" + NEWLINE + "Sitemap: " + SITE + "/sitemap.xml")
+                    .raw(SITE + "/sitemap.xml", "application/xml",
+                            ("<urlset><url><loc>" + SITE + "/a</loc></url>" + markup + "<url><loc>" + SITE + "/b</loc></url></urlset>")
+                                    .getBytes(StandardCharsets.UTF_8))
+                    .page(SITE + "/", "<html><body>x</body></html>")
+                    .page(SITE + "/a", "<html><body>a</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            CrawlSummary summary = new WebCrawler(site).crawl(politeRequest(SITE + "/"), sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/a"), "what was read is still crawled");
+            assertFalse(summary.coveredWholeSource(), "no page may be taken for deleted");
+        }
+
+        @Test
         @DisplayName("a plain-text sitemap cut at the fetch cap means the source was not covered")
         void truncatedTextSitemapIsNotCoverage() {
             // A text sitemap has no closing tag to miss: only the fetch's own

@@ -93,7 +93,7 @@ class HandoffConfigValidatorTest {
 
     @Test
     void onDecisionTargetMustBeADeclaredAlias() {
-        var rule = new DecisionRule("nope", List.of("VOTE"), true, "s", null, null);
+        var rule = new DecisionRule("nope", List.of("VOTE"), true, "s", null, null, null);
         String msg = message(() -> HandoffConfigValidator.validate(group(withRules(List.of(target("desk")), rule))));
         assertTrue(msg.contains("onDecision[0].target"), msg);
     }
@@ -101,16 +101,47 @@ class HandoffConfigValidatorTest {
     @Test
     void onDecisionTypesSubjectAndTemplateLengthAreChecked() {
         var targets = List.of(target("desk"));
-        var noTypes = new DecisionRule("desk", List.of(), true, "s", null, null);
+        var noTypes = new DecisionRule("desk", List.of(), true, "s", null, null, null);
         assertTrue(message(() -> HandoffConfigValidator.validate(group(withRules(targets, noTypes)))).contains("decisionTypes"));
-        var badType = new DecisionRule("desk", List.of("NONE"), true, "s", null, null);
+        var badType = new DecisionRule("desk", List.of("NONE"), true, "s", null, null, null);
         assertTrue(message(() -> HandoffConfigValidator.validate(group(withRules(targets, badType)))).contains("decisionTypes"));
-        var noSubject = new DecisionRule("desk", List.of("VOTE"), true, " ", null, null);
+        var noSubject = new DecisionRule("desk", List.of("VOTE"), true, " ", null, null, null);
         assertTrue(message(() -> HandoffConfigValidator.validate(group(withRules(targets, noSubject)))).contains("subjectTemplate"));
-        var longDesc = new DecisionRule("desk", List.of("VOTE"), true, "s", "x".repeat(1001), null);
+        var longDesc = new DecisionRule("desk", List.of("VOTE"), true, "s", "x".repeat(1001), null, null);
         assertTrue(message(() -> HandoffConfigValidator.validate(group(withRules(targets, longDesc)))).contains("descriptionTemplate"));
-        var ok = new DecisionRule("desk", List.of("VOTE", "VERDICT"), true, "s {decision.winner}", null, null);
+        var ok = new DecisionRule("desk", List.of("VOTE", "VERDICT"), true, "s {decision.winner}", null, null, null);
         assertDoesNotThrow(() -> HandoffConfigValidator.validate(group(withRules(targets, ok))));
+    }
+
+    @Test
+    void onDecisionTopNIsBoundedAndNeedsAVote() {
+        var targets = List.of(target("desk"));
+        for (int bad : new int[]{0, -1, 11, 1000}) {
+            var rule = new DecisionRule("desk", List.of("VOTE"), true, "s", null, null, bad);
+            String msg = message(() -> HandoffConfigValidator.validate(group(withRules(targets, rule))));
+            assertTrue(msg.contains("onDecision[0].topN") && msg.contains("between 1 and 10"), msg);
+        }
+        var verdictOnly = new DecisionRule("desk", List.of("VERDICT"), true, "s", null, null, 3);
+        String msg = message(() -> HandoffConfigValidator.validate(group(withRules(targets, verdictOnly))));
+        assertTrue(msg.contains("onDecision[0].topN") && msg.contains("VOTE"), msg);
+        var sameText = new DecisionRule("desk", List.of("VOTE"), true, "Research {decision.winner}", "{decision.outcome}", null, 3);
+        msg = message(() -> HandoffConfigValidator.validate(group(withRules(targets, sameText))));
+        assertTrue(msg.contains("onDecision[0].topN") && msg.contains("{decision.candidate}"), msg);
+        for (int ok : new int[]{1, 5, 10}) {
+            var rule = new DecisionRule("desk", List.of("VOTE", "VERDICT"), true, "s {decision.candidate}", null, null, ok);
+            assertDoesNotThrow(() -> HandoffConfigValidator.validate(group(withRules(targets, rule))));
+        }
+        // The receiving team dedupes open tasks by subject, so the candidate must be in
+        // the subject.
+        var inDescription = new DecisionRule("desk", List.of("VOTE"), true, "Research", "{decision.candidate}", null, 2);
+        msg = message(() -> HandoffConfigValidator.validate(group(withRules(targets, inDescription))));
+        assertTrue(msg.contains("onDecision[0].topN") && msg.contains("subjectTemplate"), msg);
+        // ...and early enough to survive the 200-character subject cut.
+        var lateCandidate = new DecisionRule("desk", List.of("VOTE"), true, "x".repeat(101) + "{decision.candidate}", null, null, 2);
+        msg = message(() -> HandoffConfigValidator.validate(group(withRules(targets, lateCandidate))));
+        assertTrue(msg.contains("first 100 characters"), msg);
+        var atLimit = new DecisionRule("desk", List.of("VOTE"), true, "x".repeat(100) + "{decision.candidate}", null, null, 2);
+        assertDoesNotThrow(() -> HandoffConfigValidator.validate(group(withRules(targets, atLimit))));
     }
 
     @Test

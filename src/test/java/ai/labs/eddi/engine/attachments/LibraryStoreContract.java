@@ -10,16 +10,56 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundExcept
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.index.DocumentIndexChunks;
+import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.InMemoryDocumentJobStore;
+import ai.labs.eddi.engine.documents.summary.SummaryRequest;
+import ai.labs.eddi.engine.documents.library.DocumentCardLifecycleListener;
+import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.TeamLibraryReaper;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
+import ai.labs.eddi.engine.documents.library.gdpr.TeamContributionsGdprParticipant;
+import ai.labs.eddi.engine.documents.library.gdpr.TeamDocumentCleanup;
+import ai.labs.eddi.engine.documents.library.team.InMemoryTeamLibrarySettingsStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryLimits;
+import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService;
+import ai.labs.eddi.engine.documents.library.team.TeamLifecycleSettings.ContributorErasure;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.documents.library.team.TeamSpaceLookup;
+import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
+import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
+import ai.labs.eddi.engine.gdpr.UserDataExport;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.gdpr.erasure.TestErasureGuards;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,6 +68,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The personal library as both attachment stores (GridFS, PostgreSQL) must keep
@@ -46,6 +91,16 @@ public interface LibraryStoreContract {
 
     /** Sets the library limits. */
     void setLibraryLimits(LibraryStoreSupport.Limits limits);
+
+    /**
+     * Sets the operator's team-library limits
+     * ({@code eddi.documents.team-library.max-per-team},
+     * {@code .max-total-bytes-per-team}; {@code <= 0} disables one).
+     */
+    void setTeamLibraryLimits(long maxPerTeam, long maxTotalBytesPerTeam);
+
+    /** Sets the team settings the store consults; {@code null} for none. */
+    void setTeamLibraryPolicy(TeamLibraryPolicy policy);
 
     /** Every {@link AttachmentRootDeleted} announced since the test started. */
     List<AttachmentRootDeleted> rootDeletions();
@@ -73,6 +128,12 @@ public interface LibraryStoreContract {
     /** Sets a library root's last access, as the reaper would find it. */
     void setLastAccessed(String storageRef, Instant when);
 
+    /**
+     * The uploader stored on {@code storageRef} itself, a view's included:
+     * {@code ownerOf} answers with the root's.
+     */
+    String storedUploader(String storageRef);
+
     /** Writes a live quota reservation row directly. */
     void seedReservation(String ownerKey, String conversationId);
 
@@ -96,6 +157,8 @@ public interface LibraryStoreContract {
     String LIB_USER = "user-6aba70011a25f8be";
     String LIB_KEY = "space-tenant-6aba70011a25f8be7920e1a1";
     String LIB_OTHER_KEY = "space-tenant-6aba70011a25f8be7920e1a2";
+    String LIB_TEAM_KEY = "t.engineering.6aba70011a25f8be";
+    String LIB_OTHER_TEAM_KEY = "t.sales.6aba70011a25f8bf";
     OwnerRef LIB_MINE = new OwnerRef(OwnerScope.USER, LIB_KEY, LIB_USER);
 
     private static byte[] text(String body) {
@@ -201,6 +264,9 @@ public interface LibraryStoreContract {
         assertEquals(List.of(promoted), store().listByOwner(LIB_KEY, null, false, 0, 10).stream().map(LibraryEntry::storageRef).toList());
         assertThrows(AttachmentAccessDeniedException.class, () -> store().load(promoted, ORIGIN),
                 "the origin conversation's id is origin information only, not ownership");
+        assertThrows(AttachmentNotFoundException.class, () -> store().ownerOf(promoted, ORIGIN), "as for a file that is gone");
+        assertEquals(LIB_MINE.ownerUserId(), store().getLibraryEntry(LIB_KEY, promoted).orElseThrow().contributedBy(),
+                "while its owner's library still names it, and them");
         store().grantAccess(promoted, LIB_GRANTEE);
         assertArrayEquals(text("its view"), store().load(view, LIB_GRANTEE), "and the document reads as before");
     }
@@ -216,7 +282,8 @@ public interface LibraryStoreContract {
         assertThrows(AttachmentStoreException.class, () -> store().promote(view, ORIGIN, LIB_MINE, meta("x")), "a view");
         assertThrows(AttachmentNotFoundException.class, () -> store().promote("6aba70011a25f8be7920eeee", ORIGIN, LIB_MINE, meta("x")));
         assertThrows(IllegalArgumentException.class,
-                () -> store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_KEY, LIB_USER), meta("x")), "no team library yet");
+                () -> store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null), meta("x")),
+                "a file enters a team library only with the user who adds it (WP-5b.2)");
         assertThrows(IllegalArgumentException.class,
                 () -> store().promote(root, ORIGIN, new OwnerRef(OwnerScope.CONVERSATION, LIB_OTHER, LIB_USER), meta("x")));
         assertTrue(ownerChanges().isEmpty());
@@ -392,6 +459,58 @@ public interface LibraryStoreContract {
     }
 
     @Test
+    default void aWalkThroughALibrarySeesEveryDocumentOnceWhateverIsOpenedMeanwhile() throws Exception {
+        List<String> all = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            String ref = upload(ORIGIN, "doc " + i).storageRef();
+            promote(ref, "doc-" + i);
+            setLastAccessed(ref, Instant.now().minus(Duration.ofHours(i + 1)));
+            all.add(ref);
+        }
+        store().softRemove(LIB_KEY, all.get(3), Instant.now());
+        String others = upload(LIB_OTHER, "other").storageRef();
+        store().promote(others, LIB_OTHER, new OwnerRef(OwnerScope.USER, LIB_OTHER_KEY, LIB_USER), meta("other"));
+
+        List<String> seen = new ArrayList<>();
+        String last = null;
+        while (true) {
+            List<String> page = refs(store().pageOfLibrary(LIB_KEY, last, 2));
+            if (page.isEmpty()) {
+                break;
+            }
+            seen.addAll(page);
+            last = page.getLast();
+            // The document the access order would bring to the front.
+            for (String ref : all) {
+                if (!seen.contains(ref)) {
+                    store().touchAccess(ref);
+                    break;
+                }
+            }
+        }
+        assertEquals(all.stream().sorted().toList(), seen);
+        assertTrue(store().pageOfLibrary(null, null, 2).isEmpty());
+    }
+
+    @Test
+    default void currentOwnersNamesTheOwnerOfEachExistingRoot() throws Exception {
+        String uploaded = upload(ORIGIN, "uploaded").storageRef();
+        String saved = upload(ORIGIN, "saved").storageRef();
+        promote(saved, "saved");
+        String view = textView(uploaded, "u1", "view", ORIGIN).storageRef();
+        String deleted = upload(ORIGIN, "deleted").storageRef();
+        promote(deleted, "deleted");
+        store().deleteLibraryDocument(LIB_KEY, deleted);
+
+        Map<String, OwnerRef> owners = store().currentOwners(List.of(uploaded, saved, view, deleted, "6aba70011a25f8be7920e1ff"));
+
+        assertEquals(Set.of(uploaded, saved), owners.keySet(), "a view is no root, and what is gone is missing");
+        assertEquals(new OwnerRef(OwnerScope.CONVERSATION, ORIGIN, LIB_USER), owners.get(uploaded));
+        assertEquals(LIB_MINE, owners.get(saved));
+        assertTrue(store().currentOwners(List.of()).isEmpty());
+    }
+
+    @Test
     default void getLibraryEntryAnswersOnlyForItsOwnersKey() throws Exception {
         String root = upload(ORIGIN, "doc").storageRef();
         String ordinary = upload(ORIGIN, "ordinary").storageRef();
@@ -401,6 +520,40 @@ public interface LibraryStoreContract {
         assertTrue(store().getLibraryEntry(LIB_OTHER_KEY, root).isEmpty());
         assertTrue(store().getLibraryEntry(ORIGIN, ordinary).isEmpty(), "a conversation's file is no library entry");
         assertTrue(store().getLibraryEntry(LIB_KEY, ordinary).isEmpty());
+    }
+
+    private static byte[] read(InputStream in) throws IOException {
+        try (in) {
+            return in.readAllBytes();
+        }
+    }
+
+    @Test
+    default void openLibraryRangeReadsOnlyALibraryRootOfItsOwnersKey() throws Exception {
+        String root = upload(ORIGIN, "the annual report").storageRef();
+        String view = textView(root, "u1", "chapter one", ORIGIN).storageRef();
+        String ordinary = upload(ORIGIN, "ordinary").storageRef();
+        promote(root, "doc");
+
+        assertArrayEquals(text("the annual report"), read(store().openLibraryRange(LIB_KEY, root, 0, 1_000)));
+        assertArrayEquals(text("annual"), read(store().openLibraryRange(LIB_KEY, root, 4, 6)));
+        assertArrayEquals(text("report"), read(store().openLibraryRange(LIB_KEY, root, 11, 1_000)), "clipped at the end");
+        assertArrayEquals(new byte[0], read(store().openLibraryRange(LIB_KEY, root, 17, 5)), "empty from the end on");
+        assertArrayEquals(new byte[0], read(store().openLibraryRange(LIB_KEY, root, 1_000, 5)), "empty far past the end");
+
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(LIB_OTHER_KEY, root, 0, 10), "another owner");
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(LIB_KEY, view, 0, 10), "never a view");
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(ORIGIN, ordinary, 0, 10),
+                "a conversation id as owner key reads nothing, not even its own file");
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(ORIGIN, root, 0, 10),
+                "nor the file it promoted");
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(LIB_KEY, ordinary, 0, 10));
+        assertThrows(AttachmentNotFoundException.class, () -> store().openLibraryRange(LIB_KEY, "6aba70011a25f8be7920eeee", 0, 10));
+        assertThrows(IllegalArgumentException.class, () -> store().openLibraryRange(LIB_KEY, root, -1, 10));
+
+        assertTrue(store().softRemove(LIB_KEY, root, Instant.parse("2026-11-01T10:00:00Z")));
+        assertArrayEquals(text("the annual report"), read(store().openLibraryRange(LIB_KEY, root, 0, 1_000)),
+                "a removed document is still its owner's to read; the caller decides");
     }
 
     @Test
@@ -438,6 +591,28 @@ public interface LibraryStoreContract {
         assertFalse(store().restore(LIB_KEY, root), "once");
         assertEquals(List.of(root), refs(store().listByOwner(LIB_KEY, null, false, 0, 10)));
         assertEquals(List.of(root), store().listAccessible(ORIGIN).stream().map(Attachment::storageRef).toList());
+    }
+
+    @Test
+    default void aSoftRemovedDocumentIsReadByNoGranteeUntilItIsRestored() throws Exception {
+        String root = upload(ORIGIN, "doc").storageRef();
+        promote(root, "doc");
+        String view = textView(root, "u1", "the text", ORIGIN).storageRef();
+        store().grantAccess(root, LIB_GRANTEE);
+        assertArrayEquals("doc".getBytes(StandardCharsets.UTF_8), store().load(root, LIB_GRANTEE));
+
+        assertTrue(store().softRemove(LIB_KEY, root, Instant.parse("2026-11-01T10:00:00Z")));
+
+        for (String reader : List.of(ORIGIN, LIB_GRANTEE)) {
+            assertThrows(AttachmentNotFoundException.class, () -> store().load(root, reader), "hidden from " + reader);
+            assertThrows(AttachmentNotFoundException.class, () -> store().getMetadata(root, reader));
+            assertThrows(AttachmentNotFoundException.class, () -> store().load(view, reader), "and so are its views");
+        }
+
+        assertTrue(store().restore(LIB_KEY, root));
+        assertArrayEquals("doc".getBytes(StandardCharsets.UTF_8), store().load(root, LIB_GRANTEE), "the grants kept give access back");
+        assertArrayEquals("doc".getBytes(StandardCharsets.UTF_8), store().load(root, ORIGIN));
+        assertNotNull(store().load(view, ORIGIN));
     }
 
     // -------------------------------------------------------------- deletion
@@ -509,18 +684,19 @@ public interface LibraryStoreContract {
         store().promote(forever, ORIGIN, LIB_MINE, new LibraryMeta("Forever", "forever", null, 0));
         Instant now = Instant.now();
 
-        assertTrue(store().expired(now, 10).isEmpty(), "just saved");
+        assertTrue(store().expired(now, 0, 10).isEmpty(), "just saved");
         for (String ref : List.of(oneDay, byDefault, forever)) {
             setLastAccessed(ref, now.minus(Duration.ofDays(2)));
         }
-        assertEquals(List.of(oneDay), refs(store().expired(now, 10)));
+        assertEquals(List.of(oneDay), refs(store().expired(now, 0, 10)));
         setLastAccessed(byDefault, now.minus(Duration.ofDays(31)));
         setLastAccessed(forever, now.minus(Duration.ofDays(3650)));
-        assertEquals(List.of(byDefault, oneDay), refs(store().expired(now, 10)), "oldest access first; zero never runs out");
-        assertEquals(List.of(byDefault), refs(store().expired(now, 1)));
+        assertEquals(List.of(byDefault, oneDay), refs(store().expired(now, 0, 10)), "oldest access first; zero never runs out");
+        assertEquals(List.of(byDefault), refs(store().expired(now, 0, 1)));
+        assertEquals(List.of(oneDay), refs(store().expired(now, 1, 10)), "the offset leaves out the oldest");
 
         setLibraryLimits(new LibraryStoreSupport.Limits(50, 0, 0, 1000));
-        assertEquals(List.of(oneDay), refs(store().expired(now, 10)), "a default of zero keeps the documents without their own");
+        assertEquals(List.of(oneDay), refs(store().expired(now, 0, 10)), "a default of zero keeps the documents without their own");
     }
 
     @Test
@@ -535,9 +711,10 @@ public interface LibraryStoreContract {
         store().softRemove(LIB_KEY, early, now.minus(Duration.ofDays(40)));
         store().softRemove(LIB_KEY, late, now.minus(Duration.ofDays(35)));
 
-        assertEquals(List.of(early, late), refs(store().removedBefore(now.minus(Duration.ofDays(30)), 10)));
-        assertEquals(List.of(early), refs(store().removedBefore(now.minus(Duration.ofDays(38)), 10)));
-        assertEquals(List.of(early), refs(store().removedBefore(now, 1)));
+        assertEquals(List.of(early, late), refs(store().removedBefore(now.minus(Duration.ofDays(30)), 0, 10)));
+        assertEquals(List.of(early), refs(store().removedBefore(now.minus(Duration.ofDays(38)), 0, 10)));
+        assertEquals(List.of(early), refs(store().removedBefore(now, 0, 1)));
+        assertEquals(List.of(late), refs(store().removedBefore(now, 1, 1)), "the offset leaves out the longest removed");
     }
 
     // ------------------------------------------------------------------ move
@@ -552,8 +729,6 @@ public interface LibraryStoreContract {
 
         assertThrows(AttachmentNotFoundException.class, () -> store().moveOwner(root, LIB_OTHER_KEY, LIB_MINE), "not from a key that lacks it");
         assertThrows(IllegalArgumentException.class, () -> store().moveOwner(root, LIB_KEY, LIB_MINE), "not to itself");
-        assertThrows(IllegalArgumentException.class,
-                () -> store().moveOwner(root, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_KEY, null)), "no team library yet");
         LibraryEntry moved = store().moveOwner(root, LIB_KEY, theirs);
 
         assertEquals(LIB_OTHER_KEY, moved.ownerKey());
@@ -569,7 +744,719 @@ public interface LibraryStoreContract {
         assertEquals(new AttachmentOwnerChanged(root, LIB_KEY, LIB_OTHER_KEY, OwnerScope.USER), ownerChanges().get(ownerChanges().size() - 1));
     }
 
+    @Test
+    default void moveIntoATeamKeepsTheContributorAndCountsAgainstTheTeam() throws Exception {
+        String root = upload(ORIGIN, "for the team").storageRef();
+        String view = textView(root, "u1", "its view", ORIGIN).storageRef();
+        promote(root, "handbook");
+        OwnerRef team = new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null);
+
+        LibraryEntry moved = store().moveOwner(root, LIB_KEY, team);
+
+        assertEquals(OwnerScope.TEAM, moved.scope());
+        assertEquals(LIB_TEAM_KEY, moved.ownerKey());
+        assertEquals(LIB_USER, moved.contributedBy(), "the contributor is the one who saved it, not whoever moved it");
+        assertEquals(List.of(root), refs(store().listByOwner(LIB_TEAM_KEY, null, false, 0, 10)));
+        assertEquals(OwnerScope.TEAM, store().ownerOf(view, ORIGIN).scope(), "the lineage moved with it");
+        assertEquals(new AttachmentOwnerChanged(root, LIB_KEY, LIB_TEAM_KEY, OwnerScope.TEAM), ownerChanges().get(ownerChanges().size() - 1));
+        assertArrayEquals(text("for the team"), store().openLibraryRange(LIB_TEAM_KEY, root, 0, 100).readAllBytes(),
+                "read by the team's owner key");
+
+        // And on to a second team: the team's own quota applies, not the user's.
+        setLibraryLimits(new LibraryStoreSupport.Limits(0, 0, 365, 1000));
+        setTeamLibraryLimits(1, 0);
+        String second = upload(ORIGIN, "another").storageRef();
+        promote(second, "another");
+        var full = assertThrows(AttachmentQuotaExceededException.class, () -> store().moveOwner(second, LIB_KEY, team));
+        assertEquals(AttachmentQuotaExceededException.SCOPE_LIBRARY, full.getScope());
+        assertEquals(LIB_KEY, store().getLibraryEntry(LIB_KEY, second).orElseThrow().ownerKey(), "a refused move leaves it where it was");
+
+        LibraryEntry onward = store().moveOwner(root, LIB_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null));
+        assertEquals(LIB_OTHER_TEAM_KEY, onward.ownerKey());
+        assertEquals(LIB_USER, onward.contributedBy());
+        assertTrue(store().getLibraryEntry(LIB_TEAM_KEY, root).isEmpty(), "gone from the first team");
+        assertEquals(second, store().moveOwner(second, LIB_KEY, team).storageRef(), "the first team has room again");
+    }
+
+    @Test
+    default void aGrantConditionalOnTheOwnerIsRefusedOnceTheDocumentLeftThatLibrary() throws Exception {
+        String root = upload(ORIGIN, "team secret").storageRef();
+        String view = textView(root, "u1", "its view", ORIGIN).storageRef();
+        promote(root, "handbook");
+        store().moveOwner(root, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+
+        store().grantAccessIfOwnedBy(root, LIB_GRANTEE, LIB_TEAM_KEY);
+        assertArrayEquals(text("team secret"), store().load(root, LIB_GRANTEE));
+        assertArrayEquals(text("its view"), store().load(view, LIB_GRANTEE), "the lineage is granted with the root");
+
+        store().moveOwner(root, LIB_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null));
+
+        assertThrows(AttachmentNotFoundException.class, () -> store().grantAccessIfOwnedBy(root, LIB_STRANGER, LIB_TEAM_KEY));
+        assertThrows(AttachmentNotFoundException.class, () -> store().grantAccessIfOwnedBy(view, LIB_STRANGER, LIB_TEAM_KEY));
+        assertThrows(AttachmentStoreException.class, () -> store().load(root, LIB_STRANGER), "no grant was written");
+        store().grantAccessIfOwnedBy(view, LIB_STRANGER, LIB_OTHER_TEAM_KEY);
+        assertArrayEquals(text("team secret"), store().load(root, LIB_STRANGER), "by a view, the grant is on the root");
+    }
+
+    @Test
+    default void aTeamDocumentIsFoundByItsRefOnlyWhileATeamHasIt() throws Exception {
+        String root = upload(ORIGIN, "for the team").storageRef();
+        assertTrue(store().teamDocument(root).isEmpty(), "a conversation's upload");
+        promote(root, "handbook");
+        assertTrue(store().teamDocument(root).isEmpty(), "a personal library's document");
+
+        store().moveOwner(root, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+
+        LibraryEntry found = store().teamDocument(root).orElseThrow();
+        assertEquals(root, found.storageRef());
+        assertEquals(LIB_TEAM_KEY, found.ownerKey());
+        assertEquals(LIB_USER, found.contributedBy());
+
+        assertTrue(store().deleteLibraryDocument(LIB_TEAM_KEY, root));
+        assertTrue(store().teamDocument(root).isEmpty(), "deleted");
+    }
+
+    @Test
+    default void aTeamAddPromotesIntoTheTeamWithItsContributorAndApproval() throws Exception {
+        String root = upload(ORIGIN, "for the team").storageRef();
+        String view = textView(root, "u1", "its view", ORIGIN).storageRef();
+        OwnerRef team = new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, LIB_USER);
+
+        LibraryEntry added = store().promote(root, ORIGIN, team, new LibraryMeta("Handbook", "handbook", null, null, "admin-1", LIB_USER));
+
+        assertEquals(OwnerScope.TEAM, added.scope());
+        assertEquals(LIB_TEAM_KEY, added.ownerKey());
+        assertEquals(LIB_USER, added.contributedBy());
+        assertEquals("admin-1", added.approvedBy(), "who confirmed the add is kept on the entry");
+        assertEquals(LIB_USER, added.onBehalfOf());
+        LibraryEntry read = store().getLibraryEntry(LIB_TEAM_KEY, root).orElseThrow();
+        assertEquals("admin-1", read.approvedBy(), "and read back");
+        assertEquals(LIB_USER, read.onBehalfOf());
+        assertEquals(List.of(root), refs(store().listByOwner(LIB_TEAM_KEY, null, false, 0, 10)));
+        assertEquals("admin-1", store().listByOwner(LIB_TEAM_KEY, null, false, 0, 10).get(0).approvedBy());
+        assertEquals(OwnerScope.TEAM, store().ownerOf(view, ORIGIN).scope(), "the lineage moved with it");
+        assertArrayEquals(text("for the team"), store().load(root, ORIGIN), "the adding conversation keeps a grant");
+        assertEquals(new AttachmentOwnerChanged(root, ORIGIN, LIB_TEAM_KEY, OwnerScope.TEAM), ownerChanges().get(ownerChanges().size() - 1));
+
+        // A personal save carries no attribution; the team's quota counts, not the
+        // user's.
+        String mine = upload(ORIGIN, "mine").storageRef();
+        assertNull(promote(mine, "mine").approvedBy());
+        setTeamLibraryLimits(1, 0);
+        String another = upload(ORIGIN, "another").storageRef();
+        var full = assertThrows(AttachmentQuotaExceededException.class,
+                () -> store().promote(another, ORIGIN, team, new LibraryMeta("Another", "another", null, null)));
+        assertEquals(AttachmentQuotaExceededException.SCOPE_LIBRARY, full.getScope());
+        assertEquals(OwnerScope.CONVERSATION, store().ownerOf(another, ORIGIN).scope(), "a refused add leaves it where it was");
+    }
+
+    @Test
+    default void aTeamsOwnSettingTightensItsQuotaInTheStore() throws Exception {
+        setTeamLibraryPolicy(new TeamLibraryPolicy() {
+            @Override
+            public LibraryStoreSupport.Limits libraryLimits(String teamOwnerKey, LibraryStoreSupport.Limits operator) {
+                return LIB_TEAM_KEY.equals(teamOwnerKey)
+                        ? new LibraryStoreSupport.Limits(1, operator.maxTotalBytesPerOwner(), operator.defaultRetentionDays(),
+                                operator.maxGrantsPerDocument())
+                        : operator;
+            }
+
+            @Override
+            public int maxConcurrentJobs(String teamOwnerKey, int operatorMax) {
+                return operatorMax;
+            }
+        });
+        String first = upload(ORIGIN, "first").storageRef();
+        promote(first, "first");
+        String second = upload(ORIGIN, "second").storageRef();
+        promote(second, "second");
+        OwnerRef team = new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null);
+        store().moveOwner(first, LIB_KEY, team);
+
+        var full = assertThrows(AttachmentQuotaExceededException.class, () -> store().moveOwner(second, LIB_KEY, team),
+                "the team's own limit of one document, under the operator's 500");
+        assertEquals(AttachmentQuotaExceededException.SCOPE_LIBRARY, full.getScope());
+        assertEquals(LIB_OTHER_TEAM_KEY, store().moveOwner(second, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null)).ownerKey(),
+                "another team keeps the operator's limit");
+    }
+
     private static List<String> refs(List<LibraryEntry> entries) {
         return entries.stream().map(LibraryEntry::storageRef).toList();
+    }
+
+    // ------------------------------------------------- WP-5a.4: reaper, erasure
+
+    /** A user whose library key is derived as erasure derives it. */
+    String ERASED_USER = "user-6aba70011a25f8be7920e1b1";
+
+    private static OwnerRef libraryOf(String userId) {
+        return new OwnerRef(OwnerScope.USER, LibraryIdentity.ownerKeyOf(userId), userId);
+    }
+
+    /**
+     * A user-memory store backed by a map: what the memory-card writer and its
+     * deletion listener need.
+     */
+    private static IUserMemoryStore cardMemory(Map<String, UserMemoryEntry> rows) throws Exception {
+        IUserMemoryStore memory = mock(IUserMemoryStore.class);
+        AtomicLong ids = new AtomicLong();
+        when(memory.upsert(any())).thenAnswer(inv -> {
+            UserMemoryEntry e = inv.getArgument(0);
+            String rowKey = e.userId() + "|" + e.key();
+            UserMemoryEntry existing = rows.get(rowKey);
+            String id = existing != null ? existing.id() : "mem-" + ids.incrementAndGet();
+            rows.put(rowKey, new UserMemoryEntry(id, e.userId(), e.key(), e.value(), e.category(), e.visibility(), e.sourceAgentId(),
+                    e.groupIds(), e.sourceConversationId(), false, 0, Instant.now(), Instant.now(), e.lastWriterAgentId()));
+            return id;
+        });
+        when(memory.getEntriesByCategory(anyString(), anyString())).thenAnswer(inv -> rows.values().stream()
+                .filter(e -> e.userId().equals(inv.getArgument(0)) && inv.getArgument(1).equals(e.category())).toList());
+        doAnswer(inv -> rows.values().removeIf(e -> e.id().equals(inv.getArgument(0)))).when(memory).deleteEntry(anyString());
+        return memory;
+    }
+
+    @Test
+    default void erasingAUsersLibraryLeavesNoRowGrantReservationOrCardAndSparesEveryoneElse() throws Exception {
+        OwnerRef library = libraryOf(ERASED_USER);
+        String ownerKey = library.ownerKey();
+        // Uploaded by the user who saves them, as the library tools do: the store
+        // announces a deletion with the uploader, whose cards the listener removes.
+        String first = store().store(text("first"), "text/plain", "report.txt", ORIGIN, "default", ERASED_USER).storageRef();
+        String second = store().store(text("second"), "text/plain", "report.txt", ORIGIN, "default", ERASED_USER).storageRef();
+        textView(first, "u1", "view one", ORIGIN);
+        imageView(second, "i1", png("view two"), ORIGIN);
+        LibraryEntry firstEntry = store().promote(first, ORIGIN, library, meta("first"));
+        LibraryEntry secondEntry = store().promote(second, ORIGIN, library, meta("second"));
+        store().softRemove(ownerKey, second, Instant.now());
+        store().grantAccess(first, LIB_READER_1);
+        seedReservation(ownerKey, null);
+        String othersRef = upload(LIB_OTHER, "another user's document").storageRef();
+        LibraryEntry othersEntry = store().promote(othersRef, LIB_OTHER, LIB_MINE, meta("others"));
+
+        Map<String, UserMemoryEntry> cards = new LinkedHashMap<>();
+        DocumentCardWriter writer = new DocumentCardWriter(cardMemory(cards));
+        assertTrue(writer.write(ERASED_USER, firstEntry));
+        assertTrue(writer.write(ERASED_USER, secondEntry));
+        assertTrue(writer.write(LIB_USER, othersEntry));
+        assertEquals(3, cards.size());
+
+        var participant = new LibraryDocumentsGdprParticipant(store());
+        assertEquals(LibraryDocumentsGdprParticipant.NAME, participant.name());
+        assertEquals(0, participant.stopInFlightWork(ERASED_USER));
+        assertEquals(2, participant.erase(ERASED_USER), "the soft-removed document too");
+
+        for (String root : List.of(first, second)) {
+            assertEquals(0, lineageRows(root), "no row of the document or its views: " + root);
+            assertEquals(0, grantRowsOn(root));
+        }
+        assertEquals(0, grantRowsHeldBy(LIB_READER_1));
+        assertEquals(0, reservationsOf(ownerKey));
+        assertTrue(store().listByOwner(ownerKey, null, true, 0, 10).isEmpty());
+        assertEquals(0, new LibraryPendingDeletesGdprParticipant(store()).erase(ERASED_USER), "inline bytes leave nothing pending");
+
+        // The announcements carry what removes the cards; deliver them as CDI would.
+        var listener = new DocumentCardLifecycleListener(writer);
+        for (AttachmentRootDeleted deleted : rootDeletions()) {
+            listener.onRootDeleted(deleted);
+        }
+        assertEquals(List.of(LIB_USER), cards.values().stream().map(UserMemoryEntry::userId).toList(), "only the other user's card is left");
+
+        assertEquals(List.of(othersRef), refs(store().listByOwner(LIB_KEY, null, true, 0, 10)), "another user's library stays");
+        assertArrayEquals(text("another user's document"), store().load(othersRef, LIB_OTHER));
+        assertEquals(0, participant.erase(ERASED_USER), "idempotent");
+        assertNull(participant.export(ERASED_USER), "nothing left to export");
+    }
+
+    @Test
+    default void theExportListsDocumentsAndTheirViewsAsMetadataOnly() throws Exception {
+        OwnerRef library = libraryOf(ERASED_USER);
+        String root = upload(ORIGIN, "exported").storageRef();
+        textView(root, "u1", "part one", ORIGIN);
+        textView(root, "u2", "part two", ORIGIN);
+        imageView(root, "i1", png("a chart"), ORIGIN);
+        String removed = upload(ORIGIN, "removed").storageRef();
+        store().promote(root, ORIGIN, library, new LibraryMeta("Annual report", "annual", "agent-1", 30));
+        store().promote(removed, ORIGIN, library, meta("removed"));
+        store().softRemove(library.ownerKey(), removed, Instant.now());
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> section = (Map<String, Object>) new LibraryDocumentsGdprParticipant(store()).export(ERASED_USER);
+
+        assertNotNull(section);
+        assertEquals(false, section.get(UserDataExport.SECTION_TRUNCATED));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> documents = (List<Map<String, Object>>) section.get("documents");
+        assertEquals(2, documents.size(), "soft-removed documents are exported too");
+        Map<String, Object> annual = documents.stream().filter(d -> "mine/annual".equals(d.get("name"))).findFirst().orElseThrow();
+        assertEquals("Annual report", annual.get("title"));
+        assertEquals("self", annual.get("scope"));
+        assertEquals(30, annual.get("retentionDays"));
+        assertEquals(List.of(Map.of("kind", "IMAGE", "count", 1L, "totalBytes", (long) png("a chart").length),
+                Map.of("kind", "TEXT_PART", "count", 2L, "totalBytes", (long) (text("part one").length + text("part two").length))),
+                annual.get("derivedViews"));
+        String rendered = section.toString();
+        for (String secret : List.of(root, removed, library.ownerKey(), "agent-1")) {
+            assertFalse(rendered.contains(secret), "no reference, owner key or agent id in the export: " + secret);
+        }
+        assertNull(new LibraryDocumentsGdprParticipant(store()).export("user-without-a-library-6aba70011a25"));
+    }
+
+    @Test
+    default void libraryViewsAnswerOnlyForTheDocumentsOwner() throws Exception {
+        String root = upload(ORIGIN, "viewed").storageRef();
+        textView(root, "u1", "part", ORIGIN);
+        String ordinary = upload(ORIGIN, "ordinary").storageRef();
+        textView(ordinary, "u1", "part", ORIGIN);
+        promote(root, "viewed");
+
+        assertEquals(List.of(new IAttachmentStore.ViewSummary("TEXT_PART", 1, text("part").length)), store().libraryViews(LIB_KEY, root));
+        assertTrue(store().libraryViews(LIB_OTHER_KEY, root).isEmpty(), "another owner key");
+        assertTrue(store().libraryViews(ORIGIN, ordinary).isEmpty(), "never a conversation's file");
+        assertTrue(store().libraryViews(LIB_KEY, null).isEmpty());
+    }
+
+    @Test
+    default void expiredNeverListsASoftRemovedDocument() throws Exception {
+        String root = upload(ORIGIN, "removed but expired").storageRef();
+        store().promote(root, ORIGIN, LIB_MINE, new LibraryMeta("Old", "old", null, 1));
+        Instant now = Instant.now();
+        setLastAccessed(root, now.minus(Duration.ofDays(10)));
+        assertEquals(List.of(root), refs(store().expired(now, 0, 10)));
+
+        store().softRemove(LIB_KEY, root, now);
+        assertTrue(store().expired(now, 0, 10).isEmpty(), "the grace period decides for a removed document");
+        store().restore(LIB_KEY, root);
+        assertEquals(List.of(root), refs(store().expired(now, 0, 10)));
+    }
+
+    private String teamDocument(String body, String slug, String teamKey, String contributor, LibraryMeta meta) throws Exception {
+        String root = upload(ORIGIN, body).storageRef();
+        store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, teamKey, contributor), meta != null ? meta : meta(slug));
+        return root;
+    }
+
+    @Test
+    default void aTeamsDocumentsExpireByTheShorterOfTheirOwnAndTheTeamsRetention() throws Exception {
+        String own = teamDocument("own", "own", LIB_TEAM_KEY, LIB_USER, new LibraryMeta("Own", "own", null, 5));
+        String forever = teamDocument("zero", "zero", LIB_TEAM_KEY, LIB_USER, new LibraryMeta("Zero", "zero", null, 0));
+        String plain = teamDocument("plain", "plain", LIB_TEAM_KEY, LIB_USER, null);
+        String removed = teamDocument("removed", "removed", LIB_TEAM_KEY, LIB_USER, null);
+        String elsewhere = teamDocument("elsewhere", "elsewhere", LIB_OTHER_TEAM_KEY, LIB_USER, null);
+        String mine = upload(ORIGIN, "mine").storageRef();
+        promote(mine, "mine");
+        Instant now = Instant.now();
+        store().softRemove(LIB_TEAM_KEY, removed, now);
+        int age = 40;
+        for (String ref : List.of(own, plain, forever, removed, elsewhere, mine)) {
+            setLastAccessed(ref, now.minus(Duration.ofDays(age--)));
+        }
+
+        assertEquals(List.of(own, plain, forever), refs(store().expiredOfTeam(LIB_TEAM_KEY, 30, now, 0, 10)), "oldest access first");
+        assertEquals(List.of(plain), refs(store().expiredOfTeam(LIB_TEAM_KEY, 30, now, 1, 1)));
+        assertEquals(List.of(own), refs(store().expiredOfTeam(LIB_TEAM_KEY, 39, now, 0, 1)));
+        assertEquals(List.of(own), refs(store().expiredOfTeam(LIB_TEAM_KEY, 365, now, 0, 10)), "its own is shorter");
+        assertEquals(List.of(own), refs(store().expiredOfTeam(LIB_TEAM_KEY, 0, now, 0, 10)), "no team bound: only its own");
+        setLastAccessed(own, now.minus(Duration.ofDays(4)));
+        assertTrue(store().expiredOfTeam(LIB_TEAM_KEY, 365, now, 0, 10).isEmpty());
+        assertTrue(store().expiredOfTeam(LIB_KEY, 1, now, 0, 10).isEmpty(), "a personal library is not a team's");
+        assertTrue(store().expiredOfTeam(null, 1, now, 0, 10).isEmpty());
+    }
+
+    @Test
+    default void theContributionsOfAPersonAreListedAcrossTeamsRemovedOnesIncludedAndInPages() throws Exception {
+        String here = teamDocument("here", "here", LIB_TEAM_KEY, LIB_USER, null);
+        String there = teamDocument("there", "there", LIB_OTHER_TEAM_KEY, LIB_USER, null);
+        String removed = teamDocument("gone", "gone", LIB_TEAM_KEY, LIB_USER, null);
+        store().softRemove(LIB_TEAM_KEY, removed, Instant.now());
+        teamDocument("others", "others", LIB_TEAM_KEY, "user-other", null);
+        String mine = upload(ORIGIN, "mine").storageRef();
+        promote(mine, "mine");
+
+        assertEquals(Set.of(here, there, removed), new HashSet<>(refs(store().teamDocumentsContributedBy(LIB_USER, 0, 10))));
+        var paged = new HashSet<String>();
+        for (int offset = 0; offset < 3; offset++) {
+            List<String> page = refs(store().teamDocumentsContributedBy(LIB_USER, offset, 1));
+            assertEquals(1, page.size(), "the limit is honoured");
+            assertTrue(paged.add(page.getFirst()), "no page repeats one");
+        }
+        assertEquals(Set.of(here, there, removed), paged, "a stable order: no page repeats or drops one");
+        assertTrue(store().teamDocumentsContributedBy(LIB_USER, 3, 10).isEmpty());
+        assertTrue(store().teamDocumentsContributedBy(null, 0, 10).isEmpty());
+    }
+
+    @Test
+    default void pseudonymizingAPersonLeavesNoTraceOfTheirIdOnTeamDocumentsAndKeepsThoseReadable() throws Exception {
+        String pseudonym = "gdpr-erased:k1:6aba";
+        String root = teamDocument("handbook", "handbook", LIB_TEAM_KEY, LIB_USER,
+                new LibraryMeta("Handbook", "handbook", null, null, LIB_USER, LIB_USER));
+        String view = textView(root, "u1", "its view", ORIGIN).storageRef();
+        store().softRemove(LIB_TEAM_KEY, teamDocument("removed", "removed", LIB_TEAM_KEY, LIB_USER, null), Instant.now());
+        assertEquals(LIB_USER, storedUploader(view), "a view is stored with its uploader");
+        String approved = teamDocument("theirs", "theirs", LIB_TEAM_KEY, "user-other",
+                new LibraryMeta("Theirs", "theirs", null, null, LIB_USER, "user-other"));
+        String mine = upload(ORIGIN, "mine").storageRef();
+        promote(mine, "mine");
+
+        assertEquals(0, store().pseudonymizeTeamReferences(LIB_USER, pseudonym, false), "the contributor is left");
+        assertEquals(2, store().teamDocumentsContributedBy(LIB_USER, 0, 10).size());
+        assertEquals(pseudonym, store().getLibraryEntry(LIB_TEAM_KEY, root).orElseThrow().approvedBy());
+
+        assertEquals(2, store().pseudonymizeTeamReferences(LIB_USER, pseudonym, true));
+
+        for (LibraryEntry entry : store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10)) {
+            assertFalse(entry.toString().contains(LIB_USER), entry.toString());
+        }
+        for (String ref : List.of(root, view, approved)) {
+            assertNull(storedUploader(ref), "the uploader is cleared, on the views too");
+        }
+        LibraryEntry others = store().getLibraryEntry(LIB_TEAM_KEY, approved).orElseThrow();
+        assertEquals("user-other", others.contributedBy(), "somebody else's contribution stays theirs");
+        assertEquals("user-other", others.onBehalfOf());
+        assertEquals(pseudonym, others.approvedBy());
+        assertEquals(LIB_USER, store().getLibraryEntry(LIB_KEY, mine).orElseThrow().contributedBy(), "the personal library is not this step's");
+        assertArrayEquals(text("handbook"), store().load(root, ORIGIN));
+        assertArrayEquals(text("its view"), store().load(view, ORIGIN), "the views stay");
+        assertEquals(2, store().teamDocumentsContributedBy(pseudonym, 0, 10).size(), "found again by the pseudonym");
+        assertEquals(0, store().pseudonymizeTeamReferences(LIB_USER, pseudonym, true), "a second run finds nothing");
+        assertThrows(IllegalArgumentException.class, () -> store().pseudonymizeTeamReferences(null, pseudonym, true));
+        assertThrows(IllegalArgumentException.class, () -> store().pseudonymizeTeamReferences(LIB_USER, " ", true));
+    }
+
+    /**
+     * A background job that was already running when the person was erased goes on
+     * writing views.
+     */
+    @Test
+    default void aViewWrittenAfterAnErasureRecordsNobody_andNoneIsWrittenForADeletedDocument() throws Exception {
+        String kept = teamDocument("kept", "kept", LIB_TEAM_KEY, LIB_USER, null);
+        String deleted = teamDocument("deleted", "deleted", LIB_TEAM_KEY, LIB_USER, null);
+        store().pseudonymizeTeamReferences(LIB_USER, "gdpr-erased:k1:6aba", true);
+        store().deleteLibraryDocument(LIB_TEAM_KEY, deleted);
+
+        assertNull(storedUploader(textView(kept, "u1", "late", ORIGIN).storageRef()));
+        assertThrows(AttachmentStoreException.class, () -> textView(deleted, "u1", "late", ORIGIN));
+    }
+
+    /**
+     * The erasure runs between the writer's first read of the root and the write of
+     * the view. The team's settings are read in that window on PostgreSQL (before
+     * the transaction) and under the root's lock on GridFS, where the erasure then
+     * has to wait for the lock.
+     */
+    @Test
+    default void aViewStoredWhileItsUploaderIsErasedDoesNotKeepThem() throws Exception {
+        String root = teamDocument("raced", "raced", LIB_TEAM_KEY, LIB_USER, null);
+        ExecutorService erasing = Executors.newSingleThreadExecutor();
+        var erasure = new AtomicReference<Future<?>>();
+        TeamLibraryPolicy policy = mock(TeamLibraryPolicy.class);
+        when(policy.libraryLimits(anyString(), any())).thenAnswer(i -> {
+            if (erasure.get() == null) {
+                erasure.set(erasing.submit(() -> store().pseudonymizeTeamReferences(LIB_USER, "gdpr-erased:k1:6aba", true)));
+                try {
+                    erasure.get().get(2, TimeUnit.SECONDS);
+                } catch (TimeoutException waitingForTheLock) {
+                    // It goes on once this write releases the lock.
+                }
+            }
+            return i.getArgument(1);
+        });
+        setTeamLibraryPolicy(policy);
+        try {
+            String view = imageView(root, "i1", png("late"), ORIGIN).storageRef();
+            erasure.get().get(30, TimeUnit.SECONDS);
+            assertNull(storedUploader(view));
+            assertNull(storedUploader(root));
+        } finally {
+            setTeamLibraryPolicy(null);
+            erasing.shutdownNow();
+        }
+    }
+
+    @Test
+    default void thePurgeOfATeamThatIsGoneDeletesOnlyWhatWasInTheLibraryByThen() throws Exception {
+        String before = teamDocument("before", "before", LIB_TEAM_KEY, LIB_USER, null);
+        String view = textView(before, "u1", "its view", ORIGIN).storageRef();
+        String moved = teamDocument("moved", "moved", LIB_OTHER_TEAM_KEY, LIB_USER, null);
+        Thread.sleep(1100);
+        Instant since = Instant.now();
+        Thread.sleep(1100);
+        String after = teamDocument("after", "after", LIB_TEAM_KEY, LIB_USER, null);
+        store().moveOwner(moved, LIB_OTHER_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+
+        assertFalse(store().deleteLibraryDocumentSavedBy(LIB_TEAM_KEY, after, since), "added since");
+        assertFalse(store().deleteLibraryDocumentSavedBy(LIB_TEAM_KEY, moved, since), "moved in since");
+        assertFalse(store().deleteLibraryDocumentSavedBy(LIB_OTHER_TEAM_KEY, before, since), "another team's key");
+        assertTrue(store().deleteLibraryDocumentSavedBy(LIB_TEAM_KEY, before, since));
+
+        assertEquals(Set.of(after, moved), new HashSet<>(refs(store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10))));
+        assertThrows(AttachmentStoreException.class, () -> store().load(view, ORIGIN));
+    }
+
+    @Test
+    default void leavingATeamWithdrawsTheConversationsGrantsOnThatTeamsDocumentsOnly() throws Exception {
+        String left = teamDocument("left", "left", LIB_TEAM_KEY, "user-other", null);
+        String legacyOnly = teamDocument("legacy", "legacy", LIB_TEAM_KEY, "user-other", null);
+        String kept = teamDocument("kept", "kept", LIB_OTHER_TEAM_KEY, "user-other", null);
+        String personal = upload(ORIGIN, "personal").storageRef();
+        promote(personal, "personal");
+        String shared = upload(LIB_OTHER, "a conversation's file").storageRef();
+        for (String ref : List.of(left, kept, personal, shared)) {
+            store().grantAccess(ref, LIB_GRANTEE);
+        }
+        seedLegacyGrant(legacyOnly, LIB_GRANTEE);
+        store().grantAccess(left, LIB_READER_1);
+
+        assertEquals(2, store().revokeTeamGrants(LIB_GRANTEE, List.of(LIB_OTHER_TEAM_KEY)));
+
+        for (String ref : List.of(left, legacyOnly)) {
+            assertThrows(AttachmentStoreException.class, () -> store().load(ref, LIB_GRANTEE));
+            assertFalse(legacyGrantees(ref).contains(LIB_GRANTEE), "the legacy shape too: an older node reads it");
+        }
+        for (String ref : List.of(kept, personal, shared)) {
+            assertNotNull(store().load(ref, LIB_GRANTEE));
+        }
+        assertNotNull(store().load(left, LIB_READER_1), "another conversation keeps its own");
+        assertEquals(0, store().revokeTeamGrants(LIB_GRANTEE, List.of(LIB_OTHER_TEAM_KEY)));
+        assertEquals(1, store().revokeTeamGrants(LIB_GRANTEE, List.of()), "in no team any more");
+        assertNotNull(store().load(personal, LIB_GRANTEE));
+    }
+
+    @Test
+    default void aTeamThatIsGoneLosesEveryGrantOnItsDocumentsAndKeepsTheDocuments() throws Exception {
+        String doc = teamDocument("doc", "doc", LIB_TEAM_KEY, LIB_USER, null);
+        String elsewhere = teamDocument("elsewhere", "elsewhere", LIB_OTHER_TEAM_KEY, LIB_USER, null);
+        String personal = upload(ORIGIN, "personal").storageRef();
+        promote(personal, "personal");
+        store().grantAccess(doc, LIB_GRANTEE);
+        seedLegacyGrant(doc, LIB_READER_1);
+
+        assertEquals(1, store().revokeGrantsOfTeam(LIB_TEAM_KEY));
+
+        for (String conversation : List.of(ORIGIN, LIB_GRANTEE, LIB_READER_1)) {
+            assertThrows(AttachmentStoreException.class, () -> store().load(doc, conversation));
+        }
+        assertEquals(0, grantRowsOn(doc));
+        assertTrue(legacyGrantees(doc).isEmpty());
+        assertEquals(List.of(doc), refs(store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10)));
+        assertNotNull(store().load(elsewhere, ORIGIN));
+        assertEquals(0, store().revokeGrantsOfTeam(LIB_TEAM_KEY), "nothing left");
+        assertEquals(0, store().revokeGrantsOfTeam(LIB_KEY), "a personal library is not a team's");
+        assertNotNull(store().load(personal, ORIGIN));
+        store().grantAccessIfOwnedBy(doc, LIB_GRANTEE, LIB_TEAM_KEY);
+        assertNotNull(store().load(doc, LIB_GRANTEE), "opened again once the team is back");
+    }
+
+    @Test
+    default void scheduledRetentionLeavesTeamDocumentsAlone() throws Exception {
+        setLibraryLimits(new LibraryStoreSupport.Limits(50, 0, 30, 1000));
+        Instant now = Instant.now();
+        OwnerRef team = new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null);
+        String mine = upload(ORIGIN, "mine").storageRef();
+        String teamOwn = upload(ORIGIN, "team, own retention").storageRef();
+        String teamDefault = upload(ORIGIN, "team, default retention").storageRef();
+        String teamRemoved = upload(ORIGIN, "team, removed").storageRef();
+        promote(mine, "mine");
+        store().promote(teamOwn, ORIGIN, LIB_MINE, new LibraryMeta("Own", "own", null, 1));
+        promote(teamDefault, "default");
+        promote(teamRemoved, "removed");
+        for (String ref : List.of(teamOwn, teamDefault, teamRemoved)) {
+            store().moveOwner(ref, LIB_KEY, team);
+        }
+        // The team documents are the longest unopened: listed first if they were
+        // listed.
+        for (String ref : List.of(teamOwn, teamDefault, teamRemoved)) {
+            setLastAccessed(ref, now.minus(Duration.ofDays(60)));
+        }
+        setLastAccessed(mine, now.minus(Duration.ofDays(31)));
+        store().softRemove(LIB_TEAM_KEY, teamRemoved, now.minus(Duration.ofDays(31)));
+
+        assertEquals(List.of(mine), refs(store().expired(now, 0, 1)), "a skipped team row takes no place in the batch");
+        assertEquals(List.of(mine), refs(store().expired(now, 0, 10)));
+
+        var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), null, Clock.fixed(now, ZoneOffset.UTC));
+        DocumentLibraryReaper.Result result = reaper.reap();
+
+        assertEquals(1, result.expired());
+        assertEquals(1, result.purged(), "a removed team document is still purged after its grace period");
+        assertEquals(0, result.failed());
+        var kept = new HashSet<>(refs(store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10)));
+        assertEquals(Set.of(teamOwn, teamDefault), kept);
+        assertTrue(store().listByOwner(LIB_KEY, null, true, 0, 10).isEmpty());
+    }
+
+    // -------------------------------------------------------- document index
+
+    @Test
+    default void theIndexChunksGoWithEveryWayALibraryDocumentIsDeleted() throws Exception {
+        setLibraryLimits(new LibraryStoreSupport.Limits(50, 0, 30, 1000));
+        Instant now = Instant.now();
+        String expired = upload(ORIGIN, "expired").storageRef();
+        String purged = upload(ORIGIN, "purged").storageRef();
+        String inGrace = upload(ORIGIN, "in grace").storageRef();
+        String erased = upload(ORIGIN, "erased").storageRef();
+        String erasedRemoved = upload(ORIGIN, "erased, removed").storageRef();
+        promote(expired, "expired");
+        promote(purged, "purged");
+        promote(inGrace, "in-grace");
+        OwnerRef library = libraryOf(ERASED_USER);
+        store().promote(erased, ORIGIN, library, meta("erased"));
+        store().promote(erasedRemoved, ORIGIN, library, meta("erased-removed"));
+        DocumentIndexChunks index = new DocumentIndexChunks();
+        for (String root : List.of(expired, purged, inGrace)) {
+            index.add(root, LIB_KEY);
+        }
+        // One under the owner it had before it was saved, as a missed event leaves it.
+        index.add(erased, ORIGIN);
+        index.add(erasedRemoved, library.ownerKey());
+        setLastAccessed(expired, now.minus(Duration.ofDays(31)));
+        store().softRemove(LIB_KEY, purged, now.minus(Duration.ofDays(31)));
+        store().softRemove(LIB_KEY, inGrace, now.minus(Duration.ofDays(29)));
+        store().softRemove(library.ownerKey(), erasedRemoved, now);
+
+        new DocumentLibraryReaper(store(), DocumentSettings.none(), null, Clock.fixed(now, ZoneOffset.UTC)).reap();
+        index.deliverDeletions(rootDeletions());
+        assertEquals(Set.of(inGrace, erased, erasedRemoved), index.documents(), "retention and the purge took theirs");
+
+        new LibraryDocumentsGdprParticipant(store()).erase(ERASED_USER);
+        index.deliverDeletions(rootDeletions());
+        assertEquals(Set.of(inGrace), index.documents(), "the erasure took the user's; a document in its grace period keeps its chunks");
+    }
+
+    @Test
+    default void theIndexChunksOfAPreviousOwnerGoWhenADocumentMovesIntoATeam() throws Exception {
+        String saved = upload(ORIGIN, "saved, then moved").storageRef();
+        String added = upload(ORIGIN, "added to the team").storageRef();
+        DocumentIndexChunks index = new DocumentIndexChunks();
+        index.add(added, ORIGIN);
+        promote(saved, "saved");
+        index.add(saved, LIB_KEY);
+        assertEquals(1, index.search(saved, LIB_KEY));
+        assertEquals(1, index.search(added, ORIGIN));
+
+        store().moveOwner(saved, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+        store().promote(added, ORIGIN, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, LIB_USER),
+                new LibraryMeta("Added", "added", null, null, "admin-1", LIB_USER));
+        index.deliverOwnerChanges(ownerChanges());
+
+        assertEquals(0, index.search(saved, LIB_KEY), "the previous owner's search finds nothing");
+        assertEquals(0, index.search(added, ORIGIN));
+        assertTrue(index.documents().isEmpty(), "and nothing is left under any owner");
+        for (String root : List.of(saved, added)) {
+            assertEquals(LIB_TEAM_KEY, store().ownerOf(root, ORIGIN).ownerKey(), "what a search is keyed by from now on");
+        }
+    }
+
+    @Test
+    default void aRemovedDocumentHasNoOwnerASearchCouldUseUntilItIsRestored() throws Exception {
+        String root = upload(ORIGIN, "removed").storageRef();
+        promote(root, "removed");
+        store().softRemove(LIB_KEY, root, Instant.now());
+
+        // Semantic search asks for the owner first and stops without it.
+        assertThrows(AttachmentNotFoundException.class, () -> store().ownerOf(root, ORIGIN));
+        assertTrue(rootDeletions().isEmpty(), "a removal deletes no chunks");
+
+        store().restore(LIB_KEY, root);
+        assertEquals(LIB_KEY, store().ownerOf(root, ORIGIN).ownerKey());
+    }
+
+    /**
+     * A document's summaries are derived files of it and its summary jobs are keyed
+     * by its root, so each way a team library deletes a document on its own has to
+     * take both: a contributor's erasure under {@code delete}, team retention and
+     * an orphaned team.
+     */
+    @Test
+    default void theSummariesAndSummaryJobsOfATeamDocumentGoWithEveryWayItsLibraryDeletesIt() throws Exception {
+        TeamSpace contributed = TeamSpace.parse("engineering").orElseThrow();
+        TeamSpace retained = TeamSpace.parse("sales").orElseThrow();
+        TeamSpace orphaned = TeamSpace.parse("support").orElseThrow();
+        Instant now = Instant.now();
+        InMemoryDocumentJobStore jobs = new InMemoryDocumentJobStore();
+        Map<TeamSpace, String> roots = new LinkedHashMap<>();
+        for (TeamSpace team : List.of(contributed, retained, orphaned)) {
+            String contributor = team == contributed ? ERASED_USER : LIB_USER;
+            String root = store().store(text(team.path()), "text/plain", "report.txt", ORIGIN, "default", contributor).storageRef();
+            new SummaryRequest(SummaryRequest.VERSION, "llm", "agent-1", "AUTO", 1, 100, 1, 10, 100, 2, 2, 1, 1.0, "focus", List.of())
+                    .store(store(), root, ORIGIN);
+            store().storeDerived(text("a summary of " + team.path()), "text/plain", "summary.txt",
+                    Derivation.of(root, Derivation.Kind.SUMMARY, "u1"), ORIGIN);
+            store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, team.ownerKey(), contributor), meta("report"));
+            jobs.create(DocumentJob.queued(OwnerScope.TEAM, team.ownerKey(), root, List.of(DocumentJob.Stage.SUMMARY), "cfg",
+                    DocumentJob.ActingAs.NOBODY, null, now));
+            assertEquals(2, lineageRows(root), "the summary request and the summary");
+            roots.put(team, root);
+        }
+        var register = new InMemoryTeamLibrarySettingsStore();
+        roots.keySet().forEach(team -> register.note(team.ownerKey(), team.spaceId()));
+        var settings = new TeamLibrarySettingsService(() -> register, () -> true, () -> new TeamLibraryLimits(500, 0, 365, false, 1));
+        DocumentLibraryAudit audit = mock(DocumentLibraryAudit.class);
+
+        var cleanup = new AtomicReference<TeamDocumentCleanup>();
+        ErasureGuard guard = TestErasureGuards.withoutWritersButCleanup(cleanup::get);
+        cleanup.set(new TeamDocumentCleanup(this::store, () -> jobs, () -> guard));
+        new TeamContributionsGdprParticipant(this::store, settings, audit, id -> "gdpr-erased:k1:abc",
+                () -> Optional.of(ContributorErasure.DELETE), cleanup.get()).erase(ERASED_USER);
+        jobs.deliverDeletions(rootDeletions());
+        assertTrue(store().getLibraryEntry(contributed.ownerKey(), roots.get(contributed)).isEmpty(), "contributor erasure");
+        assertEquals(0, lineageRows(roots.get(contributed)), "contributor erasure");
+        assertTrue(jobs.findByRoot(roots.get(contributed), 10).isEmpty(), "contributor erasure");
+        assertEquals(2, lineageRows(roots.get(retained)));
+        assertEquals(1, jobs.findByRoot(roots.get(retained), 10).size());
+
+        TeamSpaceLookup spaces = mock(TeamSpaceLookup.class);
+        when(spaces.lookup(anyString())).thenReturn(TeamSpaceLookup.State.EXISTS);
+        when(spaces.lookup(orphaned.spaceId())).thenReturn(TeamSpaceLookup.State.GONE);
+        setLastAccessed(roots.get(retained), now.minus(Duration.ofDays(366)));
+        // After every document went into its library, as the grace period counts it.
+        var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), new SimpleMeterRegistry(),
+                Clock.fixed(Instant.now().plusSeconds(60), ZoneOffset.UTC))
+                .withTeams(new TeamLibraryReaper(settings, spaces, audit, new SimpleMeterRegistry(), () -> 0));
+        // The first pass marks the gone team, the next one deletes its documents.
+        reaper.reap();
+        reaper.reap();
+        jobs.deliverDeletions(rootDeletions());
+        for (TeamSpace team : List.of(retained, orphaned)) {
+            assertTrue(store().getLibraryEntry(team.ownerKey(), roots.get(team)).isEmpty(), "reaper: " + team.path());
+            assertEquals(0, lineageRows(roots.get(team)), "reaper: " + team.path());
+            assertTrue(jobs.findByRoot(roots.get(team), 10).isEmpty(), "reaper: " + team.path());
+        }
+    }
+
+    @Test
+    default void theReaperDeletesOnlyWhatIsDueAndIsIdempotent() throws Exception {
+        setLibraryLimits(new LibraryStoreSupport.Limits(50, 0, 30, 1000));
+        Instant now = Instant.now();
+        String expired = upload(ORIGIN, "expired").storageRef();
+        String fresh = upload(ORIGIN, "fresh").storageRef();
+        String purged = upload(ORIGIN, "purged").storageRef();
+        String inGrace = upload(ORIGIN, "in grace").storageRef();
+        String othersExpired = upload(LIB_OTHER, "another user's expired").storageRef();
+        textView(expired, "u1", "its view", ORIGIN);
+        promote(expired, "expired");
+        promote(fresh, "fresh");
+        promote(purged, "purged");
+        promote(inGrace, "in-grace");
+        store().promote(othersExpired, LIB_OTHER, libraryOf(ERASED_USER), meta("others"));
+        for (String ref : List.of(expired, othersExpired)) {
+            setLastAccessed(ref, now.minus(Duration.ofDays(31)));
+        }
+        setLastAccessed(purged, now.minus(Duration.ofDays(31)));
+        store().softRemove(LIB_KEY, purged, now.minus(Duration.ofDays(31)));
+        store().softRemove(LIB_KEY, inGrace, now.minus(Duration.ofDays(29)));
+
+        var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), null, Clock.fixed(now, ZoneOffset.UTC));
+        DocumentLibraryReaper.Result result = reaper.reap();
+
+        assertEquals(2, result.expired(), "both users' expired documents, each under its own owner key");
+        assertEquals(1, result.purged(), "removed longer than the grace period ago, although its retention also ran out");
+        assertEquals(0, result.failed());
+        assertEquals(List.of(fresh), refs(store().listByOwner(LIB_KEY, null, false, 0, 10)));
+        assertEquals(List.of(inGrace), refs(store().removedBefore(now, 0, 10)), "still restorable");
+        assertTrue(store().listByOwner(libraryOf(ERASED_USER).ownerKey(), null, true, 0, 10).isEmpty());
+        assertEquals(0, lineageRows(expired), "with its views");
+        assertEquals(3, rootDeletions().size(), "each deletion is announced");
+
+        assertTrue(reaper.reap().isEmpty(), "a second pass finds nothing");
     }
 }

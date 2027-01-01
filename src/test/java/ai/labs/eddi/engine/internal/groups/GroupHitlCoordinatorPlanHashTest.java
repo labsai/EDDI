@@ -73,7 +73,7 @@ class GroupHitlCoordinatorPlanHashTest {
         gc.setGroupId(GROUP_ID);
         gc.setUserId("user-1");
         gc.setState(GroupConversationState.AWAITING_APPROVAL);
-        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setSchemaVersion(GroupConversation.UNGATED_SCHEMA_VERSION);
         gc.setPausedAt(Instant.ofEpochMilli(5_000L));
         gc.setPausedAtPhaseIndex(0);
         gc.setPausedPhaseName("Opinion");

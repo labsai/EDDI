@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -19,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The durable queue and state of {@link DocumentJob}s, on MongoDB
@@ -70,12 +72,24 @@ public interface IDocumentJobStore {
     /**
      * Puts a {@link State#FAILED} or {@link State#CANCELLED} job back in the queue
      * for a fresh request: attempts and progress reset, the new snapshot and
-     * requester recorded. Compare-and-set on the terminal state.
+     * requester recorded. The dollars already spent ({@code costUsd}) are kept: a
+     * summary job counts them against its ceiling. Compare-and-set on the terminal
+     * state.
      *
-     * @return the re-queued job; empty if it does not exist or is not FAILED or
-     *         CANCELLED
+     * @param judged
+     *            the job as the caller judged it, also compared and set
+     *            ({@link DocumentJob#sameEndAs}): a job put back in the queue
+     *            since, and ended again, or whose end was corrected, is left alone;
+     *            null for any end
+     * @return the re-queued job; empty if it does not exist, is not FAILED or
+     *         CANCELLED, or is not at the end of {@code judged}
      */
-    Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now);
+    Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged);
+
+    /** Puts an ended job back in the queue, whichever end it is at. */
+    default Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now) {
+        return reopen(jobId, actingAs, requestedBy, now, null);
+    }
 
     /**
      * Claims a queued job: {@code QUEUED → RUNNING}, {@code attempts + 1},
@@ -83,10 +97,27 @@ public interface IDocumentJobStore {
      * {@code heartbeatAt = now}. Exactly one of any number of concurrent callers
      * gets the job.
      *
+     * <p>
+     * The two limits hold across all nodes and callers: however many claim at once,
+     * no more jobs of one user, or of one team library, are {@code RUNNING} than
+     * its limit says, and while there is room one of them gets it
+     * ({@link ClaimPlaces}). Two things may pass a limit: a running job whose
+     * document moves to a team, which does not stop for it, and claims made while
+     * the store could not create its unique indexes, which are only counted.
+     *
+     * @param maxPerUser
+     *            the most running jobs of the user the job acts as
+     * @param maxPerTeam
+     *            the most running jobs of the team library that owns the document
      * @return the claimed job; empty if it was not {@code QUEUED} (claimed by
-     *         someone else, cancelled, deleted)
+     *         someone else, cancelled, deleted) or a limit is reached
      */
-    Optional<DocumentJob> claim(String jobId, String instanceId, Instant now);
+    Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam);
+
+    /** {@link #claim(String, String, Instant, int, int)} without a limit. */
+    default Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
+        return claim(jobId, instanceId, now, Integer.MAX_VALUE, Integer.MAX_VALUE);
+    }
 
     /**
      * Records progress and the heartbeat time, if the caller still holds the claim
@@ -99,6 +130,8 @@ public interface IDocumentJobStore {
 
     /**
      * Ends a running job in a terminal state, if the caller still holds the claim.
+     * A job that {@link #failStale} failed under this very claim is corrected: its
+     * runner was cut off from this store, not gone, and knows how the job ended.
      *
      * @param terminal
      *            {@link State#READY}, {@link State#PARTIAL} or {@link State#FAILED}
@@ -118,9 +151,33 @@ public interface IDocumentJobStore {
     boolean cancel(String jobId, String reason);
 
     /**
+     * Cancels a job only while it is still the {@code QUEUED} row the caller read:
+     * same {@code updatedAt}. A cancel followed by a reopen (possibly for another
+     * actor) rewrites the row and moves {@code updatedAt}, so a decision made on
+     * the earlier snapshot, such as "this actor is restricted", must not cancel the
+     * successor, which {@link #cancel} by id alone would.
+     *
+     * @return whether it was cancelled now
+     */
+    boolean cancelQueued(String jobId, Instant updatedAt, String reason);
+
+    /**
+     * Cancels a job only while the caller still holds the claim it got from
+     * {@link #claim}: {@code RUNNING}, same instance, same {@code claims} counter.
+     * A runner that lost its claim (the job was re-queued, claimed again or
+     * re-opened) must not cancel the successor's run, which {@link #cancel} by id
+     * alone would.
+     *
+     * @return whether it was cancelled now
+     */
+    boolean cancelClaimed(String jobId, String instanceId, int claim, String reason);
+
+    /**
      * Puts back in the queue every {@code RUNNING} job whose heartbeat is older
      * than {@code staleBefore} and that has been claimed fewer than
-     * {@code maxAttempts} times. Its claim is cleared; its attempts are kept.
+     * {@code maxAttempts} times. Its claim is cleared; its attempts are kept; its
+     * reason is {@link DocumentJob#REASON_INTERRUPTED}. A job with an owner scope
+     * this release does not know is left alone.
      *
      * @return how many were re-queued
      */
@@ -129,7 +186,7 @@ public interface IDocumentJobStore {
     /**
      * Fails every {@code RUNNING} job whose heartbeat is older than
      * {@code staleBefore} and that has been claimed {@code maxAttempts} times or
-     * more.
+     * more. A job with an owner scope this release does not know is left alone.
      *
      * @return how many were failed
      */
@@ -139,7 +196,7 @@ public interface IDocumentJobStore {
      * Up to {@code limit} queued jobs, round-robin across owners: each owner's
      * oldest first, then each owner's second oldest, …; owners in the order of
      * their oldest job. Reads at most {@link #QUEUE_SCAN} queued jobs, oldest
-     * first.
+     * first. A job this release cannot read (see {@link JobPage}) is left out.
      */
     List<DocumentJob> queuedRoundRobin(int limit);
 
@@ -153,12 +210,22 @@ public interface IDocumentJobStore {
     long deleteByRoot(String rootRef);
 
     /**
+     * As {@link #deleteByRoot}, but leaves the jobs this release cannot read (see
+     * {@link JobPage}): the sweep's cleanup of a root found gone, which must not
+     * take what a later release needs for its own.
+     */
+    long deleteReadableByRoot(String rootRef);
+
+    /**
      * Cancels every {@code QUEUED} or {@code RUNNING} job a user acts as or
      * requested; returns how many.
      */
     int cancelByUser(String userId);
 
-    /** Deletes every job a user acts as or requested; returns how many. */
+    /**
+     * Deletes every job a user acts as or requested, and the user's daily page
+     * counts ({@link #chargePages}); returns how many rows of both.
+     */
     long deleteByUser(String userId);
 
     /**
@@ -171,10 +238,55 @@ public interface IDocumentJobStore {
      */
     int rekeyOwner(String rootRef, String newOwnerKey, OwnerScope newScope);
 
-    /** The jobs of a root, newest first, at most {@code max}. */
+    /**
+     * {@link #rekeyOwner} for one job, only while it still has the owner key the
+     * caller read on it, so a decision made on an earlier read never undoes a later
+     * move.
+     *
+     * @return whether it was moved
+     */
+    boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope);
+
+    /**
+     * A page of all jobs, in the order of their ids.
+     *
+     * @param afterJobIdOrNull
+     *            {@link JobPage#next} of the page before; {@code null} for the
+     *            first page
+     */
+    JobPage page(String afterJobIdOrNull, int limit);
+
+    /**
+     * A page of jobs.
+     *
+     * @param jobs
+     *            the jobs this release can read. A record with a scope or state it
+     *            does not know (written by a later release) is left out, so a page
+     *            can be empty although others follow
+     * @param next
+     *            where the next page starts; {@code null} after the last page
+     */
+    record JobPage(List<DocumentJob> jobs, String next) {
+    }
+
+    /**
+     * The jobs of a root, newest first, at most {@code max}. A job this release
+     * cannot read is left out.
+     */
     List<DocumentJob> findByRoot(String rootRef, int max);
 
-    /** The jobs a user acts as or requested, newest first, at most {@code max}. */
+    /**
+     * As {@link #findByRoot}, leaving out every job that has one of
+     * {@code excluded} among its stages. The filter is applied before {@code max},
+     * so any number of such jobs cannot push the others out.
+     */
+    List<DocumentJob> findByRootWithout(String rootRef, Set<Stage> excluded, int max);
+
+    /**
+     * The jobs a user acts as or requested, newest first, at most {@code max}.
+     * Fails on a job this release cannot read, so that a data export does not leave
+     * one out silently.
+     */
     List<DocumentJob> findByUser(String userId, int max);
 
     /** Jobs in a state, deployment-wide. */
@@ -187,10 +299,76 @@ public interface IDocumentJobStore {
     long countForUser(String userId, State state);
 
     /**
+     * How many places of a user's waiting limit are taken: each document with
+     * {@code QUEUED} jobs that read or index it counts <b>once</b>, however many
+     * such jobs it has, and each {@code QUEUED} {@link Stage#SUMMARY} job counts by
+     * itself (a document can have any number of those, one per focus).
+     *
+     * @param userId
+     *            the user the jobs act as
+     * @param exceptRoot
+     *            a document whose reading and index jobs are left out, or
+     *            {@code null}: what the others take is what a further such job of
+     *            that document is measured against
+     */
+    long countWaitingPlaces(String userId, String exceptRoot);
+
+    /**
      * Jobs in a state on roots a team library owns ({@link OwnerScope#TEAM}, by
      * owner key).
      */
     long countForTeam(String teamOwnerKey, State state);
+
+    // --- WP-4.3b: the runner's writes and the daily page counts ---
+
+    /**
+     * Puts a running job back in the queue on its runner's behalf, if the caller
+     * still holds the claim: {@code RUNNING → QUEUED}, the claim cleared, the
+     * progress and why it waits recorded. Unless {@code countsAsAttempt}, the claim
+     * is given back ({@code attempts − 1}), so a job that waits for a limit to free
+     * up is not failed for it by {@link #failStale}. {@code claims} is never
+     * decremented. A job that {@link #failStale} failed under this very claim goes
+     * back too, as in {@link #finish}.
+     *
+     * @param reason
+     *            a clause that says what the job waits for, shown to users and
+     *            models; the next {@link #claim} clears it
+     * @return false when the caller no longer holds the claim
+     */
+    boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt, String reason);
+
+    /**
+     * Adds {@code pages} to a user's count for {@code day}, if that count is below
+     * {@code limit}; one atomic step, so concurrent runners on several nodes never
+     * both pass a full count. The count may end above the limit by at most one
+     * charge: a window is charged whole.
+     *
+     * @return whether the pages were counted
+     */
+    boolean chargePages(String userId, LocalDate day, int pages, long limit);
+
+    /**
+     * Takes back a charge that must not stand: {@code pages} off the user's count
+     * for {@code day}, the row deleted when it reaches zero. Never creates a row,
+     * so it cannot resurrect a count an erasure just deleted. A runner calls it
+     * when, after charging, it finds it no longer holds its claim (the user was
+     * erased or restricted, the job cancelled): the erasure deletes the user's jobs
+     * before the counts, so a charge that lands after the counts were deleted is
+     * always followed by a failed claim check, and is undone here.
+     */
+    void refundPages(String userId, LocalDate day, int pages);
+
+    /** A user's page count for {@code day}; 0 when none. */
+    long pagesCharged(String userId, LocalDate day);
+
+    /**
+     * Deletes every daily page count of a day before {@code before}; returns how
+     * many.
+     */
+    long prunePageCounts(LocalDate before);
+
+    /** A user's daily page counts, oldest day first (for an export). */
+    Map<LocalDate, Long> pageCountsOfUser(String userId);
 
     /**
      * The round-robin interleave of {@link #queuedRoundRobin}, over jobs already

@@ -43,10 +43,11 @@ public class ConnectionStore extends AbstractResourceStore<ConnectionConfigurati
     private final IDocumentDescriptorStore descriptorStore;
 
     /**
-     * The same collections read from the primary. The client default is
-     * {@code nearest()}, which can serve a lagging secondary; the connection lookup
-     * decides where a credential may be sent, so it must see the latest save.
-     * {@code null} only for a store built without storage (a test seam).
+     * The same collections read from the primary, named explicitly rather than left
+     * to the client default: a lagging secondary could miss the latest save, and
+     * the connection lookup decides where a credential may be sent, so it must see
+     * the latest save. {@code null} only for a store built without storage (a test
+     * seam).
      */
     private final HistorizedResourceStore<ConnectionConfiguration> primaryResourceStore;
 

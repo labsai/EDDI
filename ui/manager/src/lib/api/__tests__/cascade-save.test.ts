@@ -28,6 +28,7 @@ vi.mock("@eddi/app-kit/lib/api/workflows", async () => {
     getWorkflow: vi.fn(),
     getWorkflowCurrentVersion: vi.fn(),
     updateWorkflow: vi.fn(),
+    repointWorkflowResource: vi.fn(),
   };
 });
 
@@ -42,7 +43,7 @@ vi.mock("@eddi/app-kit/lib/api/agents", async () => {
 });
 
 import { updateResource } from "@eddi/app-kit/lib/api/resources";
-import { getWorkflow, getWorkflowCurrentVersion, updateWorkflow } from "@eddi/app-kit/lib/api/workflows";
+import { getWorkflow, getWorkflowCurrentVersion, repointWorkflowResource, updateWorkflow } from "@eddi/app-kit/lib/api/workflows";
 import { getAgent, getAgentCurrentVersion, updateAgent } from "@eddi/app-kit/lib/api/agents";
 
 // ── Fixtures ───────────────────────────────────────────────────────
@@ -94,7 +95,7 @@ describe("cascadeSaveResource", () => {
 
       const result = await cascadeSaveResource(RT, "res1", 1, { data: "test" });
 
-      expect(updateResource).toHaveBeenCalledWith(RT, "res1", 1, { data: "test" });
+      expect(updateResource).toHaveBeenCalledWith(RT, "res1", 1, { data: "test" }, undefined);
       expect(result).toEqual({ newResourceVersion: 2 });
     });
 
@@ -113,6 +114,33 @@ describe("cascadeSaveResource", () => {
   });
 
   describe("with cascade context (full cascade)", () => {
+    it("lets the server repoint a workflow whose read hides a credential", async () => {
+      vi.mocked(updateResource).mockResolvedValue({
+        location: "eddi://ai.labs.rules/rulestore/rulesets/res1?version=2",
+      });
+      const workflow = makeWorkflow("eddi://ai.labs.rules/rulestore/rulesets/res1?version=1");
+      workflow.workflowSteps[1]!.config.nested = [{ apiKey: "<redacted: a plaintext credential>" }];
+      vi.mocked(getWorkflow).mockResolvedValue(workflow);
+      vi.mocked(repointWorkflowResource).mockResolvedValue({
+        location: "/workflowstore/workflows/wf1?version=2",
+      });
+      vi.mocked(getAgent).mockResolvedValue({
+        workflows: ["eddi://ai.labs.workflow/workflowstore/workflows/wf1?version=1"],
+      });
+      vi.mocked(updateAgent).mockResolvedValue({ location: "/agentstore/agents/agent1?version=2" });
+
+      const result = await cascadeSaveResource(RT, "res1", 1, {}, CONTEXT);
+
+      expect(result).toEqual({ newResourceVersion: 2, newWorkflowVersion: 2, newAgentVersion: 2 });
+      expect(updateWorkflow).not.toHaveBeenCalled();
+      expect(repointWorkflowResource).toHaveBeenCalledWith(
+        "wf1",
+        1,
+        "eddi://ai.labs.rules/rulestore/rulesets/res1?version=2",
+        undefined,
+      );
+    });
+
     it("saves resource → updates workflow → updates agent", async () => {
       vi.mocked(updateResource).mockResolvedValue({
         location: "eddi://ai.labs.rules/rulestore/rulesets/res1?version=2",
@@ -651,8 +679,8 @@ describe("cascadeSaveResource", () => {
         RT, "res1", partial.newResourceVersion!, {}, partial.retryContext,
       );
 
-      expect(updateResource).toHaveBeenLastCalledWith(RT, "res1", 2, {});
-      expect(updateWorkflow).toHaveBeenLastCalledWith("wf1", 5, expect.anything());
+      expect(updateResource).toHaveBeenLastCalledWith(RT, "res1", 2, {}, undefined);
+      expect(updateWorkflow).toHaveBeenLastCalledWith("wf1", 5, expect.anything(), undefined);
       expect(vi.mocked(updateAgent).mock.lastCall![1]).toBe(1);
       expect(vi.mocked(updateAgent).mock.lastCall![2].workflows).toEqual([
         "eddi://ai.labs.workflow/workflowstore/workflows/wf1?version=6",
@@ -1017,7 +1045,7 @@ describe("compatible agent versions", () => {
   it("a cascade save without the option writes a breaking version", async () => {
     primeCascade();
     await cascadeSaveResource(RT, "res1", 1, {}, CONTEXT);
-    expect(vi.mocked(updateAgent).mock.calls[0]![3]).toBeUndefined();
+    expect(vi.mocked(updateAgent).mock.calls[0]![3]?.compatible).toBeUndefined();
   });
 
   it("cascadeVersionUpdate threads the flag to the agent write", async () => {
@@ -1029,6 +1057,22 @@ describe("compatible agent versions", () => {
   it("cascadeVersionUpdate stays breaking with compatible: false", async () => {
     primeCascade();
     await cascadeVersionUpdate(RT, "res1", 1, 2, CONTEXT, { compatible: false });
-    expect(vi.mocked(updateAgent).mock.calls[0]![3]).toBeUndefined();
+    expect(vi.mocked(updateAgent).mock.calls[0]![3]?.compatible).toBeUndefined();
+  });
+
+  it("gives every write of one save the same reason and changeset", async () => {
+    primeCascade();
+    const change = { note: "why", changesetId: "cs-1" };
+    await cascadeSaveResource(RT, "res1", 1, {}, CONTEXT, { change });
+    expect(vi.mocked(updateResource).mock.calls[0]![4]).toEqual(change);
+    expect(vi.mocked(updateWorkflow).mock.calls[0]![3]).toEqual(change);
+    expect(vi.mocked(updateAgent).mock.calls[0]![3]?.change).toEqual(change);
+
+    vi.mocked(updateWorkflow).mockClear();
+    vi.mocked(updateAgent).mockClear();
+    primeCascade();
+    await cascadeVersionUpdate(RT, "res1", 1, 2, CONTEXT, { change });
+    expect(vi.mocked(updateWorkflow).mock.calls[0]![3]).toEqual(change);
+    expect(vi.mocked(updateAgent).mock.calls[0]![3]?.change).toEqual(change);
   });
 });

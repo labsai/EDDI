@@ -31,6 +31,7 @@ public class ChannelIntegrationConfiguration {
     private EmailControl emailControl;
     private List<ChannelTarget> targets;
     private String defaultTargetName;
+    private ChannelKeyProof keyProof;
 
     public ChannelIntegrationConfiguration() {
         this.platformConfig = new HashMap<>();
@@ -129,6 +130,19 @@ public class ChannelIntegrationConfiguration {
 
     public void setEmailControl(EmailControl emailControl) {
         this.emailControl = emailControl;
+    }
+
+    /**
+     * What the last save proved about the application this integration declares
+     * (see {@link ChannelKeyProof}); server-written, null when no save has proved
+     * one, as for a restored or directly written document.
+     */
+    public ChannelKeyProof getKeyProof() {
+        return keyProof;
+    }
+
+    public void setKeyProof(ChannelKeyProof keyProof) {
+        this.keyProof = keyProof;
     }
 
     /**

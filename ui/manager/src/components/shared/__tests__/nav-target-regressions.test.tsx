@@ -103,14 +103,14 @@ describe("command palette page and action entries", () => {
     [/^Dashboard$/, "/manage"],
     [/^Agents$/, "/manage/agents"],
     [/^Workflows$/, "/manage/workflows"],
-    [/^Groups$/, "/manage/groups"],
+    [/^Agent teams$/, "/manage/groups"],
     [/^Resources$/, "/manage/resources"],
     [/^Conversations$/, "/manage/conversations"],
     [/^Logs$/, "/manage/logs"],
-    [/^Audit Trail$/, "/manage/audit"],
-    [/^User Data$/, "/manage/userdata"],
+    [/^Audit trail$/, "/manage/audit"],
+    [/^User data$/, "/manage/userdata"],
     [/^Create New Agent$/, "/manage/agents/wizard"],
-    [/^Open Chat$/, "/manage/chat"],
+    [/^Open test chat$/, "/manage/chat"],
   ];
 
   for (const [label, path] of ENTRIES) {

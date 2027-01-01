@@ -51,7 +51,7 @@ export function NotFoundPage({ scope = "manage" }: NotFoundPageProps) {
           to="/welcome?choose"
           className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
         >
-          {t("notFound.chooseWorkspace", "Choose a workspace")}
+          {t("notFound.chooseWorkspace", "Choose where to start")}
         </AppLink>
       </div>
     </div>

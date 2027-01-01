@@ -190,4 +190,16 @@ class ToolLoopResumerToolCallGuardrailTest {
         var refusal = MAPPER.readTree(seen.get(seen.size() - 1));
         assertFalse(refusal.get("retryAllowed").asBoolean(), "the one reprompt was spent before the pause");
     }
+
+    @Test
+    @DisplayName("require_approval: once a human approved, the finding does not stop the call again")
+    void requireApprovalRunsAfterApproval() throws Exception {
+        var task = task(entry("regex-filter", "require_approval", "patterns", "acme"));
+
+        resume(model(text("ok")), task, "acme", null);
+        verify(f.calculatorTool).calculate("acme");
+
+        resume(model(text("ok")), task, "6*7", amended("acme 2"));
+        verify(f.calculatorTool).calculate("acme 2");
+    }
 }

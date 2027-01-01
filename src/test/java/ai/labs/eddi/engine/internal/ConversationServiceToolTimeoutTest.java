@@ -179,6 +179,13 @@ class ConversationServiceToolTimeoutTest {
     // Rule 1 — effective tool timeout policy in populateHitlTimeoutBookmark
     // =========================================================================
 
+    private void assertStoredPauseWaitsWithoutTimeout() throws Exception {
+        var stored = ArgumentCaptor.forClass(ConversationMemorySnapshot.class);
+        verify(conversationMemoryStore, atLeastOnce()).storeConversationMemorySnapshotIfState(stored.capture(), any());
+        assertEquals(HitlTimeoutPolicy.WAIT_INDEFINITELY, stored.getValue().getHitlTimeoutPolicy());
+        assertNull(stored.getValue().getHitlApprovalTimeout(), "WAIT_INDEFINITELY reports no approvalTimeout");
+    }
+
     @Nested
     @DisplayName("effective tool-pause timeout policy")
     class EffectivePolicy {
@@ -198,6 +205,8 @@ class ConversationServiceToolTimeoutTest {
 
             // Demotion to WAIT_INDEFINITELY means no finite timeout schedule.
             verify(scheduleStore, never()).createSchedule(any());
+            // rt681 N3: and no duration a client would render as a deadline.
+            assertStoredPauseWaitsWithoutTimeout();
         }
 
         @Test
@@ -303,6 +312,7 @@ class ConversationServiceToolTimeoutTest {
             // WAIT_FOR_HUMAN: the re-pause must be demoted to WAIT_INDEFINITELY → no
             // finite schedule armed even though the effective policy is AUTO_REJECT.
             verify(scheduleStore, never()).createSchedule(any());
+            assertStoredPauseWaitsWithoutTimeout();
 
             // A per-guard audit entry is written.
             assertGuardAudit("hitl.tool.no_progress");

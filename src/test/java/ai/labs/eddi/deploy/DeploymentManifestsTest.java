@@ -3205,10 +3205,19 @@ class DeploymentManifestsTest {
         void rolloutsIngressAndHpa() throws IOException {
             String deployment = read(HELM_TEMPLATES.resolve("deployment.yaml"));
             assertTrue(deployment.contains("command: [\"sleep\", \"{{ $preStop }}\"]"), "EDDI needs a preStop sleep");
-            assertTrue(deployment.contains("(add $drain 3 $preStop)"), "the grace check must count the preStop sleep");
+            assertTrue(deployment.contains("(add $drain 4 $preStop)"), "the grace check must count the preStop sleep and the response timeout");
             String ingress = read(HELM_TEMPLATES.resolve("ingress.yaml"));
             assertTrue(ingress.contains("nginx.ingress.kubernetes.io/proxy-read-timeout"), "SSE needs a read timeout above 60 s");
             assertTrue(ingress.contains("nginx.ingress.kubernetes.io/proxy-buffering\" \"off\""), "SSE must not be buffered");
+            Matcher bodyLimit = Pattern.compile("(?m)^quarkus\\.http\\.limits\\.max-body-size=(\\d+)M$")
+                    .matcher(read(Path.of("src/main/resources/application.properties")));
+            assertTrue(bodyLimit.find(), "quarkus.http.limits.max-body-size is given in M");
+            long bodyLimitBytes = Long.parseLong(bodyLimit.group(1)) * 1024 * 1024;
+            assertEquals(bodyLimitBytes, chartValues().path("ingress").path("proxyBodySize").asLong(),
+                    "the controller's 1 MB default refuses uploads EDDI accepts; the Ingress must allow EDDI's own body limit");
+            assertTrue(ingress.contains("(dig \"proxyBodySize\" " + bodyLimitBytes + " .Values.ingress)"),
+                    "a release that reuses values without the key gets the same limit");
+            assertFalse(ingress.contains("merge "), "merge takes an annotation of 0 or \"\" for unset and overrides the operator's");
             assertTrue(ingress.contains("path: /mcp") && ingress.contains("upstream-hash-by"), "/mcp needs client affinity");
             assertTrue(chartValues().path("autoscaling").path("targetMemoryUtilizationPercentage").isNull(),
                     "a JVM's memory never shrinks back: a memory target ratchets the HPA to maxReplicas");
@@ -3277,6 +3286,21 @@ class DeploymentManifestsTest {
                             + " so an unescaped special character makes EDDI and the NATS server disagree");
         }
 
+        @Test
+        @DisplayName("the external PostgreSQL credentials are escaped for the properties file EDDI loads")
+        void externalPostgresCredentialsAreEscapedForTheirPropertiesFile() throws IOException {
+            String secret = read(HELM_TEMPLATES.resolve("secret.yaml"));
+            assertTrue(
+                    secret.contains("quarkus.datasource.username={{ include \"eddi.propertyValue\" (required \"eddi.datastore.externalJdbcUsername")
+                            && secret.contains(
+                                    "quarkus.datasource.password={{ include \"eddi.propertyValue\" (required \"eddi.datastore.externalJdbcPassword"),
+                    "secret.yaml must write eddi.datastore.externalJdbcUsername/externalJdbcPassword through eddi.propertyValue,"
+                            + " and still require both: raw, a backslash or ${ in either reaches EDDI changed");
+            // Escaping the vault key would change the effective key of existing installs.
+            assertTrue(secret.contains("eddi.vault.master-key={{ required "),
+                    "secret.yaml must keep writing eddi.vault.master-key as it is");
+        }
+
         /**
          * The escaping is only right if what EDDI finally reads equals the raw value,
          * and that is decided by two readers the chart does not control:
@@ -3313,7 +3337,8 @@ class DeploymentManifestsTest {
 
             List<String> values = new ArrayList<>(List.of("plain-0123", "ab\\cd", "ab${x}cd", "ab$$cd", "ab$cd", "ab\\$cd",
                     "ab\\${x}", "ends$", "$$${y}", "a\\\\$b", "\\", "$", "${", "${}", "line\nbreak", "cr\rhere", " leading",
-                    "\tleading", "a=b:c#d!e", "a{b}c", "openssl/base64+=="));
+                    "\tleading", "a=b:c#d!e", "a{b}c", "openssl/base64+==", "nel\u0085x", "${nel}\u0085", "ls\u2028x", "ps\u2029x",
+                    "trailing ", "trailing\t", "two  ", "slash\\ ", " ", "\t", "${x} "));
             Random random = new Random(20261202);
             String alphabet = "ab$\\{}:= #!";
             for (int i = 0; i < 2000; i++) {
@@ -3323,6 +3348,9 @@ class DeploymentManifestsTest {
                 }
                 values.add(value.toString());
             }
+            assertTrue(body.contains("{{- if hasSuffix \" \" $v }}{{ $v = printf \"%s\\\\u0020\" (trimSuffix \" \" $v) }}"
+                    + "{{ else if hasSuffix \"\\t\" $v }}{{ $v = printf \"%s\\\\u0009\" (trimSuffix \"\\t\" $v) }}{{ end -}}"),
+                    "eddi.propertyValue no longer escapes a trailing blank, which gets lost in the render");
             List<String> changed = new ArrayList<>();
             for (String raw : values) {
                 String escaped = raw;
@@ -3334,6 +3362,11 @@ class DeploymentManifestsTest {
                 for (String[] r : replacements) {
                     escaped = escaped.replace(r[0], r[1]);
                 }
+                if (escaped.endsWith(" ") || escaped.endsWith("\t")) {
+                    escaped = escaped.substring(0, escaped.length() - 1) + (escaped.endsWith(" ") ? "\\u0020" : "\\u0009");
+                }
+                assertTrue(escaped.equals(escaped.stripTrailing()) && escaped.chars().noneMatch(ch -> "\u0085\u2028\u2029".indexOf(ch) >= 0),
+                        "YAML or the render would change [" + escaped + "]");
                 if (escaped.startsWith(" ") || escaped.startsWith("\t")) {
                     escaped = "\\" + escaped;
                 }
@@ -3383,6 +3416,10 @@ class DeploymentManifestsTest {
                     case 'r' -> out.append('\r');
                     case 't' -> out.append('\t');
                     case '\\', '"' -> out.append(next);
+                    case 'u' -> {
+                        out.append((char) Integer.parseInt(literal.substring(i + 1, i + 5), 16));
+                        i += 4;
+                    }
                     default -> throw new AssertionError("unhandled escape \\" + next + " in a Go string literal: " + literal);
                 }
             }
@@ -3571,10 +3608,134 @@ class DeploymentManifestsTest {
         }
 
         /**
+         * {@code eddi.jvm.extraJdkJavaOptions} sets {@code JDK_JAVA_OPTIONS} on the
+         * pod, which replaces the image's value instead of appending to it. The
+         * template therefore restates the image's flags (the Jlama Vector API module,
+         * exit on OOM, the Java4Shell mitigation) before the operator's options. If the
+         * Dockerfile's line changes and the chart's copy does not, every deployment
+         * that sets the value silently loses or keeps the wrong flags.
+         */
+        @Test
+        @DisplayName("the chart's JDK_JAVA_OPTIONS restates the image's flags exactly, and only when the value is set")
+        void extraJdkJavaOptionsRestatesImageFlags() throws IOException {
+            String dockerfileLine = read(Path.of("src", "main", "docker", "Dockerfile")).lines()
+                    .filter(line -> line.startsWith("ENV JDK_JAVA_OPTIONS="))
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("no active ENV JDK_JAVA_OPTIONS= line in the Dockerfile"));
+            Matcher image = Pattern.compile("^ENV JDK_JAVA_OPTIONS=\"([^\"]+)\"$").matcher(dockerfileLine);
+            assertTrue(image.matches(), "unexpected ENV JDK_JAVA_OPTIONS form: " + dockerfileLine);
+
+            String deployment = read(HELM_TEMPLATES.resolve("deployment.yaml"));
+            Matcher chart = Pattern.compile("- name: JDK_JAVA_OPTIONS\\s+value: \\{\\{ printf \"(.+?) %s\" \\. \\| quote }}").matcher(deployment);
+            assertTrue(chart.find(), "deployment.yaml must set JDK_JAVA_OPTIONS as printf \"<image flags> %s\" of eddi.jvm.extraJdkJavaOptions");
+            assertEquals(image.group(1), chart.group(1),
+                    "deployment.yaml restates the image's JDK_JAVA_OPTIONS for eddi.jvm.extraJdkJavaOptions; keep it equal to the Dockerfile");
+
+            int guard = deployment.indexOf("{{- with (dig \"jvm\" \"extraJdkJavaOptions\" \"\" .Values.eddi) }}");
+            assertTrue(guard >= 0 && guard < chart.start(),
+                    "JDK_JAVA_OPTIONS must render only when eddi.jvm.extraJdkJavaOptions is set, so the default install keeps the image's value");
+
+            JsonNode values = YAML.readTree(HELM.resolve("values.yaml").toFile());
+            assertEquals("", values.path("eddi").path("jvm").path("extraJdkJavaOptions").asText("missing"),
+                    "eddi.jvm.extraJdkJavaOptions must default to empty: unset leaves the image's JDK_JAVA_OPTIONS alone");
+        }
+
+        /**
+         * Large uploads ({@code eddi.attachments.large.*}) are opt-in: an existing
+         * release must render as before, so every value is empty and each line it can
+         * add sits behind its own condition. An ephemeral-storage limit is the sharpest
+         * case, because Kubernetes evicts a running pod that passes one it never had.
+         */
+        @Test
+        @DisplayName("large uploads change nothing until eddi.attachments.large is set")
+        void largeUploadsAreOptIn() throws IOException {
+            JsonNode eddi = YAML.readTree(HELM.resolve("values.yaml").toFile()).path("eddi");
+            JsonNode large = eddi.path("attachments").path("large");
+            assertEquals("", large.path("maxSizeBytes").asText("missing"), "large uploads must stay off by default");
+            assertEquals("", large.path("maxTotalBytesPerUser").asText("missing"));
+            assertEquals("", large.path("workDir").path("maxBytes").asText("missing"));
+            JsonNode volume = large.path("workDir").path("volume");
+            assertTrue(volume.isObject() && volume.isEmpty(), "no work-directory volume by default: " + volume);
+            for (String kind : List.of("requests", "limits")) {
+                assertTrue(eddi.path("resources").path(kind).path("ephemeral-storage").isMissingNode(),
+                        "eddi.resources." + kind + " must not set ephemeral-storage by default: a new limit evicts running pods");
+            }
+
+            // Resources pass through whole, so an operator's ephemeral-storage reaches the
+            // pod.
+            String deployment = stripGoComments(read(HELM_TEMPLATES.resolve("deployment.yaml")));
+            assertTrue(deployment.contains("{{- toYaml .Values.eddi.resources | nindent 12 }}"));
+
+            assertTrue(deployment.contains("{{- $documentsVolume := dig \"attachments\" \"large\" \"workDir\" \"volume\" dict .Values.eddi }}"),
+                    "read with dig: the values stored by an older chart have no such block (helm upgrade --reuse-values)");
+            assertGuarded(deployment, "{{- with $documentsVolume }}", "- name: documents\\s+\\{\\{- toYaml \\. \\| nindent 10 }}");
+            assertGuarded(deployment, "{{- if $documentsVolume }}", "- name: documents\\s+mountPath: /opt/eddi/documents");
+
+            String configMap = stripGoComments(read(HELM_TEMPLATES.resolve("configmap.yaml")));
+            assertTrue(Pattern.compile("EDDI_UPDATE_CHECK_ENABLED: [^\\n]*\\s+\\{\\{- end }}").matcher(configMap).find(),
+                    "the updateCheck condition must close before the large-upload settings: values without updateCheck would drop them");
+            assertGuarded(configMap, "{{- with include \"eddi.largeUploadBytes\" . }}",
+                    "EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES: \\{\\{ \\. \\| quote }}");
+            assertGuarded(configMap, "{{- with include \"eddi.largeUploadBodyBytes\" . }}",
+                    "QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE: \\{\\{ \\. \\| quote }}");
+            assertGuarded(configMap, "{{- if dig \"attachments\" \"large\" \"workDir\" \"volume\" dict .Values.eddi }}",
+                    "EDDI_ATTACHMENTS_LARGE_WORK_DIR: \"/opt/eddi/documents\"");
+            for (String setting : List.of("EDDI_ATTACHMENTS_MAX_TOTAL_BYTES_PER_USER", "EDDI_ATTACHMENTS_LARGE_WORK_DIR_MAX_BYTES")) {
+                assertTrue(Pattern.compile("\\{\\{- with include \"eddi\\.wholeBytes\" [^\\n]*}}\\s+" + setting + ": \\{\\{ \\. \\| quote }}")
+                        .matcher(configMap).find(), setting + " must render only when its value is set");
+            }
+            String helpers = read(HELM_TEMPLATES.resolve("_helpers.tpl"));
+            assertTrue(helpers.contains("regexMatch \"^(0|[1-9][0-9]*)?$\" $v"), "a leading zero must fail: int64 reads it as 0, which means off");
+            assertTrue(
+                    Pattern.compile("kindIs \"string\" \\$v -}}\\s+\\{\\{- \\$v = \\$v \\| toString -}}\\s+\\{\\{- if not \\(regexMatch")
+                            .matcher(helpers).find(),
+                    "a json.Number is of kind string, and regexMatch fails on it");
+            assertTrue(helpers.contains("9223372036853727231 }}{{ fail "), "a size the 1 MiB of framing would overflow must fail");
+            assertTrue(helpers.contains("(ne $v (printf \"%d\" $bytes))") && helpers.contains("(ne $v (float64 $bytes))"),
+                    "a number int64 cannot hold, or a fraction, must fail instead of rendering another size");
+            String ingress = stripGoComments(read(HELM_TEMPLATES.resolve("ingress.yaml")));
+            assertTrue(
+                    ingress.contains("{{- $largeBody := include \"eddi.largeUploadBodyBytes\" . }}")
+                            && ingress.contains("{{- $bodySize = $largeBody }}"),
+                    "the Ingress body limit no longer follows a large upload limit");
+        }
+
+        /** {@code body} (a regex) must follow {@code guard} directly. */
+        private void assertGuarded(String template, String guard, String body) {
+            assertTrue(Pattern.compile(Pattern.quote(guard) + "\\s+(#[^\\n]*\\s+)*" + body).matcher(template).find(),
+                    "expected '" + body + "' directly behind " + guard);
+        }
+
+        /**
+         * The chart's body limit replaces EDDI's own (the 60M default), so it must
+         * never be the lower of the two; and the environment variables must name
+         * properties EDDI reads, since a misspelt one is ignored without an error.
+         */
+        @Test
+        @DisplayName("the large-upload settings match EDDI's own properties and body limit")
+        void largeUploadSettingsMatchEddi() throws IOException {
+            String properties = read(Path.of("src", "main", "resources", "application.properties"));
+            assertTrue(Pattern.compile("(?m)^quarkus\\.http\\.limits\\.max-body-size=60M\\r?$").matcher(properties).find(),
+                    "application.properties changed the default body limit: change eddi.largeUploadBodyBytes in _helpers.tpl with it");
+            String helpers = stripGoComments(read(HELM_TEMPLATES.resolve("_helpers.tpl")));
+            assertTrue(helpers.contains("{{- if gt (add $large 1048576) " + 60L * 1024 * 1024 + " }}{{ add $large 1048576 }}"),
+                    "the chart raises the body limit to the large limit plus 1 MiB, and only above EDDI's 60M");
+
+            String configMap = read(HELM_TEMPLATES.resolve("configmap.yaml"));
+            for (String property : List.of("eddi.attachments.large.max-size-bytes", "eddi.attachments.max-total-bytes-per-user",
+                    "eddi.attachments.large.work-dir-max-bytes", "eddi.attachments.large.work-dir")) {
+                assertTrue(Pattern.compile("(?m)^#?" + Pattern.quote(property) + "=").matcher(properties).find(),
+                        property + " is not a property of EDDI");
+                String variable = property.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_");
+                assertTrue(configMap.contains("  " + variable + ": "), "configmap.yaml must set " + variable);
+            }
+        }
+
+        /**
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "3.0.0";
+        private static final String EXPECTED_CHART_VERSION = "3.3.3";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and
@@ -5200,24 +5361,20 @@ class DeploymentManifestsTest {
         }
 
         /**
-         * {@code SetAccessRuleProtection} only changes the in-memory ACL; the copied
-         * inherited ACEs stay inherited in that object, so {@code RemoveAccessRule}
-         * cannot match them and Users / Authenticated Users survived on
-         * first-login.txt. The ACL has to be written and read back first.
+         * Editing a file's existing ACL once left entries behind: copied inherited
+         * entries cannot be removed from the object in memory. The rules are therefore
+         * built from scratch, for a fixed list of accounts, and take nothing over.
          */
         @Test
-        @DisplayName("install.ps1 persists the broken inheritance before removing broad ACEs")
-        void powerShellPersistsAclBeforeRemovingInheritedRules() throws IOException {
+        @DisplayName("install.ps1 writes new access rules for secret files instead of editing the old ones")
+        void powerShellReplacesTheAccessRulesOfSecretFiles() throws IOException {
             String ps1 = read(INSTALL_PS1).replace("\r\n", "\n");
-            String protect = InstallerGrafanaCredential.functionBody(ps1, "function Protect-SensitiveFile([string]$SecurePath) {")
-                    .replaceAll("#[^\n]*", "");
-            int protection = protect.indexOf("$acl.SetAccessRuleProtection($true, $true)");
-            int persist = protect.indexOf("Set-Acl", protection);
-            int reload = protect.indexOf("$acl = Get-Acl $SecurePath", protection);
-            int removal = protect.indexOf("foreach ($rule in $acl.Access)");
-            assertTrue(protection >= 0 && persist > protection && reload > persist && removal > reload,
-                    INSTALL_PS1 + ": Protect-SensitiveFile must Set-Acl and re-read the ACL between "
-                            + "SetAccessRuleProtection and the removal loop, or inherited broad ACEs survive");
+            String protect = InstallerGrafanaCredential.functionBody(ps1, "function Protect-SensitiveFile([string]$SecurePath) {");
+            assertTrue(protect.contains("Get-OwnerOnlySecurity $false") && !protect.contains("Get-Acl"),
+                    INSTALL_PS1 + ": Protect-SensitiveFile must not start from the file's existing rules");
+            String rules = InstallerGrafanaCredential.functionBody(ps1, "function Get-OwnerOnlySecurity([bool]$Folder) {");
+            assertTrue(rules.contains("$security.SetAccessRuleProtection($true, $false)"),
+                    INSTALL_PS1 + ": inherited rules must be dropped, not copied");
         }
 
         private record BannerRun(int exitCode, String output, String curlArguments) {

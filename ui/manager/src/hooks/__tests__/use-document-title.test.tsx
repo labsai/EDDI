@@ -38,7 +38,7 @@ describe("useDocumentTitle", () => {
 
   it("titles a section from its first path segment", () => {
     expect(titleFor("/manage/agents")).toBe("Agents — EDDI Manager");
-    expect(titleFor("/manage/groups")).toBe("Groups — EDDI Manager");
+    expect(titleFor("/manage/groups")).toBe("Agent teams — EDDI Manager");
   });
 
   // Every one of these rendered its raw lowercase segment before.
@@ -57,10 +57,10 @@ describe("useDocumentTitle", () => {
 
   // A sub-page is a different page and needs a different title (WCAG 2.4.2).
   it.each([
-    ["/manage/groups/wizard", "Group Setup Wizard"],
-    ["/manage/groups/templates", "Group Templates"],
-    ["/manage/agents/wizard", "Agent Wizard"],
-    ["/manage/conversations/monitoring", "Conversation Monitoring"],
+    ["/manage/groups/wizard", "New agent team"],
+    ["/manage/groups/templates", "Team templates"],
+    ["/manage/agents/wizard", "New agent"],
+    ["/manage/conversations/monitoring", "Active conversations"],
   ])("gives %s its own title, not the section's", (path, label) => {
     expect(titleFor(path)).toBe(`${label} — EDDI Manager`);
   });
@@ -69,12 +69,12 @@ describe("useDocumentTitle", () => {
     // The id in the middle is why this matches on the LAST segment rather than a
     // path prefix — a prefix match could never see "workspace".
     expect(titleFor("/manage/groups/grp-123/workspace")).toBe(
-      "Standing Team Workspace — EDDI Manager",
+      "Backlog & schedule — EDDI Manager",
     );
   });
 
   it("keeps the section title when the trailing segment is an id", () => {
-    expect(titleFor("/manage/groups/grp-123")).toBe("Groups — EDDI Manager");
+    expect(titleFor("/manage/groups/grp-123")).toBe("Agent teams — EDDI Manager");
     expect(titleFor("/manage/channels/ch-1")).toBe("Channels — EDDI Manager");
   });
 

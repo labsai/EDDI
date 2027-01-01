@@ -92,8 +92,9 @@ public class AttachmentShareService {
                 "this part of the file cannot be shared"), MIME_TYPE(
                         "this kind of file may not be shared"), DEPTH("files cannot be passed on any further from here"), FILES_PER_SHARE(
                                 "too many files for one share"), SHARES_PER_TURN("too many files shared this turn"), TARGET(
-                                        "files can only be shared with a conversation started for it"), GRANT_FAILED(
-                                                "the file could not be shared"), UNAVAILABLE("file sharing is not available");
+                                        "files can only be shared with a conversation started for it"), UNREACHABLE(
+                                                StoredFileProblem.UNREACHABLE.sentence()), GRANT_FAILED(
+                                                        "the file could not be shared"), UNAVAILABLE("file sharing is not available");
 
         private final String text;
 
@@ -222,14 +223,31 @@ public class AttachmentShareService {
     }
 
     /**
+     * {@link #mayRead} for a share: {@code null} when the conversation may read the
+     * blob; a store that does not answer is not a file that is missing.
+     */
+    private static Refusal refusalToRead(IAttachmentStore store, String storageRef, String conversationId) {
+        try {
+            return store.getMetadata(storageRef, conversationId) != null ? null : Refusal.NOT_FOUND;
+        } catch (Exception e) {
+            LOGGER.debugf("Conversation '%s' may not share an attachment: %s", LogSanitizer.sanitize(conversationId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return StoredFileProblem.of(e).filter(StoredFileProblem.UNREACHABLE::equals).isPresent() ? Refusal.UNREACHABLE : Refusal.NOT_FOUND;
+        }
+    }
+
+    /**
      * Resolves what a model wrote to entries of {@code listing}: an exact display
-     * name first, then a 1-based entry number. A name that matches several entries
-     * is refused with their numbers. A name with a part suffix ({@code #u3},
-     * {@code #p4-9}) on a listed file resolves to an entry for that part — its unit
-     * is turned into pages only when it is shared ({@link #share}, under the
-     * policy's split) — or is refused when this service has no document structure.
-     * Anything else is "not found" — the same text whether the file exists
-     * somewhere else or nowhere, so the answer is no oracle.
+     * name first, then a number of the listing's numbering. A name that matches
+     * several entries is refused with their numbers, a number whose entry is gone
+     * is refused, and so is a text that names one file and numbers another
+     * ({@link ConversationListing#nameNumberClash}). A name with a part suffix
+     * ({@code #u3}, {@code #p4-9}) on a listed file resolves to an entry for that
+     * part — its unit is turned into pages only when it is shared ({@link #share},
+     * under the policy's split) — or is refused when this service has no document
+     * structure. Anything else is "not found" — the same text whether the file
+     * exists somewhere else or nowhere, so the answer is no oracle; a listing the
+     * store did not answer for completely says that instead.
      */
     public Resolution resolveNames(ConversationListing listing, List<String> names) {
         ConversationListing list = listing != null ? listing : ConversationListing.empty();
@@ -254,25 +272,52 @@ public class AttachmentShareService {
                     matches.add(i);
                 }
             }
+            Optional<String> clash = list.nameNumberClash(parsed.name(),
+                    matches.stream().map(i -> list.entries().get(i).rootRef()).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                countRefusal(Refusal.AMBIGUOUS);
+                refused.add(new ShareResult.Refused(requested, "ambiguous: " + clash.get()));
+                continue;
+            }
             if (matches.size() > 1) {
                 // A number is only an alias when no file is itself named that: a bare
-                // "2" selects the file called "2" first, so it is never offered then.
+                // "2" is then unclear, so it is never offered.
                 // Each number with the type and size listAttachments also shows: the
                 // model sees no numbered list, so this is how it tells which is which.
-                String candidates = matches.stream().filter(i -> !displayNames.contains(String.valueOf(i + 1)))
-                        .map(i -> (i + 1) + ": " + list.entries().get(i).mimeType() + ", " + list.entries().get(i).sizeBytes() + " bytes")
-                        .collect(Collectors.joining("; "));
+                List<ConversationListing.Entry> named = matches.stream().map(list.entries()::get).toList();
+                String choice;
+                if (list.numbersOf(named).isEmpty()) {
+                    choice = "; call listAttachments and name one by its number";
+                } else {
+                    String candidates = named.stream().filter(e -> !displayNames.contains(String.valueOf(list.numberOf(e))))
+                            .map(e -> list.numberOf(e) + ": " + e.mimeType() + ", " + e.sizeBytes() + " bytes").collect(Collectors.joining("; "));
+                    choice = candidates.isEmpty() ? "; rename one of them to tell them apart" : "; name one by its number (" + candidates + ")";
+                }
                 countRefusal(Refusal.AMBIGUOUS);
-                refused.add(new ShareResult.Refused(requested, "ambiguous: " + matches.size() + " files have this name"
-                        + (candidates.isEmpty() ? "; rename one of them to tell them apart" : "; name one by its number (" + candidates + ")")));
+                refused.add(new ShareResult.Refused(requested, "ambiguous: " + matches.size() + " files have this name" + choice));
                 continue;
             }
-            Integer index = matches.isEmpty() ? listingNumber(parsed.name(), displayNames.size()) : matches.get(0);
-            if (index == null) {
-                refuse(refused, requested, Refusal.NOT_FOUND);
-                continue;
+            ConversationListing.Entry entry;
+            if (!matches.isEmpty()) {
+                entry = list.entries().get(matches.get(0));
+            } else {
+                ConversationListing.Numbered numbered = list.byNumber(parsed.name()).orElse(null);
+                if (list.incomplete() && (numbered == null || numbered.entry() == null)) {
+                    // Not listed is not gone while the store does not answer.
+                    refuse(refused, requested, Refusal.UNREACHABLE);
+                    continue;
+                }
+                if (numbered == null) {
+                    refuse(refused, requested, Refusal.NOT_FOUND);
+                    continue;
+                }
+                if (numbered.entry() == null) {
+                    countRefusal(Refusal.NOT_FOUND);
+                    refused.add(new ShareResult.Refused(requested, numbered.gone()));
+                    continue;
+                }
+                entry = numbered.entry();
             }
-            ConversationListing.Entry entry = list.entries().get(index);
             if (parsed.hasPart()) {
                 if (entry.derived()) {
                     refuse(refused, requested, Refusal.NOT_FOUND);
@@ -302,15 +347,6 @@ public class AttachmentShareService {
         // Never cut between the halves of a surrogate pair (an emoji, say).
         int end = Character.isHighSurrogate(s.charAt(MAX_ECHO_CHARS - 1)) ? MAX_ECHO_CHARS - 1 : MAX_ECHO_CHARS;
         return s.substring(0, end) + "…";
-    }
-
-    /** The 0-based index a 1-based entry number names, or {@code null}. */
-    private static Integer listingNumber(String name, int size) {
-        if (name.isEmpty() || name.length() > 9 || !name.chars().allMatch(Character::isDigit)) {
-            return null;
-        }
-        int number = Integer.parseInt(name);
-        return number >= 1 && number <= size ? number - 1 : null;
     }
 
     /**
@@ -352,6 +388,81 @@ public class AttachmentShareService {
      */
     public ShareResult share(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
                              String targetConversationId, ShareReason reason, SharePolicy policy, ShareParties parties) {
+        return share(sourceConversationId, listing, selectors, targetConversationId, reason, policy, parties, List.of());
+    }
+
+    /**
+     * {@link #share(String, ConversationListing, List, String, ShareReason, SharePolicy, ShareParties)}
+     * for the second attempt of one call, whose first target was granted files and
+     * then did not take them. A grant cannot be withdrawn, so without this the
+     * first attempt could use up the allowance the second one needs.
+     *
+     * @param grantedBefore
+     *            storage references of the files the same call has already granted,
+     *            one entry per grant. Each entry lets that file be granted once
+     *            more although {@code maxSharesPerTurn} is reached. Every other
+     *            check applies, and the grant is counted like any other
+     */
+    public ShareResult share(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
+                             String targetConversationId, ShareReason reason, SharePolicy policy, ShareParties parties,
+                             List<String> grantedBefore) {
+        return run(sourceConversationId, listing, selectors, targetConversationId, reason, policy, parties, true, grantedBefore);
+    }
+
+    /**
+     * Every check of {@link #share}, for a target that does not exist yet: the
+     * files that would be shared (each with its part resolved to pages) and the
+     * ones refused, with the same texts. Nothing is granted, counted, metered or
+     * audited — the caller hands the vetted references to the code that creates the
+     * target and grants them, then reports what arrived through
+     * {@link #recordDelivered}. The per-turn cap counts this call's vetted files
+     * too, so a call never vets more than the turn has left.
+     * <p>
+     * For {@code delegate_to_group}: the group conversation is created, and its
+     * files granted, inside the discussion start
+     * ({@code GroupAttachmentBinder#materializeAttachments}, which checks again
+     * that the source can read each reference).
+     *
+     * @param reason
+     *            the path the files are about to take
+     */
+    public ShareResult vet(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
+                           ShareReason reason, SharePolicy policy) {
+        return run(sourceConversationId, listing, selectors, null, reason, policy, ShareParties.UNKNOWN, false, List.of());
+    }
+
+    /**
+     * Counts, meters and audits files that {@link #vet} admitted and the target's
+     * own code has since granted to {@code targetConversationId} — the half of
+     * {@link #share} that follows the grant.
+     *
+     * @param delivered
+     *            the vetted files that reached the target
+     */
+    public void recordDelivered(String sourceConversationId, String targetConversationId, ShareReason reason,
+                                List<ShareResult.Shared> delivered, SharePolicy policy, ShareParties parties) {
+        if (delivered == null || reason == null) {
+            return;
+        }
+        for (ShareResult.Shared s : delivered) {
+            if (s == null || s.selector() == null) {
+                continue;
+            }
+            if (policy != null) {
+                policy.sharesThisTurn().increment();
+            }
+            if (meterRegistry != null) {
+                meterRegistry.counter(SHARED_METER, "path", reason.tag()).increment();
+            }
+            audit(sourceConversationId, targetConversationId, reason,
+                    new ConversationListing.Entry(s.fileName(), s.selector(), s.mimeType(), s.sizeBytes(), false, s.selector().storageRef()),
+                    parties != null ? parties : ShareParties.UNKNOWN);
+        }
+    }
+
+    private ShareResult run(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
+                            String targetConversationId, ShareReason reason, SharePolicy policy, ShareParties parties, boolean grant,
+                            List<String> grantedBefore) {
         List<ShareResult.Shared> shared = new ArrayList<>();
         List<ShareResult.Refused> refused = new ArrayList<>();
         if (selectors == null || selectors.isEmpty()) {
@@ -362,8 +473,8 @@ public class AttachmentShareService {
         Refusal callRefusal = null;
         if (store == null || reason == null || policy == null) {
             callRefusal = Refusal.UNAVAILABLE;
-        } else if (isBlank(sourceConversationId) || isBlank(targetConversationId)
-                || sourceConversationId.equals(targetConversationId)) {
+        } else if (isBlank(sourceConversationId)
+                || grant && (isBlank(targetConversationId) || sourceConversationId.equals(targetConversationId))) {
             callRefusal = Refusal.TARGET;
         } else if (!sourceConversationId.equals(list.conversationId())) {
             // A listing built for another conversation (or the empty one) holds
@@ -372,6 +483,7 @@ public class AttachmentShareService {
         }
         int sharedByThisCall = 0;
         int partsTried = 0;
+        List<String> regrantable = new ArrayList<>(grantedBefore);
         Set<AttachmentSelector> seen = new HashSet<>();
         for (AttachmentSelector selector : selectors) {
             if (selector != null && !seen.add(selector)) {
@@ -405,8 +517,9 @@ public class AttachmentShareService {
             }
             // A stale listing cannot widen access, and a file the source cannot read
             // keeps its name to itself.
-            if (!mayRead(listed.get().rootRef(), sourceConversationId)) {
-                refuse(refused, UNKNOWN_FILE, Refusal.NOT_FOUND);
+            Refusal unread = refusalToRead(store, listed.get().rootRef(), sourceConversationId);
+            if (unread != null) {
+                refuse(refused, UNKNOWN_FILE, unread);
                 continue;
             }
             ConversationListing.Entry e = listed.get();
@@ -425,7 +538,9 @@ public class AttachmentShareService {
             }
             // Check now, count after the grant: safe because the tool calls of a turn
             // run one at a time (TurnCounter), so nothing races the slot in between.
-            if (policy.sharesThisTurn().get() >= policy.maxSharesPerTurn()) {
+            // A vetting call counts nothing yet, so its own admitted files count here.
+            if (policy.sharesThisTurn().get() + (grant ? 0 : sharedByThisCall) >= policy.maxSharesPerTurn()
+                    && !regrantable.contains(e.selector().storageRef())) {
                 refuse(refused, name, Refusal.SHARES_PER_TURN);
                 continue;
             }
@@ -443,7 +558,7 @@ public class AttachmentShareService {
                 try {
                     // The one place a unit becomes pages; given pages are kept as sent.
                     effective = structure.resolve(e.rootRef(), sourceConversationId, selector.unit(), selector.pages(), selector.split(),
-                            policy.split());
+                            policy.split(), policy.time());
                 } catch (SelectorException ex) {
                     countRefusal(Refusal.PART_INVALID);
                     refused.add(new ShareResult.Refused(name, ex.getMessage()));
@@ -472,6 +587,12 @@ public class AttachmentShareService {
                 refuse(refused, name, Refusal.MIME_TYPE);
                 continue;
             }
+            if (!grant) {
+                // Vetted only: the target's own code grants it and recordDelivered counts it.
+                sharedByThisCall++;
+                shared.add(new ShareResult.Shared(effective, e.displayName(), e.mimeType(), e.sizeBytes()));
+                continue;
+            }
             String root = e.rootRef();
             try {
                 store.grantAccess(root, targetConversationId);
@@ -484,6 +605,8 @@ public class AttachmentShareService {
             }
             sharedByThisCall++;
             policy.sharesThisTurn().increment();
+            // Used up by any grant of the file, also one the allowance still covered.
+            regrantable.remove(effective.storageRef());
             shared.add(new ShareResult.Shared(effective, e.displayName(), e.mimeType(), e.sizeBytes()));
             if (meterRegistry != null) {
                 meterRegistry.counter(SHARED_METER, "path", reason.tag()).increment();

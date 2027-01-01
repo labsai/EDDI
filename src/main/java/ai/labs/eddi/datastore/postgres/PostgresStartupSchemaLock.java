@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.datastore.DatastoreType;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Priority;
@@ -65,11 +66,19 @@ public class PostgresStartupSchemaLock {
 
     void acquire(@Observes
     @Priority(1) StartupEvent event) {
+        OrgJobs.run("startup:PostgresStartupSchemaLock.acquire", () -> acquireBound(event));
+    }
+
+    private void acquireBound(StartupEvent event) {
         acquire();
     }
 
     void release(@Observes
     @Priority(Integer.MAX_VALUE) StartupEvent event) {
+        OrgJobs.run("startup:PostgresStartupSchemaLock.release", () -> releaseBound(event));
+    }
+
+    private void releaseBound(StartupEvent event) {
         release();
     }
 

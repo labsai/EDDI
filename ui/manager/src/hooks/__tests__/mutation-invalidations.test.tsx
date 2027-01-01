@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 vi.mock("@eddi/app-kit/lib/api/agents", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@eddi/app-kit/lib/api/agents")>()),
-  deleteAgent: vi.fn(async () => undefined),
+  deleteAgent: vi.fn(async () => ({ conversationsLeftOpen: false })),
   duplicateAgent: vi.fn(async () => ({ location: "/x/2" })),
 }));
 vi.mock("@eddi/app-kit/lib/api/agent-setup", () => ({

@@ -128,10 +128,15 @@ import { parseJsonPatch, type JsonPatchOp } from "./json-patch";
  * screen exists to stop. The backend refuses the same approved write
  * (`SelfUngatingGuard.GUARDRAIL_WRITE_REASON`); this keeps the Approve button
  * honest about it. Editing guardrails is a person's job in the LLM editor.
+ *
+ * `trusts-tool-hints`: the write turns on `trustToolHints` in an MCP
+ * configuration, which exempts whatever that server calls read-only wherever an
+ * agent exempts `mcp.readonly:*` (`SelfUngatingGuard.HINT_TRUST_REASON`).
  */
 export type GateCarryingReason =
   | "carries-gate"
   | "carries-guardrails"
+  | "trusts-tool-hints"
   | "unverifiable-body"
   | "unpinned-request"
   | "unsupported-patch-op";
@@ -188,6 +193,45 @@ function containsToolApprovalsKey(node: unknown): boolean {
 /** The same depth-agnostic test for `toolCallGuardrails` (see `carries-guardrails`). */
 function containsToolCallGuardrailsKey(node: unknown): boolean {
   return containsKey(node, "toolCallGuardrails");
+}
+
+/**
+ * Whether a write to the MCP store sets `trustToolHints`. Judges only what the
+ * preview shows: a body it cannot read is left to the backend, which refuses it
+ * on the request that really runs.
+ */
+function trustsToolHints(uri: string, body: string | null | undefined, isPatch: boolean): boolean {
+  let decoded = uri;
+  try {
+    decoded = decodeURIComponent(uri);
+  } catch {
+    // Keep the raw string, as uriTargetsLlmStore does.
+  }
+  if (!body || !decoded.toLowerCase().includes("/mcpcallsstore/mcpcalls")) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (isPatch && Array.isArray(parsed)) {
+    return parsed.some(
+      (op) =>
+        [op?.path, op?.from].some((p) => typeof p === "string" && p.toLowerCase().includes("trusttoolhints")) ||
+        containsKey(op?.value, "trustToolHints"),
+    );
+  }
+  return setsToolHintTrust(parsed);
+}
+
+/** `trustToolHints` at any depth with a value other than false or null. */
+function setsToolHintTrust(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(setsToolHintTrust);
+  if (typeof node !== "object" || node === null) return false;
+  return Object.entries(node).some(
+    ([key, value]) =>
+      (key === "trustToolHints" && value !== false && value !== null) || setsToolHintTrust(value),
+  );
 }
 
 /** The only patch operations the operator may use — see "Patches" above. */
@@ -255,6 +299,10 @@ export function findGateCarryingCalls(
     if (!preview) continue;
     const method = (preview.method ?? "").toUpperCase();
     if (method === "GET" || method === "HEAD" || method === "") continue;
+    if (trustsToolHints(preview.uri ?? "", preview.body, method === "PATCH")) {
+      found.push({ callId: call.callId, reason: "trusts-tool-hints" });
+      continue;
+    }
     if (!uriTargetsLlmStore(preview.uri)) continue;
 
     // An UNPINNED http call is previewed best-effort: per PendingToolCallView's

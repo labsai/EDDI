@@ -102,7 +102,7 @@ public class HealthPortfolioService {
      *            and the effectiveness measures are partial, the daily rows are not
      */
     public record Assessment(AgentRef agent, EffectiveHealthProfile profile, Verdict verdict, List<Measure> measures, List<Measure> keyMeasures,
-            Long sessions, Double sessionsDelta, String hint, long traffic, List<HealthTurnAggregate> rows, boolean complete,
+            Long sessions, Double sessionsDelta, HealthHint hint, long traffic, List<HealthTurnAggregate> rows, boolean complete,
             boolean outcomesPending) {
     }
 
@@ -171,7 +171,7 @@ public class HealthPortfolioService {
         double nowExposure = reports.exposureDays(window);
         // While outcomes are still being evaluated (a backfill), session counts are
         // partial: their change is not presented as real.
-        String pendingHint = reports.outcomesPendingHint(window);
+        HealthHint pendingHint = reports.outcomesPendingHint(window);
         // A null count for a window the outcomes cover is a store that could not
         // answer.
         boolean outcomesRead = ids.isEmpty()
@@ -219,7 +219,7 @@ public class HealthPortfolioService {
                 double expected = sessionsBefore * (nowExposure / beforeExposure);
                 delta = expected > 0 ? (sessions - expected) / expected : null;
             }
-            String hint = sessions == null ? HealthMeasures.HINT_USAGE_UNAVAILABLE : pendingHint;
+            HealthHint hint = sessions == null ? HealthMeasures.USAGE_UNAVAILABLE : pendingHint;
             long trafficKey = sessions != null ? sessions : nowTotals.turns();
             out.put(agent.agentId(), new Assessment(agent, profile, verdict, measures, key, sessions, delta, hint, trafficKey, selected, complete,
                     pendingHint != null));
@@ -232,7 +232,7 @@ public class HealthPortfolioService {
      * outcomes could not be counted at all.
      */
     private static OutcomeStats outcomes(Map<String, List<HealthOutcomeCount>> byAgent, String agentId, Set<String> origins, double minCoverage,
-                                         String pending) {
+                                         HealthHint pending) {
         if (byAgent == null) {
             return null;
         }
@@ -308,7 +308,8 @@ public class HealthPortfolioService {
             Verdict v = a.verdict();
             Reason top = v.reasons().isEmpty() ? null : v.reasons().get(0);
             listed.add(new Row(new PortfolioItem(a.agent().agentId(), a.agent().agentName(), v.status(), a.profile().preset(), top, a.sessions(),
-                    a.sessionsDelta(), a.keyMeasures(), affected.contains(a.agent().agentId()), a.hint()), v, a.traffic()));
+                    a.sessionsDelta(), a.keyMeasures(), affected.contains(a.agent().agentId()), HealthHint.textOf(a.hint()),
+                    HealthHint.messagesOf(a.hint())), v, a.traffic()));
         }
         boolean complete = assessed.values().stream().allMatch(Assessment::complete);
         return new Computed(List.copyOf(listed), List.copyOf(incidents), complete);

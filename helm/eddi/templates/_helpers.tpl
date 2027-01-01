@@ -106,12 +106,13 @@ for either shape renders.
 {{- end }}
 
 {{/*
-Termination grace: eddi.terminationGracePeriodSeconds, else 75 s in cluster
-mode (drain 65 s + readiness grace + margin) and 30 s otherwise.
+Termination grace: eddi.terminationGracePeriodSeconds, else 80 s in cluster
+mode (drain 65 s + preStop, readiness grace, open responses and a margin for the
+final audit flush) and 35 s otherwise.
 */}}
 {{- define "eddi.terminationGracePeriodSeconds" -}}
 {{- $configured := toString (default "" .Values.eddi.terminationGracePeriodSeconds) }}
-{{- if $configured }}{{ $configured }}{{ else if eq (include "eddi.messagingType" .) "nats" }}75{{ else }}30{{ end }}
+{{- if $configured }}{{ $configured }}{{ else if eq (include "eddi.messagingType" .) "nats" }}80{{ else }}35{{ end }}
 {{- end }}
 
 {{/*
@@ -209,6 +210,8 @@ the root credential. Hex, so it needs no URI encoding.
     - Properties.load: a backslash starts an escape and a line break ends the
       entry, so each backslash is doubled and CR/LF are written \r / \n; a
       leading blank is dropped, so it is written "\ ".
+  U+0085, U+2028 and U+2029 are line breaks to YAML, and a blank at the end of
+  the line gets lost in the render: these are written as \uXXXX too.
   Images up to and including 6.7.1 (SmallRye Config 3, the chart's default
   appVersion among them) expand every value and collapse "$$" and "\$" to "$",
   so on them a value holding "$$" or "\$" without "${", or a backslash
@@ -220,7 +223,61 @@ the root credential. Hex, so it needs no URI encoding.
 {{- define "eddi.propertyValue" -}}
 {{- $s := . | toString -}}
 {{- if contains "${" $s }}{{ $s = $s | replace "\\" "\\\\" | replace "$" "\\$" }}{{ end -}}
-{{- $v := $s | replace "\\" "\\\\" | replace "\n" "\\n" | replace "\r" "\\r" -}}
+{{- $v := $s | replace "\\" "\\\\" | replace "\n" "\\n" | replace "\r" "\\r" | replace "\u0085" "\\u0085" | replace "\u2028" "\\u2028" | replace "\u2029" "\\u2029" -}}
+{{- if hasSuffix " " $v }}{{ $v = printf "%s\\u0020" (trimSuffix " " $v) }}{{ else if hasSuffix "\t" $v }}{{ $v = printf "%s\\u0009" (trimSuffix "\t" $v) }}{{ end -}}
 {{- if or (hasPrefix " " $v) (hasPrefix "\t" $v) }}{{ "\\" }}{{ end -}}
 {{- $v -}}
+{{- end }}
+
+{{/*
+A scalar as the string an annotation has to be: a number out of a values file is a
+float to Helm, which would print 104857600 as 1.048576e+08. Null is empty.
+*/}}
+{{- define "eddi.annotationValue" -}}
+{{- if kindIs "invalid" . }}{{ else if and (kindIs "float64" .) (eq (float64 (int64 .)) .) }}{{ int64 . }}{{ else }}{{ toString . }}{{ end }}
+{{- end }}
+
+{{- /*
+  A size in bytes as plain digits, or nothing when it is unset or 0. Call it with
+  (dict "name" <value path> "value" <value>). A number from a values file is a
+  float64, which would print as 5.36870912e+08, or with some Helm versions a
+  json.Number: of kind string, but not the string regexMatch takes. And a string that is no whole
+  number ("512M") must fail here, because int64 turns it into 0, which means off. It
+  does the same to a leading zero and to a number too large for it, and cuts a
+  fraction off, so those fail too.
+*/}}
+{{- define "eddi.wholeBytes" -}}
+{{- $v := .value -}}
+{{- if kindIs "string" $v -}}
+{{- $v = $v | toString -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)?$" $v) }}{{ fail (printf "%s must be a whole number of bytes (for example 536870912), not %q." .name $v) }}{{ end -}}
+{{- else if not (or (kindIs "invalid" $v) (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) -}}
+{{- fail (printf "%s must be a whole number of bytes (for example 536870912), not %v." .name $v) }}
+{{- end -}}
+{{- $bytes := int64 ($v | default 0) -}}
+{{- if or (and (kindIs "string" $v) $v (ne $v (printf "%d" $bytes))) (and (kindIs "float64" $v) (ne $v (float64 $bytes))) -}}
+{{- fail (printf "%s must be a whole number of bytes (for example 536870912), not %v." .name $v) }}
+{{- end -}}
+{{- if lt $bytes 0 }}{{ fail (printf "%s must not be negative." .name) }}{{ end -}}
+{{- if gt $bytes 0 }}{{ $bytes }}{{ end -}}
+{{- end }}
+
+{{- /*
+  The largest PDF an upload may be, or nothing with large uploads off. A size that
+  leaves no room for the 1 MiB added below would overflow into a negative limit.
+*/}}
+{{- define "eddi.largeUploadBytes" -}}
+{{- $large := include "eddi.wholeBytes" (dict "name" "eddi.attachments.large.maxSizeBytes" "value" (dig "attachments" "large" "maxSizeBytes" "" .Values.eddi)) -}}
+{{- if gt (int64 ($large | default "0")) 9223372036853727231 }}{{ fail "eddi.attachments.large.maxSizeBytes is too large." }}{{ end -}}
+{{- $large -}}
+{{- end }}
+
+{{- /*
+  The HTTP body limit large uploads need: the large limit plus 1 MiB of multipart
+  framing. Nothing when large uploads are off or EDDI's own limit
+  (quarkus.http.limits.max-body-size, 60M) is enough.
+*/}}
+{{- define "eddi.largeUploadBodyBytes" -}}
+{{- $large := int64 (include "eddi.largeUploadBytes" . | default "0") -}}
+{{- if gt (add $large 1048576) 62914560 }}{{ add $large 1048576 }}{{ end -}}
 {{- end }}

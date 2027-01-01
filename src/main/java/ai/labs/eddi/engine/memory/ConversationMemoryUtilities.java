@@ -5,12 +5,15 @@
 package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextViews;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStepStack;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
@@ -20,7 +23,10 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.secrets.model.SecretReference;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
+import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.TurnError;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -110,6 +116,7 @@ public class ConversationMemoryUtilities {
         snapshot.setOrigin(conversationMemory.getOrigin());
         snapshot.setEmailApprovalGate(conversationMemory.getEmailApprovalGate());
         snapshot.setToolCeiling(conversationMemory.getToolCeiling());
+        snapshot.setA2aPeer(conversationMemory.isA2aPeer() ? Boolean.TRUE : null);
 
         if (conversationMemory.getConversationId() != null) {
             snapshot.setConversationId(conversationMemory.getConversationId());
@@ -135,6 +142,7 @@ public class ConversationMemoryUtilities {
         // derived from the current step, never carried blindly: a later turn that did
         // not continue clears it by being written.
         snapshot.setPendingContinuation(ConversationContinuations.pendingOf(conversationMemory));
+        snapshot.setContinuationWithdrawal(conversationMemory.getContinuationWithdrawal());
         return snapshot;
     }
 
@@ -144,7 +152,13 @@ public class ConversationMemoryUtilities {
         if (!conversationStep.isEmpty()) {
             var packageRunSnapshot = new WorkflowRunSnapshot();
             conversationStepSnapshot.getWorkflows().add(packageRunSnapshot);
-            for (var data : conversationStep.getAllElements()) {
+            List<IData<?>> elements;
+            // Under the step's monitor: what is written together under it (a delegated
+            // cost and what it was charged for) is read together.
+            synchronized (conversationStep) {
+                elements = conversationStep.getAllElements();
+            }
+            for (var data : elements) {
                 var resultSnapshot = new ResultSnapshot(data.getKey(), data.getResult(), data.getPossibleResults(), data.getTimestamp(),
                         data.getOriginWorkflowId(), data.isPublic(), data.isCommitted());
                 resultSnapshot.setVerbatim(data.isVerbatim());
@@ -194,6 +208,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setOrigin(snapshot.getOrigin());
         conversationMemory.setEmailApprovalGate(snapshot.getEmailApprovalGate());
         conversationMemory.setToolCeiling(snapshot.getToolCeiling());
+        conversationMemory.setA2aPeer(Boolean.TRUE.equals(snapshot.getA2aPeer()));
         conversationMemory.setHitlPausedWorkflowId(snapshot.getHitlPausedWorkflowId());
         conversationMemory.setHitlPausedAbsoluteTaskIndex(snapshot.getHitlPausedAbsoluteTaskIndex());
         conversationMemory.setHitlPausedAt(snapshot.getHitlPausedAt());
@@ -205,6 +220,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setHitlApprovalContext(snapshot.getHitlApprovalContext());
         conversationMemory.setHitlPlanHash(snapshot.getHitlPlanHash());
         conversationMemory.setPendingContinuation(snapshot.getPendingContinuation());
+        conversationMemory.setContinuationWithdrawal(snapshot.getContinuationWithdrawal());
         conversationMemory.getConversationProperties().putAll(snapshot.getConversationProperties());
         conversationMemory.setPendingLongTermWrites(snapshot.getPendingLongTermWrites());
         conversationMemory.setPendingLongTermWritesSince(snapshot.getPendingLongTermWritesSince());
@@ -337,6 +353,12 @@ public class ConversationMemoryUtilities {
         return total != null && Double.isFinite(total) && total > 0.0 ? total : 0.0;
     }
 
+    /** What one step spent, by the keys {@link #totalCost} sums. */
+    public static double stepCost(ConversationStepSnapshot step) {
+        Double cost = conversationCost(Collections.singletonList(step));
+        return cost != null && Double.isFinite(cost) ? cost : 0.0;
+    }
+
     /** The live and the undone spend added up — {@code null} only when both are. */
     static Double combineCost(Double live, Double undone) {
         if (live == null) {
@@ -390,7 +412,10 @@ public class ConversationMemoryUtilities {
         // prompt, history, tool results) — resume machinery, like a tool pause's
         // transcript, which never reaches this view either.
         return key.startsWith("audit:") || key.contains(":trace:") || key.endsWith("Error")
-                || key.equals(HitlRevisionCandidate.STEP_KEY) || key.equals(MemoryKeys.RERUN_FAILED_TASKS.key());
+                || key.equals(HitlRevisionCandidate.STEP_KEY) || key.equals(MemoryKeys.RERUN_FAILED_TASKS.key())
+                || key.equals(MemoryKeys.RESTRICTED_TASK_ERRORS.key())
+                // Bookkeeping of the file tools.
+                || key.equals(MemoryKeys.ATTACHMENTS_NUMBERING.key());
     }
 
     /**
@@ -421,6 +446,39 @@ public class ConversationMemoryUtilities {
      *            key
      */
     private static Object redactDetailedValue(Object value, boolean underCredentialKey) {
+        return redactDetailedValue(value, underCredentialKey, false);
+    }
+
+    /**
+     * The value of a credential-named header in a stored request record: replaced
+     * outright, except for a secret reference and a value that is already the
+     * redaction marker.
+     */
+    private static Object redactCredentialHeaderValue(Object value) {
+        String text = String.valueOf(value).strip();
+        if (SecretReference.compiledPattern().matcher(text).matches() || SecretRedactionFilter.REDACTED.equals(text)) {
+            return value;
+        }
+        return SecretRedactionFilter.REDACTED;
+    }
+
+    /**
+     * @param headerMap
+     *            whether {@code value} is the map stored under a {@code headers}
+     *            key (a request record): its keys are header names, judged by the
+     *            runtime header rule
+     *            ({@link ConfigSecretRedactor#isRuntimeCredentialHeaderName}) as
+     *            well. A record stored before the request redactor applied that
+     *            rule holds an {@code Ocp-Apim-Subscription-Key} value in full, and
+     *            this is where it would be returned. A value under a credential
+     *            header name is replaced whatever its length, as the request
+     *            redactor does when it records one — the 8-character floor of
+     *            {@link SecretRedactionFilter#maskCredentialValue} is for free
+     *            text, and a short header credential is still a credential. Only a
+     *            secret reference, which names a vault entry and holds no secret,
+     *            is kept.
+     */
+    private static Object redactDetailedValue(Object value, boolean underCredentialKey, boolean headerMap) {
         if (underCredentialKey && (value instanceof Map<?, ?> || value instanceof Collection<?> || value instanceof Object[])) {
             // Everything beneath a credential-named key is secret material — map KEYS
             // included, and a pattern filter cannot recognise a shapeless credential used
@@ -443,9 +501,19 @@ public class ConversationMemoryUtilities {
             var redacted = new LinkedHashMap<Object, Object>();
             for (var entry : map.entrySet()) {
                 boolean credentialKey = underCredentialKey
-                        || entry.getKey() instanceof String k && SecretRedactionFilter.isCredentialFieldName(k);
+                        || entry.getKey() instanceof String k && SecretRedactionFilter.isCredentialFieldName(k)
+                        || headerMap && entry.getKey() instanceof String h && ConfigSecretRedactor.isRuntimeCredentialHeaderName(h);
+                boolean headers = entry.getKey() instanceof String name && "headers".equalsIgnoreCase(name) && entry.getValue() instanceof Map<?, ?>;
                 var key = entry.getKey() instanceof String k ? SecretRedactionFilter.redact(k) : entry.getKey();
-                redacted.put(key, redactDetailedValue(entry.getValue(), credentialKey));
+                Object entryValue = entry.getValue();
+                // The two rules RequestRedactor.redactHeaderValue replaces a value by.
+                boolean credentialHeader = headerMap && entry.getKey() instanceof String header
+                        && (UriRedactor.isSensitiveHeaderName(header) || ConfigSecretRedactor.isRuntimeCredentialHeaderName(header));
+                if (credentialHeader && (entryValue instanceof String || entryValue instanceof Number || entryValue instanceof Boolean)) {
+                    redacted.put(key, redactCredentialHeaderValue(entryValue));
+                    continue;
+                }
+                redacted.put(key, redactDetailedValue(entryValue, credentialKey, headers));
             }
             return redacted;
         }
@@ -545,6 +613,8 @@ public class ConversationMemoryUtilities {
         var newSnapshot = getSimpleMemorySnapshot(conversationMemorySnapshot, undoAvailable, redoAvailable);
         newSnapshot.getConversationProperties().putAll(conversationMemorySnapshot.getConversationProperties());
 
+        conversationOutputs = withholdRestrictedTaskErrors(newSnapshot, conversationOutputs, paired ? conversationSteps : null);
+
         var newConversationOutputs = newSnapshot.getConversationOutputs();
         for (int index = 0; index < conversationOutputs.size(); index++) {
             var conversationOutput = conversationOutputs.get(index);
@@ -639,6 +709,7 @@ public class ConversationMemoryUtilities {
                     }
 
                     var result = secretTurn ? maskedSecretTurnValue(key, resultSnapshot.getResult(), needles) : resultSnapshot.getResult();
+                    result = RestrictedTaskErrors.withholdDatum(key, result, conversationStepSnapshot);
                     if (returnDetailed) {
                         result = redactDetailedValue(result, isCredentialValueKey(key));
                     }
@@ -651,6 +722,46 @@ public class ConversationMemoryUtilities {
         }
 
         return newSnapshot;
+    }
+
+    /**
+     * {@code outputs} with the task errors that name a vault reference made
+     * generic, their full texts set aside on {@code snapshot} (see
+     * {@link RestrictedTaskErrors}). The outputs given are not changed: after a
+     * turn they are the live conversation's own. A secret turn's full text is not
+     * kept, since it was not masked like the rest of that turn.
+     */
+    private static List<ConversationOutput> withholdRestrictedTaskErrors(SimpleConversationMemorySnapshot snapshot,
+                                                                         List<ConversationOutput> outputs,
+                                                                         List<ConversationStepSnapshot> steps) {
+        List<ConversationOutput> rendered = outputs;
+        List<RestrictedTaskErrors.Detail> details = new ArrayList<>();
+        for (int index = 0; index < outputs.size(); index++) {
+            var output = outputs.get(index);
+            if (output == null || output.get(TASK_ERRORS) == null) {
+                continue;
+            }
+            List<RestrictedTaskErrors.Detail> found = new ArrayList<>();
+            Object generic = RestrictedTaskErrors.withhold(output.get(TASK_ERRORS), steps != null ? steps.get(index) : null, index,
+                    index == outputs.size() - 1, found);
+            if (found.isEmpty()) {
+                continue;
+            }
+            if (rendered == outputs) {
+                rendered = new ArrayList<>(outputs);
+            }
+            var copy = new ConversationOutput();
+            copy.putAll(output);
+            copy.put(TASK_ERRORS, generic);
+            rendered.set(index, copy);
+            if (!isSecretTurnOutput(output)) {
+                details.addAll(found);
+            }
+        }
+        if (!details.isEmpty()) {
+            snapshot.setRestrictedTaskErrors(details);
+        }
+        return rendered;
     }
 
     private static final String SECRET_INPUT_CONTEXT_KEY = "secretInput";
@@ -917,7 +1028,7 @@ public class ConversationMemoryUtilities {
                 projectedCall.setToolName(call.getToolName());
                 projectedCall.setSource(call.getSource());
                 projectedCall.setGateReason(call.getGateReason());
-                projectedCall.setArgsTruncated(call.isArgsTruncated());
+                projectedCall.setArgsTruncated(HitlToolCallPreview.argsTruncated(call));
                 // Why a mandatory call is asked and whose decision it needs — server-built,
                 // never model text, so as safe to show as the tool name.
                 projectedCall.setMandatoryReasonCode(call.getMandatoryReasonCode());
@@ -968,8 +1079,13 @@ public class ConversationMemoryUtilities {
         // Approver-facing card context (draft, sources, tool arguments): served by
         // approval-status to the roles that may decide, never by the raw read.
         snapshot.setHitlApprovalContext(null);
+        // Engine bookkeeping of cancels, of no use to a reader.
+        snapshot.setContinuationWithdrawal(null);
+        // Where the record is stored, not part of the conversation.
+        snapshot.setOrgId(null);
         redactRevisionCandidateTranscripts(snapshot.getConversationSteps());
         redactRevisionCandidateTranscripts(snapshot.getRedoCache());
+        stripFileNumbering(snapshot);
         return snapshot;
     }
 
@@ -979,6 +1095,24 @@ public class ConversationMemoryUtilities {
      * draft, which the step's output shows anyway.
      */
     static final Set<String> REVISION_CANDIDATE_FROZEN_INPUT_FIELDS = Set.of("transcriptJson");
+
+    /**
+     * Brings a memory loaded when its turn was queued up to the withdrawal stored
+     * now that the turn starts. Without it a decision of this turn would carry the
+     * epoch from before a cancel that was meant for an earlier turn, and count as
+     * withdrawn by it. An older or missing stored value changes nothing.
+     */
+    public static void refreshContinuationWithdrawal(IConversationMemory memory, ContinuationWithdrawal stored) {
+        ContinuationWithdrawal loaded = memory.getContinuationWithdrawal();
+        if (stored == null || loaded != null && stored.version() <= loaded.version()) {
+            return;
+        }
+        memory.setContinuationWithdrawal(stored);
+        if (stored.covers(memory.getPendingContinuation())) {
+            // Loaded before the cancel removed it; the write would now pass for current.
+            memory.setPendingContinuation(null);
+        }
+    }
 
     /**
      * Second half of {@link #redactRawPendingToolCallsForRead}: replaces each kept
@@ -1132,9 +1266,14 @@ public class ConversationMemoryUtilities {
     public static ConversationMemorySnapshot sanitizePendingToolCallsForApprover(ConversationMemorySnapshot snapshot) {
         stripRequestFingerprintsForRead(snapshot);
         stripRevisionCandidates(snapshot);
+        stripFileNumbering(snapshot);
         if (snapshot != null) {
             // Served to the approver, but through the current filter like the arguments.
             snapshot.setHitlApprovalContext(ApprovalContextViews.reRedacted(snapshot.getHitlApprovalContext()));
+            // Engine bookkeeping of cancels, of no use to a reader.
+            snapshot.setContinuationWithdrawal(null);
+            // Where the record is stored, not part of the conversation.
+            snapshot.setOrgId(null);
         }
         if (snapshot == null || snapshot.getHitlPendingToolCalls() == null) {
             return snapshot;
@@ -1161,12 +1300,16 @@ public class ConversationMemoryUtilities {
             if (call == null) {
                 continue;
             }
+            // All judged from the raw arguments, so before those are removed.
+            HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
+            call.setArgumentsRedacted(shown.text());
+            call.setArgsTruncated(shown.truncated());
+            call.setArgsNotShownReason(shown.reason());
             call.setArgumentsRaw(null);
-            call.setArgumentsRedacted(SecretRedactionFilter.redact(call.getArgumentsRedacted()));
             var preview = call.getRequestPreview();
             if (preview != null) {
-                preview.setUri(SecretRedactionFilter.redact(preview.getUri()));
-                preview.setBody(SecretRedactionFilter.redact(preview.getBody()));
+                preview.setUri(UriRedactor.redactUri(preview.getUri()));
+                preview.setBody(JsonArgumentRedactor.redactBody(preview.getBody()));
                 preview.setQueryParams(redactMapValues(preview.getQueryParams()));
                 preview.setHeaders(redactMapValues(preview.getHeaders()));
             }
@@ -1214,6 +1357,17 @@ public class ConversationMemoryUtilities {
         removeStepData(snapshot.getConversationSteps(), ConversationMemoryUtilities::isWithheldAuditKey);
         removeStepData(snapshot.getRedoCache(), ConversationMemoryUtilities::isWithheldAuditKey);
         return snapshot;
+    }
+
+    /**
+     * Removes {@link MemoryKeys#ATTACHMENTS_NUMBERING}, which only the file tools
+     * read, from every step of a served snapshot, the redo cache included.
+     */
+    private static void stripFileNumbering(ConversationMemorySnapshot snapshot) {
+        if (snapshot != null) {
+            removeStepData(snapshot.getConversationSteps(), MemoryKeys.ATTACHMENTS_NUMBERING.key()::equals);
+            removeStepData(snapshot.getRedoCache(), MemoryKeys.ATTACHMENTS_NUMBERING.key()::equals);
+        }
     }
 
     private static boolean isWithheldAuditKey(String key) {

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.rest;
 
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.configs.parser.model.ParserConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -57,6 +59,20 @@ class RedactionMarkerGuardScopeTest {
         assertTrue(RedactionMarkerGuard.isRedactedDocumentType(group));
         assertThrows(BadRequestException.class, () -> RedactionMarkerGuard.requireNoneIfRedactedType(agent));
         assertThrows(BadRequestException.class, () -> RedactionMarkerGuard.requireNoneIfRedactedType(group));
+    }
+
+    @Test
+    @DisplayName("workflows and parser documents are redacted types too")
+    void workflowAndParserAreRedactedTypes() {
+        var step = new WorkflowConfiguration.WorkflowStep();
+        step.setConfig(new LinkedHashMap<>(Map.of("apiKey", ConfigSecretRedactor.REDACTED)));
+        var workflow = new WorkflowConfiguration();
+        workflow.setWorkflowSteps(List.of(step));
+        var parser = new ParserConfiguration();
+        parser.setConfig(new LinkedHashMap<>(Map.of("apiKey", ConfigSecretRedactor.REDACTED)));
+
+        assertThrows(BadRequestException.class, () -> RedactionMarkerGuard.requireNoneIfRedactedType(workflow));
+        assertThrows(BadRequestException.class, () -> RedactionMarkerGuard.requireNoneIfRedactedType(parser));
     }
 
     @Test

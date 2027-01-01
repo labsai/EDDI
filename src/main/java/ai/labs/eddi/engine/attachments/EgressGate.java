@@ -13,9 +13,11 @@ import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovals;
 import ai.labs.eddi.engine.hitl.tools.TaskToolApprovalsResolver;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.UnicodeText;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -64,13 +66,14 @@ import java.util.UUID;
  * between the pause and the approval, and an approver who saw {@code "2"}
  * approved nothing definite); <b>a whole file</b> — a root or a stored view of
  * one — never a page range (no slice builder in this release, and a part is
- * never widened to its whole file); its root <b>not withheld</b>; readable by
- * the conversation; and its root's <b>owner</b> one whose files this
- * conversation may send — the conversation itself, the conversation's own
- * verified user (a file another conversation of the same user owns, or the
- * user's library), or a team whose
- * {@link TeamExternalShare#allowsExternalShare} says so. A file another user
- * owns — a grant from a group with a HUMAN member, say — never leaves.</li>
+ * never widened to its whole file); its root <b>not withheld</b> (when the
+ * store cannot say which files are, every file is refused); readable by the
+ * conversation; and its root's <b>owner</b> one whose files this conversation
+ * may send — the conversation itself, the conversation's own verified user (a
+ * file another conversation of the same user owns, or the user's library), or a
+ * team whose {@link TeamExternalShare#allowsExternalShare} says so. A file
+ * another user owns — a grant from a group with a HUMAN member, say — never
+ * leaves.</li>
  * <li>The path's <b>MIME allow-list</b>, <b>file count</b> and <b>byte cap</b>
  * (all files of the call together).</li>
  * </ol>
@@ -107,13 +110,17 @@ public class EgressGate {
                         "sending files needs a human approval, and this call was not approved"), NOT_FOUND(
                                 "not found; name a file exactly as it is listed"), AMBIGUOUS(
                                         "ambiguous: several files have this name; rename one of them to tell them apart"), PART(
-                                                "a part of a file cannot be sent; send the whole file"), OTHER_OWNER(
-                                                        "this file belongs to someone else and may not leave this deployment"), TEAM(
-                                                                "this file belongs to a team that does not allow sending its files out of this deployment"), MIME_TYPE(
-                                                                        "this kind of file may not be sent to this agent"), TOO_MANY(
-                                                                                "too many files for one call"), TOO_LARGE(
-                                                                                        "the files of this call are larger than this agent accepts"), UNAVAILABLE(
-                                                                                                "sending files is not available");
+                                                "a part of a file cannot be sent; send the whole file"), DAMAGED(
+                                                        StoredFileProblem.DAMAGED.sentence()), UNREACHABLE(
+                                                                StoredFileProblem.UNREACHABLE.sentence()), OTHER_OWNER(
+                                                                        "this file belongs to someone else and may not leave this deployment"), TEAM(
+                                                                                "this file belongs to a team that does not allow sending its files out of this deployment"), MIME_TYPE(
+                                                                                        "this kind of file may not be sent to this agent"), TOO_MANY(
+                                                                                                "too many files for one call"), TOO_LARGE(
+                                                                                                        "the files of this call are larger than this agent accepts"), TOO_LARGE_TO_LOAD(
+                                                                                                                "this file is too large to be sent from here"), UNAVAILABLE(
+                                                                                                                        "sending files is not available"), WITHHELD_UNKNOWN(
+                                                                                                                                "whether this file may be sent could not be checked just now; try again");
 
         private final String text;
 
@@ -347,9 +354,15 @@ public class EgressGate {
             return refuseAll(requested, callRefusal);
         }
 
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: nothing leaves.
+            return refuseAll(requested, Refusal.WITHHELD_UNKNOWN);
+        }
         String conversationId = memory.getConversationId();
-        ConversationListing listing = ConversationListing.of(conversationId, store,
-                AttachmentContextExtractor.withheldStorageRefs(memory, store), AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = ConversationListing.of(conversationId, store, withheld.refs(),
+                AttachmentContextExtractor.recordedDerived(memory));
         List<String> displayNames = listing.displayNames();
 
         List<ShareResult.Refused> refused = new ArrayList<>();
@@ -357,11 +370,17 @@ public class EgressGate {
         long totalBytes = 0;
         for (String raw : requested) {
             String name = echo(raw);
-            String wanted = raw.strip();
+            String wanted = UnicodeText.asKnown(displayNames, raw.strip());
             List<ConversationListing.Entry> matches = listing.entries().stream().filter(e -> e.displayName().equals(wanted)).toList();
             if (matches.isEmpty()) {
+                // A part named as it was spelled before 6.8.0 (p.7–7 for p.7).
+                String current = UnicodeText.asKnown(displayNames, SelectorText.currentSpelling(wanted));
+                matches = listing.entries().stream().filter(e -> e.displayName().equals(current)).toList();
+            }
+            if (matches.isEmpty()) {
                 boolean part = SelectorText.parse(raw, displayNames).hasPart();
-                refused.add(new ShareResult.Refused(name, (part ? Refusal.PART : Refusal.NOT_FOUND).text()));
+                refused.add(
+                        new ShareResult.Refused(name, (listing.incomplete() ? Refusal.UNREACHABLE : part ? Refusal.PART : Refusal.NOT_FOUND).text()));
                 continue;
             }
             if (matches.size() > 1) {
@@ -401,7 +420,7 @@ public class EgressGate {
             } catch (Exception e) {
                 LOGGER.warnf("Could not load an attachment of conversation '%s' for egress: %s", LogSanitizer.sanitize(conversationId),
                         e.getClass().getSimpleName());
-                return new Outcome(List.of(), List.of(new ShareResult.Refused(entry.displayName(), Refusal.NOT_FOUND.text())));
+                return new Outcome(List.of(), List.of(new ShareResult.Refused(entry.displayName(), notHandedOut(e).text())));
             }
             if (bytes == null) {
                 return new Outcome(List.of(), List.of(new ShareResult.Refused(entry.displayName(), Refusal.NOT_FOUND.text())));
@@ -414,6 +433,20 @@ public class EgressGate {
             files.add(new ClearedFile(entry.displayName(), entry.mimeType(), bytes, entry.selector()));
         }
         return new Outcome(files, List.of());
+    }
+
+    /**
+     * Why the store did not hand out a listed file: lost bytes and a store that
+     * does not answer are named, and so is a file above the memory guard (the store
+     * says that only to who may read it); anything else is "not found" (absent and
+     * not readable alike).
+     */
+    private static Refusal notHandedOut(Exception e) {
+        if (e instanceof IAttachmentStore.AttachmentTooLargeForMemoryException) {
+            return Refusal.TOO_LARGE_TO_LOAD;
+        }
+        return StoredFileProblem.of(e).map(problem -> problem == StoredFileProblem.DAMAGED ? Refusal.DAMAGED : Refusal.UNREACHABLE)
+                .orElse(Refusal.NOT_FOUND);
     }
 
     /**
@@ -445,7 +478,7 @@ public class EgressGate {
             }
             owner = store.ownerOf(storedRoot, conversationId);
         } catch (Exception e) {
-            return Refusal.NOT_FOUND;
+            return notHandedOut(e);
         }
         // A user id counts as "the same user" only when somebody authenticated it (I2):
         // a self-asserted id must not reach files another conversation owns.

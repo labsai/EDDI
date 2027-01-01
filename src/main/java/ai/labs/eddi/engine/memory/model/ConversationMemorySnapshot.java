@@ -31,6 +31,13 @@ public class ConversationMemorySnapshot {
      * migration in {@code ConversationSchemaMigrations}. Mirrors {@code
      * GroupConversation#CURRENT_SCHEMA_VERSION} for the single-conversation HITL
      * resume path.
+     * <p>
+     * Not bumped for {@code origin}, {@code emailApprovalGate}, {@code toolCeiling}
+     * and {@code a2aPeer}: absent means unset, an older email conversation is
+     * recognised by its user id and each mail turn states the taint again, so there
+     * is nothing to migrate. A bump could not mark them any more either, because
+     * releases that write them stamp {@code 1}; it would only make nodes of those
+     * releases refuse to resume during a rolling upgrade.
      */
     public static final int CURRENT_SCHEMA_VERSION = 1;
     /**
@@ -148,6 +155,13 @@ public class ConversationMemorySnapshot {
      * only while the descriptor lags the conversation's version.
      */
     private Integer staleDescriptorAgentVersion;
+    /**
+     * The org the conversation belongs to (plan §6.4). The store sets it from the
+     * bound org on every write, overwriting whatever the snapshot carried, so a
+     * caller cannot choose it. Absent in documents written before Phase 1 until
+     * their next write, or until the enablement backfills them.
+     */
+    private String orgId;
     private String userId;
     /**
      * How {@link #userId} came to be, fixed at creation. Absent in documents
@@ -176,6 +190,13 @@ public class ConversationMemorySnapshot {
      * {@code null} for none. Absent in documents written before it existed.
      */
     private Set<String> toolCeiling;
+
+    /**
+     * {@code true} when an A2A peer started or continued the conversation
+     * ({@code IConversationMemory#isA2aPeer}); {@code null} otherwise, and in
+     * documents written before it existed.
+     */
+    private Boolean a2aPeer;
     private Deployment.Environment environment;
     private ConversationState conversationState;
     /**
@@ -194,6 +215,12 @@ public class ConversationMemorySnapshot {
      * decide to continue; derived from that step on every write.
      */
     private PendingContinuation pendingContinuation;
+    /**
+     * The continuations withdrawn from this conversation, as loaded. Written only
+     * by the stores' withdrawals; a turn's write keeps the stored value. Absent
+     * until the first withdrawal.
+     */
+    private ContinuationWithdrawal continuationWithdrawal;
     private String hitlPausedWorkflowId;
     private int hitlPausedAbsoluteTaskIndex = -1;
     private Instant hitlPausedAt;
@@ -634,6 +661,14 @@ public class ConversationMemorySnapshot {
         this.staleDescriptorAgentVersion = staleDescriptorAgentVersion;
     }
 
+    public String getOrgId() {
+        return orgId;
+    }
+
+    public void setOrgId(String orgId) {
+        this.orgId = orgId;
+    }
+
     public String getUserId() {
         return userId;
     }
@@ -674,6 +709,14 @@ public class ConversationMemorySnapshot {
         this.toolCeiling = toolCeiling;
     }
 
+    public Boolean getA2aPeer() {
+        return a2aPeer;
+    }
+
+    public void setA2aPeer(Boolean a2aPeer) {
+        this.a2aPeer = a2aPeer;
+    }
+
     public Deployment.Environment getEnvironment() {
         return environment;
     }
@@ -704,6 +747,14 @@ public class ConversationMemorySnapshot {
 
     public void setPendingContinuation(PendingContinuation pendingContinuation) {
         this.pendingContinuation = pendingContinuation;
+    }
+
+    public ContinuationWithdrawal getContinuationWithdrawal() {
+        return continuationWithdrawal;
+    }
+
+    public void setContinuationWithdrawal(ContinuationWithdrawal continuationWithdrawal) {
+        this.continuationWithdrawal = continuationWithdrawal;
     }
 
     public String getHitlPausedWorkflowId() {

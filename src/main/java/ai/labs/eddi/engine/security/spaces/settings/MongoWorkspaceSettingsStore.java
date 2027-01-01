@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security.spaces.settings;
 
+import ai.labs.eddi.engine.org.OrgCollections;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
@@ -12,6 +13,7 @@ import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 
 import java.util.Date;
 import java.util.Optional;
@@ -40,9 +42,23 @@ public class MongoWorkspaceSettingsStore implements IWorkspaceSettingsStore {
         this.collection = database.getCollection(COLLECTION);
     }
 
+    /**
+     * Every filter on this store's collection goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /** Every document this store writes carries the bound org (plan §8.1). */
+    private static Document stamped(Document document) {
+        return OrgCollections.stamp(document);
+    }
+
     @Override
     public Optional<StoredWorkspaceSettings> read(String tenantId) {
-        Document document = collection.find(Filters.eq(ID, tenantId)).first();
+        Document document = collection.find(scoped(Filters.eq(ID, tenantId))).first();
         if (document == null) {
             return Optional.empty();
         }
@@ -58,7 +74,7 @@ public class MongoWorkspaceSettingsStore implements IWorkspaceSettingsStore {
         putIfSet(document, LEGACY_VISIBILITY, settings.legacyVisibility());
         putIfSet(document, UPDATED_AT, settings.updatedAt() == null ? null : Date.from(settings.updatedAt()));
         putIfSet(document, UPDATED_BY, settings.updatedBy());
-        collection.replaceOne(Filters.eq(ID, tenantId), document, new ReplaceOptions().upsert(true));
+        collection.replaceOne(scoped(Filters.eq(ID, tenantId)), stamped(document), new ReplaceOptions().upsert(true));
     }
 
     private static void putIfSet(Document document, String key, Object value) {

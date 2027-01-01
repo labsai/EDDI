@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 
 const mockMutate = vi.fn();
@@ -9,6 +9,11 @@ vi.mock("@eddi/app-kit/hooks/use-groups", () => ({
 vi.mock("@eddi/app-kit/hooks/use-agents", () => ({
   useAgentDescriptors: () => ({ data: [] }),
   groupAgentsByName: () => [],
+}));
+// The team list is refused here, so a target is typed by id; choosing one by
+// name is covered in group-target-picker.test.tsx.
+vi.mock("@eddi/app-kit/hooks/use-group-options", () => ({
+  useGroupOptions: () => ({ data: undefined, isLoading: false, isError: true, error: null, refetch: vi.fn() }),
 }));
 
 import { GroupAdvancedEditor } from "@eddi/app-kit/components/groups/group-advanced-editor";
@@ -50,7 +55,7 @@ describe("GroupAdvancedEditor — cross-team handoff", () => {
     fireEvent.click(screen.getByTestId("adv-handoff-add-target"));
     const row = screen.getByTestId("adv-handoff-target-0");
     fireEvent.change(row.querySelector('input[aria-label="alias"]')!, { target: { value: "desk" } });
-    fireEvent.change(row.querySelector('input[aria-label="target group id"]')!, { target: { value: "g-desk" } });
+    fireEvent.change(within(row).getByTestId("group-select-id"), { target: { value: "g-desk" } });
     fireEvent.click(screen.getByTestId("adv-save"));
     expect(saved().handoffConfig?.targets).toEqual([{ alias: "desk", groupId: "g-desk", description: "" }]);
   });

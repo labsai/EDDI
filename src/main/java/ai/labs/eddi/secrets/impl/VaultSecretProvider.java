@@ -4,15 +4,18 @@
  */
 package ai.labs.eddi.secrets.impl;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SealedDataRotationParticipant;
 import ai.labs.eddi.secrets.VaultStartupBanner;
 import ai.labs.eddi.secrets.crypto.EnvelopeCrypto;
 import ai.labs.eddi.secrets.crypto.VaultChecksum;
+import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.crypto.VaultMasterKeyStrength;
 import ai.labs.eddi.secrets.crypto.VaultSaltManager;
 import io.quarkus.runtime.LaunchMode;
 import ai.labs.eddi.secrets.model.*;
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 import ai.labs.eddi.secrets.persistence.PersistenceException;
 import io.micrometer.core.instrument.Counter;
@@ -30,15 +33,18 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.AbstractMap.SimpleEntry;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -160,22 +166,52 @@ public class VaultSecretProvider implements ISecretProvider {
     boolean allowWeakMasterKey;
 
     /**
-     * Whether a value sealed before ciphertexts were bound to their rows (no AAD)
-     * still opens through the unbound fallback.
-     * <p>
-     * The fallback keeps pre-binding data readable without a migration step, but
-     * for as long as it exists such a value can be transplanted into another row by
-     * someone with database write access. Named secrets re-seal themselves on read;
-     * sealed runtime data (OAuth grants) is re-sealed when written again or by
-     * {@code POST /secretstore/secrets/{tenantId}/rotate-dek}. Once
-     * {@code eddi.vault.legacy.unbound.opened.count} stays at zero after a
-     * rotation, setting this to {@code false} retires the fallback for good: an
-     * unbound value then fails like any other tampered ciphertext. Field-injected,
-     * like {@link #allowWeakMasterKey}; {@code true} when built without a
-     * container, so existing data keeps opening.
+     * The operator's choice about values sealed before ciphertexts were bound to
+     * their rows (no AAD): {@code true} always opens them, {@code false} never
+     * does. Unset — the default — the vault decides for itself: it re-seals such
+     * values, and stops opening them once a pass over everything found none left
+     * (see {@link VaultUnboundRetirement}). Field-injected, like
+     * {@link #allowWeakMasterKey}; unset when built without a container.
      */
-    @ConfigProperty(name = "eddi.vault.accept-unbound-legacy-data", defaultValue = "true")
-    boolean acceptUnboundLegacyData = true;
+    @ConfigProperty(name = "eddi.vault.accept-unbound-legacy-data")
+    Optional<Boolean> acceptUnboundLegacyData = Optional.empty();
+
+    /**
+     * Whether a secret's grant lists are checked against their keyed tags:
+     * {@code auto} (check, with an upgrade window), {@code enforce} (check, no
+     * window ever) or {@code off}. See {@link VaultGrantGuard}. Read once, at
+     * startup.
+     */
+    @ConfigProperty(name = "eddi.vault.grant-binding", defaultValue = "auto")
+    String grantBinding = "auto";
+
+    /** {@link #grantBinding} as parsed at startup. */
+    volatile VaultGrantGuard.Mode grantMode = VaultGrantGuard.Mode.AUTO;
+
+    /**
+     * How long after the first start with these checks a row from before them, or
+     * one an older node wrote, is still accepted. Longer than any rolling upgrade.
+     */
+    @ConfigProperty(name = "eddi.vault.binding-settle-period", defaultValue = "PT24H")
+    Duration bindingSettlePeriod = Duration.ofHours(24);
+
+    /** The time, for the two migrations. Package-private for tests. */
+    Supplier<Instant> clock = Instant::now;
+
+    /** Package-private for the tests of its pass. */
+    final VaultGrantGuard grantGuard;
+    private final VaultUnboundRetirement unboundRetirement;
+
+    /** Which node runs the last pass; a courtesy, never what makes it correct. */
+    private final VaultStateMarker lastPassClaim;
+
+    /**
+     * The claim this node wrote last, so that its own repeat is not turned away.
+     */
+    private volatile Instant ownClaim;
+
+    /** How long a claim on the last pass keeps other nodes waiting. */
+    private static final Duration LAST_PASS_CLAIM = Duration.ofMinutes(10);
 
     /**
      * Every open that needed the unbound fallback — what tells an operator it is
@@ -201,6 +237,12 @@ public class VaultSecretProvider implements ISecretProvider {
         this.saltManager = saltManager;
         this.meterRegistry = meterRegistry;
         this.rotationParticipants = rotationParticipants;
+        Supplier<byte[]> tagKey = () -> deploymentSubkey(VaultGrantBinding.KEY_LABEL);
+        this.grantGuard = new VaultGrantGuard(persistence, tagKey, this::holdsStoredChecksumKey, () -> grantMode, () -> bindingSettlePeriod,
+                () -> clock.get(), meterRegistry);
+        this.unboundRetirement = new VaultUnboundRetirement(persistence, tagKey, () -> acceptUnboundLegacyData, () -> bindingSettlePeriod,
+                () -> clock.get());
+        this.lastPassClaim = new VaultStateMarker(persistence, tagKey, "vault-binding-last-pass-claim");
     }
 
     /**
@@ -246,6 +288,14 @@ public class VaultSecretProvider implements ISecretProvider {
      */
     void onStartup(@Observes
     @Priority(Interceptor.Priority.APPLICATION) StartupEvent event) {
+        OrgJobs.run("startup:VaultSecretProvider.onStartup", () -> onStartupBound(event));
+    }
+
+    private void onStartupBound(StartupEvent event) {
+        // Before anything else, and also without a master key: an unusable value fails
+        // the start, as it does for eddi.vault.grant-enforcement.
+        this.grantMode = VaultGrantGuard.Mode.parseStrict(grantBinding);
+
         if (masterKeyConfig.isEmpty() || masterKeyConfig.get().isBlank()) {
             VaultStartupBanner.printDisabled();
             return;
@@ -337,6 +387,17 @@ public class VaultSecretProvider implements ISecretProvider {
             }
 
             EncryptedSecret secret = secretOpt.get();
+            // Before the grant is shown to anybody who decides by it, and before a data
+            // key is fetched: a grant this deployment did not write is not believed.
+            try {
+                grantGuard.requireVerified(secret);
+            } catch (VaultGrantGuard.TagKeyUnavailableException e) {
+                // The key the tags are checked with does not open. On a node with the
+                // wrong master key the data key does not open either, and that failure
+                // says what to do about the master key; otherwise the refusal stands.
+                dekFor(reference.tenantId(), secret.getDekId());
+                throw e;
+            }
             SecretMetadata metadata = metadataOf(secret);
             if (beforeDecrypt != null) {
                 beforeDecrypt.accept(metadata);
@@ -397,7 +458,25 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     @Override
-    public void store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
+    public GrantWrite store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
+            throws SecretProviderException {
+        return write(reference, plaintext, description, allowedAgents, allowedAgents, allowedHosts);
+    }
+
+    @Override
+    public GrantWrite storeGrantingAllOnCreate(SecretReference reference, String plaintext, String description, List<String> allowedHosts)
+            throws SecretProviderException {
+        return write(reference, plaintext, description, null, List.of(SecretMetadata.WILDCARD_AGENT), allowedHosts);
+    }
+
+    /**
+     * @param allowedAgents
+     *            the grant of an existing row; null keeps it
+     * @param agentsOnCreate
+     *            the grant of a row this call inserts
+     */
+    private GrantWrite write(SecretReference reference, String plaintext, String description, List<String> allowedAgents,
+                             List<String> agentsOnCreate, List<String> allowedHosts)
             throws SecretProviderException {
         ensureAvailable();
         storeCounter.increment();
@@ -408,7 +487,7 @@ public class VaultSecretProvider implements ISecretProvider {
             var existingOpt = persistence.findSecret(reference.tenantId(), reference.keyName());
             Instant now = Instant.now();
             if (existingOpt.isEmpty()) {
-                requireExplicitGrant(reference, allowedAgents);
+                requireExplicitGrant(reference, agentsOnCreate);
             }
 
             // A null grant, host list or description is passed through as null — "not
@@ -418,8 +497,8 @@ public class VaultSecretProvider implements ISecretProvider {
             // on every value rotation that did not restate them, and the whole-row write
             // also reverted any grant edit that landed between the read above and the
             // write below.
-            EncryptedSecret secret = seal(reference, plaintext, description, allowedAgents, allowedHosts,
-                    existingOpt.map(EncryptedSecret::getId).orElse(null), existingOpt.map(EncryptedSecret::getCreatedAt).orElse(now),
+            EncryptedSecret secret = seal(reference, plaintext, description, existingOpt.isPresent() ? allowedAgents : agentsOnCreate,
+                    allowedHosts, existingOpt.map(EncryptedSecret::getId).orElse(null), existingOpt.map(EncryptedSecret::getCreatedAt).orElse(now),
                     existingOpt.isPresent() ? now : null);
 
             // A rotation is an update and never an insert. As an upsert, a row deleted
@@ -431,15 +510,26 @@ public class VaultSecretProvider implements ISecretProvider {
             // deployed against the key) never ran, and a rotation sending only the
             // stored agent grant re-created the key sendable to any host. The delete
             // wins; storing the key again is a create, made as one.
-            if (existingOpt.isPresent()) {
-                if (!persistence.updateSecretIfPresent(secret)) {
-                    throw new SecretProviderException(describe(reference) + " was deleted while it was being rotated; nothing was written. "
-                            + "Store it again to create it anew.");
-                }
-            } else {
-                persistence.upsertSecret(secret);
+            // A create that lost the race for the key is an update of the winner's row,
+            // so what it replaces is known as well.
+            EncryptedSecret replaced = null;
+            if (existingOpt.isPresent() || !written(reference, false, () -> persistence.insertSecretIfAbsent(secret))) {
+                // The insert lost the race: what was meant for a new row only must not
+                // replace the winner's grant.
+                secret.setAllowedAgents(allowedAgents);
+                replaced = written(reference, true, () -> persistence.updateSecretIfPresent(secret))
+                        .orElseThrow(() -> new SecretProviderException(describe(reference)
+                                + " was deleted while it was being rotated; nothing was written. Store it again to create it anew."));
             }
             LOGGER.infof("Secret stored: %s (description: %s)", describe(reference), description != null ? sanitize(description) : "none");
+            SecretMetadata stored = metadataOf(secret);
+            if (replaced == null) {
+                return new GrantWrite(null, stored);
+            }
+            SecretMetadata before = metadataOf(replaced);
+            return new GrantWrite(before, new SecretMetadata(stored.tenantId(), stored.keyName(), before.createdAt(), stored.lastAccessedAt(),
+                    stored.lastRotatedAt(), stored.checksum(), description != null ? description : before.description(),
+                    allowedAgents != null ? allowedAgents : before.allowedAgents(), allowedHosts != null ? allowedHosts : before.allowedHosts()));
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while storing " + describe(reference), e);
@@ -448,6 +538,19 @@ public class VaultSecretProvider implements ISecretProvider {
             throw new SecretProviderException("Encryption failure for " + describe(reference), e);
         } finally {
             sample.stop(storeTimer);
+        }
+    }
+
+    /**
+     * Runs one write of a secret. A failure of it is told apart from every failure
+     * before it, after which certainly nothing is stored.
+     */
+    private <T> T written(SecretReference reference, boolean update, Supplier<T> write) throws WriteOutcomeUnknownException {
+        try {
+            return write.get();
+        } catch (PersistenceException e) {
+            errorCounter.increment();
+            throw new WriteOutcomeUnknownException("Persistence failure while writing " + describe(reference), e, update);
         }
     }
 
@@ -525,30 +628,59 @@ public class VaultSecretProvider implements ISecretProvider {
         // and migrate to this form the next time they are written.
         String checksum = VaultChecksum.compute(checksumKey(), reference.tenantId(), plaintext);
 
-        return new EncryptedSecret(existingId != null ? existingId : UUID.randomUUID().toString(), reference.tenantId(), reference.keyName(),
-                result.ciphertext(), result.iv(), dek.dekId(), checksum, description, allowedAgents, allowedHosts,
+        EncryptedSecret sealed = new EncryptedSecret(existingId != null ? existingId : UUID.randomUUID().toString(), reference.tenantId(),
+                reference.keyName(), result.ciphertext(), result.iv(), dek.dekId(), checksum, description, allowedAgents, allowedHosts,
                 createdAt, null, lastRotatedAt);
+        // The tag of each list as it will be stored: of the insert default when none
+        // is supplied. The store writes a tag only where it writes its list, so on a
+        // rotation that keeps the stored grant these two go nowhere.
+        sealed.setAllowedAgentsTag(grantGuard.agentsTag(reference.tenantId(), reference.keyName(), allowedAgents));
+        sealed.setAllowedHostsTag(grantGuard.hostsTag(reference.tenantId(), reference.keyName(), allowedHosts));
+        return sealed;
     }
 
     @Override
-    public SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts)
+    public GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts)
+            throws SecretNotFoundException, SecretProviderException {
+        return updateAllowedHosts(reference, allowedHosts, null);
+    }
+
+    @Override
+    public GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts, List<String> expectedAllowedHosts)
             throws SecretNotFoundException, SecretProviderException {
         ensureAvailable();
         try {
             List<String> hosts = allowedHosts == null ? List.of() : List.copyOf(allowedHosts);
             // No DEK, no read of the value: the signature cannot touch it, as with
-            // updateGrant. The row is read first only to answer with its other fields.
-            var existingOpt = persistence.findSecret(reference.tenantId(), reference.keyName());
-            if (existingOpt.isEmpty() || !persistence.updateSecretAllowedHosts(reference.tenantId(), reference.keyName(), hosts)) {
-                throw new SecretNotFoundException("Secret not found: " + describe(reference));
+            // updateGrant.
+            String hostsTag = grantGuard.hostsTag(reference.tenantId(), reference.keyName(), hosts);
+            Optional<EncryptedSecret> replaced;
+            if (expectedAllowedHosts != null) {
+                // The precondition is part of the write: a host somebody removed since
+                // the caller read the list must not be put back by this one.
+                replaced = written(reference, true, () -> persistence.updateSecretAllowedHostsIfUnchanged(reference.tenantId(), reference.keyName(),
+                        expectedAllowedHosts, hosts, hostsTag));
+                if (replaced.isEmpty()) {
+                    var now = persistence.findSecret(reference.tenantId(), reference.keyName());
+                    if (now.isEmpty()) {
+                        throw new SecretNotFoundException("Secret not found: " + describe(reference));
+                    }
+                    throw new HostsConflictException("The allowed hosts of " + describe(reference)
+                            + " were changed by somebody else since they were read; nothing was written. Review the current list and apply "
+                            + "the edit again.", now.get().getAllowedHosts());
+                }
+            } else {
+                replaced = written(reference, true,
+                        () -> persistence.updateSecretAllowedHosts(reference.tenantId(), reference.keyName(), hosts, hostsTag));
             }
-            EncryptedSecret existing = existingOpt.get();
+            SecretMetadata before = metadataOf(
+                    replaced.orElseThrow(() -> new SecretNotFoundException("Secret not found: " + describe(reference))));
             // Hosts are not secrets; both lists are logged so a change in where a key
             // may be sent can be reconstructed afterwards.
-            LOGGER.infof("Secret allowed hosts updated: %s (%s -> %s)", describe(reference), sanitize(String.valueOf(existing.getAllowedHosts())),
+            LOGGER.infof("Secret allowed hosts updated: %s (%s -> %s)", describe(reference), sanitize(String.valueOf(before.allowedHosts())),
                     sanitize(String.valueOf(hosts)));
-            return new SecretMetadata(existing.getTenantId(), existing.getKeyName(), existing.getCreatedAt(), existing.getLastAccessedAt(),
-                    existing.getLastRotatedAt(), existing.getChecksum(), existing.getDescription(), existing.getAllowedAgents(), hosts);
+            return new GrantWrite(before, new SecretMetadata(before.tenantId(), before.keyName(), before.createdAt(), before.lastAccessedAt(),
+                    before.lastRotatedAt(), before.checksum(), before.description(), before.allowedAgents(), hosts));
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while updating the allowed hosts of " + describe(reference), e);
@@ -556,14 +688,14 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     @Override
-    public SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description)
+    public GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description)
             throws SecretNotFoundException, SecretProviderException {
         return updateGrant(reference, allowedAgents, description, null);
     }
 
     @Override
-    public SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description,
-                                      List<String> expectedAllowedAgents)
+    public GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description,
+                                  List<String> expectedAllowedAgents)
             throws SecretNotFoundException, SecretProviderException {
         ensureAvailable();
 
@@ -579,11 +711,14 @@ public class VaultSecretProvider implements ISecretProvider {
             // persistence call sets both fields unconditionally and knows nothing
             // about request semantics.
             String effectiveDescription = description != null ? description : existing.getDescription();
+            // Stored in the same statement as the list it is the tag of.
+            String grantTag = grantGuard.agentsTag(reference.tenantId(), reference.keyName(), grant);
 
             // No activeDek() call anywhere on this path. The DEK is only needed to seal
             // or open a value, and this method does neither — which is also why a grant
             // edit does not care whether the tenant's newest DEK generation is the one
             // its row names.
+            Optional<EncryptedSecret> replaced;
             if (expectedAllowedAgents != null) {
                 List<String> expected = SecretMetadata.canonicalGrant(expectedAllowedAgents);
                 // Checked here for the common case, and again by the write itself: the
@@ -592,20 +727,25 @@ public class VaultSecretProvider implements ISecretProvider {
                 if (!SecretMetadata.sameGrant(existing.getAllowedAgents(), expected)) {
                     throw grantConflict(reference, existing.getAllowedAgents());
                 }
-                if (!persistence.updateSecretGrantIfUnchanged(reference.tenantId(), reference.keyName(), expected, grant,
-                        description)) {
+                replaced = written(reference, true,
+                        () -> persistence.updateSecretGrantIfUnchanged(reference.tenantId(), reference.keyName(), expected,
+                                grant, description, grantTag));
+                if (replaced.isEmpty()) {
                     var now = persistence.findSecret(reference.tenantId(), reference.keyName());
                     if (now.isEmpty()) {
                         throw new SecretNotFoundException("Secret not found: " + describe(reference));
                     }
                     throw grantConflict(reference, now.get().getAllowedAgents());
                 }
-            } else if (!persistence.updateSecretGrant(reference.tenantId(), reference.keyName(), grant, effectiveDescription)) {
-                // The row was there a moment ago and is not now: a concurrent delete.
-                // Reported as not-found rather than as a server error, because that is
-                // what the caller should now believe about the secret.
-                throw new SecretNotFoundException("Secret not found: " + describe(reference));
+            } else {
+                replaced = written(reference, true, () -> persistence.updateSecretGrant(reference.tenantId(), reference.keyName(), grant,
+                        effectiveDescription, grantTag));
             }
+            // The row was there a moment ago and is not now: a concurrent delete.
+            // Reported as not-found rather than as a server error, because that is what
+            // the caller should now believe about the secret.
+            SecretMetadata before = metadataOf(
+                    replaced.orElseThrow(() -> new SecretNotFoundException("Secret not found: " + describe(reference))));
 
             // Logged at INFO with both lists: the grant is a security control, and
             // "who may use this key" changing is the kind of thing an operator needs to
@@ -614,14 +754,16 @@ public class VaultSecretProvider implements ISecretProvider {
             // update, and counting it as one would hide a spike of failed attempts.
             grantUpdateCounter.increment();
             LOGGER.infof("Secret grant updated: %s (allowedAgents %s -> %s)", describe(reference),
-                    sanitize(String.valueOf(existing.getAllowedAgents())), sanitize(String.valueOf(grant)));
+                    sanitize(String.valueOf(before.allowedAgents())), sanitize(String.valueOf(grant)));
 
-            // Built from the row that was read plus the two fields just written, rather
+            // Built from the row this write replaced plus the two fields it wrote, rather
             // than re-read. createdAt, lastRotatedAt, lastAccessedAt and the checksum
             // are carried through unchanged — visible proof, in the response the
             // operator sees, that a grant edit did not touch the value.
-            return new SecretMetadata(existing.getTenantId(), existing.getKeyName(), existing.getCreatedAt(), existing.getLastAccessedAt(),
-                    existing.getLastRotatedAt(), existing.getChecksum(), effectiveDescription, grant, existing.getAllowedHosts());
+            return new GrantWrite(before, new SecretMetadata(before.tenantId(), before.keyName(), before.createdAt(), before.lastAccessedAt(),
+                    before.lastRotatedAt(), before.checksum(),
+                    description != null || expectedAllowedAgents == null ? effectiveDescription : before.description(), grant,
+                    before.allowedHosts()));
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while updating the grant of " + describe(reference), e);
@@ -659,12 +801,409 @@ public class VaultSecretProvider implements ISecretProvider {
             if (secretOpt.isEmpty()) {
                 throw new SecretNotFoundException("Secret not found: " + describe(reference));
             }
+            // Callers decide by this grant (the deploy-time check, the host check after
+            // a cached resolution), so it is checked like a resolution's.
+            grantGuard.requireVerified(secretOpt.get());
             return metadataOf(secretOpt.get());
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while reading metadata for " + describe(reference),
                     e);
         }
+    }
+
+    @Override
+    public SecretMetadata getStoredMetadata(SecretReference reference) throws SecretNotFoundException, SecretProviderException {
+        ensureAvailable();
+        try {
+            return metadataOf(persistence.findSecret(reference.tenantId(), reference.keyName())
+                    .orElseThrow(() -> new SecretNotFoundException("Secret not found: " + describe(reference))));
+        } catch (PersistenceException e) {
+            errorCounter.increment();
+            throw new SecretProviderException("Persistence failure while reading metadata for " + describe(reference), e);
+        }
+    }
+
+    @Override
+    public Set<String> unverifiedGrantKeys(String tenantId) throws SecretProviderException {
+        ensureAvailable();
+        try {
+            Set<String> keys = new LinkedHashSet<>();
+            for (EncryptedSecret secret : persistence.listSecretsByTenant(tenantId)) {
+                if (grantGuard.wouldRefuse(secret)) {
+                    keys.add(secret.getKeyName());
+                }
+            }
+            return keys;
+        } catch (PersistenceException e) {
+            errorCounter.increment();
+            throw new SecretProviderException("Could not check the grants of tenant " + sanitize(tenantId), e);
+        }
+    }
+
+    @Override
+    public boolean isGrantUnverified(SecretReference reference) {
+        if (!available) {
+            return false;
+        }
+        try {
+            return persistence.findSecret(reference.tenantId(), reference.keyName()).map(grantGuard::wouldRefuse).orElse(false);
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    @Override
+    public StoredGrantConfirmations acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
+        ensureAvailable();
+        try {
+            return confirmations(grantGuard.acceptStored(tenantId, keyName));
+        } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
+            errorCounter.increment();
+            throw new SecretProviderException("Could not confirm the stored grants", e);
+        }
+    }
+
+    private StoredGrantConfirmations confirmations(VaultGrantGuard.Confirmed result) {
+        if (result.interruptedBy() != null) {
+            errorCounter.increment();
+            LOGGER.errorf(result.interruptedBy(), "[VAULT] Confirming the stored grants stopped after %d secret(s)", result.confirmed().size());
+        }
+        return new StoredGrantConfirmations(grantsOf(result.confirmed()), grantsOf(result.unresolved()), result.interruptedBy() != null);
+    }
+
+    /**
+     * The rows as the guard holds them, nothing read again: for a confirmed row
+     * these are the lists its tags were written for.
+     */
+    private static List<SecretMetadata> grantsOf(List<EncryptedSecret> rows) {
+        return rows.stream().map(VaultSecretProvider::metadataOf).toList();
+    }
+
+    @Override
+    public GrantConfirmation acceptStoredGrant(SecretReference reference, ShownGrant shown)
+            throws SecretNotFoundException, SecretProviderException {
+        ensureAvailable();
+        try {
+            VaultGrantGuard.AcceptedOne result = grantGuard.acceptOne(reference.tenantId(), reference.keyName(), shown != null,
+                    shown == null ? null : shown.allowedAgents(), shown == null ? null : shown.allowedHosts());
+            return switch (result.outcome()) {
+                case ACCEPTED -> new GrantConfirmation(GrantAcceptance.ACCEPTED, metadataOf(result.confirmed()));
+                case NOTHING_TO_CONFIRM -> new GrantConfirmation(GrantAcceptance.NOTHING_TO_CONFIRM, null);
+                case CHANGED -> new GrantConfirmation(GrantAcceptance.CHANGED, null);
+                case MALFORMED -> new GrantConfirmation(GrantAcceptance.MALFORMED, null);
+                case NOT_FOUND -> throw new SecretNotFoundException("Secret not found: " + describe(reference));
+            };
+        } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
+            errorCounter.increment();
+            throw new SecretProviderException("Could not confirm the stored grant of " + describe(reference), e);
+        }
+    }
+
+    /**
+     * What {@link #migrateBindings} found and did.
+     *
+     * @param grantsTagged
+     *            secrets whose grant lists were given their tags by this pass
+     * @param grantsRefused
+     *            secrets that are not handed out because a grant list has no valid
+     *            tag and the upgrade window is closed
+     * @param grantWindowEnds
+     *            when the upgrade period ends and the last pass over the grant
+     *            lists is due; null once refusals have started, or when no window
+     *            is used
+     * @param unboundResealed
+     *            values re-sealed bound to their row by this pass
+     * @param unboundLeft
+     *            rows this pass cannot call bound: still sealed without binding
+     *            (not re-sealed, or the operator's setting refuses to open them),
+     *            or not inspected because the store or a value failed
+     * @param unboundRetiresAt
+     *            when the last pass over sealed values is due, after which unbound
+     *            values are no longer opened; null when the operator's setting
+     *            decides, values are still left, or that pass has run
+     * @param nextPassDue
+     *            when this pass should run again because a last pass is owed (in
+     *            the past when it was due and could not finish, or when that could
+     *            not be told); null when none is
+     * @param grantLists
+     *            whether a last pass over the grant lists is still owed after this
+     *            one
+     */
+    public record BindingMigration(int grantsTagged, List<SecretReference> grantsRefused, Instant grantWindowEnds, int unboundResealed,
+            int unboundLeft, Instant unboundRetiresAt, Instant nextPassDue, LastPass grantLists) {
+
+        /** A pass whose answer about the grant lists follows from its window. */
+        public BindingMigration(int grantsTagged, List<SecretReference> grantsRefused, Instant grantWindowEnds, int unboundResealed,
+                int unboundLeft, Instant unboundRetiresAt, Instant nextPassDue) {
+            this(grantsTagged, grantsRefused, grantWindowEnds, unboundResealed, unboundLeft, unboundRetiresAt, nextPassDue,
+                    grantWindowEnds != null ? LastPass.OWED : LastPass.NOT_OWED);
+        }
+
+        /** A pass after which no last pass is owed. */
+        public BindingMigration(int grantsTagged, List<SecretReference> grantsRefused, Instant grantWindowEnds, int unboundResealed,
+                int unboundLeft, Instant unboundRetiresAt) {
+            this(grantsTagged, grantsRefused, grantWindowEnds, unboundResealed, unboundLeft, unboundRetiresAt, null);
+        }
+    }
+
+    /**
+     * One pass over everything the vault seals, bringing rows from before the two
+     * bindings onto them: grant lists get their tags, and values sealed without row
+     * binding are re-sealed with it — named secrets and, through
+     * {@link SealedDataRotationParticipant#rebindAll}, sealed runtime data. Run by
+     * {@link VaultBindingMigration}, off the startup thread: once per start, and
+     * once more when the settle period ends. That last pass is what starts the
+     * refusals (see {@link VaultGrantGuard} and {@link VaultUnboundRetirement}); a
+     * pass that could not finish records nothing and is repeated.
+     * <p>
+     * Idempotent and safe on several nodes at once: every write is guarded on what
+     * was read. Nothing here can make a value unreadable — a row that cannot be
+     * moved keeps opening the way it did.
+     */
+    public BindingMigration migrateBindings() throws SecretProviderException {
+        ensureAvailable();
+        try {
+            Instant started = clock.get();
+            VaultGrantGuard.Sweep grants = grantGuard.sweep();
+            int resealed = 0;
+            int left = 0;
+            for (String tenantId : listTenants()) {
+                for (EncryptedSecret secret : persistence.listSecretsByTenant(tenantId)) {
+                    switch (rebindSecret(secret)) {
+                        case RESEALED -> resealed++;
+                        case LEFT -> left++;
+                        default -> {
+                        }
+                    }
+                }
+                int[] participantCounts = rebindParticipants(tenantId);
+                resealed += participantCounts[0];
+                left += participantCounts[1];
+            }
+            Instant retiresAt = left == 0
+                    ? unboundRetirement.recordClean(started).filter(clean -> !clean.retired()).map(VaultUnboundRetirement.Clean::lastPassDue)
+                            .orElse(null)
+                    : null;
+            Instant unboundDue;
+            try {
+                unboundDue = unboundRetirement.lastPassDue().orElse(null);
+            } catch (RuntimeException e) {
+                unboundDue = started; // Cannot tell: asked again, like a pass that was due.
+            }
+            Instant grantsDue = switch (grants.lastPass()) {
+                case OWED -> grants.windowEnds();
+                case UNKNOWN -> grants.windowEnds() != null ? grants.windowEnds() : started;
+                case NOT_OWED -> null;
+            };
+            Instant nextPassDue = grantsDue == null || unboundDue != null && unboundDue.isBefore(grantsDue) ? unboundDue : grantsDue;
+            return new BindingMigration(grants.tagged(), grants.refused().stream().map(VaultGrantGuard.Unverified::reference).toList(),
+                    grants.windowEnds(), resealed, left, retiresAt, nextPassDue, grants.lastPass());
+        } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
+            errorCounter.increment();
+            throw new SecretProviderException("The vault's binding migration did not finish; it runs again at the next start", e);
+        }
+    }
+
+    /**
+     * Who to tell that a last pass is owed: called from a read that accepted a row
+     * only because that pass has not finished, so it must return at once.
+     */
+    public void onLastPassOwed(Runnable request) {
+        grantGuard.onLastPassOwed(request);
+        unboundRetirement.onLastPassOwed(request);
+    }
+
+    /**
+     * Asks for the last pass on behalf of this node, so that the nodes of a cluster
+     * do not all walk every row at the same moment. Every write of the pass is
+     * guarded on what was read, so two nodes that both believe they hold the claim
+     * do no harm.
+     *
+     * @return false when another node claimed it within the last ten minutes
+     */
+    public boolean claimLastPass() {
+        try {
+            Instant now = Instant.ofEpochMilli(clock.get().toEpochMilli());
+            VaultStateMarker.Read held = lastPassClaim.read();
+            boolean fresh = held.present() && now.isBefore(held.since().plus(LAST_PASS_CLAIM)) && !now.isBefore(held.since());
+            if (fresh && !held.since().equals(ownClaim)) {
+                return false;
+            }
+            if (held.absent()) {
+                VaultStateMarker.Read written = lastPassClaim.writeIfAbsent(now);
+                if (written.present() && !written.since().equals(now)) {
+                    return false; // Another node wrote first.
+                }
+            } else {
+                lastPassClaim.overwrite(now);
+            }
+            ownClaim = now;
+            return true;
+        } catch (RuntimeException e) {
+            return true; // Cannot tell: run it, the pass is safe to repeat.
+        }
+    }
+
+    /** The answer to "is a last pass still owed?", for whoever runs it. */
+    public enum LastPass {
+        /** The period is running, or it ended and the pass has not finished. */
+        OWED,
+        /** The records, or the clock, say that none is. */
+        NOT_OWED,
+        /** A record could not be read. Never taken for {@link #NOT_OWED}. */
+        UNKNOWN
+    }
+
+    /**
+     * Whether a last pass is still owed, for grant lists or for sealed values.
+     * Reads the records only: what a node asks after it stood back for another one,
+     * before it walks every row itself. Never throws.
+     */
+    public LastPass lastPass() {
+        LastPass grants = grantGuard.lastPass();
+        if (grants == LastPass.OWED) {
+            return LastPass.OWED;
+        }
+        try {
+            if (unboundRetirement.lastPassDue().isPresent()) {
+                return LastPass.OWED;
+            }
+        } catch (RuntimeException e) {
+            return LastPass.UNKNOWN;
+        }
+        return grants;
+    }
+
+    /** As {@link #lastPass()}, for the grant lists alone. Never throws. */
+    public LastPass grantListsLastPass() {
+        return grantGuard.lastPass();
+    }
+
+    /** The time the two migrations go by. */
+    public Instant bindingClock() {
+        return clock.get();
+    }
+
+    /**
+     * Whether the operator's setting or the vault's own record now refuses unbound
+     * values.
+     */
+    public boolean unboundDataRetired() {
+        return unboundRetirement.explicitSetting().map(accepts -> !accepts).orElseGet(unboundRetirement::retiredByRecord);
+    }
+
+    private enum Rebind {
+        /**
+         * Bound already, or proven unreadable in both forms: not this pass's business.
+         */
+        NOTHING,
+        /** Was unbound and is bound now. */
+        RESEALED,
+        /** Still unbound, or could not be looked at: the pass is not clean. */
+        LEFT
+    }
+
+    /**
+     * Re-seals one named secret bound to its row if it is still sealed without
+     * binding. Never throws for a row it cannot open: such a row was unreadable
+     * before this pass and says nothing about unbound data.
+     */
+    private Rebind rebindSecret(EncryptedSecret secret) {
+        try {
+            byte[] dek = dekFor(secret.getTenantId(), secret.getDekId());
+            byte[] aad = secretAad(secret.getTenantId(), secret.getKeyName(), secret.getDekId());
+            try {
+                EnvelopeCrypto.decrypt(secret.getEncryptedValue(), secret.getIv(), dek, aad);
+                return Rebind.NOTHING;
+            } catch (EnvelopeCrypto.CryptoException boundFailed) {
+                String plaintext;
+                try {
+                    plaintext = EnvelopeCrypto.decrypt(secret.getEncryptedValue(), secret.getIv(), dek);
+                } catch (EnvelopeCrypto.CryptoException neither) {
+                    return Rebind.NOTHING;
+                }
+                if (!unboundRetirement.accepts()) {
+                    return Rebind.LEFT;
+                }
+                // retireLegacySealing answers with the upgraded checksum only; whether
+                // the row is bound now is what the re-read says.
+                retireLegacySealing(secret, dek, plaintext);
+                return persistence.findSecret(secret.getTenantId(), secret.getKeyName()).map(now -> {
+                    try {
+                        EnvelopeCrypto.decrypt(now.getEncryptedValue(), now.getIv(), dekFor(now.getTenantId(), now.getDekId()),
+                                secretAad(now.getTenantId(), now.getKeyName(), now.getDekId()));
+                        return Rebind.RESEALED;
+                    } catch (EnvelopeCrypto.CryptoException | SecretProviderException stillUnbound) {
+                        return Rebind.LEFT;
+                    }
+                }).orElse(Rebind.NOTHING);
+            }
+        } catch (SecretProviderException e) {
+            // The data key could not be had. If the store failed, the row was not looked
+            // at, and a row that was not looked at is not a clean row: counting it as
+            // one would let this pass announce that nothing unbound is left. A key that
+            // is there and does not open is the other case: unreadable before this pass.
+            return causedByStore(e) ? Rebind.LEFT : Rebind.NOTHING;
+        } catch (RuntimeException e) {
+            return Rebind.LEFT;
+        }
+    }
+
+    private static boolean causedByStore(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof PersistenceException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Asks every participant to bind what it still holds unbound for the tenant.
+     *
+     * @return {@code [re-sealed, left unbound]}
+     */
+    private int[] rebindParticipants(String tenantId) {
+        int[] counts = new int[2];
+        if (rotationParticipants == null || rotationParticipants.isUnsatisfied()) {
+            return counts;
+        }
+        SealedDataRotationParticipant.Resealer rebinder = (sealed, context) -> {
+            if (sealed == null || sealed.ciphertext() == null || context == null) {
+                return sealed;
+            }
+            try {
+                byte[] dek = dekFor(tenantId, sealed.dekId());
+                try {
+                    EnvelopeCrypto.decrypt(sealed.ciphertext(), sealed.iv(), dek, sealedDataAad(tenantId, sealed.dekId(), context));
+                    return sealed;
+                } catch (EnvelopeCrypto.CryptoException boundFailed) {
+                    String plaintext = EnvelopeCrypto.decrypt(sealed.ciphertext(), sealed.iv(), dek);
+                    if (!unboundRetirement.accepts()) {
+                        throw new IllegalStateException("A value sealed without binding is not opened under the current setting");
+                    }
+                    counts[0]++;
+                    // The same generation: this pass binds, it does not rotate.
+                    return sealUnder(tenantId, sealed.dekId(), dek, plaintext, context);
+                }
+            } catch (SecretProviderException | EnvelopeCrypto.CryptoException e) {
+                // Never quotes the ciphertext: this runs over refresh tokens.
+                throw new IllegalStateException("A sealed value of tenant " + sanitize(tenantId) + " could not be opened to bind it", e);
+            }
+        };
+        for (SealedDataRotationParticipant participant : rotationParticipants) {
+            int before = counts[0];
+            try {
+                counts[1] += participant.rebindAll(tenantId, rebinder);
+            } catch (RuntimeException e) {
+                counts[0] = before;
+                counts[1]++;
+                LOGGER.warnf("[VAULT] %s of tenant '%s' could not be checked for values sealed without binding: %s",
+                        participant.sealedDataDescription(), sanitize(tenantId), sanitize(e.getMessage()));
+            }
+        }
+        return counts;
     }
 
     private static SecretMetadata metadataOf(EncryptedSecret s) {
@@ -1492,10 +2031,12 @@ public class VaultSecretProvider implements ISecretProvider {
             }
             requireUnboundAccepted("sealed data of tenant " + tenantId, boundFailed);
             // The provider does not own these rows (a participant does), so it cannot
-            // re-seal them here; a DEK rotation does. Said once per tenant.
+            // re-seal them here; the pass at each start does, and so does a DEK
+            // rotation. Said once per tenant.
             if (legacySealedDataLogged.add(tenantId)) {
-                LOGGER.infof("[VAULT] Tenant '%s' holds sealed data written before context binding (no AAD). It still opens; "
-                        + "POST /secretstore/secrets/%s/rotate-dek re-seals it bound.", sanitize(tenantId), sanitize(tenantId));
+                LOGGER.infof("[VAULT] Tenant '%s' holds sealed data written before context binding (no AAD). It still opens; the next "
+                        + "start re-seals it bound, and so does POST /secretstore/secrets/%s/rotate-dek.", sanitize(tenantId),
+                        sanitize(tenantId));
             }
             return opened;
         }
@@ -1550,6 +2091,8 @@ public class VaultSecretProvider implements ISecretProvider {
                 }
             }
             return unsealSystemValue(name, decodeSealed(stored));
+        } catch (DamagedMetadataException e) {
+            throw damagedSystemValue(name, e);
         } catch (PersistenceException | IllegalArgumentException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("Could not pin system value '" + sanitize(name) + "'", e);
@@ -1562,10 +2105,20 @@ public class VaultSecretProvider implements ISecretProvider {
         try {
             String stored = persistence.getMetaValue(SYSTEM_VALUE_META_PREFIX + name);
             return stored == null ? Optional.empty() : Optional.of(unsealSystemValue(name, decodeSealed(stored)));
+        } catch (DamagedMetadataException e) {
+            throw damagedSystemValue(name, e);
         } catch (PersistenceException | IllegalArgumentException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("Could not read system value '" + sanitize(name) + "'", e);
         }
+    }
+
+    private SecretProviderException damagedSystemValue(String name, DamagedMetadataException cause) {
+        errorCounter.increment();
+        return new SecretProviderException("System value '" + sanitize(name) + "' cannot be read: the vault metadata entry '"
+                + SYSTEM_VALUE_META_PREFIX + sanitize(name) + "' is damaged. Restore that entry from a backup and restart. If there is no backup, "
+                + "delete the entry: EDDI then creates a new value, and what was made with the lost one (an audit signature, for instance) can "
+                + "no longer be checked.", cause);
     }
 
     /**
@@ -1624,8 +2177,22 @@ public class VaultSecretProvider implements ISecretProvider {
      *            key cannot unwrap it. A new one is created on the next store; the
      *            {@code h1:} checksums written under the old one no longer verify,
      *            which costs nothing once the secrets they describe are lost too
+     * @param grantsNeedConfirmation
+     *            whether a secret is left whose stored grant has to be confirmed
+     *            before it is handed out: tagging the grant lists anew did not
+     *            reach it, now or in an earlier adoption that was interrupted
+     * @param grants
+     *            the secrets whose grant lists were tagged anew, each with the
+     *            lists it was tagged with, and those that were not; empty when the
+     *            checksum key was kept
      */
-    public record MasterKeyAdoption(List<String> tenantsNeedingReset, boolean systemValuesReset, boolean checksumKeyReset) {
+    public record MasterKeyAdoption(List<String> tenantsNeedingReset, boolean systemValuesReset, boolean checksumKeyReset,
+            boolean grantsNeedConfirmation, StoredGrantConfirmations grants) {
+
+        /** An adoption that left no grant to confirm. */
+        public MasterKeyAdoption(List<String> tenantsNeedingReset, boolean systemValuesReset, boolean checksumKeyReset) {
+            this(tenantsNeedingReset, systemValuesReset, checksumKeyReset, false, new StoredGrantConfirmations(List.of(), List.of()));
+        }
     }
 
     /**
@@ -1684,13 +2251,47 @@ public class VaultSecretProvider implements ISecretProvider {
             // no longer opens, and every store() — which writes a keyed checksum — would
             // fail on it for good.
             boolean checksumReset = discardUnopenableChecksumKey();
+            boolean grantsOpen = false;
+            StoredGrantConfirmations grants = new StoredGrantConfirmations(List.of(), List.of());
+            if (checksumReset) {
+                // Grant tags are made with a key derived from the checksum key, so every
+                // tag died with it. Adopting a master key is the administrator's decision
+                // to go on with what the store holds: the grants are tagged as they stand.
+                try {
+                    grants = confirmations(grantGuard.retagAfterKeyReplaced());
+                    grantsOpen = grants.interrupted() || !grants.unresolved().isEmpty();
+                    LOGGER.warnf("[VAULT] The grant lists of %d secret(s) were tagged anew as they are stored. Review who may use each "
+                            + "secret and where it may be sent (GET /secretstore/secrets/{tenantId}). Restart every other EDDI server: one "
+                            + "that still holds the replaced key in memory does not accept these tags.", grants.confirmed().size());
+                } catch (GrantIntegrityException | RuntimeException e) {
+                    grantsOpen = true;
+                    LOGGER.error("[VAULT] The grant lists could not be tagged anew after the master key was adopted.", e);
+                }
+                if (grantsOpen) {
+                    LOGGER.error("[VAULT] Not every secret's grant lists were tagged anew; confirm the rest with "
+                            + "POST /secretstore/secrets/admin/accept-stored-grants.");
+                }
+            }
+            // From the rows as they are, not only from what this call did: an earlier
+            // adoption may have replaced the key and stopped before every row was tagged.
+            grantsOpen = grantsOpen || anyGrantRefused();
             LOGGER.warnf("[VAULT] The configured master key was adopted as the vault's master key.%s%s %d tenant(s) hold DEKs it cannot open "
                     + "and need POST /secretstore/secrets/{tenantId}/reset?confirm=true: %s", systemReset ? " System values were reset." : "",
                     checksumReset ? " The checksum key was reset." : "", unreadable.size(), sanitize(String.valueOf(unreadable)));
-            return new MasterKeyAdoption(List.copyOf(unreadable), systemReset, checksumReset);
+            return new MasterKeyAdoption(List.copyOf(unreadable), systemReset, checksumReset, grantsOpen, grants);
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Adopting the master key failed", e);
+        }
+    }
+
+    /** True also when that cannot be told: the caller is asked to confirm. */
+    private boolean anyGrantRefused() {
+        try {
+            return grantGuard.refusesAny();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("[VAULT] Could not check whether every grant is confirmed: %s", sanitize(e.getMessage()));
+            return true;
         }
     }
 
@@ -1919,6 +2520,12 @@ public class VaultSecretProvider implements ISecretProvider {
         String check;
         try {
             check = persistence.getMetaValue(KEK_CHECK_META_KEY);
+        } catch (DamagedMetadataException e) {
+            errorCounter.increment();
+            throw new SecretProviderException("No DEK was created for tenant '" + sanitize(tenantId) + "': the vault's record of its master key "
+                    + "(vault metadata '" + KEK_CHECK_META_KEY + "') is damaged, so this node's EDDI_VAULT_MASTER_KEY cannot be confirmed. If "
+                    + "this node runs on the right master key and no master key rotation is unfinished, POST "
+                    + "/secretstore/secrets/admin/adopt-master-key?confirm=true records it again.", e);
         } catch (PersistenceException e) {
             throw new SecretProviderException("Could not confirm this node's master key before creating a DEK for tenant '" + sanitize(tenantId)
                     + "'", e);
@@ -2114,10 +2721,16 @@ public class VaultSecretProvider implements ISecretProvider {
         // Wrapped under this node's KEK, so only while that is still the vault's KEK: a
         // replica a KEK rotation left on the retired master key would otherwise create
         // a key no restarted node can open (see KEK_CHECK_META_KEY).
-        String check = persistence.getMetaValue(KEK_CHECK_META_KEY);
+        String check;
+        try {
+            check = persistence.getMetaValue(KEK_CHECK_META_KEY);
+        } catch (DamagedMetadataException e) {
+            check = ""; // Recorded, and opens with no key.
+        }
         if (check != null && !kekCheckOpens(check, kek)) {
-            throw new PersistenceException("This node's EDDI_VAULT_MASTER_KEY is no longer the vault's master key — a KEK rotation has run. "
-                    + "Restart this node with the new master key; the keyed-checksum key was not created.");
+            throw new VaultGrantGuard.MasterKeyMismatchException(
+                    "This node's EDDI_VAULT_MASTER_KEY is no longer the vault's master key — a KEK rotation has run. "
+                            + "Restart this node with the new master key; the keyed-checksum key was not created.");
         }
         byte[] raw = new byte[32];
         new SecureRandom().nextBytes(raw);
@@ -2127,7 +2740,7 @@ public class VaultSecretProvider implements ISecretProvider {
             // A store that keeps no metadata cannot hold the key durably. A key that
             // lived only for this process would make every h1: checksum it wrote
             // unverifiable after the next restart, so refuse rather than write one.
-            throw new PersistenceException("The secret store keeps no vault metadata, so the keyed-checksum key cannot be "
+            throw new PersistenceException("The secret store does not keep the vault metadata it was given, so the keyed-checksum key cannot be "
                     + "persisted; refusing to write a checksum no restart could verify");
         }
         if (winner.equals(wrapped)) {
@@ -2168,8 +2781,9 @@ public class VaultSecretProvider implements ISecretProvider {
             LOGGER.error("[VAULT] Could not take back the keyed-checksum key, wrapped under a retired KEK", e);
         }
         errorCounter.increment();
-        throw new PersistenceException("A KEK rotation ran while this node was creating the keyed-checksum key. The key was taken back "
-                + "before any checksum was computed with it. Restart this node with the new master key.");
+        throw new VaultGrantGuard.MasterKeyMismatchException(
+                "A KEK rotation ran while this node was creating the keyed-checksum key. The key was taken back "
+                        + "before any checksum was computed with it. Restart this node with the new master key.");
     }
 
     /**
@@ -2209,6 +2823,19 @@ public class VaultSecretProvider implements ISecretProvider {
         throw failure;
     }
 
+    /**
+     * Whether the checksum key this node holds is the one stored now. False on a
+     * node that was not restarted after that key, or the master key, was replaced.
+     */
+    private boolean holdsStoredChecksumKey() {
+        try {
+            String stored = persistence.getMetaValue(CHECKSUM_KEY_META);
+            return stored != null && MessageDigest.isEqual(unwrapChecksumKey(stored), checksumKey());
+        } catch (EnvelopeCrypto.CryptoException | DamagedMetadataException e) {
+            return false;
+        }
+    }
+
     private static boolean checksumKeyOpens(String serialized, byte[] candidateKek) {
         try {
             unwrapChecksumKeyWith(serialized, candidateKek);
@@ -2226,10 +2853,16 @@ public class VaultSecretProvider implements ISecretProvider {
      * @return whether a key was discarded
      */
     private boolean discardUnopenableChecksumKey() {
-        String stored = persistence.getMetaValue(CHECKSUM_KEY_META);
+        String stored;
+        try {
+            stored = persistence.getMetaValue(CHECKSUM_KEY_META);
+        } catch (DamagedMetadataException e) {
+            stored = ""; // Opens with no key.
+        }
         if (stored == null || checksumKeyOpens(stored, kek)) {
             return false;
         }
+        grantGuard.closeBeforeKeyReplaced(); // If it fails, the key is still the old one and a retry starts over.
         persistence.deleteMetaValue(CHECKSUM_KEY_META);
         this.checksumKey = null;
         LOGGER.warn("[VAULT] The keyed-checksum key was wrapped under a master key that is no longer the vault's; it was discarded and "
@@ -2296,18 +2929,22 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     /**
-     * Counts an open through the unbound fallback, or refuses it once
-     * {@link #acceptUnboundLegacyData} is off, by rethrowing the bound failure so
-     * the value fails exactly as a tampered one does.
+     * Counts an open through the unbound fallback, or refuses it — by the
+     * operator's setting, or because a pass has found no such value left
+     * ({@link VaultUnboundRetirement}) — by rethrowing the bound failure, so the
+     * value fails exactly as a tampered one does.
      */
     private void requireUnboundAccepted(String what, EnvelopeCrypto.CryptoException boundFailure) {
         if (legacyUnboundOpenedCounter != null) {
             legacyUnboundOpenedCounter.increment();
         }
-        if (!acceptUnboundLegacyData) {
-            LOGGER.errorf("[VAULT] Refused to open %s: it is sealed without row binding (no AAD) and "
-                    + "eddi.vault.accept-unbound-legacy-data=false. Re-enable it, run POST /secretstore/secrets/{tenantId}/rotate-dek, then "
-                    + "turn it off again.", sanitize(what));
+        if (!unboundRetirement.accepts()) {
+            LOGGER.errorf("[VAULT] Refused to open %s: it is sealed without row binding (no AAD), and %s. If it is data of yours — a "
+                    + "restored copy from before the binding, say — set eddi.vault.accept-unbound-legacy-data=true and restart: the "
+                    + "start re-seals it, and the setting can be removed again afterwards.", sanitize(what),
+                    unboundRetirement.explicitSetting().isPresent()
+                            ? "eddi.vault.accept-unbound-legacy-data=false"
+                            : "this vault stopped opening such values after a pass found none left");
             throw boundFailure;
         }
     }

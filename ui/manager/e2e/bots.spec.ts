@@ -47,6 +47,6 @@ test.describe("Agent Wizard", () => {
     await page.goto("/manage/agents/wizard");
     await waitForApp(page);
 
-    await expect(page.locator("h1")).toContainText(/wizard|create/i);
+    await expect(page.locator("h1")).toContainText(/new agent/i);
   });
 });

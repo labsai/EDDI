@@ -4,13 +4,18 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 
+import java.time.Duration;
+import java.util.stream.Collectors;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Mutable per-tenant usage counters. Package-private — used only by
@@ -37,6 +42,10 @@ class TenantUsageCounters {
     private Instant minuteWindowStart;
     private Instant dayStart;
     private YearMonth costMonth;
+    /** The charge ids {@link #addCostOnce} took, with their month. */
+    private final Map<String, YearMonth> chargeIds = new HashMap<>();
+    /** Agents being deployed, by reservation token. */
+    private final Map<String, AgentSlot> agentSlots = new HashMap<>();
     private double reservedUsd;
     /** Epoch millis the held total started (0 = nothing held). */
     private long reservedSince;
@@ -68,6 +77,37 @@ class TenantUsageCounters {
         this.costMonth = YearMonth.now(clock.withZone(ZoneOffset.UTC));
     }
 
+    private record AgentSlot(String agentId, Instant expiresAt) {
+    }
+
+    /** The reservations made before this one; see {@link ITenantQuotaStore}. */
+    Map<String, String> reserveAgentSlot(String agentId, String token, Duration ttl) {
+        Map<String, String> earlier = agentSlots();
+        agentSlots.put(token, new AgentSlot(agentId, clock.instant().plus(ttl)));
+        return earlier;
+    }
+
+    /** Extends an unexpired reservation; false when there is none any more. */
+    boolean renewAgentSlot(String token, Duration ttl) {
+        dropExpiredAgentSlots();
+        return agentSlots.computeIfPresent(token, (key, slot) -> new AgentSlot(slot.agentId(), clock.instant().plus(ttl))) != null;
+    }
+
+    /** The unexpired reservations, token to agent id. */
+    Map<String, String> agentSlots() {
+        dropExpiredAgentSlots();
+        return agentSlots.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, slot -> slot.getValue().agentId()));
+    }
+
+    private void dropExpiredAgentSlots() {
+        Instant now = clock.instant();
+        agentSlots.values().removeIf(slot -> !slot.expiresAt().isAfter(now));
+    }
+
+    void releaseAgentSlot(String token) {
+        agentSlots.remove(token);
+    }
+
     int getConversationsToday() {
         return conversationsToday;
     }
@@ -90,6 +130,36 @@ class TenantUsageCounters {
 
     void addCost(double cost) {
         monthlyCostUsd += cost;
+    }
+
+    /**
+     * Adds {@code cost} to {@code month} once per {@code chargeId}. Call
+     * {@link #resetExpiredWindows} first. A later month than the counter's (another
+     * clock is ahead) starts that month.
+     */
+    CostPosting addCostOnce(String chargeId, YearMonth month, double cost) {
+        if (ITenantQuotaStore.tooLate(month, clock.instant())) {
+            return CostPosting.PERIOD_CLOSED;
+        }
+        if (chargeIds.containsKey(chargeId)) {
+            return CostPosting.ALREADY_RECORDED;
+        }
+        if (month.isBefore(costMonth)) {
+            return CostPosting.PERIOD_CLOSED;
+        }
+        if (month.isAfter(costMonth)) {
+            startMonth(month);
+        }
+        chargeIds.put(chargeId, month);
+        monthlyCostUsd += cost;
+        return CostPosting.RECORDED;
+    }
+
+    private void startMonth(YearMonth month) {
+        monthlyCostUsd = 0.0;
+        costMonth = month;
+        Instant now = clock.instant();
+        chargeIds.values().removeIf(charged -> now.isAfter(ITenantQuotaStore.chargeIdsExpireAt(charged)));
     }
 
     /**
@@ -135,7 +205,8 @@ class TenantUsageCounters {
      * <p>
      * Resets: per-minute API call counter, daily conversation counter, and monthly
      * cost accumulator — all on calendar boundaries in UTC, matching the DB-backed
-     * stores.
+     * stores. A month that a charge from a clock further ahead has already started
+     * is kept.
      */
     void resetExpiredWindows() {
         Instant now = clock.instant();
@@ -150,12 +221,12 @@ class TenantUsageCounters {
             dayStart = currentDayStart;
         }
         YearMonth currentMonth = YearMonth.now(clock.withZone(ZoneOffset.UTC));
-        if (!currentMonth.equals(costMonth)) {
-            monthlyCostUsd = 0.0;
-            costMonth = currentMonth;
+        if (costMonth.isBefore(currentMonth)) {
+            startMonth(currentMonth);
         }
     }
 
+    /** The charge ids stay, see {@link ITenantQuotaStore#resetUsage}. */
     void resetAll() {
         conversationsToday = 0;
         apiCallsThisMinute = 0;

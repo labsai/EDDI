@@ -31,7 +31,7 @@ Both build on [humans as group members](group-conversations.md#humans-as-group-m
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `decider` | the group's single HUMAN member | The principal id that decides. It need not be a member — a board can defer to someone who does not sit on it, like a facilitator's `escalateTo`. A group with no HUMAN member, or several, must name one: saving without a resolvable decider is a `400` |
+| `decider` | the group's single HUMAN member | The principal id that decides. It need not be a member — a board can defer to someone who does not sit on it, like a facilitator's `escalateTo`. A group with no HUMAN member, or several, must name one: saving without a resolvable decider is a `400`. Unless the decider started it, the discussion counts as one [other people take part in](group-conversations.md#discussions-other-people-take-part-in) from its start: its agents work without the starter's personal memories, library and linked accounts |
 | `timeout` | `humanMemberConfig.turnTimeout`, else none | ISO-8601 duration the decider has. Must be positive. With neither set, the pause waits indefinitely |
 | `onTimeout` | `NO_DECISION` | `NO_DECISION` keeps the honest `NONE` record; `MODERATOR_DECIDES` lets the moderator choose (a `400` when the group has no `moderatorAgentId`); `ABORT` cancels the discussion |
 

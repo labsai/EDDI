@@ -114,7 +114,8 @@ export interface ConversationStepData {
 
 export interface SimpleConversationStep {
   conversationStep: ConversationStepData[];
-  timestamp?: string;
+  /** When the step happened: epoch milliseconds as the backend sends it (`stepTimestamp`, @eddi/core). */
+  timestamp?: string | number;
 }
 
 export interface SimpleConversationMemorySnapshot {
@@ -393,6 +394,15 @@ export interface ConversationListingOptions {
    * Without a signed-in user (authorization off) the backend ignores it.
    */
   mine?: boolean;
+  /**
+   * Leave out the conversations a team session holds for its members
+   * (`excludeGroupMembers=true`). Each member of a team talks in a
+   * conversation of its own; those belong to the team session and are not
+   * the caller's chats, so anything that lists or resumes "my chats with this
+   * agent" must set it, or the user's next message lands in the member's
+   * thread of a team discussion.
+   */
+  excludeGroupMembers?: boolean;
 }
 
 // API functions — using low-level /conversationstore/conversations endpoints
@@ -422,6 +432,7 @@ export async function getConversationDescriptors(
   if (conversationState) params.set("conversationState", conversationState);
   if (viewState) params.set("viewState", viewState);
   if (options.mine) params.set("mine", "true");
+  if (options.excludeGroupMembers) params.set("excludeGroupMembers", "true");
   const raw = await api.get<ConversationDescriptorRaw[] | { value: ConversationDescriptorRaw[]; Count?: number }>(
     `/conversationstore/conversations?${params.toString()}`
   );

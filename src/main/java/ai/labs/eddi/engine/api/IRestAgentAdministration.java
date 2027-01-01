@@ -34,7 +34,8 @@ public interface IRestAgentAdministration {
             + "Subject to the tenant's maxAgentsPerTenant quota, which counts distinct agent ids — "
             + "redeploying an agent or bumping its version never consumes additional capacity.")
     @APIResponse(responseCode = "200", description = "Agent deployed (or accepted if async). With waitForCompletion=true the body "
-            + "carries status; a deployment in ERROR also carries `error` and `failure` (see GET …/deploymentstatus/{agentId}?format=detailed).")
+            + "carries status; a deployment in ERROR also carries `error` and `failure` (see GET …/deploymentstatus/{agentId}?format=detailed). "
+            + "`error` beside READY: the agent runs on this server, but its deployment could not be recorded; the text says what to do.")
     @APIResponse(responseCode = "404", description = "Agent not found.")
     @APIResponse(responseCode = "429", description = "Tenant agent quota exceeded; undeploy an agent before deploying another.")
     // @formatter:off

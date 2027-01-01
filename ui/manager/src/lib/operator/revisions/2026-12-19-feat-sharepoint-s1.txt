@@ -1,0 +1,1 @@
+Knows microsoft365Files (a SharePoint document library, delta-synced) as an ingestion source type of a knowledge base.

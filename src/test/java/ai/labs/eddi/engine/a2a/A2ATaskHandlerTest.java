@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -385,6 +386,19 @@ class A2ATaskHandlerTest {
             assertEquals(first.contextId(), second.contextId());
             assertNotEquals(first.id(), second.id());
             verify(conversationService, times(1)).startConversation(any(), anyString(), anyString(), anyMap());
+        }
+
+        @Test
+        @DisplayName("a conversation an A2A message opens is started as a peer conversation, so it never gets a library")
+        @SuppressWarnings("unchecked")
+        void startsAPeerConversation() throws Exception {
+            sayCompletes(ConversationState.READY, "ok");
+
+            handler.send(AGENT, send("one"));
+
+            ArgumentCaptor<Map<String, Context>> context = ArgumentCaptor.forClass(Map.class);
+            verify(conversationService).startConversation(any(), anyString(), anyString(), context.capture());
+            assertTrue(A2AConversations.isPeerContext(context.getValue()), String.valueOf(context.getValue()));
         }
 
         @Test

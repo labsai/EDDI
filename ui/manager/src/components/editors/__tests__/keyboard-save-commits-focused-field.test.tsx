@@ -6,6 +6,7 @@ import { renderPage, renderWithProviders, userEvent } from "@eddi/app-kit/test/t
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { ConfigEditorLayout } from "@/components/editors/config-editor-layout";
 import { AgentDetailPage } from "@/pages/agent-detail";
+import { openTab } from "@/pages/__tests__/open-tab";
 
 vi.mock("@monaco-editor/react", () => ({
   default: ({ value }: { value: string }) => <textarea data-testid="mock-monaco" defaultValue={value} />,
@@ -86,6 +87,7 @@ describe("keyboard save commits the focused field first", () => {
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
 
+    await openTab("safety");
     const require = await screen.findByTestId("hitl-tool-require");
     await user.click(require);
     await user.type(require, "transfer_funds");
@@ -125,6 +127,7 @@ describe("keyboard save commits the focused field first", () => {
       );
       const user = userEvent.setup();
       renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
+      await openTab("safety");
       const require = await screen.findByTestId("hitl-tool-require");
       await user.click(require);
       await user.type(require, "transfer_funds");

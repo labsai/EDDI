@@ -34,6 +34,40 @@ class PendingApprovalSummaryTest {
     }
 
     @Nested
+    @DisplayName("approvalTimeout (rt681 N3)")
+    class ReportedTimeout {
+
+        @Test
+        @DisplayName("a finite policy reports its timeout")
+        void finitePolicyReportsTimeout() {
+            var summary = new PendingApprovalSummary("conv-1", "agent-1", "user-1", Instant.now(), "r", "AUTO_REJECT");
+            summary.setApprovalTimeout("PT20S");
+            assertEquals("PT20S", summary.getApprovalTimeout());
+        }
+
+        @Test
+        @DisplayName("WAIT_INDEFINITELY reports none, even with a stored duration (a demoted AUTO_APPROVE)")
+        void waitIndefinitelyReportsNone() {
+            var summary = new PendingApprovalSummary("conv-1", "agent-1", "user-1", Instant.now(), "r", "WAIT_INDEFINITELY");
+            summary.setApprovalTimeout("PT20S");
+            assertNull(summary.getApprovalTimeout());
+        }
+
+        @Test
+        @DisplayName("a group HUMAN turn or tie-break pause stores its timer with no policy, and that timer is reported")
+        void noPolicyKeepsTheTimer() {
+            // As GroupLifecycleOps.listGroupPendingApprovals builds it for an
+            // AWAITING_HUMAN_INPUT
+            // discussion: no policy, and the duration is the human turn's timer, which
+            // fires.
+            var summary = new PendingApprovalSummary("gc-1", null, "user-1", Instant.now(), "your turn", null);
+            summary.setGroupId("group-1");
+            summary.setApprovalTimeout("PT10M");
+            assertEquals("PT10M", summary.getApprovalTimeout());
+        }
+    }
+
+    @Nested
     @DisplayName("parameterized constructor")
     class ParameterizedConstructor {
 

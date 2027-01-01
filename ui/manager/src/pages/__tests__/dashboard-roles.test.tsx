@@ -90,6 +90,11 @@ describe("Dashboard is role-aware", () => {
 });
 
 describe("Sidebar is role-aware", () => {
+  // All sections open, so a hidden entry means the role, not a collapsed section.
+  beforeEach(() => {
+    localStorage.setItem("eddi-sidebar-sections", JSON.stringify({ v: 2, collapsed: [] }));
+  });
+
   function renderSidebar(auth: AuthContextValue) {
     return renderWithProviders(
       <AuthContext.Provider value={auth}>
@@ -100,6 +105,8 @@ describe("Sidebar is role-aware", () => {
   }
 
   const ADMIN_ONLY = ["/manage/logs", "/manage/audit", "/manage/secrets", "/manage/coordinator", "/manage/gdpr", "/manage/quotas", "/manage/orphans", "/manage/branding"];
+  // Privacy is a tab of the user-data entry, which links to User data (section-tabs.test).
+  const ADMIN_LINKS = ADMIN_ONLY.filter((path) => path !== "/manage/gdpr");
 
   it("hides admin-only screens from an editor and keeps the rest", () => {
     const { container } = renderSidebar(as(["eddi-editor"]));
@@ -121,12 +128,12 @@ describe("Sidebar is role-aware", () => {
   it("lists them for an admin", () => {
     const { container } = renderSidebar(as(["eddi-admin"]));
     const hrefs = within(container).getAllByRole("link").map((a) => a.getAttribute("href"));
-    for (const path of ADMIN_ONLY) expect(hrefs).toContain(path);
+    for (const path of ADMIN_LINKS) expect(hrefs).toContain(path);
   });
 
   it("lists them when the token carries no EDDI role at all", () => {
     const { container } = renderSidebar(as(["offline_access"]));
     const hrefs = within(container).getAllByRole("link").map((a) => a.getAttribute("href"));
-    for (const path of ADMIN_ONLY) expect(hrefs).toContain(path);
+    for (const path of ADMIN_LINKS) expect(hrefs).toContain(path);
   });
 });

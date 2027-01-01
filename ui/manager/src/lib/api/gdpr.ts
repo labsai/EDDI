@@ -1,5 +1,5 @@
 import { api } from "@eddi/app-kit/lib/api-client";
-import { nameSeg } from "@eddi/app-kit/lib/api/path-segment";
+import { nameSeg, userIdNeedsBodyRoute } from "@eddi/app-kit/lib/api/path-segment";
 
 /* ─── Types ─── */
 
@@ -31,14 +31,29 @@ export interface GdprDeletionResult {
   groupConversationsDeleted: number;
   sharedArtifactsDeleted: number;
   schedulesDeleted: number;
+  /** Further counters by step name, such as `teamDocumentsDeleted`. */
+  additionalDeleted?: Record<string, number>;
   /**
    * Cascade steps that failed. Non-empty means some of the user's data may
    * still exist, and the erasure must NOT be reported to the data subject as
    * fulfilled.
    */
   failedSteps: string[];
+  /**
+   * What was kept and needs a human look, one display string per item (EDDI
+   * 6.8+): documents the person added to a team's library, which can themselves
+   * contain the person's data. Absent on an older EDDI.
+   */
+  reviewItems?: string[];
+  /**
+   * Data of this user that is still stored although no step failed, one display
+   * string per item: its removal is on record, and the item says what has to be
+   * done, by EDDI's own retry or by an administrator. Non-empty means not
+   * `complete`. Absent on an older EDDI.
+   */
+  outstanding?: string[];
   completedAt?: string;
-  /** Derived by EDDI: `failedSteps` is empty. */
+  /** Derived by EDDI: `failedSteps` and `outstanding` are empty. */
   complete: boolean;
 }
 
@@ -57,13 +72,16 @@ export interface UserDataExport {
   conversationsTruncated: boolean;
   /** Conversations the exporter could not load, and which are therefore absent. */
   failedConversationIds: string[];
+  /** Sections a database error left empty or incomplete; a new export may fill them. */
+  failedCategories: string[];
+  /** Whether the user has more audit entries than the bundle may hold. */
+  auditEntriesTruncated: boolean;
   /**
    * Personal-data categories this exporter does not reach yet.
    *
-   * Always non-empty today: EDDI erases group transcripts, shared artifacts,
-   * schedules and HITL journal entries as this user's personal data, and
-   * exports none of them. The two halves of the feature disagree about what the
-   * user's data is, and only the deleting half is right.
+   * Always non-empty today: EDDI erases schedules and HITL journal entries as
+   * this user's personal data and does not export them, and documents the user
+   * added to a team's library (`teamDocuments`) are not listed either.
    */
   omittedCategories: string[];
   /**
@@ -76,6 +94,13 @@ export interface UserDataExport {
 /* ─── API Functions ─── */
 
 const BASE = "/admin/gdpr";
+
+/**
+ * The same operations with the user id in the body, for an id that cannot be a
+ * URL path segment (`userIdNeedsBodyRoute`: a backslash, say). Same role, same
+ * statuses, same result bodies.
+ */
+const SUBJECT_BASE = "/admin/gdpr-subject";
 
 /**
  * HTTP 207 Multi-Status, which erasure and export both answer when the result
@@ -99,9 +124,9 @@ export const MULTI_STATUS = 207;
 export async function deleteUserData(
   userId: string,
 ): Promise<GdprDeletionResult> {
-  const response = await api.deleteWithResponse<GdprDeletionResult>(
-    `${BASE}/${nameSeg(userId)}`,
-  );
+  const response = userIdNeedsBodyRoute(userId)
+    ? await api.postWithResponse<GdprDeletionResult>(`${SUBJECT_BASE}/erase`, { userId })
+    : await api.deleteWithResponse<GdprDeletionResult>(`${BASE}/${nameSeg(userId)}`);
   return normaliseDeletion(response.data, response.status);
 }
 
@@ -109,9 +134,9 @@ export async function deleteUserData(
 export async function exportUserData(
   userId: string,
 ): Promise<UserDataExport> {
-  const response = await api.getWithResponse<UserDataExport>(
-    `${BASE}/${nameSeg(userId)}/export`,
-  );
+  const response = userIdNeedsBodyRoute(userId)
+    ? await api.postWithResponse<UserDataExport>(`${SUBJECT_BASE}/export`, { userId })
+    : await api.getWithResponse<UserDataExport>(`${BASE}/${nameSeg(userId)}/export`);
   return normaliseExport(response.data, response.status);
 }
 
@@ -129,26 +154,33 @@ function normaliseDeletion(
   status: number,
 ): GdprDeletionResult {
   const failedSteps = data?.failedSteps ?? [];
+  const outstanding = data?.outstanding?.length ?? 0;
   return {
     ...data,
     failedSteps,
-    complete: data?.complete ?? (status !== MULTI_STATUS && failedSteps.length === 0),
+    complete: data?.complete ?? (status !== MULTI_STATUS && failedSteps.length === 0 && outstanding === 0),
   };
 }
 
 function normaliseExport(data: UserDataExport, status: number): UserDataExport {
   const omittedCategories = data?.omittedCategories ?? [];
   const failedConversationIds = data?.failedConversationIds ?? [];
+  const failedCategories = data?.failedCategories ?? [];
+  const auditEntriesTruncated = data?.auditEntriesTruncated ?? false;
   const truncated = data?.conversationsTruncated ?? false;
   return {
     ...data,
     omittedCategories,
     failedConversationIds,
+    failedCategories,
+    auditEntriesTruncated,
     conversationsTruncated: truncated,
     complete:
       data?.complete ??
       (status !== MULTI_STATUS &&
         !truncated &&
+        !auditEntriesTruncated &&
+        failedCategories.length === 0 &&
         omittedCategories.length === 0 &&
         failedConversationIds.length === 0),
   };
@@ -156,11 +188,13 @@ function normaliseExport(data: UserDataExport, status: number): UserDataExport {
 
 /** GDPR Art. 18 — Restrict processing for a user. */
 export async function restrictProcessing(userId: string): Promise<void> {
+  if (userIdNeedsBodyRoute(userId)) return api.post(`${SUBJECT_BASE}/restrict`, { userId });
   return api.post(`${BASE}/${nameSeg(userId)}/restrict`);
 }
 
 /** GDPR Art. 18 — Remove processing restriction. */
 export async function unrestrictProcessing(userId: string): Promise<void> {
+  if (userIdNeedsBodyRoute(userId)) return api.post(`${SUBJECT_BASE}/unrestrict`, { userId });
   return api.delete(`${BASE}/${nameSeg(userId)}/restrict`);
 }
 
@@ -168,7 +202,8 @@ export async function unrestrictProcessing(userId: string): Promise<void> {
 export async function isProcessingRestricted(
   userId: string,
 ): Promise<boolean> {
-  return api.get<boolean>(
-    `${BASE}/${nameSeg(userId)}/restrict`,
-  );
+  if (userIdNeedsBodyRoute(userId)) {
+    return api.post<boolean>(`${SUBJECT_BASE}/restriction`, { userId });
+  }
+  return api.get<boolean>(`${BASE}/${nameSeg(userId)}/restrict`);
 }

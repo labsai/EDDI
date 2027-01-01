@@ -58,6 +58,19 @@ describe("DiscussionInput", () => {
     expect(onSubmit).toHaveBeenCalledWith("Enter test");
   });
 
+  it("does not submit while a picked file is still being read", () => {
+    const onSubmit = vi.fn();
+    renderWithProviders(<DiscussionInput onSubmit={onSubmit} />);
+    const input = screen.getByTestId("discussion-input");
+    fireEvent.change(input, { target: { value: "About the file" } });
+    fireEvent.change(screen.getByTestId("discussion-file-input"), {
+      target: { files: [new File(["x"], "a.txt", { type: "text/plain" })] },
+    });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("start-discussion-btn")).toBeDisabled();
+  });
+
   it("does not send on Shift+Enter", async () => {
     const onSubmit = vi.fn();
     const user = userEvent.setup();

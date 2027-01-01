@@ -734,6 +734,9 @@ class VaultKeySafetyTest {
             provider(MASTER).store(ref("t9", "key"), "nine", null, List.of("*"));
             persistence.secrets.get("t9/key").setChecksum(VaultChecksum.legacy("nine"));
             persistence.meta.remove(CHECKSUM_KEY_META);
+            // A deployment that never had a checksum key never tagged a grant either.
+            persistence.stripTags("t9", "key");
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
             var stale = provider(MASTER);
 
             persistence.beforeNextSetIfAbsent = () -> rotate(rotating);

@@ -83,18 +83,21 @@ class SkillToolReferencesTest {
     private static final Set<String> NOT_ARGUMENTS = Set.of(
             "defaultToolTimeoutMs", "toolTimeoutsMs", // LLM task config fields
             "executeUntilFirstSuccess", "lastStep", "valueString", // behavior-rule and template terms
-            "failedSteps", "omittedCategories", // GDPR tool result fields
+            "failedSteps", "reviewItems", "omittedCategories", "teamDocuments", // GDPR tool result fields
             "ratingConfig", // agent configuration field (SKILL.md, Feedback from users)
             "conversationControls", "rawHtml", "titleGeneration", // agent configuration fields (SKILL.md, Change an agent)
             "canOpenTranscript", // list_conversation_ratings result field
-            "mimeType", "storageRef", // fields of an `attachments` entry (SKILL.md, Talk to an agent)
+            "mimeType", // a field of an `attachments` entry (SKILL.md, Talk to an agent); storageRef is
+                        // an argument of add_library_document
             // email channel target fields and policy values (SKILL.md, Channels)
             "approvalPolicy", "readOnlyTools", "rejectedReply", "firstContact", "everyTurn",
             // HITL pause result field (SKILL.md, reply review)
             "approvalContext",
             // held-mail decision values and list_held_email result fields (SKILL.md,
             // Channels)
-            "runOnce", "runAndAllow", "runAndAllowOffered", "runsAnonymously");
+            "runOnce", "runAndAllow", "runAndAllowOffered", "runsAnonymously",
+            // send-out settings and the send-out agent's LLM tool (SKILL.md, Channels)
+            "outboundRecipients", "sendMail");
 
     private static Path repoRoot() {
         // Surefire runs with the project basedir as the working directory.

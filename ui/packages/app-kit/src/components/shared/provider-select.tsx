@@ -107,14 +107,22 @@ export function ProviderRegionSelect({
   className,
   hideLabel,
   testId = "wizard-region",
+  inherit,
+  labelClassName,
 }: {
   provider: string;
   baseUrl: string;
-  /** Receives the region's URL, or "" for the default region (which needs none). */
+  /**
+   * Receives the region's URL, or "" for the default region (which needs none).
+   * With `inherit`, "" means "Team default" and every region sends its URL.
+   */
   onBaseUrlChange: (baseUrl: string) => void;
   className?: string;
   hideLabel?: boolean;
   testId?: string;
+  /** Set where a blank URL inherits `baseUrl` from a team default (itself "" for the default region). */
+  inherit?: { baseUrl: string };
+  labelClassName?: string;
 }) {
   const { t } = useTranslation();
   const regions = getProviderRegions(provider);
@@ -122,15 +130,24 @@ export function ProviderRegionSelect({
 
   const defaultUrl = getDefaultBaseUrl(provider);
   const defaultRegionId = (regions.find((r) => r.baseUrl === defaultUrl) ?? regions[0])?.id;
+  const inheriting = !!inherit && !baseUrl;
   const matched: ProviderRegion | undefined = baseUrl
     ? regions.find((r) => r.baseUrl === baseUrl)
     : regions.find((r) => r.id === defaultRegionId);
-  const selected = matched ? matched.id : "custom";
+  const selected = inheriting ? "inherit" : matched ? matched.id : "custom";
+  const regionName = (id: string) => t(`llmProviders.region.${id}`, REGION_FALLBACKS[id] ?? id);
+  const inheritedRegion = inherit?.baseUrl
+    ? regions.find((r) => r.baseUrl === inherit.baseUrl)
+    : regions.find((r) => r.id === defaultRegionId);
 
   function handle(regionId: string) {
+    if (regionId === "inherit") {
+      onBaseUrlChange("");
+      return;
+    }
     const region = regions.find((r) => r.id === regionId);
     if (!region) return;
-    onBaseUrlChange(region.id === defaultRegionId ? "" : region.baseUrl);
+    onBaseUrlChange(!inherit && region.id === defaultRegionId ? "" : region.baseUrl);
   }
 
   return (
@@ -138,7 +155,7 @@ export function ProviderRegionSelect({
       {!hideLabel && (
         <label
           htmlFor={testId}
-          className="mb-1.5 block text-sm font-medium text-foreground"
+          className={cn("mb-1.5 block text-sm font-medium text-foreground", labelClassName)}
         >
           {t("llmProviders.region.label", "Region")}
         </label>
@@ -153,12 +170,19 @@ export function ProviderRegionSelect({
         )}
         data-testid={testId}
       >
+        {inherit && (
+          <option value="inherit" data-testid={`${testId}-inherit`}>
+            {t("Workforce.wizard.useDefault", "Team default ({{value}})", {
+              value: inheritedRegion ? regionName(inheritedRegion.id) : inherit.baseUrl,
+            })}
+          </option>
+        )}
         {regions.map((r) => (
           <option key={r.id} value={r.id}>
-            {t(`llmProviders.region.${r.id}`, REGION_FALLBACKS[r.id] ?? r.id)}
+            {regionName(r.id)}
           </option>
         ))}
-        {!matched && (
+        {!matched && !inheriting && (
           <option value="custom" disabled>
             {t("llmProviders.region.custom", "Custom URL (set below)")}
           </option>

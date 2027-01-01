@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationProperties;
+import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -64,6 +65,8 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 
@@ -77,6 +80,8 @@ import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -320,7 +325,7 @@ class LlmTaskGuardrailsTest {
 
         run(task);
 
-        verify(ragContextProvider, never()).retrieveContext(any(), any(), any());
+        verify(ragContextProvider, never()).retrieveContext(any(), any(), any(), any());
         verify(chatModelRegistry, never()).getOrCreate(anyString(), any(), any());
     }
 
@@ -335,7 +340,7 @@ class LlmTaskGuardrailsTest {
 
         run(task);
 
-        verify(ragContextProvider).retrieveContext(any(), any(), eq("my mail is [REDACTED:email]"));
+        verify(ragContextProvider).retrieveContext(any(), any(), eq("my mail is [REDACTED:email]"), any());
         assertEquals("my mail is [REDACTED:email]", lastUserText(model.requests().get(0).messages()));
         verify(dataFactory, times(1)).createData(eq("audit:guardrail:input:pii-redaction"), any());
         assertEquals(1.0, meterRegistry.counter(GuardrailService.METRIC_TRIGGERED, "phase", "input", "type", "pii-redaction", "action", "redact")
@@ -773,6 +778,63 @@ class LlmTaskGuardrailsTest {
         assertEquals("{\"ok\":1}", outputItem().getText());
     }
 
+    // === the text beside a call that waits for approval ===
+
+    private static final String NARRATION = "I'll write to jane@example.org now";
+
+    /** A run that pauses for approval, as the tool loop hands it over. */
+    private PendingToolCallBatch pauseOf(LlmConfiguration.Task task, boolean onResume) throws Exception {
+        var batch = new PendingToolCallBatch();
+        batch.setLlmTaskId(TASK_ID);
+        batch.setLlmTaskIndex(0);
+        batch.setUnscreenedNarration(NARRATION);
+        var pause = new ToolApprovalRequiredException("needs approval", batch);
+        if (onResume) {
+            resumeWith("unused", resumeTranscript());
+            when(agentOrchestrator.resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any())).thenThrow(pause);
+        } else {
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+            when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any())).thenThrow(pause);
+        }
+
+        assertSame(pause, assertThrows(ToolApprovalRequiredException.class, () -> run(task)), "the pause always happens");
+
+        assertNull(batch.getUnscreenedNarration());
+        return batch;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("pause: the text beside the gated call is redacted by the output guardrails, on a resume that pauses again too")
+    void gatingNarrationIsRedacted(boolean onResume) throws Exception {
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("pii-redaction", "redact")));
+
+        assertEquals("I'll write to [REDACTED:email] now", pauseOf(task, onResume).getInterimText());
+    }
+
+    @Test
+    @DisplayName("pause: a guardrail that would block an answer drops the text; the pause happens")
+    void blockedGatingNarrationIsDropped() throws Exception {
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("json-object", "block")));
+
+        assertNull(pauseOf(task, false).getInterimText());
+    }
+
+    @Test
+    @DisplayName("pause: a guardrail phase that fails drops the text; the pause happens")
+    void failingGuardrailNeverStopsThePause() throws Exception {
+        var service = mock(GuardrailService.class);
+        when(service.runOutput(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("classifier down"));
+        llmTask.guardrailService = service;
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("pii-redaction", "redact")));
+
+        assertNull(pauseOf(task, false).getInterimText());
+        verify(service).runOutput(any(), eq(NARRATION), any(), any(), any());
+    }
+
     // === resume path ===
 
     private void resumeWith(String answer, List<ChatMessage> resumeTranscript) throws Exception {
@@ -1095,7 +1157,7 @@ class LlmTaskGuardrailsTest {
 
         verify(chatModelRegistry, never()).getOrCreate(eq("ollama"), any(), any());
         verify(chatModelRegistry, never()).getOrCreate(eq("openai"), any(), any());
-        verify(ragContextProvider, never()).retrieveContext(any(), any(), any());
+        verify(ragContextProvider, never()).retrieveContext(any(), any(), any(), any());
         verify(gate, times(1)).check(memory);
         assertEquals(Boolean.TRUE, outputItem().getFallback());
         // never classified — and the classifier does not re-screen history: withheld
@@ -1263,7 +1325,7 @@ class LlmTaskGuardrailsTest {
     void classifierOutput_seesRetrievedContext() throws Exception {
         useClassifier();
         userSays("When does the shop open?");
-        when(ragContextProvider.retrieveContext(any(), any(), anyString())).thenReturn("Opening hours: 9-17");
+        when(ragContextProvider.retrieveContext(any(), any(), anyString(), any())).thenReturn("Opening hours: 9-17");
         var classifierModel = new ClassifierModel("No", null);
         when(chatModelRegistry.getOrCreate(eq("ollama"), any(), any())).thenReturn(classifierModel);
         var model = FaultInjectingChatModel.script(Step.text("At 9."));

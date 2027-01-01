@@ -63,6 +63,8 @@ class SetupWizardConfigsPassStrictBoundaryTest {
         generated.put("behavior", wizard.createBehaviorConfig());
         generated.put("llm", wizard.createLlmConfig("openai", "gpt-4o-mini", "sk-test-not-real",
                 "You are a test assistant.", true, null, null, null, false, false, List.of()));
+        generated.put("llm (JSON answer)", wizard.createLlmConfig("anthropic", "claude-sonnet-4-6", "sk-test-not-real",
+                "You are a test assistant.", true, null, null, AgentSetupService.buildPromptResponseJson(true, true), true, true, List.of()));
         generated.put("output", wizard.createOutputConfig("Hello!"));
         generated.put("mcpCalls", wizard.createMcpCallsConfig("https://mcp.example.com/sse"));
         generated.put("workflow", wizard.createWorkflowConfig(

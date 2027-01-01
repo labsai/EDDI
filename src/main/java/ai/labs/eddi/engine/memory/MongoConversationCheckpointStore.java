@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.engine.memory.model.MemoryCheckpoint;
+import ai.labs.eddi.engine.org.OrgCollections;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
@@ -13,6 +14,9 @@ import com.mongodb.client.model.Sorts;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.bson.BsonDocument;
+import org.bson.BsonDocumentWrapper;
+import org.bson.conversions.Bson;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
@@ -52,13 +56,23 @@ public class MongoConversationCheckpointStore implements IConversationCheckpoint
 
     @Override
     public void create(MemoryCheckpoint checkpoint) {
-        collection.insertOne(checkpoint);
+        // The record has no org field: encode it as the typed insert would, then stamp
+        // the bound org on the document (plan §8.1).
+        BsonDocument document = BsonDocumentWrapper.asBsonDocument(checkpoint, collection.getCodecRegistry());
+        collection.withDocumentClass(BsonDocument.class).insertOne(OrgCollections.stamp(document.clone()));
+    }
+
+    /**
+     * Every filter on the checkpoints goes through {@link OrgCollections#filter}.
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
     }
 
     @Override
     public List<MemoryCheckpoint> findByConversationId(String conversationId, int limit) {
         List<MemoryCheckpoint> results = new ArrayList<>();
-        collection.find(Filters.eq(KEY_CONVERSATION_ID, conversationId))
+        collection.find(scoped(Filters.eq(KEY_CONVERSATION_ID, conversationId)))
                 .sort(Sorts.descending(KEY_CREATED_AT))
                 .limit(limit)
                 .forEach(results::add);
@@ -67,19 +81,19 @@ public class MongoConversationCheckpointStore implements IConversationCheckpoint
 
     @Override
     public MemoryCheckpoint findById(String checkpointId) {
-        return collection.find(Filters.eq(KEY_CHECKPOINT_ID, checkpointId)).first();
+        return collection.find(scoped(Filters.eq(KEY_CHECKPOINT_ID, checkpointId))).first();
     }
 
     @Override
     public void deleteById(String checkpointId) {
-        collection.deleteOne(Filters.eq(KEY_CHECKPOINT_ID, checkpointId));
+        collection.deleteOne(scoped(Filters.eq(KEY_CHECKPOINT_ID, checkpointId)));
     }
 
     @Override
     public int pruneOldest(String conversationId, int keepCount) {
         // Find the IDs to keep (newest N)
         List<String> keepIds = new ArrayList<>();
-        collection.find(Filters.eq(KEY_CONVERSATION_ID, conversationId))
+        collection.find(scoped(Filters.eq(KEY_CONVERSATION_ID, conversationId)))
                 .sort(Sorts.descending(KEY_CREATED_AT))
                 .limit(keepCount)
                 .forEach(ckpt -> keepIds.add(ckpt.checkpointId()));
@@ -89,10 +103,10 @@ public class MongoConversationCheckpointStore implements IConversationCheckpoint
         }
 
         // Delete all except the kept ones
-        long deleted = collection.deleteMany(
+        long deleted = collection.deleteMany(scoped(
                 Filters.and(
                         Filters.eq(KEY_CONVERSATION_ID, conversationId),
-                        Filters.nin(KEY_CHECKPOINT_ID, keepIds)))
+                        Filters.nin(KEY_CHECKPOINT_ID, keepIds))))
                 .getDeletedCount();
 
         if (deleted > 0) {
@@ -104,6 +118,6 @@ public class MongoConversationCheckpointStore implements IConversationCheckpoint
 
     @Override
     public long deleteByConversationId(String conversationId) {
-        return collection.deleteMany(Filters.eq(KEY_CONVERSATION_ID, conversationId)).getDeletedCount();
+        return collection.deleteMany(scoped(Filters.eq(KEY_CONVERSATION_ID, conversationId))).getDeletedCount();
     }
 }

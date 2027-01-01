@@ -36,3 +36,13 @@ describe("MarkdownContent fragment links", () => {
     expect(a.getAttribute("target")).toBe("_blank");
   });
 });
+
+describe("MarkdownContent tooltips", () => {
+  const link = (text: string) => render(<MarkdownContent>{text}</MarkdownContent>).container.querySelector("a")!;
+
+  it("name the address first, then the title the text gave", () => {
+    expect(link('[docs](https://a.example/x "https://b.example")').title).toBe("https://a.example/x (https://b.example)");
+    expect(link('![pic](https://a.example/x.png "b.example")').title).toBe("https://a.example/x.png (b.example)");
+    expect(link("![pic](https://a.example/x.png)").title).toBe("https://a.example/x.png");
+  });
+});

@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import java.util.ArrayList;
+import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.model.DeploymentFailure;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.client.agents.IAgentStoreClientLibrary;
@@ -64,6 +67,53 @@ class AgentFactoryTest {
             IAgent result = factory.getAgent(Deployment.Environment.test, "agent1", 1);
             assertNotNull(result);
             assertEquals(Deployment.Status.READY, result.getDeploymentStatus());
+        }
+    }
+
+    @Nested
+    @DisplayName("a deployment asked before it goes into service")
+    class BeforeReady {
+
+        private final List<Deployment.Status> reported = new ArrayList<>();
+
+        private void deploy(DeploymentFailure refusal) {
+            factory.deployAgent(Deployment.Environment.test, "agent1", 1, new IAgentFactory.DeploymentProcess() {
+                @Override
+                public void completed(Deployment.Status status) {
+                    reported.add(status);
+                }
+
+                @Override
+                public DeploymentFailure beforeReady() {
+                    assertNull(factory.getAllDeployedAgents(Deployment.Environment.test).stream()
+                            .filter(agent -> agent.getDeploymentStatus() == Deployment.Status.READY).findFirst().orElse(null));
+                    return refusal;
+                }
+            });
+        }
+
+        @Test
+        @DisplayName("a refusal leaves an ERROR entry with the reason and nothing that serves")
+        void refused() throws Exception {
+            when(agentStoreClientLibrary.getAgent("agent1", 1)).thenReturn(new Agent("agent1", 1));
+            var refusal = DeploymentFailure.generic("no place");
+
+            deploy(refusal);
+
+            assertEquals(List.of(Deployment.Status.ERROR), reported);
+            assertNull(factory.getLatestReadyAgent(Deployment.Environment.test, "agent1"));
+            assertEquals(refusal, factory.getAllDeployedAgents(Deployment.Environment.test).getFirst().getDeploymentFailure());
+        }
+
+        @Test
+        @DisplayName("without a refusal it goes into service")
+        void allowed() throws Exception {
+            when(agentStoreClientLibrary.getAgent("agent1", 1)).thenReturn(new Agent("agent1", 1));
+
+            deploy(null);
+
+            assertEquals(List.of(Deployment.Status.READY), reported);
+            assertNotNull(factory.getLatestReadyAgent(Deployment.Environment.test, "agent1"));
         }
     }
 

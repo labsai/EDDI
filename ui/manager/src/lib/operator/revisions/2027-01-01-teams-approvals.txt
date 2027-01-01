@@ -1,0 +1,2 @@
+Knows approval cards in Microsoft Teams: hitlApprovalConversationId and
+hitlApproverAadObjectIds, and that TEAMS decisions can count as evidence.

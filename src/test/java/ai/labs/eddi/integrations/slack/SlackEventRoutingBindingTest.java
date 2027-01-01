@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.caching.ICache;
@@ -25,10 +27,13 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -142,6 +147,22 @@ class SlackEventRoutingBindingTest {
         handler.handleEventAsync(nextEventId(), mention("C_A"), null, signedBy(null, "secret-a"));
 
         verify(conversationService, timeout(2000)).startConversation(any(), eq("agent-A"), anyString(), any());
+    }
+
+    @Test
+    void theHandlerThreadKeepsTheWebhookRequestsOrg() throws Exception {
+        when(router.resolveTarget("slack", "C_A", "tell me more"))
+                .thenReturn(new ResolvedTarget(agentTarget("agent-A"), "tell me more", integration("int-a", "secret-a"),
+                        null, null));
+        CompletableFuture<Optional<OrgId>> bound = new CompletableFuture<>();
+        when(conversationService.startConversation(any(), eq("agent-A"), anyString(), any())).thenAnswer(i -> {
+            bound.complete(OrgContext.current());
+            return null;
+        });
+
+        OrgContext.runAs(OrgId.DEFAULT, () -> handler.handleEventAsync(nextEventId(), mention("C_A"), null, signedBy(null, "secret-a")));
+
+        assertEquals(Optional.of(OrgId.DEFAULT), bound.get(2, TimeUnit.SECONDS), "the turn runs in the webhook's org (plan §6.3)");
     }
 
     // ─── Group follow-up ───

@@ -93,4 +93,34 @@ class StringUtilitiesTest {
         List<String> result = StringUtilities.parseCommaSeparatedString("only");
         assertEquals(List.of("only"), result);
     }
+
+    @Test
+    void endSentence_addsAPeriodOnlyWhereNoneEndsTheText() {
+        assertEquals("This file could not be read as a PDF.", StringUtilities.endSentence("This file could not be read as a PDF."));
+        assertEquals("the file is too large.", StringUtilities.endSentence("the file is too large"));
+        assertEquals("Really?", StringUtilities.endSentence("Really?  "));
+        assertEquals("wait…", StringUtilities.endSentence("wait…"));
+    }
+
+    @Test
+    void endSentence_closingMarks() {
+        assertEquals("refused (HTTP 400).", StringUtilities.endSentence("refused (HTTP 400)"));
+        assertEquals("see the log (it says why.)", StringUtilities.endSentence("see the log (it says why.)"));
+        assertEquals("it said \"done.\"", StringUtilities.endSentence("it said \"done.\""));
+        assertEquals("it said \"done\".", StringUtilities.endSentence("it said \"done\""));
+    }
+
+    @Test
+    void endSentence_trailingColonBecomesThePeriod() {
+        assertEquals("the reasons were.", StringUtilities.endSentence("the reasons were:"));
+        assertEquals("a list.", StringUtilities.endSentence("a list, "));
+    }
+
+    @Test
+    void endSentence_nothingToSay() {
+        assertEquals(StringUtilities.UNKNOWN_REASON, StringUtilities.endSentence(null));
+        assertEquals(StringUtilities.UNKNOWN_REASON, StringUtilities.endSentence(" "));
+        assertEquals(StringUtilities.UNKNOWN_REASON, StringUtilities.endSentence(":"));
+        assertEquals(StringUtilities.UNKNOWN_REASON, StringUtilities.endSentence("."));
+    }
 }

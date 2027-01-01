@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import io.netty.handler.codec.http.QueryStringEncoder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -20,7 +21,10 @@ import java.util.Set;
 import static ai.labs.eddi.modules.apicalls.impl.RequestRedactor.REDACTED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * B11 — a server that echoes a substituted secret back ENCODED. Redaction by
@@ -174,6 +178,43 @@ class ApiCallExecutorEncodedEchoRedactionTest {
             @SuppressWarnings("unchecked")
             var redacted = (Map<String, Object>) ApiCallExecutor.redactSuccessTree(tree, Set.of(ECHOED_VALUE));
             assertFalse(String.valueOf(redacted).contains(ECHOED_VALUE), redacted.toString());
+        }
+    }
+
+    @Nested
+    @DisplayName("failure message")
+    class FailureMessage {
+
+        /** The request URI as the HTTP client writes it into its timeout message. */
+        private String encodedQuery() {
+            var query = new QueryStringEncoder("/slow");
+            query.addParam("code", SPECIAL);
+            return query.toString();
+        }
+
+        @Test
+        @DisplayName("the percent-encoded form in the request URI is removed, whoever wraps the failure")
+        void percentEncodedForm() {
+            String message = "The timeout period of 1000ms has been exceeded while executing GET " + encodedQuery() + " for server host:80";
+            assertFalse(message.contains(SPECIAL), "the client encoded it");
+
+            RuntimeException safe = ApiCallExecutor.withoutSecrets(new IllegalStateException("call failed", new RuntimeException(message)),
+                    Set.of(SPECIAL));
+            assertNotNull(safe, "a cause quoting the encoded form counts");
+            assertNull(safe.getCause());
+
+            RuntimeException direct = ApiCallExecutor.withoutSecrets(new RuntimeException(message), Set.of(SPECIAL));
+            assertTrue(direct.getMessage().contains("/slow?code=" + REDACTED + " for server"), direct.getMessage());
+            String item = ForEachItems.describe(new RuntimeException(message), Set.of(SPECIAL), 500);
+            assertTrue(item.contains("/slow?code=" + REDACTED), item);
+        }
+
+        @Test
+        @DisplayName("the raw form is removed, and a failure that quotes no secret is left alone")
+        void rawFormAndNoSecret() {
+            assertEquals("RuntimeException: bad " + REDACTED,
+                    ApiCallExecutor.withoutSecrets(new RuntimeException("bad " + SPECIAL), Set.of(SPECIAL)).getMessage().split(" \\(a resolved")[0]);
+            assertNull(ApiCallExecutor.withoutSecrets(new RuntimeException("plain"), Set.of(SPECIAL)));
         }
     }
 }

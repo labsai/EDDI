@@ -58,6 +58,7 @@ class MongoIngestionStatePrimaryReadsTest {
         when(database.getCollection("rag_ingestion_documents")).thenReturn(mock(MongoCollection.class));
         when(database.getCollection("rag_ingestion_sources")).thenReturn(sources);
         when(database.getCollection("rag_ingestion_pending_cleanups")).thenReturn(pendingCleanups);
+        when(database.getCollection("rag_ingestion_spend")).thenReturn(mock(MongoCollection.class));
         when(runs.withReadPreference(ReadPreference.primary())).thenReturn(runsPrimary);
         when(sources.withReadPreference(ReadPreference.primary())).thenReturn(sourcesPrimary);
         when(pendingCleanups.withReadPreference(ReadPreference.primary())).thenReturn(pendingPrimary);

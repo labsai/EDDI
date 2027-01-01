@@ -14,6 +14,7 @@ import io.quarkus.qute.NamespaceResolver;
 import io.quarkus.qute.ReflectionValueResolver;
 import io.quarkus.qute.ResultMapper;
 import io.quarkus.qute.Results;
+import io.quarkus.qute.Scope;
 import io.quarkus.qute.SetSectionHelper;
 import io.quarkus.qute.StrEvalNamespaceResolver;
 import io.quarkus.qute.TemplateNode.Origin;
@@ -23,6 +24,7 @@ import io.quarkus.qute.WithSectionHelper;
 import org.jboss.logging.Logger;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -181,8 +183,39 @@ public final class RuntimeTemplateEngineFactory {
         return build(source, settings, true);
     }
 
-    private static Engine build(Engine source, Settings settings, boolean notationSafe) {
-        EngineBuilder builder = Engine.builder()
+    /**
+     * An engine that parses what the runtime engine parses and is never rendered
+     * with: its templates list every expression
+     * ({@link io.quarkus.qute.Template#getExpressions()}), those included that Qute
+     * evaluates without listing them.
+     */
+    public static Engine buildForReading() {
+        return sections(Settings.defaults(), new SetSectionHelper.Factory() {
+            @Override
+            public Scope initializeBlock(Scope previousScope, BlockInfo block) {
+                // {#let name?=…} looks the name up first.
+                List.copyOf(block.getParameters().keySet()).stream().filter(name -> name.length() > 1 && name.endsWith("?"))
+                        .forEach(name -> block.addExpression("read " + name, name.substring(0, name.length() - 1)));
+                return super.initializeBlock(previousScope, block);
+            }
+        }, new WhenSectionHelper.Factory() {
+            @Override
+            public Scope initializeBlock(Scope previousScope, BlockInfo block) {
+                // {#is in a b}: only the last one is listed, and the first is the operator.
+                List<String> compared = List.copyOf(block.getParameters().values());
+                if ("is".equals(block.getLabel()) || "case".equals(block.getLabel())) {
+                    for (int i = 1; i < compared.size() - 1; i++) {
+                        block.addExpression("read " + i, compared.get(i));
+                    }
+                }
+                return super.initializeBlock(previousScope, block);
+            }
+        }).build();
+    }
+
+    /** The one place that says which sections a runtime template may use. */
+    private static EngineBuilder sections(Settings settings, SetSectionHelper.Factory set, WhenSectionHelper.Factory when) {
+        return Engine.builder()
                 .strictRendering(settings.strictRendering())
                 .removeStandaloneLines(settings.removeStandaloneLines())
                 .iterationMetadataPrefix(settings.iterationMetadataPrefix())
@@ -190,8 +223,12 @@ public final class RuntimeTemplateEngineFactory {
                 .addSectionHelper(new IfSectionHelper.Factory())
                 .addSectionHelper(new BoundedLoopSectionHelperFactory(settings.iterationMetadataPrefix(), settings.maxIterations()))
                 .addSectionHelper(new WithSectionHelper.Factory())
-                .addSectionHelper(new SetSectionHelper.Factory())
-                .addSectionHelper(new WhenSectionHelper.Factory());
+                .addSectionHelper(set)
+                .addSectionHelper(when);
+    }
+
+    private static Engine build(Engine source, Settings settings, boolean notationSafe) {
+        EngineBuilder builder = sections(settings, new SetSectionHelper.Factory(), new WhenSectionHelper.Factory());
 
         int maxChars = settings.maxOutputChars();
         // str:fmt / String.fmt with the output size checked before String.format

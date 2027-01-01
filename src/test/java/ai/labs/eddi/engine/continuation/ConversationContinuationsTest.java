@@ -5,7 +5,10 @@
 package ai.labs.eddi.engine.continuation;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.Readers;
 import ai.labs.eddi.engine.lifecycle.IConversation;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -14,6 +17,7 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
@@ -25,10 +29,12 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.userevents.UserEvent;
 import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -54,6 +60,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -181,6 +188,24 @@ class ConversationContinuationsTest {
         }
 
         @Test
+        @DisplayName("a continuation runs withheld when the newest step that asked for its number did, and when no step is known to have asked")
+        void newestAskingStepDecidesTheWithholding() {
+            for (boolean newestWithheld : new boolean[]{true, false}) {
+                // The first one never ran (cancelled), so the number was asked for again.
+                var memory = memoryWith(new ContinuationPolicy(3, ""), IConversation.CONTINUE_CONVERSATION);
+                memory.getCurrentStep().storeData(new Data<>(ConversationContinuations.STEP_NEXT, 1));
+                CallerTokenChainPolicy.recordWithheld(memory, !newestWithheld);
+                memory.startNextStep();
+                memory.getCurrentStep().storeData(new Data<>(ConversationContinuations.STEP_NEXT, 1));
+                CallerTokenChainPolicy.recordWithheld(memory, newestWithheld);
+                memory.startNextStep(); // the step the continuation runs in
+
+                assertEquals(newestWithheld, ConversationContinuations.decidedWithheld(memory, 1));
+                assertTrue(ConversationContinuations.decidedWithheld(memory, 2));
+            }
+        }
+
+        @Test
         @DisplayName("the cost ceiling refuses before anything is armed once the conversation's spend reached it")
         void costCeiling() {
             var memory = memoryWith(new ContinuationPolicy(10, ""), IConversation.CONTINUE_CONVERSATION);
@@ -223,6 +248,94 @@ class ConversationContinuationsTest {
 
             assertNull(continuations.decide(memory));
             assertEquals(ConversationContinuations.REASON_GROUP_MEMBER, stepValue(memory, ConversationContinuations.STEP_REFUSED));
+        }
+
+        /** Marks the current step as work handed over from the discussion gc-1. */
+        private void handedOver(ConversationMemory memory) {
+            memory.getCurrentStep().storeData(
+                    new Data<>("context:" + DiscussionAudience.CONTEXT_KEY, new Context(Context.ContextType.string, "gc-1")));
+        }
+
+        private void rosterSays(boolean shared) {
+            rosterSays(shared ? Readers.OTHERS : Readers.STARTER_ONLY);
+        }
+
+        private void rosterSays(Readers readers) {
+            var roster = mock(TeamLibraryEnvironment.class);
+            when(roster.readersOf("gc-1")).thenReturn(readers);
+            @SuppressWarnings("unchecked")
+            Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(roster);
+            continuations.teamLibraryEnvironment = instance;
+        }
+
+        private void assertRefusedAsShared(ConversationMemory memory) {
+            double before = refused(ConversationContinuations.REASON_SHARED_DISCUSSION);
+            assertNull(continuations.decide(memory));
+            assertEquals(ConversationContinuations.REASON_SHARED_DISCUSSION, stepValue(memory, ConversationContinuations.STEP_REFUSED));
+            assertEquals(before + 1, refused(ConversationContinuations.REASON_SHARED_DISCUSSION));
+        }
+
+        @Test
+        @DisplayName("work of a discussion other people read does not continue by itself, nor when nobody can say who reads it")
+        void workOfASharedDiscussion() {
+            rosterSays(true);
+            var memory = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(memory);
+            assertRefusedAsShared(memory);
+
+            continuations.teamLibraryEnvironment = null;
+            var unreadable = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(unreadable);
+            assertRefusedAsShared(unreadable);
+        }
+
+        @Test
+        @DisplayName("a discussion that could not be read when the turn asked does not end the job: the fire asks again")
+        void aFailedReadLeavesTheDecisionToTheFire() {
+            rosterSays(Readers.UNKNOWN);
+            var memory = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(memory);
+
+            assertEquals(1, continuations.decide(memory));
+        }
+
+        @Test
+        @DisplayName("work of a discussion only its starter reads continues")
+        void workOfTheStartersOwnDiscussion() {
+            rosterSays(false);
+            var memory = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(memory);
+
+            assertEquals(1, continuations.decide(memory));
+        }
+
+        @Test
+        @DisplayName("a later turn of such a job names no discussion, and is still the discussion's work")
+        void aContinuationTurnFollowsItsJobBack() {
+            rosterSays(false);
+            var memory = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(memory);
+            assertEquals(1, continuations.decide(memory));
+            memory.startNextStep();
+            memory.getCurrentStep().storeData(new Data<>(ConversationContinuations.STEP_NUMBER, 1));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), List.of(IConversation.CONTINUE_CONVERSATION)));
+
+            rosterSays(true);
+            assertRefusedAsShared(memory);
+        }
+
+        @Test
+        @DisplayName("the user's own turn in a conversation such work went into continues as ever")
+        void theUsersOwnTurnContinues() {
+            rosterSays(true);
+            var memory = memoryWith(new ContinuationPolicy(5, ""));
+            handedOver(memory);
+            memory.startNextStep();
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), List.of(IConversation.CONTINUE_CONVERSATION)));
+
+            assertEquals(1, continuations.decide(memory));
         }
     }
 
@@ -574,7 +687,7 @@ class ConversationContinuationsTest {
             assertNotNull(memory.getPendingContinuation(), "the decision the sweep arms from is still there");
             // ...and in the store: neither cleared nor marked handled, or the sweep would
             // find nothing to arm.
-            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+            verify(memoryStore, never()).withdrawContinuation(anyString(), anyInt(), any(), any());
             verify(memoryStore, never()).markPendingContinuationHandled(anyString(), anyInt(), any());
             verify(publisher, never()).publish(any(), any());
         }
@@ -598,7 +711,8 @@ class ConversationContinuationsTest {
             var order = inOrder(memoryStore, publisher);
             // Retired before the owner is told the job ended: a sweep switched on later
             // must not arm a job its owner heard had finished.
-            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 1, decision);
+            order.verify(memoryStore).withdrawContinuation(CONVERSATION_ID, 1, decision,
+                    ConversationContinuations.scheduleId(CONVERSATION_ID, 1, decision));
             order.verify(publisher).publish(event.capture(), any());
             assertEquals(ConversationContinuations.REASON_SCHEDULE_FAILED, event.getValue().state());
         }
@@ -622,7 +736,7 @@ class ConversationContinuationsTest {
 
             assertFalse(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
 
-            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+            verify(memoryStore, never()).withdrawContinuation(anyString(), anyInt(), any(), any());
             verify(publisher, never()).publish(any(), any());
             assertEquals(1.0, refused(ConversationContinuations.REASON_SCHEDULE_FAILED));
         }
@@ -642,7 +756,7 @@ class ConversationContinuationsTest {
 
             assertFalse(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
 
-            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+            verify(memoryStore, never()).withdrawContinuation(anyString(), anyInt(), any(), any());
             verify(publisher, never()).publish(any(), any());
         }
 
@@ -657,13 +771,13 @@ class ConversationContinuationsTest {
             var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
             withStore.decide(memory, Environment.production);
             doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).createScheduleIfAbsent(any());
-            doThrow(new IResourceStore.ResourceStoreException("down")).when(memoryStore).clearPendingContinuation(anyString(), any(), any());
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(memoryStore).withdrawContinuation(anyString(), anyInt(), any(), any());
 
             assertFalse(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
 
             // Every retire attempt failed, so the decision is still armable by a sweep
             // switched on later: the owner must not hear that the job finished.
-            verify(memoryStore, times(ConversationContinuations.ARM_ATTEMPTS)).clearPendingContinuation(anyString(), any(), any());
+            verify(memoryStore, times(ConversationContinuations.ARM_ATTEMPTS)).withdrawContinuation(anyString(), anyInt(), any(), any());
             verify(publisher, never()).publish(any(), any());
         }
 
@@ -841,8 +955,10 @@ class ConversationContinuationsTest {
 
             String decision = (String) stepValue(memory, ConversationContinuations.STEP_DECISION);
             assertNotNull(decision, "the step carries the id of its decision");
-            assertEquals(new PendingContinuation(1, 4, "next phase", "production", NOW.toEpochMilli(), decision,
-                    PendingContinuation.BOOKING_PERSON), memory.getPendingContinuation());
+            var expected = new PendingContinuation(1, 4, "next phase", "production", NOW.toEpochMilli(), decision,
+                    PendingContinuation.BOOKING_PERSON);
+            expected.setEpoch(0L);
+            assertEquals(expected, memory.getPendingContinuation());
         }
 
         @Test
@@ -874,9 +990,10 @@ class ConversationContinuationsTest {
             continuations.decide(memory, Environment.test);
 
             ConversationMemorySnapshot stored = ConversationMemoryUtilities.convertConversationMemory(memory);
-            assertEquals(new PendingContinuation(1, 4, "go", "test", NOW.toEpochMilli(),
-                    (String) stepValue(memory, ConversationContinuations.STEP_DECISION), PendingContinuation.BOOKING_PERSON),
-                    stored.getPendingContinuation());
+            var expected = new PendingContinuation(1, 4, "go", "test", NOW.toEpochMilli(),
+                    (String) stepValue(memory, ConversationContinuations.STEP_DECISION), PendingContinuation.BOOKING_PERSON);
+            expected.setEpoch(0L);
+            assertEquals(expected, stored.getPendingContinuation());
 
             IConversationMemory loaded = ConversationMemoryUtilities.convertConversationMemorySnapshot(stored);
             assertEquals(stored.getPendingContinuation(), loaded.getPendingContinuation(), "a load keeps the record");
@@ -985,7 +1102,8 @@ class ConversationContinuationsTest {
             memory.setCancelled(true);
 
             assertFalse(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
-            verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 1, (String) stepValue(memory, ConversationContinuations.STEP_DECISION));
+            verify(memoryStore).withdrawContinuation(eq(CONVERSATION_ID), eq(1),
+                    eq((String) stepValue(memory, ConversationContinuations.STEP_DECISION)), anyString());
         }
 
         @Test
@@ -996,17 +1114,19 @@ class ConversationContinuationsTest {
             var decision = new PendingContinuation(3, 5, "go on", "production", NOW.toEpochMilli(), "mine");
             String rowId = ConversationContinuations.scheduleId(CONVERSATION_ID, 3, "mine");
             doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
-            doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, 3, "mine");
+            doReturn(true).when(memoryStore).withdrawContinuation(CONVERSATION_ID, 3, "mine",
+                    ConversationContinuations.scheduleId(CONVERSATION_ID, 3, "mine"));
 
             assertEquals(1, withStore.disarmDecision(CONVERSATION_ID, "agent-1", "user-1", decision));
 
             var order = inOrder(memoryStore, scheduleStore);
             order.verify(scheduleStore).createScheduleIfAbsent(argThat(row -> rowId.equals(row.getId()) && !row.isEnabled()
                     && ConversationContinuations.DISABLED_WITHDRAWN.equals(row.getDisabledReason())));
-            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 3, "mine");
+            order.verify(memoryStore).withdrawContinuation(CONVERSATION_ID, 3, "mine",
+                    ConversationContinuations.scheduleId(CONVERSATION_ID, 3, "mine"));
             order.verify(scheduleStore).deleteSchedule(rowId);
             // Nothing by conversation: a newer decision another node stored stays.
-            verify(memoryStore, never()).clearPendingContinuation(CONVERSATION_ID, null, null);
+            verify(memoryStore, never()).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
             verify(scheduleStore, never()).deleteSchedulesByName(anyString());
             verify(scheduleStore, never()).readSchedulesByName(anyString(), anyInt());
         }
@@ -1018,13 +1138,15 @@ class ConversationContinuationsTest {
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
             var decision = new PendingContinuation(3, 5, "go on", "production", NOW.toEpochMilli(), "mine");
             doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
-            doReturn(false).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, 3, "mine");
+            doReturn(false).when(memoryStore).withdrawContinuation(CONVERSATION_ID, 3, "mine",
+                    ConversationContinuations.scheduleId(CONVERSATION_ID, 3, "mine"));
 
             assertEquals(0, withStore.disarmDecision(CONVERSATION_ID, "agent-1", "user-1", decision));
 
             verify(scheduleStore).transitionDisabledSchedule(ConversationContinuations.scheduleId(CONVERSATION_ID, 3, "mine"),
                     ConversationContinuations.DISABLED_ARMING, ConversationContinuations.DISABLED_WITHDRAWN);
             verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+            verify(scheduleStore, never()).readSchedulesByName(anyString(), anyInt());
             verify(scheduleStore, never()).deleteSchedule(ConversationContinuations.scheduleId(CONVERSATION_ID, 4, "theirs"));
         }
 
@@ -1048,16 +1170,14 @@ class ConversationContinuationsTest {
         void disarmClearsTheRecordFirst() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
-            String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
-            doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
-            doReturn(0).when(scheduleStore).countPendingSchedulesByName(name);
-            doReturn(0).when(scheduleStore).deleteSchedulesByName(name);
+            doReturn(true).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+            listing(row("spent", false));
 
             assertEquals(1, withStore.disarm(CONVERSATION_ID), "the crashed job's continuation was pending all the same");
 
             var order = inOrder(memoryStore, scheduleStore);
-            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
-            order.verify(scheduleStore).deleteSchedulesByName(name);
+            order.verify(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+            order.verify(scheduleStore).deleteSchedule("spent");
         }
 
         @Test
@@ -1065,7 +1185,7 @@ class ConversationContinuationsTest {
         void disarmWithNothingPending() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
-            doReturn(false).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            doReturn(false).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
 
             assertEquals(0, withStore.disarm(CONVERSATION_ID));
         }
@@ -1075,14 +1195,12 @@ class ConversationContinuationsTest {
         void disarmSurvivesARecordFailure() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
-            String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
-            doThrow(new IResourceStore.ResourceStoreException("down")).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
-            doReturn(1).when(scheduleStore).countPendingSchedulesByName(name);
-            doReturn(1).when(scheduleStore).deleteSchedulesByName(name);
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+            listing(row("armed", true));
 
             assertEquals(ConversationContinuations.WITHDRAWAL_FAILED, withStore.disarm(CONVERSATION_ID),
                     "the stored decision is still there: a cancel must not be confirmed");
-            verify(scheduleStore).deleteSchedulesByName(name);
+            verify(scheduleStore).deleteSchedule("armed");
         }
 
         @Test
@@ -1090,9 +1208,9 @@ class ConversationContinuationsTest {
         void disarmReportsFailureWhenBothFail() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
-            String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
-            doThrow(new IResourceStore.ResourceStoreException("down")).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
-            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).deleteSchedulesByName(name);
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+            listing(row("armed", true));
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).deleteSchedule("armed");
 
             assertEquals(ConversationContinuations.WITHDRAWAL_FAILED, withStore.disarm(CONVERSATION_ID),
                     "the stored decision is still armable: not NOTHING_TO_CANCEL");
@@ -1103,14 +1221,59 @@ class ConversationContinuationsTest {
         void disarmRetriesTheRecordRemoval() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
-            String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
-            doThrow(new IResourceStore.ResourceStoreException("blip")).doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID,
-                    null, null);
-            doReturn(0).when(scheduleStore).countPendingSchedulesByName(name);
-            doReturn(0).when(scheduleStore).deleteSchedulesByName(name);
+            doThrow(new IResourceStore.ResourceStoreException("blip")).doReturn(true).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID),
+                    anyLong(), any());
 
             assertEquals(1, withStore.disarm(CONVERSATION_ID), "the retry removed the unhandled record");
-            verify(memoryStore, times(2)).clearPendingContinuation(CONVERSATION_ID, null, null);
+            verify(memoryStore, times(2)).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+        }
+
+        private static ScheduleConfiguration row(String id, boolean enabled) {
+            var row = new ScheduleConfiguration();
+            row.setId(id);
+            row.setEnabled(enabled);
+            return row;
+        }
+
+        /** What the conversation's rows read as. */
+        private void listing(ScheduleConfiguration... rows) throws Exception {
+            doReturn(List.of(rows)).when(scheduleStore).readSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID),
+                    ConversationContinuations.FENCE_SCAN_LIMIT);
+        }
+
+        @Test
+        @DisplayName("a cancel deletes the rows listed before the withdrawal and the ones it covers, not one of a newer epoch")
+        void disarmLeavesARowTheWithdrawalDoesNotCover() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            doReturn(new ContinuationWithdrawal(100, 100, List.of())).when(memoryStore).readContinuationWithdrawal(CONVERSATION_ID);
+            doReturn(true).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+            var late = row("late-old-arm", true);
+            late.setMetadata(Map.of(ConversationContinuations.METADATA_EPOCH_KEY, 99L));
+            var successor = row("successor", true);
+            successor.setMetadata(Map.of(ConversationContinuations.METADATA_EPOCH_KEY, 100L));
+            var name = ConversationContinuations.scheduleName(CONVERSATION_ID);
+            // The fence's scan sees one row; the two others are written after it.
+            doReturn(List.of(row("before", true))).doReturn(List.of(row("before", true), late, successor)).when(scheduleStore)
+                    .readSchedulesByName(name, ConversationContinuations.FENCE_SCAN_LIMIT);
+
+            assertEquals(2, withStore.disarm(CONVERSATION_ID));
+
+            verify(scheduleStore).deleteSchedule("before");
+            verify(scheduleStore).deleteSchedule("late-old-arm");
+            verify(scheduleStore, never()).deleteSchedule("successor");
+            verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+        }
+
+        @Test
+        @DisplayName("the end of a conversation deletes its schedules by name")
+        void disarmEndedDeletesByName() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+
+            withStore.disarmEnded(CONVERSATION_ID);
+
+            verify(scheduleStore).deleteSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID));
         }
 
         private PendingContinuationCandidate storedDecision() {
@@ -1124,15 +1287,20 @@ class ConversationContinuationsTest {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
             doReturn(storedDecision()).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
-            doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            doReturn(true).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+
+            var written = new ArrayList<ScheduleConfiguration>();
+            doAnswer(inv -> written.add(inv.getArgument(0))).when(scheduleStore).createScheduleIfAbsent(any());
+            doAnswer(inv -> written).when(scheduleStore).readSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID),
+                    ConversationContinuations.FENCE_SCAN_LIMIT);
 
             assertEquals(1, withStore.disarm(CONVERSATION_ID));
 
             var captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
             var order = inOrder(memoryStore, scheduleStore);
             order.verify(scheduleStore).createScheduleIfAbsent(captor.capture());
-            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
-            order.verify(scheduleStore).deleteSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID));
+            order.verify(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+            order.verify(scheduleStore).deleteSchedule(ConversationContinuations.scheduleId(CONVERSATION_ID, 2, "decision-2"));
             ScheduleConfiguration marker = captor.getValue();
             assertEquals(ConversationContinuations.scheduleId(CONVERSATION_ID, 2, "decision-2"), marker.getId());
             assertFalse(marker.isEnabled());
@@ -1155,7 +1323,7 @@ class ConversationContinuationsTest {
             var order = inOrder(memoryStore, scheduleStore);
             order.verify(scheduleStore).transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING,
                     ConversationContinuations.DISABLED_WITHDRAWN);
-            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            order.verify(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
         }
 
         @Test
@@ -1182,7 +1350,7 @@ class ConversationContinuationsTest {
             var order = inOrder(memoryStore, scheduleStore);
             order.verify(scheduleStore).transitionDisabledSchedule("older-recovery", ConversationContinuations.DISABLED_ARMING,
                     ConversationContinuations.DISABLED_WITHDRAWN);
-            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            order.verify(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
             verify(scheduleStore, never()).transitionDisabledSchedule(eq("armed"), any(), any());
             verify(scheduleStore, never()).transitionDisabledSchedule(eq("spent"), any(), any());
         }
@@ -1193,12 +1361,14 @@ class ConversationContinuationsTest {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
             doThrow(new IResourceStore.ResourceStoreException("down")).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
-            doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            doReturn(true).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+
+            listing(row("armed", true));
 
             assertEquals(ConversationContinuations.WITHDRAWAL_FAILED, withStore.disarm(CONVERSATION_ID));
             verify(memoryStore, times(ConversationContinuations.ARM_ATTEMPTS)).readPendingContinuation(CONVERSATION_ID);
-            verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
-            verify(scheduleStore).deleteSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID));
+            verify(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+            verify(scheduleStore).deleteSchedule("armed");
         }
 
         @Test
@@ -1206,13 +1376,11 @@ class ConversationContinuationsTest {
         void disarmCountsTheFencedDecisionAfterARecoveryClearedIt() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
-            String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
             // The fence read the unhandled record and wrote the withdrawn row; a recovery,
             // finding that row fenced, removed the record before this cancel's own clear.
             doReturn(storedDecision()).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
-            doReturn(false).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
-            doReturn(0).when(scheduleStore).countPendingSchedulesByName(name);
-            doReturn(1).when(scheduleStore).deleteSchedulesByName(name);
+            doReturn(false).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+            listing(row("spent", false));
 
             assertEquals(1, withStore.disarm(CONVERSATION_ID), "a decided continuation was withdrawn");
         }
@@ -1223,9 +1391,9 @@ class ConversationContinuationsTest {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
             String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
-            doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
-            doReturn(0).when(scheduleStore).countPendingSchedulesByName(name);
-            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).deleteSchedulesByName(name);
+            doReturn(true).when(memoryStore).withdrawContinuations(eq(CONVERSATION_ID), anyLong(), any());
+            listing(row("spent", false));
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).deleteSchedule("spent");
 
             assertEquals(1, withStore.disarm(CONVERSATION_ID), "the record is gone and nothing can fire: the decision was withdrawn");
         }
@@ -1235,12 +1403,10 @@ class ConversationContinuationsTest {
         void disarmDoesNotCountAHandledRecord() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);
             var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
-            String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
             doReturn(new PendingContinuationCandidate(CONVERSATION_ID, "agent-1", "user-1", ConversationState.READY,
                     new PendingContinuation(2, 5, "go on", "production", null, "decision-2"))).when(memoryStore)
                     .readPendingContinuation(CONVERSATION_ID);
             doReturn(false).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
-            doReturn(0).when(scheduleStore).countPendingSchedulesByName(name);
 
             assertEquals(0, withStore.disarm(CONVERSATION_ID), "a finished job's cancel still finds nothing to cancel");
         }

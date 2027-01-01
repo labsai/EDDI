@@ -77,6 +77,19 @@ public interface IRequest {
      */
     Map<String, Object> toMap();
 
+    /**
+     * The User-Agent the client put on this request by itself, or {@code null} once
+     * a caller set one (whatever its value) or when the client has no default.
+     * <p>
+     * The default names the running EDDI release, so it changes with every upgrade
+     * while the request it is on stays the same; {@code ApiCallExecutor#resolve}
+     * uses this to keep it out of the approval fingerprint. {@code null} is the
+     * strict answer: the header is then treated as configured, and pinned.
+     */
+    default String getDefaultUserAgent() {
+        return null;
+    }
+
     void send(ICompleteListener completeListener) throws HttpRequestException;
 
     class HttpRequestException extends Exception {

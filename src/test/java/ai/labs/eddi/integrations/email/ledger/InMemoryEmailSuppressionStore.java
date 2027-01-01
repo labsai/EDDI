@@ -31,7 +31,7 @@ public class InMemoryEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public synchronized boolean isSuppressed(String integrationId, String normalizedAddress) {
-        return entries.containsKey(key(integrationId, IEmailSuppressionStore.hash(normalizedAddress)));
+        return IEmailSuppressionStore.storedHashes(normalizedAddress).stream().anyMatch(hash -> entries.containsKey(key(integrationId, hash)));
     }
 
     @Override
@@ -42,7 +42,8 @@ public class InMemoryEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public synchronized boolean remove(String integrationId, String normalizedAddress) {
-        return entries.remove(key(integrationId, IEmailSuppressionStore.hash(normalizedAddress))) != null;
+        return entries.keySet()
+                .removeAll(IEmailSuppressionStore.storedHashes(normalizedAddress).stream().map(hash -> key(integrationId, hash)).toList());
     }
 
     @Override
@@ -54,15 +55,15 @@ public class InMemoryEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public synchronized List<Suppression> findByAddress(String normalizedAddress) {
-        String hash = IEmailSuppressionStore.hash(normalizedAddress);
-        return entries.values().stream().filter(s -> s.addressHash().equals(hash)).toList();
+        List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
+        return entries.values().stream().filter(s -> hashes.contains(s.addressHash())).toList();
     }
 
     @Override
     public synchronized long deleteByAddress(String normalizedAddress) {
-        String hash = IEmailSuppressionStore.hash(normalizedAddress);
+        List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
         int before = entries.size();
-        entries.values().removeIf(s -> s.addressHash().equals(hash));
+        entries.values().removeIf(s -> hashes.contains(s.addressHash()));
         return before - entries.size();
     }
 }

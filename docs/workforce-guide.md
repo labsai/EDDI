@@ -33,6 +33,8 @@ Home is the first screen. From top to bottom:
 4. **Recent**: your five most recent chats and team sessions. Click one to continue it.
 5. **Agents and teams**: everything you may use, as cards. An agent's card shows the name, picture
    and colour its designer chose. Click an agent to open a chat with it, or a team to open its board.
+6. **Build and manage** (only if you may create agents or teams): shortcuts for building them. It is
+   folded until you open it.
 
 If Home shows nothing to pick, no agent or team has been offered to you yet. Ask your
 administrator. Agents are offered one by one; see [Listing is opt-in](catalog.md#listing-is-opt-in).
@@ -43,6 +45,8 @@ administrator. Agents are offered one by one; see [Listing is opt-in](catalog.md
 
 The sidebar lists your own conversations: **chats** (with one agent) and **team sessions** (a
 discussion of a team). Nobody else's conversations appear here, not even for an administrator.
+The eight most recent are shown, with the pinned ones and any that wait for a person; **Show all**
+lists the rest.
 
 They are grouped by when you last used them:
 
@@ -187,8 +191,11 @@ cannot be edited: send it again instead.
 
 Tables, code (with its language named, and a copy button), formulas written between `$$` signs,
 and diagrams: a code block marked `mermaid` is drawn as a diagram. Every reply has a **Copy**
-button. A picture an agent's designer configured is shown; a link to a picture in the agent's own
-words stays a link, so a reply cannot make your browser fetch anything you did not click.
+button. A picture an agent's designer configured is shown, and may load from another website. What
+the agent writes itself loads nothing until you click: a picture in its words is a link, and a
+diagram that may ask for content from another website (also one whose text only mentions `url(…)`)
+is shown as its source. A discussion you export as
+Markdown follows the same rule: pictures become links, and HTML is kept as plain text.
 
 ### When the agent asks for something specific, or you type a secret
 
@@ -304,12 +311,21 @@ A team's preset **templates** (research pod, decision board, …) are for the pe
 creating a team from one needs the editor role. As a user, you start from the teams offered to you,
 which your organisation built, often from those templates.
 
+Templates you save yourself and the teams you pin are kept in this browser, for you only; signing out
+does not remove them. If this browser still holds some from before they were kept per person, a line
+beside the templates (or on your home page) says how many and asks whether they are yours. **Add to
+mine** puts them with your own, **Remove them** deletes them, and until you answer they stay unused.
+Where EDDI runs without sign-in there is nobody to ask: they are added to the saved ones by themselves.
+
 ---
 
 ## For administrators
 
 - An agent or team appears in Workforce only when it is deployed, the person may use it, and it is
   **listed** ([End-User Catalog](catalog.md)).
+- Workforce needs `eddi-user`, `eddi-editor` or `eddi-admin` (it reads the catalog, which admits only
+  those). A person who holds only `eddi-viewer` or `eddi-approver` — the shipped realm's `viewer` is one —
+  is not offered Workforce, and a link to it takes them to the Manager screen their role is for.
 - An agent's name, picture, colour and starters come from its `appearance`, and the controls from
   its `conversationControls` ([Agent presentation](agent-config-authoring.md#agent-presentation-appearance-conversationcontrols)).
   A picture hosted on another site shows only if the Manager's content security policy allows that

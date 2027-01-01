@@ -1,0 +1,3 @@
+Knows that a microsoft365Files source can also read a person's own OneDrive.
+Knows why a personal knowledge base (`audience: OWNER`) gives no context in a group, scheduled or delegated
+conversation.

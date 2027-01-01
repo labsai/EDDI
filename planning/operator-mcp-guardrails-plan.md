@@ -2,7 +2,7 @@
 
 > **For agentic workers:** implement task-by-task; each phase is independently shippable. Do not skip to Phase 4 — earlier phases are what keep the operator from holding ungated write tools.
 
-**Status:** proposed, not started.
+**Status:** proposed, not started. Two statements below are out of date since langchain4j 1.25.0 landed (2026-12-24): the langchain4j MCP client does expose a server's annotations, in `ToolSpecification.metadata()`, and the `mcp.readonly:` address of Phase 2 step 4 exists. It is derived from the server's own hints and only for an `mcpcalls` configuration with `trustToolHints`, an explicit per-server decision by the author, so the first-party registry of Phase 2 step 3 is no longer needed. Phase 1 (annotating EDDI's own tools) is still open; until then EDDI's own MCP server marks nothing read-only.
 **Audience:** a coding agent with no prior context on this thread. Everything needed is below or cited by exact file/symbol.
 **Repos:** `EDDI` (Java/Quarkus backend) and `EDDI-Manager` (React admin UI). Both are checked out side by side in the same parent directory.
 **Prerequisite:** EDDI PR #668 (`feat/agent-docs-and-hitl-strict`) merged, or branch from it. It adds `McpDocTools`, the MCP resource bridge, and `TaskToolApprovalsResolver`. Nothing here depends on those *semantically*, but Phase 2 touches adjacent code and will conflict textually.

@@ -153,6 +153,7 @@ class DynamicAgentCrossTurnStateTest {
         // Engine-started as this same user, so main's ownership check admits it.
         var owned = new ConversationMemorySnapshot();
         owned.setUserId("user-1");
+        owned.setAgentId("sub-1");
         when(conversationService.getConversationMemorySnapshot("conv-briefing")).thenReturn(owned);
         when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
                 .thenReturn(new SetupResult("created", "sub-1", "agent-1/Analyst", "anthropic", "m", true, "ready", null, null, null, null,

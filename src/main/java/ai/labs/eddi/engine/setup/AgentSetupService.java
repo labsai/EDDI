@@ -1486,10 +1486,50 @@ public class AgentSetupService {
 
         if (promptResponseJson != null) {
             task.setPostResponse(buildPostResponse(quickReplies, sentiment));
+            addFallbackSettings(task);
         }
 
         return new LlmConfiguration(List.of(task));
     }
+
+    /**
+     * Gives a JSON-answering task a readable answer when the model's reply is
+     * unusable: it is asked for once more, and what still fails serves
+     * {@link #FALLBACK_MESSAGE} in the field the output template reads. Without it
+     * the user sees an empty bubble, and every deployment logs that the task has no
+     * fallback path.
+     * <p>
+     * {@code onError} is deliberately left at {@code error}. A fallback there turns
+     * a failed model call into a completed turn, so a schedule or a long job would
+     * not retry it, an A2A peer would receive the apology as the task's result, and
+     * a rejected API key would be hidden from whoever is setting the agent up.
+     * <p>
+     * Only for JSON tasks: a validation policy that can replace the answer buffers
+     * it, which would cost a plain-text agent its live streaming. A JSON task here
+     * has {@code addToOutput=false} and streams nothing anyway.
+     */
+    private static void addFallbackSettings(LlmConfiguration.Task task) {
+        var validation = new LlmConfiguration.ResponseValidation();
+        validation.setEnabled(true);
+        validation.setOnEmpty("retry");
+        validation.setOnTruncation("retry");
+        validation.setOnContentFilter("fallback");
+        validation.setOnInvalidJson("retry");
+        validation.setMaxRetries(1);
+        validation.setFallbackAction("fallback");
+        validation.setFallbackMessage(FALLBACK_MESSAGE);
+        validation.setFallbackField(RESPONSE_TEXT_FIELD);
+        task.setResponseValidation(validation);
+    }
+
+    /**
+     * The JSON field that holds the user-visible reply of a JSON-answering agent:
+     * named in the prompt, read by the output template and filled by the fallback.
+     */
+    static final String RESPONSE_TEXT_FIELD = "htmlResponseText";
+
+    /** What a JSON-answering agent says when no usable answer was produced. */
+    static final String FALLBACK_MESSAGE = "Sorry, I could not answer that just now. Please try again.";
 
     /**
      * The provider an omitted {@code provider} resolves to. Public because a caller
@@ -1957,10 +1997,31 @@ public class AgentSetupService {
             existing = secretProvider.getMetadata(ref);
         } catch (ISecretProvider.SecretNotFoundException e) {
             existing = null;
+        } catch (ISecretProvider.GrantIntegrityException e) {
+            throw unconfirmedKey(ref, e);
         } catch (ISecretProvider.SecretProviderException e) {
             throw AgentSetupInternalException.internalFailure("Could not read vault key '" + ref.keyName() + "'", e);
         }
         return useNamedVaultKey(ref, existing, key, agentName, createdResources, hosts);
+    }
+
+    /** The vault refuses this secret. */
+    private AgentSetupException unconfirmedKey(SecretReference ref, ISecretProvider.GrantIntegrityException e) {
+        return new AgentSetupException("Vault key '" + ref.keyName() + "' cannot be used right now. " + vaultRefusal(ref, e), e);
+    }
+
+    /**
+     * Why the vault refuses a secret, for the caller: an administrator gets the
+     * vault's own message, which names the vault's state and the call that settles
+     * it. Anybody else, a model included, gets what they can do; the rest is
+     * logged.
+     */
+    private String vaultRefusal(SecretReference ref, ISecretProvider.GrantIntegrityException e) {
+        if (resourceAccessGuard != null && resourceAccessGuard.isAdmin()) {
+            return e.getMessage();
+        }
+        LOGGER.warnf("Vault key '%s' is refused: %s", LogSanitizer.sanitize(ref.keyName()), LogSanitizer.sanitize(e.getMessage()));
+        return "Ask an administrator to confirm this key.";
     }
 
     private static AgentSetupException namedKeyWithoutVault(SecretReference ref) {
@@ -2074,6 +2135,8 @@ public class AgentSetupService {
             // Created and deleted again inside one setup call. Not something to paper
             // over by writing: report it and let the caller retry.
             throw new AgentSetupException("Vault key '" + ref.keyName() + "' was created and removed concurrently. Retry the setup.", e);
+        } catch (ISecretProvider.GrantIntegrityException e) {
+            throw unconfirmedKey(ref, e);
         } catch (ISecretProvider.SecretProviderException e) {
             throw AgentSetupInternalException.internalFailure("Could not read vault key '" + ref.keyName() + "'", e);
         }
@@ -2232,6 +2295,8 @@ public class AgentSetupService {
         } catch (ISecretProvider.SecretNotFoundException e) {
             warn(resources, agentName, "Vault key '" + ref.keyName() + "' does not exist. The agent was created, but cannot resolve its "
                     + "API key at runtime until that secret is stored (secrets REST API).");
+        } catch (ISecretProvider.GrantIntegrityException e) {
+            warn(resources, agentName, "The agent was created, but cannot use its API key yet. " + vaultRefusal(ref, e));
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.debugf("Could not check vault key '%s': %s", LogSanitizer.sanitize(ref.keyName()), e.getMessage());
         }
@@ -2426,7 +2491,7 @@ public class AgentSetupService {
         outputInstruction.setIterationObjectName("obj");
         outputInstruction.setTemplateFilterExpression("");
         outputInstruction.setOutputType("text");
-        outputInstruction.setOutputValue("{aiOutput.htmlResponseText}");
+        outputInstruction.setOutputValue("{aiOutput." + RESPONSE_TEXT_FIELD + "}");
         postResponse.setOutputBuildInstructions(List.of(outputInstruction));
 
         if (quickReplies) {
@@ -2607,7 +2672,7 @@ public class AgentSetupService {
         }
 
         var schema = new LinkedHashMap<String, Object>();
-        schema.put("htmlResponseText", "String - your main reply to the user, optionally formatted with basic inline HTML tags for readability.");
+        schema.put(RESPONSE_TEXT_FIELD, "String - your main reply to the user, optionally formatted with basic inline HTML tags for readability.");
 
         if (quickReplies) {
             schema.put("quickReplies",

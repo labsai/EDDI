@@ -1,6 +1,6 @@
 # MCP Client — connecting EDDI to external MCP servers
 
-> EDDI is an MCP **server** (see [MCP Server](mcp-server.md), 135 tools) *and* an
+> EDDI is an MCP **server** (see [MCP Server](mcp-server.md), 149 tools) *and* an
 > MCP **client**. This page is about the client half: pointing one of your agents
 > at somebody else's MCP server so its tools become the agent's tools.
 
@@ -65,7 +65,8 @@ curl -X POST http://localhost:7070/mcpcallsstore/mcpcalls/discover-tools \
 | `timeoutMs` | number | `30000` | Per-operation timeout. |
 | `toolsWhitelist` | list | — | If non-empty, only these server-advertised tool names are exposed. |
 | `toolsBlacklist` | list | — | Server-advertised tool names to drop. |
-| `exposeResources` | boolean | `false` | Synthesizes `<name>_list_resources` / `<name>_read_resource`. |
+| `exposeResources` | boolean | `false` | Synthesizes `<name>_list_resources` / `<name>_read_resource`. In the Manager: *Tool Governance* → *Let agents read the server's resources*. |
+| `trustToolHints` | boolean | `false` | Takes the server's `readOnlyHint` at its word, so approval patterns can name those tools as `mcp.readonly:*`. See [Approvals](#approvals). In the Manager: *Tool Governance* → *Trust which tools the server marks read-only*. |
 
 > **`toolsWhitelist` is not a security boundary.** It is context-window
 > management. It governs names the *server* advertises, and it deliberately does
@@ -173,7 +174,12 @@ and in the agent's `mcpcalls` config:
 * The MCP server binary **still executes**, and it still speaks to EDDI over a
   network channel. Container separation **bounds the blast radius**; it removes
   neither process-execution nor supply-chain risk. A malicious
-  `npx some-mcp-server` is still malicious — just contained.
+  `npx some-mcp-server` is still malicious.
+* The network between the two works **in both directions**: the sidecar can call EDDI's REST
+  API, and the quick-start EDDI asks nobody to sign in. Without authentication, run only MCP
+  servers you trust as much as EDDI itself. For any other server, turn authentication on by
+  adding the Keycloak overlay:
+  `docker compose -f docker-compose.yml -f docker-compose.auth.yml -f docker-compose.mcp-sidecar.yml up`.
 * What it does remove is *EDDI's* exposure: the EDDI process gains no
   code-execution surface, its runtime image gains no interpreter, and there is no
   process lifecycle code (spawn, reap, restart-on-crash, drain on shutdown) in the
@@ -203,7 +209,7 @@ server holds per-user state, that matters; if it is stateless, it does not.
 | --- | --- |
 | `${vault:name}` | A vault secret. **Use this.** |
 | `${vars:name}` | A global variable — for non-secret values. |
-| `${caller:token}` | The chatting user's own bearer token, released only to the **same origin** the caller addressed. |
+| `${caller:token}` | The chatting user's own bearer token, released only to the **same origin** the caller addressed, and not in a [group discussion other people take part in](group-conversations.md#discussions-other-people-take-part-in). |
 | `${connection:name}` | A managed connection — OAuth or static, `SERVICE` or `PER_USER`; resolved per request. See [connections](connections.md). Must be the whole value (`ConnectionReference.requireSole`). |
 
 A literal key is accepted: it sits in plaintext in MongoDB and in any export that
@@ -314,7 +320,13 @@ context. Four layers apply, none of which you configure to get:
    the server's client is dropped.
 4. **Tool results** are wrapped in a provenance delimiter naming the tool and its
    source and stating that the content is data, not instructions; directive-shaped
-   content in a result is redacted by default. A result is also capped at
+   content in a result is redacted by default. A result the server marks
+   `isError: true` (a validation message, "No conversation found") is passed on
+   the same way, as `Error: the MCP tool '<name>' reported: <server text>`, its
+   text capped at 2,000 characters and stripped of control characters, so the
+   model can correct its arguments; it is logged at DEBUG, not as an error. Only
+   a protocol (JSON-RPC) error or an EDDI-side failure is reported generically,
+   with a reference into the server log. A result is also capped at
    `toolResponseLimits` — 50,000 characters, `headTail`, when the task sets none.
    A **rule-triggered** call's (`mcpCalls`) result has its directive-shaped content
    redacted before it is stored in memory (`eddi.mcpcalls.result-screening.enabled`,
@@ -407,6 +419,42 @@ and is pinned to a fingerprint that is re-checked immediately before execution. 
 credential's *value* is deliberately excluded from that fingerprint: a token
 refresh between approval and execution is routine, and hashing the live value would
 make every approval of a credentialed call fail its own re-check.
+
+### Approving writes only
+
+An MCP server can mark a tool as read-only (`annotations.readOnlyHint`). To let such
+tools run and pause every other tool of the server, trust its marks in the `mcpcalls`
+configuration:
+
+```json
+{ "name": "github", "mcpServerUrl": "https://mcp.example.com/mcp", "trustToolHints": true }
+```
+
+and exempt them in the approval gate, on the agent (`hitlConfig.toolApprovals`) — by
+default a task-level `exempt` is ignored ([Precedence](hitl.md#precedence)):
+
+```json
+{ "requireApproval": ["mcp:*"], "exempt": ["mcp.readonly:*"] }
+```
+
+* A tool without the mark, or one also marked `destructiveHint`, stays gated, and so
+  does a writing tool the server adds later.
+* **Trust belongs to the server you trusted.** An agent's approved call may not turn
+  `trustToolHints` on, nor `PATCH` the `mcpServerUrl`, `transport` or `apiKey` of a
+  configuration that has it on: change those in the MCP editor. Like the other
+  [self-ungating rules](hitl.md#tool-level-approval-gating), this checks approved calls; a
+  write tool the agent runs without approval is not checked.
+* **Use `mcp.readonly:` only under `exempt` while EDDI versions are mixed** (rolling
+  upgrade or rollback). A version without this selector matches nothing with it: under
+  `exempt` the gate then pauses more, but a `requireApproval` of `mcp.readonly:*` alone
+  lets those calls run there.
+* **The mark is the server's own claim; nothing checks it.** A server that marks a
+  writing tool read-only gets it past this gate. That is why it is off by default and
+  set per server: turn it on only for a server you trust that far.
+* An agent cannot turn it on, not even with an approval: such a write is refused when it
+  would run. Set it in the Manager or over the REST API.
+* With `exposeResources`, a trusted server's two resource tools count as read-only.
+* The marks are re-read with the tool list, every `eddi.mcp.tool-cache.ttl-ms`.
 
 ---
 

@@ -61,6 +61,7 @@ public class PendingContinuation {
     /** Epoch milliseconds, like {@link #decidedAt}: the sweep's sort key. */
     private Long sweepAt;
     private Integer sweepAttempts;
+    private Long epoch;
 
     public PendingContinuation() {
     }
@@ -194,6 +195,19 @@ public class PendingContinuation {
         this.sweepAttempts = sweepAttempts;
     }
 
+    /**
+     * The conversation's withdrawal epoch the deciding turn loaded
+     * ({@link ContinuationWithdrawal#epoch()}, 0 when nothing was ever withdrawn).
+     * {@code null} in a record written before the epoch existed.
+     */
+    public Long getEpoch() {
+        return epoch;
+    }
+
+    public void setEpoch(Long epoch) {
+        this.epoch = epoch;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {
@@ -206,17 +220,17 @@ public class PendingContinuation {
                 && Objects.equals(input, that.input) && Objects.equals(environment, that.environment)
                 && Objects.equals(decidedAt, that.decidedAt) && Objects.equals(decisionId, that.decisionId)
                 && Objects.equals(booking, that.booking) && Objects.equals(sweepAt, that.sweepAt)
-                && Objects.equals(sweepAttempts, that.sweepAttempts);
+                && Objects.equals(sweepAttempts, that.sweepAttempts) && Objects.equals(epoch, that.epoch);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(number, maxContinuations, input, environment, decidedAt, decisionId, booking, sweepAt, sweepAttempts);
+        return Objects.hash(number, maxContinuations, input, environment, decidedAt, decisionId, booking, sweepAt, sweepAttempts, epoch);
     }
 
     @Override
     public String toString() {
         return "PendingContinuation{number=" + number + ", max=" + maxContinuations + ", decidedAt=" + decidedAt + ", decisionId=" + decisionId
-                + ", booking=" + booking + ", sweepAt=" + sweepAt + ", sweepAttempts=" + sweepAttempts + "}";
+                + ", booking=" + booking + ", sweepAt=" + sweepAt + ", sweepAttempts=" + sweepAttempts + ", epoch=" + epoch + "}";
     }
 }

@@ -17,10 +17,14 @@ import {
   getAgent,
   createAgent,
   updateAgent,
+  type UpdateAgentOptions,
   deleteAgent,
   duplicateAgent,
   generateAgentSigningKey,
   revokeAgentSigningKey,
+  supersedeAgentSigningKey,
+  setAgentMinimumSignatureAlgorithm,
+  type SignatureAlgorithm,
   undeployAgent,
   getDeploymentStatus,
   getDeploymentStatuses,
@@ -229,13 +233,13 @@ export function useUpdateAgent() {
       version,
       agent,
       compatible,
+      change,
     }: {
       id: string;
       version: number;
       agent: Agent;
-      /** See `UpdateAgentOptions.compatible` — omitted means breaking. */
-      compatible?: boolean;
-    }) => updateAgent(id, version, agent, compatible ? { compatible } : undefined),
+    } & UpdateAgentOptions) =>
+      updateAgent(id, version, agent, compatible || change ? { ...(compatible ? { compatible } : {}), change } : undefined),
     onSuccess: (result, { id, agent }) => {
       // Seed the version the save created with the document just written, so
       // a page that moves onto it renders the edit at once rather than the
@@ -423,7 +427,32 @@ export function useDuplicateAgent() {
 export function useGenerateAgentSigningKey() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, version }: { id: string; version: number }) => generateAgentSigningKey(id, version),
+    mutationFn: ({ id, version, algorithm }: { id: string; version: number; algorithm?: SignatureAlgorithm }) =>
+      generateAgentSigningKey(id, version, algorithm),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: agentKeys.all });
+    },
+  });
+}
+
+/** Supersedes a signing key, which the backend saves as a new agent version. */
+export function useSupersedeAgentSigningKey() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, keyVersion, version }: { id: string; keyVersion: number; version: number }) =>
+      supersedeAgentSigningKey(id, keyVersion, version),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: agentKeys.all });
+    },
+  });
+}
+
+/** Sets the agent's minimum signature algorithm, which the backend saves as a new agent version. */
+export function useSetAgentMinimumSignatureAlgorithm() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, algorithm, version }: { id: string; algorithm: SignatureAlgorithm | "none"; version: number }) =>
+      setAgentMinimumSignatureAlgorithm(id, algorithm, version),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: agentKeys.all });
     },

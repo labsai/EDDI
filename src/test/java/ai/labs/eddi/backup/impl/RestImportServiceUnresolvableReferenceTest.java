@@ -8,6 +8,8 @@ import java.util.Optional;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.backup.model.ImportPreview;
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.apicalls.IApiCallsStore;
+import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -105,6 +107,7 @@ class RestImportServiceUnresolvableReferenceTest {
     private IDocumentDescriptorStore documentDescriptorStore;
     private RestImportService importService;
     private BackupMetrics metrics;
+    private IMigrationManager migrationManager;
 
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
@@ -119,7 +122,7 @@ class RestImportServiceUnresolvableReferenceTest {
 
         importService = new RestImportService(
                 zipArchive, jsonSerialization,
-                mock(IMigrationManager.class), documentDescriptorStore,
+                migrationManager = mock(IMigrationManager.class), documentDescriptorStore,
                 templateSyntaxMigrator, mock(StructuralMatcher.class),
                 mock(UpgradeExecutor.class), mock(IScheduleStore.class), metrics,
                 mock(ResourceAccessGuard.class), mock(SpaceContext.class), mock(RagSourceIngestionService.class),
@@ -242,6 +245,98 @@ class RestImportServiceUnresolvableReferenceTest {
             var body = (Map<String, Object>) response.getEntity();
             assertEquals(1, ((List<?>) body.get("dropped")).size());
             assertTrue(body.get("warnings").toString().contains(MISSING_LLM_ID), body.get("warnings").toString());
+        }
+    }
+
+    /**
+     * upgrade F3: a 6.7.1 export scrubbed an httpcall's request path to the export
+     * placeholder. The import used to answer a silent 201 (it scanned LLM configs
+     * only, and only for an administrator), the agent deployed READY and failed on
+     * its first conversation. The caller here is NOT an administrator.
+     */
+    @Test
+    @DisplayName("an httpcalls config carrying ${vault:REDACTED} is imported with a warning naming its path, for any caller")
+    void redactedPlaceholderInAnyConfigIsAWarning() throws Exception {
+        String apiCallsId = "abab11112222333344445555";
+        String apiCallsUri = "eddi://ai.labs.apicalls/apicallstore/apicalls/" + apiCallsId + "?version=1";
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            File versionDir = versionDir(dir);
+            Files.writeString(new File(versionDir, WORKFLOW_ID + ".workflow.json").toPath(),
+                    "{\"workflowSteps\":[{\"type\":\"eddi://ai.labs.httpcalls\",\"config\":{\"uri\":\"" + apiCallsUri + "\"}}]}");
+            Files.writeString(new File(versionDir, apiCallsId + ".httpcalls.json").toPath(),
+                    "{\"targetServerUrl\":\"https://api.example.com\",\"httpCalls\":[{\"name\":\"connCall\",\"actions\":[\"a\"],"
+                            + "\"request\":{\"path\":\"${vault:REDACTED}\",\"method\":\"post\"}}]}");
+        });
+        when(jsonSerialization.deserialize(anyString(), eq(ApiCallsConfiguration.class)))
+                .thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), ApiCallsConfiguration.class));
+        when(jsonSerialization.deserialize(anyString(), eq(Map.class)))
+                .thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), Map.class));
+        when(migrationManager.migrateApiCalls()).thenReturn(document -> document);
+        var workflowStore = mock(IWorkflowStore.class);
+        when(workflowStore.create(any())).thenReturn(resourceId("7777111122223333444455bb", 1));
+        var apiCallsStore = mock(IApiCallsStore.class);
+        when(apiCallsStore.create(any())).thenReturn(resourceId("1111111122223333444455dd", 1));
+
+        try (var cdi = stubCdi(IAgentStore.class, stubAgentCreation(),
+                IWorkflowStore.class, workflowStore,
+                IApiCallsStore.class, apiCallsStore)) {
+            Response response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+
+            assertEquals(201, response.getStatus());
+            assertEquals("1", response.getHeaderString(RestImportService.HEADER_IMPORT_WARNINGS));
+            @SuppressWarnings("unchecked")
+            var body = (Map<String, Object>) response.getEntity();
+            String warnings = body.get("warnings").toString();
+            assertTrue(warnings.contains("ApiCallsConfiguration"), warnings);
+            assertTrue(warnings.contains("$.httpCalls[0].request.path"), warnings);
+            assertTrue(warnings.contains("${vault:REDACTED}"), warnings);
+        }
+        verify(apiCallsStore).create(any());
+    }
+
+    @Test
+    @DisplayName("two httpcalls configs with the placeholder at one path get one warning each, naming the document")
+    void redactedPlaceholderWarningsNameTheirDocument() throws Exception {
+        String firstId = "abab11112222333344445555";
+        String secondId = "cdcd11112222333344445555";
+        String firstUri = "eddi://ai.labs.apicalls/apicallstore/apicalls/" + firstId + "?version=1";
+        String secondUri = "eddi://ai.labs.apicalls/apicallstore/apicalls/" + secondId + "?version=1";
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            File versionDir = versionDir(dir);
+            Files.writeString(new File(versionDir, WORKFLOW_ID + ".workflow.json").toPath(),
+                    "{\"workflowSteps\":[{\"type\":\"eddi://ai.labs.httpcalls\",\"config\":{\"uri\":\"" + firstUri + "\"}},"
+                            + "{\"type\":\"eddi://ai.labs.httpcalls\",\"config\":{\"uri\":\"" + secondUri + "\"}}]}");
+            for (String id : List.of(firstId, secondId)) {
+                Files.writeString(new File(versionDir, id + ".httpcalls.json").toPath(),
+                        "{\"targetServerUrl\":\"https://api.example.com\",\"httpCalls\":[{\"name\":\"" + id + "\",\"actions\":[\"a\"],"
+                                + "\"request\":{\"path\":\"${vault:REDACTED}\",\"method\":\"post\"}}]}");
+            }
+        });
+        when(jsonSerialization.deserialize(anyString(), eq(ApiCallsConfiguration.class)))
+                .thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), ApiCallsConfiguration.class));
+        when(jsonSerialization.deserialize(anyString(), eq(Map.class)))
+                .thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), Map.class));
+        when(migrationManager.migrateApiCalls()).thenReturn(document -> document);
+        var workflowStore = mock(IWorkflowStore.class);
+        when(workflowStore.create(any())).thenReturn(resourceId("7777111122223333444455bb", 1));
+        var apiCallsStore = mock(IApiCallsStore.class);
+        when(apiCallsStore.create(any())).thenReturn(resourceId("1111111122223333444455dd", 1),
+                resourceId("2222111122223333444455ee", 1));
+
+        try (var cdi = stubCdi(IAgentStore.class, stubAgentCreation(),
+                IWorkflowStore.class, workflowStore,
+                IApiCallsStore.class, apiCallsStore)) {
+            Response response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+
+            assertEquals(201, response.getStatus());
+            assertEquals("2", response.getHeaderString(RestImportService.HEADER_IMPORT_WARNINGS));
+            @SuppressWarnings("unchecked")
+            var body = (Map<String, Object>) response.getEntity();
+            String warnings = body.get("warnings").toString();
+            assertTrue(warnings.contains("1111111122223333444455dd"), warnings);
+            assertTrue(warnings.contains("2222111122223333444455ee"), warnings);
         }
     }
 

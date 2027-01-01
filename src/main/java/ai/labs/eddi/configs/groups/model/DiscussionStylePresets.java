@@ -344,6 +344,7 @@ public final class DiscussionStylePresets {
             COMPLETED TASKS:
             {#for task in completedTasks}
             ---
+            TASK ID: {task.id}
             TASK: {task.subject}
             ASSIGNED TO: {task.assignedDisplayName}
             DESCRIPTION: {task.description}
@@ -352,11 +353,12 @@ public final class DiscussionStylePresets {
             {/for}
 
             For each task, assess whether the result adequately addresses the task description \
-            and contributes to the overall goal. Provide your assessment as JSON:
+            and contributes to the overall goal. Provide your assessment as JSON, copying each \
+            task's ID exactly:
 
             ```json
             [
-              {"subject": "task title", "passed": true, "feedback": "assessment"}
+              {"id": "task ID", "subject": "task title", "passed": true, "feedback": "assessment"}
             ]
             ```""";
 

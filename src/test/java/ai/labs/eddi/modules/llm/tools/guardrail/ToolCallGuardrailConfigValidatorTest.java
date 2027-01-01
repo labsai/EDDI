@@ -81,8 +81,11 @@ public class ToolCallGuardrailConfigValidatorTest {
     @Test
     @DisplayName("action is strict: a typo is an error, not a silent block")
     void action() {
-        assertTrue(refused(entry("regex-filter", "blokc", List.of("x"), null)).contains("action must be one of block, redact, reprompt, warn"));
+        assertTrue(refused(entry("regex-filter", "blokc", List.of("x"), null))
+                .contains("action must be one of block, redact, reprompt, require_approval, warn"));
         assertDoesNotThrow(() -> ToolCallGuardrailConfigValidator.validate(List.of(entry("regex-filter", " Redact ", List.of("x"), null)), PATH));
+        assertDoesNotThrow(
+                () -> ToolCallGuardrailConfigValidator.validate(List.of(entry("expression", "require_approval", List.of("x"), null)), PATH));
     }
 
     @Test

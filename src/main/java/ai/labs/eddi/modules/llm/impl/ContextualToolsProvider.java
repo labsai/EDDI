@@ -6,8 +6,11 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
-import ai.labs.eddi.engine.attachments.ConversationListing;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
@@ -20,6 +23,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ConversationRecallTool;
+import ai.labs.eddi.modules.llm.tools.FileHandOn;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.UserMemoryTool;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
@@ -108,6 +112,16 @@ class ContextualToolsProvider implements ToolSourceProvider {
 
     private final GuardrailService guardrailService;
 
+    /**
+     * The memory guard and the task's {@code documents} resolution, for the card
+     * {@code readAttachment} answers a file too large to load with; {@code null}
+     * uses the built-in defaults.
+     */
+    private DocumentSettings documentSettings;
+
+    /** Says why a large PDF's reading job ended; {@code null} says nothing. */
+    private DocumentProcessing processing;
+
     ContextualToolsProvider(IUserMemoryStore userMemoryStore, IAttachmentStore attachmentStore,
             AttachmentTextExtractor attachmentTextExtractor) {
         this(userMemoryStore, attachmentStore, attachmentTextExtractor, null);
@@ -131,6 +145,32 @@ class ContextualToolsProvider implements ToolSourceProvider {
         this.userMemoryStore = userMemoryStore;
         this.attachmentStore = attachmentStore;
         this.attachmentTextExtractor = attachmentTextExtractor;
+    }
+
+    /**
+     * Reads who takes part in the discussion a turn answers into; {@code null}
+     * (none wired) makes every such turn count as read by other people.
+     */
+    private TeamLibraryEnvironment teamEnvironment;
+
+    /** The environment the roster is read through. Returns this provider. */
+    ContextualToolsProvider withTeamEnvironment(TeamLibraryEnvironment teamEnvironment) {
+        this.teamEnvironment = teamEnvironment;
+        return this;
+    }
+
+    /**
+     * The documents settings ({@link #documentSettings}). Returns this provider.
+     */
+    ContextualToolsProvider withDocumentSettings(DocumentSettings settings) {
+        this.documentSettings = settings;
+        return this;
+    }
+
+    /** The background processing of large PDFs. Returns this provider. */
+    ContextualToolsProvider withProcessing(DocumentProcessing processing) {
+        this.processing = processing;
+        return this;
     }
 
     @Override
@@ -255,6 +295,15 @@ class ContextualToolsProvider implements ToolSourceProvider {
             return;
 
         List<String> groupIds = resolveGroupIds(memory, liveDiscussionRegistry);
+        // A turn that answers into a discussion somebody other than its user reads
+        // works on the memories shared with the group only (the tool asks again on
+        // every call, for a person who joins while the turn runs). Without a group
+        // there are none - work handed over from such a discussion to another agent -
+        // so the tool is not offered at all.
+        boolean shared = TeamLibraryEnvironment.sharedAtStart(teamEnvironment, memory);
+        if (shared && groupIds.isEmpty()) {
+            return;
+        }
 
         // The write budget is counted on the step, not on the tool: this method runs
         // once per tool assembly, and a turn assembles once per cascade step and again
@@ -265,7 +314,8 @@ class ContextualToolsProvider implements ToolSourceProvider {
                 // in this conversation, though its conversation property is unchanged.
                 key -> ContestedMemoryMarker.lift(memory.getConversationProperties(), Set.of(key)), memory.isPeerVerificationRequired(),
                 // Captured here, on the turn's thread: the tool may run on another one.
-                TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()));
+                TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()))
+                .onlyGroupMemoriesWhen(() -> shared || TeamLibraryEnvironment.sharedNow(teamEnvironment, memory));
         tools.add(tool);
         // Conversation id, not user id: sanitize() strips control characters, it does
         // not make an identifier non-personal, and this line fires on every turn that
@@ -380,6 +430,53 @@ class ContextualToolsProvider implements ToolSourceProvider {
      * would answer that no file had ever been shared.
      */
     void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory) {
+        addReadAttachmentToolIfEnabled(tools, memory, (String) null);
+    }
+
+    /**
+     * Whether {@code task} has the document tools: its effective
+     * {@code documents.structure} is not {@code OFF}. False without a task.
+     */
+    private static boolean hasDocumentTools(LlmConfiguration.Task task, DocumentSettings settings) {
+        if (task == null || task.getDocuments() == null) {
+            return false;
+        }
+        try {
+            return DocumentForwardPlanner.hasDocumentTools(EffectiveDocumentsConfig.resolve(task.getDocuments(), settings));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * As above, for {@code task}: whether it has the document tools decides whether
+     * the card of a file too large to load names them, and its id decides whether
+     * {@code listAttachments} offers handing a file on ({@code FileHandOn}).
+     */
+    void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task) {
+        addReadAttachmentToolIfEnabled(tools, memory, task, false);
+    }
+
+    /**
+     * As above; with {@code openableFiles} — the turn is offered
+     * {@code openLibraryDocument} — the tool is there although the conversation has
+     * no file yet, so that a document opened on this turn is read on it.
+     */
+    void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task, boolean openableFiles) {
+        addReadAttachmentToolIfEnabled(tools, memory, task, task != null ? task.getId() : null, openableFiles);
+    }
+
+    /**
+     * As above, for LLM task {@code taskId}: {@code listAttachments} offers handing
+     * a file on only when the task's {@code converseWithAgent} can take files
+     * ({@code FileHandOn}).
+     */
+    void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, String taskId) {
+        addReadAttachmentToolIfEnabled(tools, memory, null, taskId, false);
+    }
+
+    private void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task, String taskId,
+                                                boolean openableFiles) {
         if (attachmentStore == null || attachmentTextExtractor == null) {
             return;
         }
@@ -405,16 +502,18 @@ class ContextualToolsProvider implements ToolSourceProvider {
                         .count();
         // Memory-only scan — no attachment-store round trip on turns without files.
         int earlierTurns = AttachmentContextExtractor.attachmentsFromPreviousTurns(memory).size();
-        if (thisTurn == 0 && earlierTurns == 0) {
+        if (thisTurn == 0 && earlierTurns == 0 && !openableFiles) {
             return;
         }
-        String conversationId = memory.getConversationId();
         IAttachmentStore store = attachmentStore;
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory, store);
-        // Built per listAttachments call: a part readDocumentUnit records later in
-        // this turn is listed too.
-        var tool = new ReadAttachmentTool(store, attachmentTextExtractor, conversationId, withheld,
-                () -> ConversationListing.of(conversationId, store, withheld, AttachmentContextExtractor.recordedDerived(memory)));
+        // Both asked per call: a part readDocumentUnit records later in this turn is
+        // listed too, and a store that could not say what is withheld is asked again.
+        var tool = new ReadAttachmentTool(store, attachmentTextExtractor, memory,
+                () -> AttachmentContextExtractor.withheldFiles(memory, store))
+                .withFileHandOn(FileHandOn.of(memory, taskId));
+        DocumentSettings settings = documentSettings != null ? documentSettings : DocumentSettings.none();
+        tool.withLargeDocuments(settings.attachmentMaxSizeBytes(), hasDocumentTools(task, settings))
+                .withEndedJobs(processing != null ? processing::ended : null);
         tools.add(tool);
         LOGGER.debugf(
                 "[ATTACHMENTS] ReadAttachmentTool enabled for conversation='%s' (%d this turn, %d from earlier turns)",

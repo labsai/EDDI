@@ -327,10 +327,13 @@ class RestConversationStoreOwnershipTest {
 
     /**
      * The store as {@code caller}, whose guard resolves descriptors through
-     * {@code guardDescriptorStore}.
+     * {@code guardDescriptorStore}, and an owner they do not record through the
+     * conversation memory.
      */
+    @SuppressWarnings("unchecked")
     private RestConversationStore storeWithGuardDescriptors(IConversationDescriptorStore guardDescriptorStore,
-                                                            String caller) {
+                                                            String caller)
+            throws Exception {
         var identity = mock(SecurityIdentity.class);
         var principal = mock(Principal.class);
         lenient().when(principal.getName()).thenReturn(caller);
@@ -338,6 +341,13 @@ class RestConversationStoreOwnershipTest {
         lenient().when(identity.isAnonymous()).thenReturn(false);
         lenient().when(identity.hasRole("eddi-viewer")).thenReturn(true);
         var guard = new ConversationAccessGuard(identity, new OwnershipValidator(true), guardDescriptorStore);
+        Instance<IConversationMemoryStore> memory = mock(Instance.class);
+        lenient().when(memory.isResolvable()).thenReturn(true);
+        lenient().when(memory.get()).thenReturn(conversationMemoryStore);
+        // Injected by the container in production.
+        var field = ConversationAccessGuard.class.getDeclaredField("conversationMemoryStoreInstance");
+        field.setAccessible(true);
+        field.set(guard, memory);
         var built = new RestConversationStore(documentDescriptorStore, conversationDescriptorStore,
                 conversationMemoryStore, conversationService, userMemoryStore, runtime, guard, mock(ResourceAccessGuard.class),
                 30, 90, attachmentStorageInstance);
@@ -375,6 +385,22 @@ class RestConversationStoreOwnershipTest {
 
         assertThrows(ForbiddenException.class, () -> store.deleteConversationLog("conv-legacy", false));
         verify(conversationDescriptorStore, never()).deleteDescriptor(anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a pre-v5.1.6 conversation is also permanently deletable by the owner its snapshot records, and by nobody else")
+    void permanentDeleteLegacyConversation_snapshotOwnerMayDelete() throws Exception {
+        var guardDescriptorStore = mock(IConversationDescriptorStore.class);
+        when(guardDescriptorStore.readDescriptor(anyString(), anyInt())).thenReturn(new ConversationDescriptor());
+        legacySnapshotOwnedBy("conv-legacy", OWNER);
+
+        assertThrows(ForbiddenException.class,
+                () -> storeWithGuardDescriptors(guardDescriptorStore, INTRUDER).deleteConversationLog("conv-legacy", true));
+        verify(conversationMemoryStore, never()).deleteConversationMemorySnapshot(anyString());
+
+        storeWithGuardDescriptors(guardDescriptorStore, OWNER).deleteConversationLog("conv-legacy", true);
+
+        verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-legacy");
     }
 
     @Test

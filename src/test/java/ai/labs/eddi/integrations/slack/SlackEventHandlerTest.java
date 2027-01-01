@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static ai.labs.eddi.utils.LogCaptureSupport.captureLogsOf;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -217,6 +218,19 @@ class SlackEventHandlerTest {
         assertEquals("AUTO_REJECT (PT1H)", SlackEventHandler.formatTimeoutInfo("AUTO_REJECT", "PT1H"));
     }
 
+    // ─── The wait before a retry ───
+
+    @ParameterizedTest(name = "attempt {1}, Retry-After {2} ms: {3} ms")
+    @CsvSource({
+            // Slack named no wait: the backoff doubles with every attempt.
+            "100, 1, 0, 100", "100, 3, 0, 400",
+            // The longer of the two counts, and Slack's wait is capped.
+            "100, 1, 2000, 2000", "5000, 1, 2000, 5000", "100, 1, 90000, 30000"})
+    void retryDelay_isTheLongerOfBackoffAndRetryAfter(long baseMillis, int attempt, long retryAfterMillis, long expectedMillis) {
+        assertEquals(expectedMillis,
+                SlackEventHandler.retryDelayMillis(baseMillis, attempt, new SlackDeliveryException("HTTP 429", retryAfterMillis)));
+    }
+
     // ─── notifyApprovers idempotency (HITL / F12) ───
 
     /**
@@ -283,6 +297,7 @@ class SlackEventHandlerTest {
     @Test
     void notifyApprovers_samePauseIdentity_postsOnlyOneCard() {
         var slackApi = mock(SlackWebApiClient.class);
+        doReturn("1700000000.000100").when(slackApi).postBlocksMessage(anyString(), eq("C_APPROVAL"), any(), any(), anyString());
         var handler = newHandler(slackApi);
         var resolved = resolvedWithApprovalChannel();
         var pausedAt = Instant.ofEpochMilli(1_000L);
@@ -316,6 +331,51 @@ class SlackEventHandlerTest {
 
         verify(slackApi, times(2)).postBlocksMessage(anyString(), eq("C_APPROVAL"),
                 any(), any(), anyString());
+    }
+
+    /**
+     * The pause notifier leaves when it finds this path's record, so this path
+     * retries a failure that may pass, as the notifier would have.
+     */
+    @Test
+    void notifyApprovers_transientFailure_isRetriedAtOnce() {
+        var slackApi = mock(SlackWebApiClient.class);
+        doThrow(new SlackDeliveryException("HTTP 503"))
+                .doReturn("1700000000.000100")
+                .when(slackApi).postBlocksMessage(anyString(), eq("C_APPROVAL"), any(), any(), anyString());
+        var records = new InMemorySlackApprovalRecordStore();
+        var handler = newHandler(slackApi, mock(ChannelTargetRouter.class), records);
+
+        handler.notifyApprovers(resolvedWithApprovalChannel(), "conv-1", "agent-1", bookmarkPausedAt(Instant.ofEpochMilli(1_000L)));
+
+        verify(slackApi, times(2)).postBlocksMessage(anyString(), eq("C_APPROVAL"), any(), any(), anyString());
+        assertEquals("1700000000.000100", records.get("acme-int", "conv-1", "1000").messageTs());
+    }
+
+    /**
+     * Slack refuses a post with {@code ok:false} (the bot is not in the approval
+     * channel), which the client answers with {@code null}, not with an exception.
+     * No card exists then, so the record must go: kept, it marks the pause as
+     * announced and suppresses every later card until it expires.
+     */
+    @Test
+    void notifyApprovers_refusedPost_dropsItsRecordSoTheNextAttemptPosts() {
+        var slackApi = mock(SlackWebApiClient.class);
+        doReturn(null).doReturn("1700000000.000100")
+                .when(slackApi).postBlocksMessage(anyString(), eq("C_APPROVAL"), any(), any(), anyString());
+        var records = new InMemorySlackApprovalRecordStore();
+        var handler = newHandler(slackApi, mock(ChannelTargetRouter.class), records);
+        var pausedAt = Instant.ofEpochMilli(1_000L);
+
+        List<String> logged = captureLogsOf(SlackEventHandler.class,
+                () -> handler.notifyApprovers(resolvedWithApprovalChannel(), "conv-1", "agent-1", bookmarkPausedAt(pausedAt)));
+        assertEquals(0, records.size(), "no card, no record");
+        assertTrue(logged.stream().anyMatch(line -> line.contains("conv-1")), "the log names the conversation that has no card: " + logged);
+
+        // The bot was invited to the channel; the user writes in the thread again.
+        handler.notifyApprovers(resolvedWithApprovalChannel(), "conv-1", "agent-1", bookmarkPausedAt(pausedAt));
+        verify(slackApi, times(2)).postBlocksMessage(anyString(), eq("C_APPROVAL"), any(), any(), anyString());
+        assertEquals("1700000000.000100", records.get("acme-int", "conv-1", "1000").messageTs());
     }
 
     /**
