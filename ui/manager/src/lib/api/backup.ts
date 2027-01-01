@@ -372,19 +372,23 @@ function mergedHeaders(sourceAuth?: string): Record<string, string> {
 /**
  * Step 2: Download the zip file at the given path.
  * GET /backup/export/{filename}
+ *
+ * The path comes from a response header, which may hold an absolute URL. The
+ * request carries the signed-in user's token, so any other origin is refused.
  */
 export async function downloadAgentZip(downloadPath: string): Promise<void> {
-  const url = downloadPath.startsWith("http")
-    ? downloadPath
-    : `${api.getBaseUrl()}${downloadPath}`;
+  const url = new URL(downloadPath, window.location.origin);
+  if (url.origin !== window.location.origin) {
+    throw new Error(`Download refused: the export points to another server (${url.origin}).`);
+  }
 
-  const res = await fetch(url, { headers: api.getAuthHeader() });
+  const res = await api.authorizedFetch(url.href);
   if (!res.ok) {
     throw new Error(`Download failed: ${res.statusText}`);
   }
 
   const blob = await res.blob();
-  const filename = downloadPath.split("/").pop() || "agent-export.zip";
+  const filename = url.pathname.split("/").pop() || "agent-export.zip";
 
   // Trigger browser download
   const a = document.createElement("a");
@@ -605,9 +609,9 @@ export async function exportAgentSelective(
   if (selection.schedules !== undefined) {
     params.set("selectedSchedules", selection.schedules.join(","));
   }
-  const res = await fetch(
+  const res = await api.authorizedFetch(
     `${api.getBaseUrl()}/backup/export/${seg(agentId)}?${params}`,
-    { method: "POST", headers: api.getAuthHeader() }
+    { method: "POST" }
   );
   if (!res.ok) throw new Error(`Export failed: ${res.statusText}`);
   const location = res.headers.get("Location");
