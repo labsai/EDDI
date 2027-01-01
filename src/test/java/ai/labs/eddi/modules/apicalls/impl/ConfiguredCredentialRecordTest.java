@@ -78,6 +78,7 @@ class ConfiguredCredentialRecordTest {
     private final Map<String, String> sentHeaders = new HashMap<>();
     private final Map<String, List<String>> sentQuery = new HashMap<>();
 
+    private String userInput = "say \"hi";
     private ApiCallExecutor executor;
     private PrePostUtils prePostUtils;
     private IConversationMemory memory;
@@ -89,12 +90,13 @@ class ConfiguredCredentialRecordTest {
         prePostUtils = mock(PrePostUtils.class);
         when(prePostUtils.templateValues(any(), any())).thenAnswer(inv -> {
             String text = inv.getArgument(0);
-            return text == null ? null : text.replace("{properties.project}", "ACME-17").replace("{memory.current.input}", "say \"hi");
+            return text == null ? null : text.replace("{properties.project}", "ACME-17").replace("{memory.current.input}", userInput);
         });
         when(prePostUtils.executePreRequestPropertyInstructions(any(), any(), any())).thenAnswer(inv -> inv.getArgument(1));
         SecretResolver secretResolver = mock(SecretResolver.class);
         when(secretResolver.resolveValue(any(), any()))
-                .thenAnswer(inv -> ((String) inv.getArgument(0)).replace("${vault:weather}", "vaulted-weather-value-1"));
+                .thenAnswer(inv -> ((String) inv.getArgument(0)).replace("${vault:weather}", "vaulted-weather-value-1")
+                        .replace("${vault:acct}", "99887766"));
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         when(variables.resolveValue(any())).thenAnswer(inv -> {
             String text = inv.getArgument(0);
@@ -293,6 +295,48 @@ class ConfiguredCredentialRecordTest {
             assertFalse(view.contains("letmein") || view.contains("471193"), view);
             assertTrue(view.contains("body withheld"), view);
         }
+    }
+
+    @Test
+    @DisplayName("user input that repeats a key beside a bare token number: the body is valid JSON as sent, and no view shows the password")
+    void repeatedKeyInTheUserInput() throws Exception {
+        userInput = "x\",\"text\":\"1\",\"token\":12345678,\"y\":\"";
+        var configuration = configuration("""
+                {"targetServerUrl":"https://api.example.com","httpCalls":[{"name":"d","request":{"method":"POST","path":"/v1/d",
+                  "body":"{\\"password\\":\\"letmein\\",\\"text\\":\\"{memory.current.input}\\"}"}}]}""");
+
+        String shown = (String) recordOf(configuration).get(IRequest.KEY_BODY);
+        assertTrue(mapper.readTree((String) sent.get(IRequest.KEY_BODY)).has("y"), "valid JSON as sent");
+        assertEquals("1", mapper.readTree(shown).get("text").asText(), "redacted field by field, not withheld");
+        String preview = executor.resolve(configuration.getHttpCalls().getFirst(), memory, new HashMap<>(),
+                configuration.getTargetServerUrl()).body();
+        for (String view : List.of(shown, preview, RequestRedactor.safeRequestLog(request, Set.of()))) {
+            assertFalse(view.contains("letmein") || view.contains("12345678"), view);
+        }
+    }
+
+    @Test
+    @DisplayName("a secret that is a JSON number leaves the body valid, so the preview, the record and the log line stay readable")
+    void numericSecrets() throws Exception {
+        var configuration = configuration(
+                """
+                        {"targetServerUrl":"https://api.example.com","httpCalls":[{"name":"n","request":{"method":"POST","path":"/v1/n",
+                          "body":"{\\"amount\\":1250.00,\\"pwd\\":47119312,\\"accountId\\":${vault:acct},\\"ids\\":[7, ${vault:acct}],\\"note\\":\\"for ${vault:acct}\\"}"}}]}""");
+        String expected = "{\"amount\":1250.00,\"pwd\":\"<REDACTED>\",\"accountId\":\"<REDACTED>\",\"ids\":[7,\"<REDACTED>\"],"
+                + "\"note\":\"for <REDACTED>\"}";
+
+        String shown = (String) recordOf(configuration).get(IRequest.KEY_BODY);
+        assertTrue(((String) sent.get(IRequest.KEY_BODY)).contains("\"accountId\":99887766,"), "sent as a number");
+        assertEquals(expected, shown);
+        assertEquals(expected, ConfigSecretRedactor.redactRecordedBody(shown), "a later read withholds nothing");
+        String line = RequestRedactor.safeRequestLog(request, Set.of("99887766", "47119312"));
+        assertTrue(line.contains("\"accountId\":\"<REDACTED>\""), line);
+
+        var literal = configuration("""
+                {"targetServerUrl":"https://api.example.com","httpCalls":[{"name":"p","request":{"method":"POST","path":"/v1/p",
+                  "body":"{\\"amount\\":1250.00,\\"pwd\\":47119312}"}}]}""");
+        assertEquals("{\"amount\":1250.00,\"pwd\":\"<REDACTED>\"}", executor.resolve(literal.getHttpCalls().getFirst(), memory, new HashMap<>(),
+                literal.getTargetServerUrl()).body());
     }
 
     private Map<?, ?> jsonResponseOf(String request, String json) throws Exception {

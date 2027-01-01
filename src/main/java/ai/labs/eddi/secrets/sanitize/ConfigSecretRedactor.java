@@ -775,13 +775,10 @@ public final class ConfigSecretRedactor {
 
     private static final Pattern NOT_ALPHANUMERIC = Pattern.compile("[^A-Za-z0-9]++");
 
-    /** What is not a letter or digit at either end of a text. */
-    private static final Pattern EDGES = Pattern.compile("^[^\\p{L}\\p{N}]++|[^\\p{L}\\p{N}]++$");
-
     /**
      * One token and a space in front of a reference or template: an authorization
      * scheme, whichever it is ({@code DeepL-Auth-Key ${vault:k}},
-     * {@code GenieKey …}).
+     * {@code GenieKey …}), unless it is key material ({@link #hasKeyLikeRun}).
      */
     private static final Pattern LEADING_SCHEME = Pattern.compile("^\\s*+([^\\s{}$]{1,24}+)\\s++(?=\\$?\\{)");
 
@@ -987,12 +984,12 @@ public final class ConfigSecretRedactor {
         Set<String> parts = new HashSet<>();
         String text = value;
         Matcher scheme = LEADING_SCHEME.matcher(value);
-        if (scheme.find() && filter(scheme.group(1)).equals(scheme.group(1))) {
+        if (scheme.find() && !hasKeyLikeRun(scheme.group(1)) && filter(scheme.group(1)).equals(scheme.group(1))) {
             text = value.substring(scheme.end());
         }
         for (String stretch : REFERENCE_OR_TEMPLATE.split(text)) {
             for (String token : PART_SEPARATOR.split(stretch)) {
-                String part = EDGES.matcher(NAME_BEFORE_VALUE.matcher(token).replaceFirst("")).replaceAll("");
+                String part = withoutEdges(NAME_BEFORE_VALUE.matcher(token).replaceFirst(""));
                 if (part.length() >= MIN_DISTINCTIVE_LITERAL && isSearched(name, part)) {
                     parts.add(part);
                 }
@@ -1017,7 +1014,7 @@ public final class ConfigSecretRedactor {
      * </ul>
      */
     private static boolean isSearched(String name, String literal) {
-        String text = EDGES.matcher(literal).replaceAll("");
+        String text = withoutEdges(literal);
         if (literal.length() < MIN_SEARCHED_LITERAL || isPlainWords(text)
                 || literal.length() < MIN_DISTINCTIVE_LITERAL && DIGITS.matcher(text).matches()) {
             return false;
@@ -1026,12 +1023,30 @@ public final class ConfigSecretRedactor {
             return literal.length() >= MIN_DISTINCTIVE_LITERAL
                     || literal.chars().anyMatch(Character::isLetter) && !literal.chars().allMatch(Character::isLetter);
         }
+        return hasKeyLikeRun(text);
+    }
+
+    /** 8 or more letters and digits that are neither a word nor a number. */
+    private static boolean hasKeyLikeRun(String text) {
         for (String run : NOT_ALPHANUMERIC.split(text)) {
             if (run.length() >= MIN_DISTINCTIVE_LITERAL && !DIGITS.matcher(run).matches() && !isPlainWords(run)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Without what is no letter or digit at either end. */
+    private static String withoutEdges(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && !Character.isLetterOrDigit(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && !Character.isLetterOrDigit(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
     }
 
     private static boolean isPlainWords(String text) {
@@ -1123,24 +1138,25 @@ public final class ConfigSecretRedactor {
     static final String BODY_WITHHELD = SecretRedactionFilter.REDACTED
             + " (body withheld: it names a credential field but is not valid JSON as sent)";
 
-    /** A quoted text in front of a colon. Linear: an attempt ends at a quote. */
-    private static final Pattern QUOTED_NAME = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*+)\"\\s*+:");
-
     /**
      * {@link JsonArgumentRedactor#redactBodyForRecord}, and the read's rule for the
      * fields of a JSON body. A body that is meant to be JSON, does not parse and
      * names a credential field is withheld whole.
+     * <p>
+     * The fields are masked first, on the body as sent: the other redaction falls
+     * back to plain text for a repeated key, and what it writes need not parse.
      */
     public static String redactRecordedBody(String body) {
-        String redacted = JsonArgumentRedactor.redactBodyForRecord(body);
-        if (redacted == null) {
-            return null;
+        if (body == null || !looksLikeJson(body)) {
+            return JsonArgumentRedactor.redactBodyForRecord(body);
         }
-        if (looksLikeJson(body) && jsonBody(body) == null) {
-            return namesCredentialField(body) ? BODY_WITHHELD : redacted;
+        JsonNode tree = jsonBody(body);
+        if (tree == null && namesCredentialField(body)) {
+            return BODY_WITHHELD;
         }
-        String structured = maskCredentialFieldsOfJsonBody(redacted);
-        return structured == null ? redacted : withRuntimeMarker(structured);
+        boolean masked = tree != null && maskFields(tree, null, ConfigSecretRedactor::isMaskableCredential);
+        String redacted = JsonArgumentRedactor.redactBodyForRecord(masked ? withRuntimeMarker(written(tree)) : body);
+        return isJsonBody(redacted) || !namesCredentialField(redacted) ? redacted : BODY_WITHHELD;
     }
 
     private static boolean looksLikeJson(String body) {
@@ -1148,22 +1164,66 @@ public final class ConfigSecretRedactor {
         return text.startsWith("{") || text.startsWith("[");
     }
 
-    private static boolean namesCredentialField(String body) {
-        Matcher names = QUOTED_NAME.matcher(body);
-        while (names.find()) {
-            String name = names.group(1);
-            if (name.indexOf('\\') >= 0) {
-                try {
-                    name = MAPPER.readValue("\"" + name + "\"", String.class);
-                } catch (JsonProcessingException notAName) {
+    /** Whether a body is one JSON object or array. */
+    public static boolean isJsonBody(String body) {
+        return body != null && jsonBody(body) != null;
+    }
+
+    /** How far back a name with an escaped quote in it is looked for. */
+    private static final int MAX_ESCAPED_NAME = 256;
+
+    /**
+     * Whether a text that is not valid JSON holds a quoted credential name in front
+     * of a colon.
+     * <p>
+     * Runs on text a chat user can shape, so the work is bounded: from each colon
+     * it goes back over white space to the closing quote and on to the quote before
+     * it. No two colons share such a stretch, so the walk is linear in the text.
+     * Only a name with an escaped quote in it is followed further, by at most
+     * {@link #MAX_ESCAPED_NAME} characters.
+     */
+    static boolean namesCredentialField(String body) {
+        for (int colon = body.indexOf(':'); colon >= 0; colon = body.indexOf(':', colon + 1)) {
+            int close = colon - 1;
+            while (close >= 0 && Character.isWhitespace(body.charAt(close))) {
+                close--;
+            }
+            if (close < 1 || body.charAt(close) != '"') {
+                continue;
+            }
+            int open = body.lastIndexOf('"', close - 1);
+            if (open < 0) {
+                continue;
+            }
+            if (isCredentialNameAsWritten(body.substring(open + 1, close))) {
+                return true;
+            }
+            if (isEscapedQuote(body, open)) {
+                int floor = Math.max(0, close - MAX_ESCAPED_NAME);
+                do {
+                    open--;
+                } while (open >= floor && (body.charAt(open) != '"' || isEscapedQuote(body, open)));
+                if (open >= floor && isCredentialNameAsWritten(body.substring(open + 1, close))) {
                     return true;
                 }
             }
-            if (isCredentialName(name)) {
-                return true;
-            }
         }
         return false;
+    }
+
+    private static boolean isEscapedQuote(String text, int quote) {
+        return quote > 0 && text.charAt(quote - 1) == '\\';
+    }
+
+    private static boolean isCredentialNameAsWritten(String name) {
+        if (name.indexOf('\\') < 0) {
+            return isCredentialName(name);
+        }
+        try {
+            return isCredentialName(MAPPER.readValue("\"" + name + "\"", String.class));
+        } catch (JsonProcessingException notAName) {
+            return true;
+        }
     }
 
     /** {@code uri} with the value of every parameter in {@code names} hidden. */

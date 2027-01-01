@@ -18,7 +18,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
@@ -29,6 +31,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -199,6 +202,12 @@ class RecordedRequestRedactorParityTest {
             assertEquals(Set.of(), literals.values());
             assertFalse(literals.holdsCredential(), literals.toString());
         }
+        for (String scheme : List.of("DeepL-Auth-Key", "GenieKey", "AWS4-HMAC-SHA256", "Klaviyo-API-Key", "Zoho-oauthtoken")) {
+            assertFalse(inHeader("X-Api-Key", scheme + " {properties.token}").holdsCredential(), scheme);
+        }
+        RequestLiterals key = inHeader("X-Api-Key", "9f8e7d6c5b4a39281706f5e4 {properties.suffix}");
+        assertEquals(Set.of("9f8e7d6c5b4a39281706f5e4"), key.values(), "24 characters of key material are no scheme");
+        assertTrue(key.holdsCredential());
         RequestLiterals mixed = inHeader("Authorization", "Bearer partner-opaque-0001 {properties.suffix}");
         assertEquals(Set.of("partner-opaque-0001"), mixed.values());
         assertTrue(mixed.holdsCredential());
@@ -220,6 +229,35 @@ class RecordedRequestRedactorParityTest {
         for (String view : views(record("https://api.example.com/v1", Map.of(), "{\"text\":\"say \"hi\"\",\"n\":1}"))) {
             assertTrue(view.contains("{\"text\":\"say \"hi\"\",\"n\":1}"), view);
         }
+    }
+
+    @Test
+    @DisplayName("a credential name is found in a broken body however it is written, and only in front of a colon")
+    void namesInABrokenBody() {
+        for (String body : List.of("{\"password\":", "{\"password\" \n:", "{\"x\\\"y\",\"pass\\u0077ord\":1", "{\"pass\\\"word\":1",
+                "{\"a\\\",\"pwd\":1")) {
+            assertTrue(ConfigSecretRedactor.namesCredentialField(body), body);
+        }
+        for (String body : List.of("{\"text\":\"password\",", "password: x", ":", "\":", "{\"maxTokens\":1,", "")) {
+            assertFalse(ConfigSecretRedactor.namesCredentialField(body), body);
+        }
+    }
+
+    /** What a chat user can send: far quicker than the bound unless quadratic. */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"\\\"", "\"", "\":", "\\\":", "\"a\" ", "{", "{a", "${", "\\", " ", ":", "&", "&a=", "%41", "?", "token", "token:", "-",
+            "\",\"token\":1,\"a\":\""})
+    @DisplayName("repeated text in the body, URI and query of a request is redacted in linear time, in every view")
+    void repeatedTextIsLinear(String unit) {
+        String text = unit.repeat(400_000 / unit.length());
+        var body = record("https://api.example.com/v1", Map.of(), "{\"text\":\"" + text + "\"\"}");
+        var elsewhere = record("https://api.example.com/v1?q=" + text, Map.of("q", List.of(text)), "{\"text\":\"" + text + "\"}");
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            ConfigSecretRedactor.namesCredentialField("{\"text\":\"" + text + "\"\"}");
+            ConfigSecretRedactor.redactRecordedRequest(body);
+            ConfigSecretRedactor.redactRecordedRequest(elsewhere);
+            ConfigSecretRedactor.hideBodyFields((String) elsewhere.get("body"), Set.of("pwd"));
+        });
     }
 
     @Test

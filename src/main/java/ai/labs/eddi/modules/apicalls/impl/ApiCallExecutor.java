@@ -1121,8 +1121,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
                     requestRedactor.redactHeaders(headers, built.connectionOwnedHeaders()),
                     body == null ? null : body.toString(),
                     !canExecuteDivergeFromResolve(call),
-                    built.request().getDefaultUserAgent()).withoutResolvedSecrets(built.resolvedSecrets())
-                    .withoutConfiguredLiterals(configuredLiterals(targetServerUrl, call.getRequest()));
+                    built.request().getDefaultUserAgent())
+                    .withoutConfiguredLiterals(configuredLiterals(targetServerUrl, call.getRequest()))
+                    .withoutResolvedSecrets(built.resolvedSecrets());
         } catch (ConfigReferenceRefusedException refused) {
             // Passed through as itself, unlike every other failure here, because it is
             // the one resolve() failure that is both deterministic and safe to read:

@@ -37,7 +37,10 @@ but an administrator on `GET`, came back another way.
   not rewrite the data a call fetched. [Security](../security.md#editors-never-read-a-plaintext-credential-back)
   has the exact minimum.
 - A JSON body that no longer parses as sent (a user typed a quote) is withheld whole when it names a
-  credential field, in new and stored records alike.
+  credential field, in new and stored records alike. The scan for such a name is linear: it runs on
+  text any chat user can shape.
+- Credential fields are masked before any other redaction touches the body, and a redacted JSON number
+  becomes a quoted marker, so a valid body stays valid and is not withheld by a later read.
 - The variable rule is checked when the request is built, not when the variable is written: there are
   several writers, the variable can be written first, and every version of every configuration would
   have to be searched. It applies only with `authorization.enabled=true`.

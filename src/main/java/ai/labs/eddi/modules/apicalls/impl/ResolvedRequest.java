@@ -261,7 +261,7 @@ public record ResolvedRequest(
             headers.forEach((key, value) -> shownHeaders.put(key, RequestRedactor.redactResolvedSecrets(value, resolvedSecrets)));
         }
         return new ResolvedRequest(method, RequestRedactor.redactResolvedSecrets(uri, resolvedSecrets), queryParams == null ? null : shownQuery,
-                headers == null ? null : shownHeaders, RequestRedactor.redactResolvedSecrets(body, resolvedSecrets), fingerprint,
+                headers == null ? null : shownHeaders, RequestRedactor.redactResolvedSecretsInBody(body, resolvedSecrets), fingerprint,
                 defaultUserAgent);
     }
 

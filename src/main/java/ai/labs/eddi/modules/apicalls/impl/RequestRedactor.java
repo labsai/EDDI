@@ -288,8 +288,50 @@ public class RequestRedactor {
             requestMap.put(IRequest.KEY_QUERY_PARAMS, redacted);
         }
         if (requestMap.get(IRequest.KEY_BODY) instanceof String body) {
-            requestMap.put(IRequest.KEY_BODY, redactResolvedSecrets(body, resolvedSecrets));
+            requestMap.put(IRequest.KEY_BODY, redactResolvedSecretsInBody(body, resolvedSecrets));
         }
+    }
+
+    /**
+     * {@link #redactResolvedSecrets(String, Set)} for a request body. Where the
+     * value was a JSON number, the marker is put in quotes, so that a valid body
+     * stays one and can still be read, and redacted, field by field.
+     */
+    static String redactResolvedSecretsInBody(String body, Set<String> resolvedSecrets) {
+        String redacted = redactResolvedSecrets(body, resolvedSecrets);
+        return body == null || redacted.equals(body) || !ConfigSecretRedactor.isJsonBody(body) ? redacted : quoteBareMarkers(redacted);
+    }
+
+    /** One pass: every value outside a string that holds the marker is quoted. */
+    private static String quoteBareMarkers(String json) {
+        var out = new StringBuilder(json.length() + 16);
+        int at = 0;
+        while (at < json.length()) {
+            int start = at;
+            char c = json.charAt(at);
+            if (c == '"') {
+                at++;
+                while (at < json.length() && json.charAt(at) != '"') {
+                    at += json.charAt(at) == '\\' ? 2 : 1;
+                }
+                at = Math.min(at + 1, json.length());
+                out.append(json, start, at);
+            } else if (isJsonPunctuation(c)) {
+                out.append(c);
+                at++;
+            } else {
+                while (at < json.length() && json.charAt(at) != '"' && !isJsonPunctuation(json.charAt(at))) {
+                    at++;
+                }
+                String bare = json.substring(start, at);
+                out.append(bare.contains(REDACTED) ? '"' + bare + '"' : bare);
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean isJsonPunctuation(char c) {
+        return c == '{' || c == '}' || c == '[' || c == ']' || c == ',' || c == ':' || Character.isWhitespace(c);
     }
 
     /**
@@ -336,11 +378,10 @@ public class RequestRedactor {
             // redacting at all.
             return redactResolvedSecrets(request.toString(), resolvedSecrets);
         }
-        // By value, then by the rules of the request record: a configured literal too
-        // short to be searched for is known by its name only.
-        var described = new HashMap<>(raw);
+        // As the request record: by name, which also covers a configured literal too
+        // short to be searched for, then by value.
+        Map<String, Object> described = ConfigSecretRedactor.redactRecordedRequest(raw);
         redactResolvedSecrets(described, resolvedSecrets);
-        described.putAll(ConfigSecretRedactor.redactRecordedRequest(described));
         String uri = asString(described.get(IRequest.KEY_URI));
         String method = asString(described.get(IRequest.KEY_METHOD));
         String queryParams = asString(described.get(IRequest.KEY_QUERY_PARAMS));
