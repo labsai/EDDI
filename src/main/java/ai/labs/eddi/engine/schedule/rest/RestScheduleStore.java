@@ -658,6 +658,11 @@ public class RestScheduleStore implements IRestScheduleStore {
                             .entity("This watch poll schedule names no integration and cannot be fired.").build();
                 }
                 resourceAccessGuard.requireAccess(integrationId, AccessLevel.EDIT, "channel integration");
+                // Judged on the schedule row, so the limit holds across the cluster.
+                Instant last = schedule.getLastFired();
+                if (last != null && last.isAfter(Instant.now().minusSeconds(60))) {
+                    return Response.status(429).type(MediaType.TEXT_PLAIN).entity("This watch was polled less than a minute ago.").build();
+                }
             }
             if (TeamCadenceService.isTeamCadenceSchedule(schedule != null ? schedule.getMetadata() : null)) {
                 // A cadence fire pulls the group's backlog and runs a discussion as the

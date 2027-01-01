@@ -28,7 +28,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -165,17 +164,14 @@ class RestChannelIntegrationStoreWatchTest {
     }
 
     @Test
-    void pollNowGoesThroughTheScheduleAndAtMostOnceAMinute() throws Exception {
+    void pollNowGoesThroughTheSchedule() throws Exception {
         var schedule = new ScheduleConfiguration();
         schedule.setId("s-1");
         when(operations.schedule(ID)).thenReturn(Optional.of(schedule));
-        when(scheduleRest.fireNow("s-1")).thenReturn(Response.ok().build());
+        when(scheduleRest.fireNow("s-1")).thenReturn(Response.ok().build(), Response.status(429).build());
 
         assertEquals(200, sut.pollWatch(ID).getStatus());
-
-        schedule.setLastFired(Instant.now().minusSeconds(10));
         assertEquals(429, sut.pollWatch(ID).getStatus());
-        verify(scheduleRest).fireNow(anyString());
     }
 
     @Test

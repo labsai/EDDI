@@ -158,6 +158,17 @@ class WatchPollSchedulerTest {
         var created = ArgumentCaptor.forClass(ScheduleConfiguration.class);
         verify(scheduleStore).createScheduleIfAbsent(created.capture());
         assertEquals(WatchPollSchedules.metadata("w1"), created.getValue().getMetadata());
+        verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+    }
+
+    @Test
+    void aScheduleAnotherNodeCreatedMeanwhileIsNotDeleted() throws Exception {
+        when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.empty());
+        when(scheduleStore.createScheduleIfAbsent(any())).thenReturn(false);
+
+        assertFalse(scheduler.sync("w1", settings(600)));
+
+        verify(scheduleStore, never()).deleteSchedulesByName(anyString());
     }
 
     @Test

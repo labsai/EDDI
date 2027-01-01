@@ -3546,6 +3546,23 @@ class RestScheduleStoreTest {
     }
 
     @Test
+    void fireNow_watchPolledLessThanAMinuteAgo_isRefusedBeforeTheClaim() throws Exception {
+        asAdmin("root");
+        var poll = makeCronSchedule("w5");
+        poll.setUserId("system:scheduler");
+        poll.setMetadata(WatchPollSchedules.metadata("int-1"));
+        poll.setLastFired(Instant.now().minusSeconds(10));
+        when(scheduleStore.readSchedule("w5")).thenReturn(poll);
+
+        assertEquals(429, rest.fireNow("w5").getStatus());
+        verify(pollerService, never()).claimForManualFire(any());
+
+        poll.setLastFired(Instant.now().minusSeconds(90));
+        rest.fireNow("w5");
+        verify(pollerService).claimForManualFire(poll);
+    }
+
+    @Test
     void fireNow_watchPollWithEditOnTheIntegration_reachesTheClaim() throws Exception {
         asEditor("editor-1");
         ResourceAccessGuard guard = enforcedGuard();

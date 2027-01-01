@@ -80,9 +80,13 @@ public class WatchPollScheduler {
         if (existing.isPresent() && !dead && sameTiming(existing.get(), wanted)) {
             return false;
         }
-        boolean changed = existing.isPresent() && !dead && existing.get().isEnabled() && update(existing.get().getId(), wanted);
-        if (!changed) {
-            scheduleStore.deleteSchedulesByName(name);
+        boolean live = existing.isPresent() && !dead && existing.get().isEnabled();
+        if (!live || !update(existing.get().getId(), wanted)) {
+            // Only a row that was seen not to fire is deleted. With none found, or one
+            // gone meanwhile, another node may have created and claimed a new one.
+            if (existing.isPresent() && !live) {
+                scheduleStore.deleteSchedulesByName(name);
+            }
             // Built again: an update that found no row can have stamped its argument.
             ScheduleConfiguration created = build(integrationId, settings, defaultTimeZone);
             // One id per watch, so that nodes syncing at once cannot make two schedules.

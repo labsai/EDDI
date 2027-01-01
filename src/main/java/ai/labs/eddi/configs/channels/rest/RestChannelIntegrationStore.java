@@ -59,7 +59,6 @@ import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.engine.schedule.IRestScheduleStore;
-import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory;
 import ai.labs.eddi.integrations.watch.WatchOperations;
 import ai.labs.eddi.integrations.watch.WatchPollScheduler;
@@ -82,7 +81,6 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -247,7 +245,6 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     String scheduleTimeZone = "UTC";
 
     /** A poll on demand is refused this soon after the last one. */
-    private static final Duration POLL_NOW_INTERVAL = Duration.ofMinutes(1);
 
     private static boolean isWatch(ChannelIntegrationConfiguration configuration) {
         return configuration != null && WatchSettings.CHANNEL_TYPE.equalsIgnoreCase(configuration.getChannelType());
@@ -340,12 +337,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (schedule.isEmpty()) {
                 throw new ServiceUnavailableException("The watch has no poll schedule yet; it is created within a few minutes.");
             }
-            // Judged on the schedule row, so the limit holds across the cluster.
-            Instant last = schedule.map(ScheduleConfiguration::getLastFired).orElse(null);
-            if (last != null && last.isAfter(Instant.now().minus(POLL_NOW_INTERVAL))) {
-                return Response.status(429).type(MediaType.TEXT_PLAIN).entity("This watch was polled less than a minute ago.").build();
-            }
             // Through the schedule claim: a poll must be the only writer of its state.
+            // At most once a minute, which fireNow checks for every caller.
             return scheduleRest.get().fireNow(schedule.get().getId());
         } catch (IResourceStore.ResourceStoreException e) {
             throw new InternalServerErrorException("The watch schedule could not be read.", e);
