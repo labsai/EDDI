@@ -79,3 +79,5 @@ Teams integration, built on `ChatHitlNotices`.
   cannot always be raised). The card said "Approved by" while the request still waited. The approval conversation is now
   told, and the card's record is deleted so the user's next message posts a new card.
 - **Only this card's record is deleted** when a card cannot be posted, so a newer card for the same pause keeps working.
+- **A store that fails while a card is being posted no longer loses it.** The card was recorded first, so one short
+  database error left a record without a card, and every later message found "already posted".

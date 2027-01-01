@@ -179,12 +179,24 @@ public class TeamsHitlSupport {
             LOGGER.errorf("[TEAMS] Could not record the approval card for %s — posting it without buttons: %s", sanitize(conversationId),
                     recordFailure[0]);
         }
+        try {
+            postCard(integration, appId, conversationId, agentId, bookmark, target, plan);
+        } catch (RuntimeException e) {
+            // Whatever failed, no card is known to be there: without its record, the
+            // user's next message posts one.
+            forget(plan, key, conversationId);
+            LOGGER.warnf("[TEAMS] Could not post the approval card for %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
+        }
+    }
+
+    private void postCard(ChannelIntegrationConfiguration integration, String appId, String conversationId, String agentId,
+                          ConversationMemorySnapshot bookmark, String target, ChatHitlNotices.CardPlan plan) {
         Optional<ITeamsConversationReferenceStore.TeamsConversationReference> reference = references.find(appId, target);
         if (reference.isEmpty()) {
             LOGGER.warnf("[TEAMS] Integration '%s' has never seen its approval conversation %s — add the app to that conversation "
                     + "so the bot can reach it; approval card for %s not posted", sanitize(integration.getName()), sanitize(target),
                     sanitize(conversationId));
-            forget(plan, key, conversationId);
+            forget(plan, recordKey(integration), conversationId);
             return;
         }
         String pauseType = bookmark != null ? bookmark.getHitlPauseType() : null;
@@ -197,13 +209,8 @@ public class TeamsHitlSupport {
         activity.put("type", "message");
         activity.put("summary", "A conversation is awaiting approval");
         activity.put("attachments", List.of(TeamsHitlCards.attachment(card)));
-        try {
-            connector.send(integration, reference.get().serviceUrl(), target, null, activity);
-            metrics.activity(TeamsMetrics.APPROVAL_CARD_POSTED);
-        } catch (TeamsDeliveryException e) {
-            forget(plan, key, conversationId);
-            LOGGER.warnf("[TEAMS] Could not post the approval card for %s: %s", sanitize(conversationId), e.getMessage());
-        }
+        connector.send(integration, reference.get().serviceUrl(), target, null, activity);
+        metrics.activity(TeamsMetrics.APPROVAL_CARD_POSTED);
     }
 
     private static boolean answerEditable(ConversationMemorySnapshot bookmark) {

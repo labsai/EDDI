@@ -241,6 +241,15 @@ class TeamsHitlSupportTest {
     }
 
     @Test
+    @DisplayName("a store that fails after the card was recorded drops the record, so a later message posts the card")
+    void referenceStoreFails() throws Exception {
+        when(records.tryRecord(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
+        when(references.find(APP, APPROVALS)).thenThrow(new IllegalStateException("database down"));
+        hitl.notifyApprovers(integration, APP, SUBJECT, "agent-1", conversationService.getConversationMemorySnapshot(SUBJECT));
+        verify(records).deleteCard(eq("teams|helpdesk"), eq(SUBJECT), eq(ChatHitlNotices.pauseEpochOf(PAUSED_AT)), anyString());
+    }
+
+    @Test
     @DisplayName("a failed delivery drops the record so a later message can retry")
     void deliveryFailed() throws Exception {
         when(records.tryRecord(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
