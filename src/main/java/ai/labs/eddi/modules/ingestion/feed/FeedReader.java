@@ -253,10 +253,7 @@ public final class FeedReader {
 
     private static String link(Element entry, boolean atom, String feedUrl) {
         if (!atom) {
-            List<Element> links = new ArrayList<>(children(entry, "link"));
-            // Unprefixed ones first; the sort is stable.
-            links.sort(Comparator.comparing(candidate -> !candidate.tagName().equalsIgnoreCase("link")));
-            for (Element candidate : links) {
+            for (Element candidate : links(entry)) {
                 if (!rawText(candidate).isBlank()) {
                     String resolved = resolve(candidate, rawText(candidate), feedUrl);
                     if (resolved != null) {
@@ -267,9 +264,9 @@ public final class FeedReader {
         }
         // Atom links, preferring the web page over other representations.
         String fallback = null;
-        for (Element candidate : entry.children()) {
+        for (Element candidate : links(entry)) {
             String rel = candidate.attr("rel");
-            if (!localName(candidate).equals("link") || !(rel.isEmpty() || rel.equals("alternate"))) {
+            if (!(rel.isEmpty() || rel.equals("alternate"))) {
                 continue;
             }
             String resolved = resolve(candidate, candidate.attr("href"), feedUrl);
@@ -296,6 +293,13 @@ public final class FeedReader {
             }
         }
         return null;
+    }
+
+    /** The entry's link elements, unprefixed ones first; the sort is stable. */
+    private static List<Element> links(Element entry) {
+        List<Element> links = new ArrayList<>(children(entry, "link"));
+        links.sort(Comparator.comparing(candidate -> !candidate.tagName().equalsIgnoreCase("link")));
+        return links;
     }
 
     /**
@@ -334,7 +338,8 @@ public final class FeedReader {
             return null;
         }
         // URI.resolve drops the last path segment for a reference that is a query only.
-        if (ref.getScheme() == null && ref.getRawAuthority() == null && "".equals(ref.getRawPath()) && ref.getRawQuery() != null) {
+        if (ref.getScheme() == null && ref.getRawAuthority() == null && ref.getRawPath() != null && ref.getRawPath().isEmpty()
+                && ref.getRawQuery() != null) {
             String withoutQuery = base.toString();
             int query = withoutQuery.indexOf('?');
             return URI.create((query < 0 ? withoutQuery : withoutQuery.substring(0, query)) + "?" + ref.getRawQuery());
@@ -402,7 +407,10 @@ public final class FeedReader {
     }
 
     private static String textOf(Element element, int max) {
-        return FeedText.fromHtml(rawText(element), max);
+        // Atom's type="text" is plain text: "<video>" in it is a word, not a tag.
+        // Untyped text is read as HTML, as many feeds send markup without saying so.
+        boolean plain = element != null && element.childrenSize() == 0 && "text".equalsIgnoreCase(element.attr("type"));
+        return plain ? FeedText.clean(element.wholeText(), max) : FeedText.fromHtml(rawText(element), max);
     }
 
     /** As the crawler's sitemap check: only comments and the like may follow. */

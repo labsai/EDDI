@@ -75,7 +75,7 @@ final class FeedDates {
                         Integer.parseInt(rfc.group(5)), rfc.group(6), rfc.group(7));
             }
             return null;
-        } catch (DateTimeException e) {
+        } catch (DateTimeException | NumberFormatException e) {
             return null;
         }
     }
@@ -91,6 +91,9 @@ final class FeedDates {
             return null;
         }
         int seconds = second == null ? 0 : Integer.parseInt(second);
+        if (seconds > 60) {
+            return null;
+        }
         // A leap second is valid in both forms and not in java.time.
         return LocalDateTime.of(year, month, day, hour, minute, Math.min(seconds, 59)).toInstant(offset);
     }
@@ -103,6 +106,9 @@ final class FeedDates {
             String digits = zone.substring(1).replace(":", "");
             int hours = Integer.parseInt(digits.substring(0, 2));
             int minutes = digits.length() > 2 ? Integer.parseInt(digits.substring(2)) : 0;
+            if (minutes > 59) {
+                return null;
+            }
             int total = hours * 3600 + minutes * 60;
             return ZoneOffset.ofTotalSeconds(zone.charAt(0) == '-' ? -total : total);
         }

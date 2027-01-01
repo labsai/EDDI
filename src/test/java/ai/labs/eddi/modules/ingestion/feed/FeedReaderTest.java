@@ -414,4 +414,39 @@ class FeedReaderTest {
         assertEquals(Instant.parse("2026-12-28T10:00:00.250Z"), FeedDates.parse("2026-12-28T10:00:00.25Z"));
         assertEquals(Instant.parse("2026-12-28T10:00:00.123456789Z"), FeedDates.parse("2026-12-28T10:00:00.123456789012Z"));
     }
+
+    @Test
+    @DisplayName("seconds above 60 and offset minutes above 59 are no date")
+    void outOfRangeDateParts() {
+        assertNull(FeedDates.parse("2026-12-28T08:10:99Z"));
+        assertNull(FeedDates.parse("2026-12-28T08:10:61Z"));
+        assertNull(FeedDates.parse("2026-12-28T08:10:00+00:99"));
+        assertNull(FeedDates.parse("Mon, 28 Dec 2026 08:10:00 +0060"));
+        assertEquals(Instant.parse("2026-12-28T08:10:59Z"), FeedDates.parse("2026-12-28T08:10:60Z"));
+        assertEquals(Instant.parse("2026-12-28T06:40:00Z"), FeedDates.parse("2026-12-28T08:10:00+01:30"));
+    }
+
+    @Test
+    @DisplayName("Atom: a link in another namespace does not come before the entry's own")
+    void atomPrefersUnprefixedLinks() throws Exception {
+        ParsedFeed feed = read("<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:x=\"urn:x\"><title>t</title><entry><id>1</id>"
+                + "<x:link href=\"https://example.org/extension\"/><link href=\"https://example.org/item\"/></entry></feed>");
+
+        assertEquals("https://example.org/item", feed.items().getFirst().url());
+    }
+
+    @Test
+    @DisplayName("Atom: type=\"text\" is plain text, so what looks like markup in it stays")
+    void atomPlainText() throws Exception {
+        ParsedFeed feed = read("<feed xmlns=\"http://www.w3.org/2005/Atom\"><title type=\"text\">On &lt;video&gt; tags</title>"
+                + "<entry><id>1</id><title type=\"text\">Using &lt;video&gt;</title>"
+                + "<summary type=\"TEXT\">The &lt;b&gt; element</summary></entry>"
+                + "<entry><id>2</id><title type=\"html\">&lt;b&gt;Bold&lt;/b&gt;</title><summary>&lt;i&gt;untyped&lt;/i&gt;</summary></entry></feed>");
+
+        assertEquals("On <video> tags", feed.title());
+        assertEquals("Using <video>", feed.items().get(0).title());
+        assertEquals("The <b> element", feed.items().get(0).summary());
+        assertEquals("Bold", feed.items().get(1).title());
+        assertEquals("untyped", feed.items().get(1).summary());
+    }
 }
