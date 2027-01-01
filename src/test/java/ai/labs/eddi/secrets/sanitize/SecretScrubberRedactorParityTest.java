@@ -114,6 +114,46 @@ class SecretScrubberRedactorParityTest {
     }
 
     @Test
+    @DisplayName("L8: a numeric or boolean credential in a JSON request body is hidden by both, and the configuration's own numbers are kept")
+    void numericCredentialInAJsonBody() throws Exception {
+        String config = """
+                {"maxToken":4711,"retryToken":5,"request":{"body":"{\\"username\\":\\"svc\\",\\"password\\":4711,\\"pwd\\":12345678,\\"secrets\\":[991],\\"credential\\":true,\\"page\\":2}"}}""";
+
+        for (String json : List.of(scrubber.scrubJson(config), ConfigSecretRedactor.redactJson(config, Set.of()))) {
+            JsonNode tree = mapper.readTree(json);
+            JsonNode body = mapper.readTree(tree.at("/request/body").asText());
+            for (String field : List.of("password", "pwd", "credential")) {
+                assertTrue(body.get(field).isTextual(), field + " in " + body);
+            }
+            assertFalse(body.toString().contains("991"), body.toString());
+            assertEquals("svc", body.get("username").asText());
+            assertEquals(2, body.get("page").asInt());
+            assertEquals(5, tree.get("retryToken").asInt(), "a typed field of the configuration must still import");
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"v1/items", " v1/items", "{properties.base}/items", "{properties.base ?: 'v1'}/items", "/v1/items"})
+    @DisplayName("L8: a credential query value in a relative path is hidden by both, however the path begins")
+    void queryValueInARelativePath(String path) throws Exception {
+        ObjectNode document = mapper.createObjectNode();
+        document.putObject("request").put("path", path + "?user={properties.u}&key=Zx81-opaque-value-0001&sig=Qq7-opaque-signature#top");
+        String config = mapper.writeValueAsString(document);
+
+        assertEquals(path + "?user={properties.u}&key=" + SecretScrubber.REDACTED + "&sig=" + SecretScrubber.REDACTED + "#top",
+                mapper.readTree(scrubber.scrubJson(config)).at("/request/path").asText());
+        assertFalse(ConfigSecretRedactor.redactJson(config, Set.of()).contains("opaque"));
+    }
+
+    @Test
+    @DisplayName("a path without a credential, and prose with a question mark, are exported as written")
+    void relativePathWithoutACredential() throws Exception {
+        String config = """
+                {"request":{"path":"v1/items?q=Vienna&page={properties.p}","body":"is this it? key=value"},"description":"what? key=word"}""";
+        assertEquals(mapper.readTree(config), mapper.readTree(scrubber.scrubJson(config)));
+    }
+
+    @Test
     @DisplayName("a *Key literal in a key-named model-parameter map is hidden by both; an LLM task's promptCacheKey by neither")
     void keyNamedParameterMaps() throws Exception {
         String config = """
