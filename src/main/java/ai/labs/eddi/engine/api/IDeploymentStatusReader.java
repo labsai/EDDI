@@ -31,4 +31,19 @@ public interface IDeploymentStatusReader {
      * @return every latest deployed agent, newest first, descriptors unredacted
      */
     List<AgentDeploymentStatus> readAllDeploymentStatuses(Deployment.Environment environment);
+
+    /**
+     * The version of each agent that serves new conversations: its highest
+     * {@code READY} one. {@link #readAllDeploymentStatuses} names the highest
+     * version whatever became of it, so a version whose deployment was refused
+     * hides the older one that still serves. Whoever acts on what an agent is
+     * configured with (the channel router) must read this one: a version that was
+     * refused was refused for what it is configured with.
+     *
+     * @param environment
+     *            the environment to list
+     * @return the serving version of every agent that has one, newest first,
+     *         descriptors unredacted
+     */
+    List<AgentDeploymentStatus> readServingDeployments(Deployment.Environment environment);
 }

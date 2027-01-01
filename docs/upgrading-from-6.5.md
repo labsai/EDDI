@@ -773,6 +773,22 @@ non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; 
 apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
 startup continues: check the migration log, fix the cause and restart to retry.
 
+### Slack connectors on an agent need an administrator
+
+For agents that still carry a `channels` entry after the migration above
+([details](slack-integration.md#rules-for-legacy-connectors)):
+
+- With `authorization.enabled=true` an editor can no longer add, change or remove one (`403`). They can still edit the
+  rest of such an agent, and use a channel integration instead. Their duplicates and imports come out without it.
+- A connector on a version that is not `READY` in production is no longer served. Before, the newest version counted even
+  when its deployment had failed. Its `botToken` and `signingSecret` now need the agent's vault grant.
+- Two agents whose connectors name the same channel no longer replace one another: after a restart neither is served, and
+  an `ERROR` names both. Remove one of the connectors.
+- **Look at what exists.** The new rules judge new deployments, not connectors that were deployed before, and the
+  startup migration turns those into channel integrations as they are. If people you do not trust with your Slack
+  workspace have the `eddi-editor` role, check after the upgrade that every Slack integration belongs to somebody who may
+  serve that workspace.
+
 ### Approval buttons need an integration that may speak for the agent
 
 With workspaces enforced, a Slack or Discord approval card has buttons only when the owner of the integration may **edit**

@@ -63,7 +63,7 @@ class ChannelTargetRouterTest {
         // Empty descriptor list to avoid NPE during refresh
         when(descriptorStore.readDescriptors(anyString(), anyString(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(Collections.emptyList());
-        when(agentAdmin.readAllDeploymentStatuses(any())).thenReturn(Collections.emptyList());
+        when(agentAdmin.readServingDeployments(any())).thenReturn(Collections.emptyList());
 
         router = new ChannelTargetRouter(channelStore, descriptorStore, agentAdmin, agentStore,
                 secretResolver, mock(VaultHostAllowlist.class), cacheFactory);

@@ -53,7 +53,7 @@ class ChannelTargetRouterWebhookTest {
         secretResolver = mock(SecretResolver.class);
         vaultHostAllowlist = mock(VaultHostAllowlist.class);
         IDeploymentStatusReader agentAdmin = mock(IDeploymentStatusReader.class);
-        when(agentAdmin.readAllDeploymentStatuses(any())).thenReturn(List.of());
+        when(agentAdmin.readServingDeployments(any())).thenReturn(List.of());
         ICacheFactory cacheFactory = mock(ICacheFactory.class);
         when(cacheFactory.getCache(anyString(), any(Duration.class))).thenReturn(mock(ICache.class));
         router = new ChannelTargetRouter(channelStore, descriptorStore, agentAdmin, mock(IAgentStore.class), secretResolver, vaultHostAllowlist,

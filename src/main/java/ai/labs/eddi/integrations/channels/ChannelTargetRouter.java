@@ -161,6 +161,18 @@ public class ChannelTargetRouter {
     private volatile Map<String, LegacyTarget> legacyMap = Map.of();
 
     /**
+     * Slack channels that the legacy connectors of several serving agents name and
+     * none of them served before: nobody is served there, and the channel counts as
+     * owned, so no event of it is routed by another app's signature either.
+     */
+    private volatile Set<String> contestedLegacyChannels = Set.of();
+
+    /**
+     * Collisions already logged, so a lasting one is one line, not one a minute.
+     */
+    private final Set<String> legacyCollisionsLogged = ConcurrentHashMap.newKeySet();
+
+    /**
      * How long a request waits for a load while nothing was ever read. Slack and
      * Discord take an answer within three seconds, and the request still has its
      * own work to do.
@@ -931,7 +943,10 @@ public class ChannelTargetRouter {
     private boolean anyLegacySlackConnector(BiPredicate<String, Map<String, String>> test) {
         List<AgentDeploymentStatus> statuses;
         try {
-            statuses = agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production);
+            statuses = new ArrayList<>(servingAgents());
+            // One that is just being deployed is about to serve its channel.
+            agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production).stream()
+                    .filter(status -> status.getStatus() == Deployment.Status.IN_PROGRESS).forEach(statuses::add);
         } catch (RuntimeException e) {
             throw new IllegalStateException("Could not read the agent deployments", e);
         }
@@ -975,7 +990,19 @@ public class ChannelTargetRouter {
         if (byChannel(normalizedType + ":" + platformChannelId) != null) {
             return true;
         }
-        return CHANNEL_TYPE_SLACK.equals(normalizedType) && legacyMap.containsKey(platformChannelId);
+        return CHANNEL_TYPE_SLACK.equals(normalizedType)
+                && (legacyMap.containsKey(platformChannelId) || contestedLegacyChannels.contains(platformChannelId));
+    }
+
+    /**
+     * The agent versions whose legacy connectors count: the one of each agent that
+     * serves, and never one whose deployment was refused or failed — a deployment
+     * refused for a secret the agent is not granted must not put the connector that
+     * names it into service.
+     */
+    private List<AgentDeploymentStatus> servingAgents() {
+        return agentAdmin.readServingDeployments(Deployment.Environment.production).stream()
+                .filter(status -> status.getStatus() == Deployment.Status.READY).toList();
     }
 
     /**
@@ -1947,17 +1974,27 @@ public class ChannelTargetRouter {
         // config suppresses a legacy Slack connector).
         Loaded<LoadedLegacyAgent> legacyAgents = loadLegacyAgents(now, secrets, newIntegrationMap.keySet());
         var newLegacyMap = new HashMap<String, LegacyTarget>();
-        legacyAgents.read().values().forEach(agent -> agent.targets().forEach((channelId, target) -> {
-            newLegacyMap.put(channelId, target);
-            poolSigningSecret(pooledSecrets, CHANNEL_TYPE_SLACK, target.signingSecret(), Long.MAX_VALUE);
-        }));
+        var claims = new TreeMap<String, List<LegacyClaim>>();
+        legacyAgents.read().values().forEach(agent -> agent.targets().forEach((channelId, target) -> claims
+                .computeIfAbsent(channelId, k -> new ArrayList<>()).add(new LegacyClaim(target, Long.MAX_VALUE))));
         legacyAgents.kept().values().forEach(agent -> agent.targets().forEach((channelId, target) -> {
-            if (!newIntegrationMap.containsKey(CHANNEL_TYPE_SLACK + ":" + channelId) && newLegacyMap.putIfAbsent(channelId, target) == null) {
-                long expiresAt = agent.readAt() + KEEP_UNREAD_MS;
-                legacyExpiry.put(channelId, expiresAt);
-                poolSigningSecret(pooledSecrets, CHANNEL_TYPE_SLACK, target.signingSecret(), expiresAt);
+            if (!newIntegrationMap.containsKey(CHANNEL_TYPE_SLACK + ":" + channelId)) {
+                claims.computeIfAbsent(channelId, k -> new ArrayList<>()).add(new LegacyClaim(target, agent.readAt() + KEEP_UNREAD_MS));
             }
         }));
+        var contested = new HashSet<String>();
+        claims.forEach((channelId, claimants) -> {
+            LegacyClaim served = servedClaim(channelId, claimants);
+            if (served == null) {
+                contested.add(channelId);
+                return;
+            }
+            newLegacyMap.put(channelId, served.target());
+            if (served.expiresAt() != Long.MAX_VALUE) {
+                legacyExpiry.put(channelId, served.expiresAt());
+            }
+            poolSigningSecret(pooledSecrets, CHANNEL_TYPE_SLACK, served.target().signingSecret(), served.expiresAt());
+        });
 
         // Swap cached references — each volatile write is individually atomic,
         // but together they are NOT mutually atomic. A concurrent reader may
@@ -1977,6 +2014,7 @@ public class ChannelTargetRouter {
             resourceIds = Collections.unmodifiableMap(newResourceIds);
             integrationMap = Map.copyOf(newIntegrationMap);
             legacyMap = Map.copyOf(newLegacyMap);
+            contestedLegacyChannels = Set.copyOf(contested);
             signingSecretsByType = frozenSecrets;
             retention = remaining;
         }
@@ -2004,6 +2042,36 @@ public class ChannelTargetRouter {
         stillValid.keySet().removeAll(changed.keySet());
         loadedIntegrations = stillValid;
         changed.forEach(changedIntegrations::remove);
+    }
+
+    /** One agent's claim on a channel, and until when it may be served. */
+    private record LegacyClaim(LegacyTarget target, long expiresAt) {
+    }
+
+    /**
+     * Which of the agents whose legacy connectors name {@code channelId} is served.
+     * One never takes the channel over from another: the agent this node served
+     * there until now keeps it, and when it served none of them (the first load
+     * after a start, say) nobody is. Which one was meant cannot be told, and the
+     * order the agents happen to be listed in must not decide it.
+     *
+     * @return the claim to serve, or {@code null} for nobody
+     */
+    private LegacyClaim servedClaim(String channelId, List<LegacyClaim> claimants) {
+        if (claimants.size() == 1) {
+            return claimants.get(0);
+        }
+        LegacyTarget until = legacyMap.get(channelId);
+        LegacyClaim incumbent = until == null
+                ? null
+                : claimants.stream().filter(claim -> claim.target().agentId().equals(until.agentId())).findFirst().orElse(null);
+        List<String> agentIds = claimants.stream().map(claim -> sanitize(claim.target().agentId())).sorted().toList();
+        if (legacyCollisionsLogged.add(channelId + agentIds + (incumbent == null ? "" : until.agentId()))) {
+            LOGGER.errorf("The legacy Slack connectors of agents %s all name channel %s - %s. Remove the connector from all but one of them, "
+                    + "or replace them with one channel integration", agentIds, sanitize(channelId),
+                    incumbent == null ? "none of them is served" : "only agent " + sanitize(until.agentId()) + ", which had it first, is served");
+        }
+        return incumbent;
     }
 
     private static void poolSigningSecret(List<PooledSecret> pool, String channelType, String signingSecret, long expiresAt) {
@@ -2148,8 +2216,8 @@ public class ChannelTargetRouter {
     }
 
     /**
-     * The legacy Slack connectors of every deployed agent, for the channels no
-     * integration covers.
+     * The legacy Slack connectors of every agent version that serves, for the
+     * channels no integration covers.
      */
     private Loaded<LoadedLegacyAgent> loadLegacyAgents(long now, long secrets, Set<String> coveredChannelKeys) {
         Map<String, LoadedLegacyAgent> previous = loadedLegacyAgents;
@@ -2157,8 +2225,7 @@ public class ChannelTargetRouter {
         var kept = new LinkedHashMap<String, LoadedLegacyAgent>();
         List<AgentDeploymentStatus> statuses;
         try {
-            statuses = agentAdmin.readAllDeploymentStatuses(
-                    Deployment.Environment.production);
+            statuses = servingAgents();
         } catch (Exception e) {
             previous.values().forEach(agent -> keepLegacy(agent, now, secrets, coveredChannelKeys, kept));
             LOGGER.warnf(e, "Failed to scan legacy ChannelConnectors - those of %d agent(s) stay in use as last read", kept.size());
@@ -2229,8 +2296,11 @@ public class ChannelTargetRouter {
                 continue;
             }
             String legacyKey = "legacy:" + agentId + ":" + chId;
-            String bt = usableCredential(legacyKey, KEY_BOT_TOKEN, connector.getConfig().get(KEY_BOT_TOKEN));
-            String ss = usableCredential(legacyKey, KEY_SIGNING_SECRET, connector.getConfig().get(KEY_SIGNING_SECRET));
+            // The agent's own configuration, so its grant: a secret the agent is not
+            // granted is not resolved for its connector, whatever the deploy gate did.
+            SecretAccess access = SecretAccess.agent(agentId);
+            String bt = usableCredential(legacyKey, KEY_BOT_TOKEN, connector.getConfig().get(KEY_BOT_TOKEN), access);
+            String ss = usableCredential(legacyKey, KEY_SIGNING_SECRET, connector.getConfig().get(KEY_SIGNING_SECRET), access);
             String gid = connector.getConfig().get("groupId");
             targets.put(chId, new LegacyTarget(agentId, bt, ss, gid != null && !gid.isBlank() ? gid : null));
         }
@@ -2363,13 +2433,23 @@ public class ChannelTargetRouter {
 
     /**
      * The resolved value of one legacy credential, or {@code null} when it is
-     * absent, unresolved, or a bot token that may not go to Slack.
+     * absent, unresolved, not granted to the agent, or a bot token that may not go
+     * to Slack.
      */
-    private String usableCredential(String integrationKey, String key, String raw) {
+    private String usableCredential(String integrationKey, String key, String raw, SecretAccess access) {
         if (KEY_BOT_TOKEN.equals(key) && !botTokenMayGoToSlack(integrationKey, raw)) {
             return null;
         }
-        String value = resolveSecret(raw);
+        String value;
+        try {
+            value = raw == null || raw.isBlank() ? null : secretResolver.resolveValue(raw, access);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            warnUnusable(integrationKey, key, "could not be resolved for this agent (" + sanitize(e.getMessage()) + ")", true);
+            return null;
+        } catch (RuntimeException e) {
+            LOGGER.warn("Failed to resolve secret", e);
+            return null;
+        }
         if (value != null && SecretReference.isVaultReference(value)) {
             warnUnusable(integrationKey, key, "does not resolve to a vault value", false);
             return null;
@@ -2469,7 +2549,9 @@ public class ChannelTargetRouter {
     /**
      * A channel integration's platform credentials (bot token, signing secret) are
      * used by the channel adapter, not by the agent it routes to, and the agent
-     * grant has never governed them (see {@link SecretAccess}).
+     * grant has never governed them (see {@link SecretAccess}). A legacy
+     * connector's are different: they are part of an agent's configuration and are
+     * resolved with that agent's grant ({@link #legacyTargets}).
      */
     private static final SecretAccess CHANNEL_CREDENTIALS = SecretAccess.outsideAgentGrants("channel integration");
 

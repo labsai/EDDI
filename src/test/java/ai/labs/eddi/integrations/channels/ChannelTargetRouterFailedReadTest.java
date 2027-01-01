@@ -96,7 +96,7 @@ class ChannelTargetRouterFailedReadTest {
             }
             return List.copyOf(descriptors);
         });
-        when(agentAdmin.readAllDeploymentStatuses(any())).thenAnswer(inv -> List.copyOf(deployments));
+        when(agentAdmin.readServingDeployments(any())).thenAnswer(inv -> List.copyOf(deployments));
         when(secretResolver.resolveValue(anyString(), any())).thenAnswer(inv -> vault.getOrDefault(inv.<String>getArgument(0), inv.getArgument(0)));
         router = new ChannelTargetRouter(channelStore, descriptorStore, agentAdmin, agentStore, secretResolver, mock(VaultHostAllowlist.class),
                 mock(ICacheFactory.class));
@@ -200,7 +200,7 @@ class ChannelTargetRouterFailedReadTest {
             integration(ID_A, "ops", "C_OPS", "sign-ops");
             serves("C_OPS");
             listingFailure = new ResourceStoreException("timed out");
-            when(agentAdmin.readAllDeploymentStatuses(any())).thenAnswer(inv -> {
+            when(agentAdmin.readServingDeployments(any())).thenAnswer(inv -> {
                 afterSeconds(30); // a store that is down takes its time to say so
                 return List.of();
             });
@@ -251,7 +251,7 @@ class ChannelTargetRouterFailedReadTest {
             var held = router.getIntegrationByName("slack", "ops").orElseThrow();
 
             listingFailure = new ResourceStoreException("down");
-            when(agentAdmin.readAllDeploymentStatuses(any())).thenThrow(new RuntimeException("down"));
+            when(agentAdmin.readServingDeployments(any())).thenThrow(new RuntimeException("down"));
             afterSeconds(899);
             assertTrue(serves("C_OPS"), "still inside the limit");
             assertTrue(serves("C_OLD"));
@@ -289,7 +289,7 @@ class ChannelTargetRouterFailedReadTest {
             listingFailure = new ResourceStoreException("down");
             // The integration is retained first; then the deployments take so long that it
             // passes the limit.
-            when(agentAdmin.readAllDeploymentStatuses(any())).thenAnswer(inv -> {
+            when(agentAdmin.readServingDeployments(any())).thenAnswer(inv -> {
                 afterSeconds(30);
                 return List.of();
             });
@@ -336,7 +336,7 @@ class ChannelTargetRouterFailedReadTest {
             vault.remove("${vault:b}"); // left as the bare reference by the resolver
             vault.put("${vault:legacy}", "new-legacy");
             listingFailure = new ResourceStoreException("down");
-            when(agentAdmin.readAllDeploymentStatuses(any())).thenThrow(new RuntimeException("down"));
+            when(agentAdmin.readServingDeployments(any())).thenThrow(new RuntimeException("down"));
             listener.getValue().accept(null);
 
             assertEquals(Set.of("new-a", "new-legacy"), router.getSigningSecrets("slack"));
@@ -408,7 +408,7 @@ class ChannelTargetRouterFailedReadTest {
         void legacyConnectorsAreKept() throws Exception {
             legacyAgent(AGENT_ID, "C_OLD", "sign-legacy");
             assertTrue(serves("C_OLD"));
-            when(agentAdmin.readAllDeploymentStatuses(any())).thenThrow(new RuntimeException("down"));
+            when(agentAdmin.readServingDeployments(any())).thenThrow(new RuntimeException("down"));
 
             afterSeconds(61);
             assertTrue(serves("C_OLD"));
@@ -423,7 +423,7 @@ class ChannelTargetRouterFailedReadTest {
         void integrationsAreStillApplied() throws Exception {
             integration(ID_A, "ops", "C_OPS", "sign-ops");
             assertTrue(serves("C_OPS"));
-            when(agentAdmin.readAllDeploymentStatuses(any())).thenThrow(new RuntimeException("one agent has no descriptor"));
+            when(agentAdmin.readServingDeployments(any())).thenThrow(new RuntimeException("one agent has no descriptor"));
 
             descriptors.clear();
             integration(ID_B, "dev", "C_DEV", "sign-dev");

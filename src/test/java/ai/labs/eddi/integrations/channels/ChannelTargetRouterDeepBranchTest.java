@@ -55,7 +55,7 @@ class ChannelTargetRouterDeepBranchTest {
         doReturn(threadTargetLock).when(cacheFactory).getCache(anyString(), any(Duration.class));
 
         doReturn(List.of()).when(descriptorStore).readDescriptors(anyString(), anyString(), anyInt(), anyInt(), anyBoolean());
-        doReturn(List.of()).when(agentAdmin).readAllDeploymentStatuses(any());
+        doReturn(List.of()).when(agentAdmin).readServingDeployments(any());
 
         router = new ChannelTargetRouter(channelStore, descriptorStore, agentAdmin, agentStore, secretResolver, mock(VaultHostAllowlist.class),
                 cacheFactory);

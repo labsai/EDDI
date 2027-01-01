@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -27,6 +28,8 @@ import ai.labs.eddi.engine.runtime.internal.IDeploymentListener;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import io.quarkus.security.ForbiddenException;
+import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.Response;
@@ -113,6 +116,57 @@ class RestAgentAdministrationTest {
 
             assertThrows(ForbiddenException.class, () -> restAgentAdmin.deployAgent(Deployment.Environment.production, "agent-1", 1, true, false));
             verify(runtime, never()).submitCallable(any(Callable.class), any());
+        }
+
+        @SuppressWarnings("removal")
+        private AgentConfiguration withConnector(String channelId) {
+            var connector = new AgentConfiguration.ChannelConnector();
+            connector.setType(URI.create("slack"));
+            connector.setConfig(Map.of("channelId", channelId, "botToken", "xoxb-b", "signingSecret", "b-known-secret-0123456789"));
+            var config = new AgentConfiguration();
+            config.setChannels(List.of(connector));
+            return config;
+        }
+
+        @SuppressWarnings("unchecked")
+        private RestChannelIntegrationStore channelRulesRefuse() {
+            var rules = mock(RestChannelIntegrationStore.class);
+            doThrow(new BadRequestException("SLACK_IDENTITY_NOT_YOURS")).when(rules).requireOwnLegacySlackIdentity(eq("agent-1"), any());
+            restAgentAdmin.channelIntegrations = mock(Instance.class);
+            when(restAgentAdmin.channelIntegrations.isResolvable()).thenReturn(true);
+            when(restAgentAdmin.channelIntegrations.get()).thenReturn(rules);
+            return rules;
+        }
+
+        @Test
+        @DisplayName("a legacy Slack connector of somebody else's Slack identity is refused before anything is deployed")
+        void legacyConnectorIdentityIsChecked() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("CATTACK01"));
+            channelRulesRefuse();
+
+            assertThrows(BadRequestException.class, () -> restAgentAdmin.deployAgent(Deployment.Environment.production, "agent-1", 1, true, false));
+            verify(runtime, never()).submitCallable(any(Callable.class), any());
+
+            // Connectors are served from production only.
+            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(CompletableFuture.completedFuture(null));
+            assertEquals(202, restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, false).getStatus());
+        }
+
+        @Test
+        @DisplayName("connectors the version in service already has are not judged again; changed ones are")
+        void servedConnectorCarriesOver() throws Exception {
+            when(agentStore.read("agent-1", 1)).thenReturn(withConnector("C1"));
+            when(agentStore.read("agent-1", 2)).thenReturn(withConnector("C1"));
+            when(agentStore.read("agent-1", 3)).thenReturn(withConnector("C2"));
+            var serving = mock(IAgent.class);
+            when(serving.getAgentVersion()).thenReturn(1);
+            when(agentFactory.getLatestReadyAgent(Deployment.Environment.production, "agent-1")).thenReturn(serving);
+            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(CompletableFuture.completedFuture(null));
+            var rules = channelRulesRefuse();
+
+            assertEquals(202, restAgentAdmin.deployAgent(Deployment.Environment.production, "agent-1", 2, true, false).getStatus());
+            verify(rules, never()).requireOwnLegacySlackIdentity(any(), any());
+            assertThrows(BadRequestException.class, () -> restAgentAdmin.deployAgent(Deployment.Environment.production, "agent-1", 3, true, false));
         }
 
         @Test
@@ -403,6 +457,33 @@ class RestAgentAdministrationTest {
             restAgentAdmin.getDeploymentStatuses(Deployment.Environment.production);
 
             verify(resourceAccessGuard).redactUnlessOwner(descriptor, AccessLevel.USE);
+        }
+
+        @Test
+        @DisplayName("the serving version is the highest READY one: a refused newer version neither counts nor hides it")
+        void servingDeployments() throws Exception {
+            var v1 = registered("agent-1", 1, Deployment.Status.READY);
+            var v2 = registered("agent-1", 2, Deployment.Status.READY);
+            var v3 = registered("agent-1", 3, Deployment.Status.ERROR);
+            var refused = registered("agent-2", 1, Deployment.Status.ERROR);
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(v3, v1, refused, v2));
+
+            var result = restAgentAdmin.readServingDeployments(Deployment.Environment.production);
+
+            assertEquals(1, result.size());
+            assertEquals("agent-1", result.get(0).getAgentId());
+            assertEquals(2, result.get(0).getAgentVersion());
+        }
+
+        private IAgent registered(String agentId, int version, Deployment.Status status) throws Exception {
+            var agent = mock(IAgent.class);
+            when(agent.getAgentId()).thenReturn(agentId);
+            when(agent.getAgentVersion()).thenReturn(version);
+            when(agent.getDeploymentStatus()).thenReturn(status);
+            var descriptor = new DocumentDescriptor();
+            descriptor.setLastModifiedOn(new Date(version));
+            when(documentDescriptorStore.readDescriptor(agentId, version)).thenReturn(descriptor);
+            return agent;
         }
 
         @Test

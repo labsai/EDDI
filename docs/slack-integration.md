@@ -122,6 +122,8 @@ Add a `ChannelConnector` to your agent configuration:
 
 > **Note**: When both a `ChannelIntegrationConfiguration` and a legacy `ChannelConnector` cover the same `channelId`, the new-style config always wins.
 
+> **Note**: With `authorization.enabled=true` only an `eddi-admin` may add, change or remove a connector; see [below](#rules-for-legacy-connectors).
+
 > **Note**: A `groupId` makes the channel a standing route into that group, so deploying the agent requires USE on the group, the same rule the channel API applies to a group target (403 otherwise).
 
 ### 6. Enable Direct Messages (App Home)
@@ -831,6 +833,17 @@ Deprecated since 6.1.0; EDDI converts these into `ChannelIntegrationConfiguratio
   }
 }
 ```
+
+#### Rules for legacy connectors
+
+Whoever holds a connector's signing secret can sign events that name any user of its workspace, so connectors follow the rules of channel integrations, and stricter ones where they have no equivalent:
+
+- **Only an `eddi-admin` writes them** (with `authorization.enabled=true`). Anybody else who saves an agent whose `channels` differ from the stored version gets a `403`: REST create and update, a merge import, an upgrade or a sync. Unchanged connectors carry over, so an editor can still edit the rest of the agent; plaintext credentials they read as `<redacted: …>` are kept when `channels` comes back as it was read. A duplicate, and an import that creates an agent, comes out **without** the connectors (`X-Eddi-Warnings: LEGACY_CHANNELS_NOT_COPIED`, or a line in the import's `warnings`), unless an administrator makes it.
+- **The identity rules apply at deployment.** Deploying an agent to production is refused with `400` `SLACK_IDENTITY_NOT_YOURS` when a connector's channel, `botToken` or `signingSecret` reference, or the workspace Slack names for its bot token, is already served by a Slack integration or another agent's connector the deploying caller may not edit; `503` when the vault or Slack cannot answer. Connectors the version in service already has are not judged again.
+- **Only the version in service counts.** A connector is served from the agent's highest `READY` version in production. One on a version whose deployment failed or was refused is not. Its secrets are resolved with that agent's [vault grant](secrets-vault.md#on-whose-behalf-a-secret-is-resolved).
+- **One channel, one agent.** When the connectors of two deployed agents name the same `channelId`, the one this instance served first keeps the channel. If it served neither (after a restart, say), neither is served and events of the channel are refused. Both cases log an `ERROR` naming the agents and the channel.
+
+---
 
 ## Retry & Error Handling
 

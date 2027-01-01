@@ -19,10 +19,12 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.RetiredSigningKeys;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.mongo.AgentStore;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LegacyChannelAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -212,8 +214,8 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         // catch(Exception) there rethrows as InternalServerErrorException, which
         // would turn this 404 into a 500.
         requireAgentExists(agentId, version);
-        // Same placement, for the 403.
-        requireUseOnLegacyChannelGroups(agentId, version);
+        // Same placement, for the 403 and the 400.
+        requireMayServeLegacyChannels(environment, agentId, version);
 
         // MUST sit before the try below: the catch(Exception) there rethrows as
         // InternalServerErrorException, which would turn the mapper's 429 into a 500.
@@ -366,9 +368,15 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      * a configuration that cannot be read here cannot be checked, so the deploy is
      * refused (503) rather than let through unchecked - unlike
      * {@link #requireAgentExists}, which only guards against a false 404.
+     * <p>
+     * A deployment to production also serves the connector's Slack identity, so
+     * there the channel API's other rules apply too
+     * ({@link RestChannelIntegrationStore#requireOwnLegacySlackIdentity}). Not for
+     * connectors the version in service already has: nothing new is served, and an
+     * editor may go on deploying an agent an administrator gave its connector.
      */
     @SuppressWarnings("removal")
-    private void requireUseOnLegacyChannelGroups(String agentId, Integer version) {
+    private void requireMayServeLegacyChannels(Deployment.Environment environment, String agentId, Integer version) {
         AgentConfiguration config;
         try {
             config = agentStore.read(agentId, version);
@@ -387,7 +395,34 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 resourceAccessGuard.requireUseAccess(groupId, "group");
             }
         }
+        if (environment == Deployment.Environment.production && !config.getChannels().isEmpty() && channelIntegrations != null
+                && channelIntegrations.isResolvable() && !servesTheseConnectors(agentId, config)) {
+            channelIntegrations.get().requireOwnLegacySlackIdentity(agentId, config.getChannels());
+        }
     }
+
+    /**
+     * Whether the agent's version in service has the connectors of {@code config}.
+     */
+    @SuppressWarnings("removal")
+    private boolean servesTheseConnectors(String agentId, AgentConfiguration config) {
+        try {
+            IAgent serving = agentFactory.getLatestReadyAgent(Deployment.Environment.production, agentId);
+            AgentConfiguration served = serving == null ? null : agentStore.read(agentId, serving.getAgentVersion());
+            return served != null && LegacyChannelAuthorPolicy.sameConnectors(served.getChannels(), config.getChannels());
+        } catch (ServiceException | IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
+            log.debugf("Could not read the version of agent %s in service: %s", sanitize(agentId), sanitize(e.getMessage()));
+            return false; // judged like new ones
+        }
+    }
+
+    /**
+     * The identity rules of Slack channels. Field-injected and looked up late,
+     * since the channel store reaches this class through the channel router; null
+     * in the unit tests that build this class by hand.
+     */
+    @Inject
+    Instance<RestChannelIntegrationStore> channelIntegrations;
 
     /**
      * Rejects a deploy of an agent that does not exist, with the 404 the endpoint
@@ -1539,24 +1574,47 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         RuntimeUtilities.checkNotNull(environment, "environment");
 
         try {
-            List<AgentDeploymentStatus> agentDeploymentStatuses = new LinkedList<>();
-            for (IAgent latestAgent : agentFactory.getAllLatestAgents(environment)) {
-                var agentId = latestAgent.getAgentId();
-                var agentVersion = latestAgent.getAgentVersion();
-                var documentDescriptor = documentDescriptorStore.readDescriptor(agentId, agentVersion);
-                var deploymentStatus = new AgentDeploymentStatus(environment, agentId, agentVersion, latestAgent.getDeploymentStatus(),
-                        documentDescriptor);
-                deploymentStatus.setWarnings(latestAgent.getDeploymentWarnings());
-                agentDeploymentStatuses.add(deploymentStatus);
-            }
-
-            agentDeploymentStatuses.sort(Comparator.comparing(o -> o.getDescriptor().getLastModifiedOn()));
-            Collections.reverse(agentDeploymentStatuses);
-
-            return agentDeploymentStatuses;
+            return deploymentStatusesOf(environment, agentFactory.getAllLatestAgents(environment));
         } catch (ServiceException | IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
             throw new InternalServerErrorException(e.getLocalizedMessage(), e);
         }
+    }
+
+    @Override
+    public List<AgentDeploymentStatus> readServingDeployments(Deployment.Environment environment) {
+        RuntimeUtilities.checkNotNull(environment, "environment");
+
+        try {
+            Map<String, IAgent> serving = new LinkedHashMap<>();
+            for (IAgent agent : agentFactory.getAllDeployedAgents(environment)) {
+                if (agent.getDeploymentStatus() == READY) {
+                    serving.merge(agent.getAgentId(), agent, (a, b) -> a.getAgentVersion() >= b.getAgentVersion() ? a : b);
+                }
+            }
+            return deploymentStatusesOf(environment, serving.values());
+        } catch (ServiceException | IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
+            throw new InternalServerErrorException(e.getLocalizedMessage(), e);
+        }
+    }
+
+    /** The statuses of {@code agents}, newest first, with their descriptors. */
+    private List<AgentDeploymentStatus> deploymentStatusesOf(Deployment.Environment environment, Collection<IAgent> agents)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        List<AgentDeploymentStatus> agentDeploymentStatuses = new LinkedList<>();
+        for (IAgent latestAgent : agents) {
+            var agentId = latestAgent.getAgentId();
+            var agentVersion = latestAgent.getAgentVersion();
+            var documentDescriptor = documentDescriptorStore.readDescriptor(agentId, agentVersion);
+            var deploymentStatus = new AgentDeploymentStatus(environment, agentId, agentVersion, latestAgent.getDeploymentStatus(),
+                    documentDescriptor);
+            deploymentStatus.setWarnings(latestAgent.getDeploymentWarnings());
+            agentDeploymentStatuses.add(deploymentStatus);
+        }
+
+        agentDeploymentStatuses.sort(Comparator.comparing(o -> o.getDescriptor().getLastModifiedOn()));
+        Collections.reverse(agentDeploymentStatuses);
+
+        return agentDeploymentStatuses;
     }
 
     private Status checkDeploymentStatus(Deployment.Environment environment, String agentId, Integer version) {

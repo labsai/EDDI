@@ -68,7 +68,7 @@ class ChannelTargetRouterChannelTypeTest {
         when(secretResolver.resolveValue(anyString(), any()))
                 .thenAnswer(inv -> "resolved-" + inv.getArgument(0, String.class).replace("${vault:", "").replace("}", ""));
         agentAdmin = mock(IDeploymentStatusReader.class);
-        when(agentAdmin.readAllDeploymentStatuses(any())).thenReturn(List.of());
+        when(agentAdmin.readServingDeployments(any())).thenReturn(List.of());
         cacheFactory = mock(ICacheFactory.class);
         when(cacheFactory.<String, ChannelTarget>getCache(anyString(), any(Duration.class))).thenReturn(mock(ICache.class));
         when(descriptorStore.readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean())).thenReturn(descriptors);

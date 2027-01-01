@@ -85,7 +85,7 @@ class ChannelTargetRouterRefreshTest {
         accumulatedDescriptors = new ArrayList<>();
 
         // Default: no legacy agents
-        when(agentAdmin.readAllDeploymentStatuses(any())).thenReturn(List.of());
+        when(agentAdmin.readServingDeployments(any())).thenReturn(List.of());
     }
 
     @Test
@@ -229,7 +229,7 @@ class ChannelTargetRouterRefreshTest {
                 Deployment.Environment.production, agentId, 1,
                 Deployment.Status.READY, desc);
 
-        when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production))
+        when(agentAdmin.readServingDeployments(Deployment.Environment.production))
                 .thenReturn(List.of(status));
         when(agentStore.read(eq(agentId), eq(1))).thenReturn(agentConfig);
     }
@@ -896,7 +896,7 @@ class ChannelTargetRouterRefreshTest {
             var status = new AgentDeploymentStatus(
                     Deployment.Environment.production, AGENT_ID, 1,
                     Deployment.Status.READY, desc);
-            when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production))
+            when(agentAdmin.readServingDeployments(Deployment.Environment.production))
                     .thenReturn(List.of(status));
 
             assertNull(router.resolveTarget("slack", CHANNEL_ID, "hello"));
@@ -911,7 +911,7 @@ class ChannelTargetRouterRefreshTest {
             var status = new AgentDeploymentStatus(
                     Deployment.Environment.production, AGENT_ID, 1,
                     Deployment.Status.READY, null);
-            when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production))
+            when(agentAdmin.readServingDeployments(Deployment.Environment.production))
                     .thenReturn(List.of(status));
 
             assertNull(router.resolveTarget("slack", CHANNEL_ID, "hello"));
@@ -935,7 +935,7 @@ class ChannelTargetRouterRefreshTest {
             var status = new AgentDeploymentStatus(
                     Deployment.Environment.production, AGENT_ID, 1,
                     Deployment.Status.READY, desc);
-            when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production))
+            when(agentAdmin.readServingDeployments(Deployment.Environment.production))
                     .thenReturn(List.of(status));
             when(agentStore.read(eq(AGENT_ID), eq(1))).thenReturn(agentConfig);
 
@@ -961,7 +961,7 @@ class ChannelTargetRouterRefreshTest {
             var status = new AgentDeploymentStatus(
                     Deployment.Environment.production, AGENT_ID, 1,
                     Deployment.Status.READY, desc);
-            when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production))
+            when(agentAdmin.readServingDeployments(Deployment.Environment.production))
                     .thenReturn(List.of(status));
             when(agentStore.read(eq(AGENT_ID), eq(1))).thenReturn(agentConfig);
 
@@ -993,7 +993,7 @@ class ChannelTargetRouterRefreshTest {
             var status = new AgentDeploymentStatus(
                     Deployment.Environment.production, AGENT_ID, 1,
                     Deployment.Status.READY, desc);
-            when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production))
+            when(agentAdmin.readServingDeployments(Deployment.Environment.production))
                     .thenReturn(List.of(status));
             when(agentStore.read(eq(AGENT_ID), eq(1))).thenReturn(agentConfig);
             when(secretResolver.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
@@ -1281,7 +1281,7 @@ class ChannelTargetRouterRefreshTest {
         @Test
         @DisplayName("throws when the deployments cannot be read, so the save can refuse instead of guessing")
         void unreadableDeploymentsThrow() {
-            when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production)).thenThrow(new RuntimeException("down"));
+            when(agentAdmin.readServingDeployments(Deployment.Environment.production)).thenThrow(new RuntimeException("down"));
 
             assertThrows(IllegalStateException.class, () -> router.isServedByLegacyConnector("slack", "C0ANY"));
             assertThrows(IllegalStateException.class, () -> router.agentsWithLegacySlackConnector((agentId, settings) -> true));

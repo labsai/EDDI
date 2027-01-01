@@ -72,6 +72,7 @@ import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.LegacyChannelAuthorPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
@@ -292,6 +293,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useLlmProviderAuthorPolicy(LlmProviderAuthorPolicy policy) {
         this.llmProviderAuthorPolicy = policy;
+    }
+
+    /**
+     * Who may write an agent's legacy {@code channels[]}. Null when built outside
+     * the container, where the check is skipped.
+     */
+    private LegacyChannelAuthorPolicy legacyChannelAuthorPolicy;
+
+    @Inject
+    void useLegacyChannelAuthorPolicy(LegacyChannelAuthorPolicy policy) {
+        this.legacyChannelAuthorPolicy = policy;
     }
 
     /**
@@ -1169,6 +1181,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // invalid ratingConfig as well.
                 RatingConfigValidator.validate(agentConfig);
                 requireNoAgentOriginatedOversightChange(agentConfig, agentOriginId);
+                requireMayMergeChannels(agentConfig, agentOriginId);
             }
         }
     }
@@ -1661,6 +1674,32 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
         IResourceStore<AgentConfiguration> store = resolveStore(IAgentStore.class);
         oversightGuard.requireNoOversightChange(localResId.getId(), incoming, () -> store.read(localResId.getId(), localResId.getVersion()));
+    }
+
+    /**
+     * Refuses (403) a merge whose agent would change an existing agent's legacy
+     * channel connectors for a caller who is no administrator — before anything is
+     * written; the agent write refuses it too ({@code RestAgentStore.updateAgent}).
+     * Judged on what the merge writes: a credential the export removed is the
+     * stored one.
+     */
+    void requireMayMergeChannels(AgentConfiguration incoming, String agentOriginId) {
+        if (legacyChannelAuthorPolicy == null) {
+            return;
+        }
+        URI existingUri = findLocalUriByOriginId(agentOriginId);
+        IResourceId localResId = existingUri != null ? RestUtilities.extractResourceId(existingUri) : null;
+        if (localResId == null) {
+            return; // created as a new agent, without them
+        }
+        AgentConfiguration stored;
+        try {
+            IResourceStore<AgentConfiguration> store = resolveStore(IAgentStore.class);
+            stored = store.read(localResId.getId(), localResId.getVersion());
+        } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
+            throw sneakyThrow(e);
+        }
+        legacyChannelAuthorPolicy.requireMayAuthor(ExistingCredentials.keepIn(incoming, stored, jsonSerialization).document(), stored);
     }
 
     private URI createOrUpdateAgent(AgentConfiguration agentConfiguration, String agentOriginId, boolean compatible,
@@ -2207,6 +2246,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // create_sub_agent here. (A merge that updates an existing agent goes
         // through RestAgentStore.updateAgent, which keeps the local marker.)
         agentConfiguration.setDynamicOrigin(null);
+        // Nor, unless an administrator imports it, a legacy channel connector: like a
+        // duplicate, the agent is created without it.
+        if (legacyChannelAuthorPolicy != null && legacyChannelAuthorPolicy.dropFromCopy(agentConfiguration)) {
+            transaction.addFindings(List.of("The agent was imported without its legacy channel connectors ('channels'): only eddi-admin may "
+                    + "import those. Create a channel integration for it instead."));
+        }
         // Nor does it keep the archive's identity, which is bound to the agent it was
         // exported from: the private keys are vault entries under THAT agent's id, so
         // the new agent could never sign with them, and every later save of it would

@@ -1,0 +1,181 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integrations.channels;
+
+import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
+import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.engine.api.IDeploymentStatusReader;
+import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.model.AgentDeploymentStatus;
+import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultHostAllowlist;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Which agents' legacy Slack connectors are served: only those of a version in
+ * service, only with secrets its agent is granted, and never one in place of
+ * another.
+ */
+@DisplayName("ChannelTargetRouter — which legacy connectors are served")
+@SuppressWarnings("removal")
+class ChannelTargetRouterLegacyServingTest {
+
+    private static final String CHANNEL = "CL1SHARED";
+
+    private IDeploymentStatusReader deployments;
+    private IAgentStore agentStore;
+    private SecretResolver secrets;
+    private ChannelTargetRouter router;
+    private final List<AgentDeploymentStatus> serving = new ArrayList<>();
+    private final AtomicLong now = new AtomicLong(1_000_000_000L);
+
+    @BeforeEach
+    void setUp() {
+        deployments = mock(IDeploymentStatusReader.class);
+        agentStore = mock(IAgentStore.class);
+        secrets = mock(SecretResolver.class);
+        when(deployments.readServingDeployments(Deployment.Environment.production)).thenAnswer(inv -> List.copyOf(serving));
+        when(secrets.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
+        router = new ChannelTargetRouter(mock(IChannelIntegrationStore.class), mock(IDocumentDescriptorStore.class), deployments, agentStore, secrets,
+                mock(VaultHostAllowlist.class), mock(ICacheFactory.class));
+        router.clock = now::get;
+    }
+
+    private AgentDeploymentStatus agent(String agentId, Deployment.Status status, String botToken, String signingSecret) throws Exception {
+        var connector = new ChannelConnector();
+        connector.setType(URI.create("slack"));
+        connector.setConfig(new HashMap<>(Map.of("channelId", CHANNEL, "botToken", botToken, "signingSecret", signingSecret)));
+        var agent = new AgentConfiguration();
+        agent.setChannels(List.of(connector));
+        when(agentStore.read(agentId, 1)).thenReturn(agent);
+        return new AgentDeploymentStatus(Deployment.Environment.production, agentId, 1, status, new DocumentDescriptor());
+    }
+
+    private void afterARefresh() {
+        now.addAndGet(61_000);
+    }
+
+    private String servedAgent() {
+        var target = router.legacyTargetFor("slack", CHANNEL);
+        return target == null ? null : target.getTargetId();
+    }
+
+    @Test
+    @DisplayName("a version whose deployment was refused is not served, and its secret is not resolved")
+    void refusedVersionIsNotServed() throws Exception {
+        serving.add(agent("locked", Deployment.Status.ERROR, "${vault:corp-bot-locked}", "b-known-secret"));
+
+        assertNull(servedAgent());
+        assertTrue(router.getSigningSecrets("slack").isEmpty());
+        assertFalse(router.isServedByLegacyConnector("slack", CHANNEL), "nor does it keep the channel from anybody");
+        verify(secrets, never()).resolveValue(any(), any());
+    }
+
+    @Test
+    @DisplayName("a version just being deployed already keeps its channel from others, but is not served yet")
+    void versionInProgress() throws Exception {
+        var starting = agent("starting", Deployment.Status.IN_PROGRESS, "xoxb", "s");
+        when(deployments.readAllDeploymentStatuses(Deployment.Environment.production)).thenReturn(List.of(starting));
+
+        assertTrue(router.isServedByLegacyConnector("slack", CHANNEL));
+        assertNull(servedAgent());
+    }
+
+    @Test
+    @DisplayName("credentials are resolved for the agent: a secret it is not granted is not used")
+    void credentialsNeedTheAgentsGrant() throws Exception {
+        serving.add(agent("locked", Deployment.Status.READY, "${vault:corp-bot-locked}", "${vault:corp-signing-locked}"));
+        when(secrets.resolveValue(anyString(), argThat(access -> access != null && access.checksGrant())))
+                .thenThrow(new SecretResolver.SecretNotGrantedException("its grant does not include it"));
+
+        assertNull(router.getBotToken("slack", CHANNEL));
+        assertEquals(Optional.empty(), router.getSigningSecretForChannel("slack", CHANNEL));
+        assertTrue(router.getSigningSecrets("slack").isEmpty(), "nothing is added to the accepted signatures");
+        verify(secrets, atLeastOnce()).resolveValue("${vault:corp-bot-locked}", SecretAccess.agent("locked"));
+        verify(secrets, never()).resolveValue(any(), argThat(access -> access == null || !access.checksGrant()));
+    }
+
+    @Test
+    @DisplayName("two agents naming one channel on the first load: neither is served, in whatever order, and the channel counts as owned")
+    void collisionWithoutAnIncumbent() throws Exception {
+        serving.add(agent("alice", Deployment.Status.READY, "xoxb-a", "secret-a"));
+        serving.add(agent("bob", Deployment.Status.READY, "xoxb-b", "secret-b"));
+        assertNull(servedAgent());
+        assertTrue(router.getSigningSecrets("slack").isEmpty());
+        assertTrue(router.getSigningIdentities("slack").isEmpty());
+        assertTrue(router.isChannelOwned("slack", CHANNEL), "no other app's signature may route its events");
+        assertEquals(Optional.empty(), router.getSigningSecretForChannel("slack", CHANNEL));
+
+        Collections.reverse(serving);
+        afterARefresh();
+        assertNull(servedAgent());
+    }
+
+    @Test
+    @DisplayName("a second agent cannot take a served channel over: the first keeps it, in whatever order they are listed")
+    void incumbentKeepsTheChannel() throws Exception {
+        serving.add(agent("alice", Deployment.Status.READY, "xoxb-a", "secret-a"));
+        assertEquals("alice", servedAgent());
+
+        serving.add(agent("bob", Deployment.Status.READY, "xoxb-b", "secret-b"));
+        afterARefresh();
+        assertEquals("alice", servedAgent());
+        assertEquals(Set.of("secret-a"), router.getSigningSecrets("slack"));
+
+        // What a re-save of alice's agent did: the order changes, the other one won.
+        Collections.reverse(serving);
+        afterARefresh();
+        assertEquals("alice", servedAgent());
+
+        // Once she gives it up, it is free.
+        serving.removeIf(status -> status.getAgentId().equals("alice"));
+        afterARefresh();
+        assertEquals("bob", servedAgent());
+    }
+
+    @Test
+    @DisplayName("a served agent that cannot be read right now keeps its channel from another one too")
+    void unreadableIncumbentKeepsTheChannel() throws Exception {
+        serving.add(agent("alice", Deployment.Status.READY, "xoxb-a", "secret-a"));
+        assertEquals("alice", servedAgent());
+
+        when(agentStore.read(eq("alice"), any())).thenThrow(new IllegalStateException("store down"));
+        serving.add(agent("bob", Deployment.Status.READY, "xoxb-b", "secret-b"));
+        afterARefresh();
+        assertEquals("alice", servedAgent());
+    }
+}

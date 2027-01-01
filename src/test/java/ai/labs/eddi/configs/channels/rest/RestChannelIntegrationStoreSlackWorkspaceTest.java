@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
@@ -594,6 +595,107 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         assertDoesNotThrow(() -> sut.createChannel(
                 signedWith(slack("other", "COTHER01", "TOTHER01", "${vault:other-bot}"), "${vault:other/victim-signing}")));
         verify(channelStore).create(any());
+    }
+
+    /**
+     * The other direction: an agent's connector is compared when it is deployed.
+     */
+    @Nested
+    @DisplayName("a legacy connector about to be served")
+    @SuppressWarnings("removal")
+    class LegacyConnectorAtDeploy {
+
+        private static final String AGENT_ID = "ffeeddccbbaa998877665544";
+        private static final String OTHER_AGENT_ID = "ffeeddccbbaa998877665533";
+
+        private final Map<String, String> otherConnector = new HashMap<>();
+        private ChannelTargetRouter router;
+        private RestChannelIntegrationStore store;
+
+        @BeforeEach
+        void setUp() {
+            router = mock(ChannelTargetRouter.class);
+            when(router.agentsWithLegacySlackConnector(any())).thenAnswer(inv -> {
+                BiPredicate<String, Map<String, String>> test = inv.getArgument(0);
+                return !otherConnector.isEmpty() && test.test(OTHER_AGENT_ID, otherConnector) ? Set.of(OTHER_AGENT_ID) : Set.of();
+            });
+            store = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, null, router, ChannelTypeRegistry.builtIns(),
+                    null);
+            store.slackWorkspaceVerifier = mock(SlackWorkspaceVerifier.class);
+            when(store.slackWorkspaceVerifier.workspaceOf(any())).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null));
+            when(store.slackWorkspaceVerifier.workspaceOf("xoxb-b")).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "TVICTIM01"));
+            when(store.slackWorkspaceVerifier.workspaceOf("xoxb-elsewhere"))
+                    .thenReturn(workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "TELSE0001"));
+        }
+
+        private SlackWorkspaceVerifier.Workspace workspace(SlackWorkspaceVerifier.Outcome outcome, String team) {
+            return new SlackWorkspaceVerifier.Workspace(outcome, team);
+        }
+
+        private void deploy(String channelId, String botToken, String signingSecret) {
+            var connector = new AgentConfiguration.ChannelConnector();
+            connector.setType(URI.create("slack"));
+            connector.setConfig(Map.of("channelId", channelId, "botToken", botToken, "signingSecret", signingSecret));
+            store.requireOwnLegacySlackIdentity(AGENT_ID, List.of(connector));
+        }
+
+        private void refused(String channelId, String botToken, String signingSecret) {
+            var refused = assertThrows(BadRequestException.class, () -> deploy(channelId, botToken, signingSecret));
+            assertEquals(RestChannelIntegrationStore.CODE_SLACK_IDENTITY_NOT_YOURS, ((Map<?, ?>) refused.getResponse().getEntity()).get("error"));
+        }
+
+        @Test
+        @DisplayName("its own app in a workspace somebody else's integration serves: refused as the channel API refuses it")
+        void sameWorkspace() {
+            refused("CATTACK01", "xoxb-b", "b-known-secret-0123456789");
+            assertDoesNotThrow(() -> deploy("CATTACK01", "xoxb-elsewhere", "b-known-secret-0123456789"));
+            assertDoesNotThrow(() -> deploy("CATTACK01", "xoxb-revoked", "b-known-secret-0123456789"), "serves no workspace");
+        }
+
+        @Test
+        @DisplayName("somebody else's token reference, signing-secret reference or channel: refused; whoever may edit that integration may")
+        void sameReferencesOrChannel() {
+            refused("CATTACK01", "${vault:slack-bot-token}", "b-known-secret-0123456789");
+            refused("CATTACK01", "xoxb-elsewhere", "${eddivault:default/victim-signing}");
+            refused("CVICTIM01", "xoxb-elsewhere", "b-known-secret-0123456789");
+
+            when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+            assertDoesNotThrow(() -> deploy("CVICTIM01", "${vault:slack-bot-token}", "${vault:victim-signing}"));
+        }
+
+        @Test
+        @DisplayName("another agent's connector counts like an integration; the agent's own does not")
+        void otherAgentsConnector() {
+            when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+            otherConnector.putAll(Map.of("channelId", "CLEGACY01", "botToken", "xoxb-b", "signingSecret", "${vault:legacy-signing}"));
+            refused("CLEGACY01", "xoxb-elsewhere", "s");
+            refused("CATTACK01", "xoxb-elsewhere", "${vault:legacy-signing}");
+            refused("CATTACK01", "xoxb-b", "s");
+
+            when(accessGuard.hasAccess(OTHER_AGENT_ID, AccessLevel.EDIT)).thenReturn(true);
+            assertDoesNotThrow(() -> deploy("CATTACK01", "xoxb-b", "s"));
+
+            when(accessGuard.hasAccess(OTHER_AGENT_ID, AccessLevel.EDIT)).thenReturn(false);
+            doAnswer(inv -> {
+                BiPredicate<String, Map<String, String>> test = inv.getArgument(0);
+                return test.test(AGENT_ID, otherConnector) ? Set.of(AGENT_ID) : Set.of();
+            }).when(router).agentsWithLegacySlackConnector(any());
+            assertDoesNotThrow(() -> deploy("CLEGACY01", "xoxb-b", "${vault:legacy-signing}"));
+        }
+
+        @Test
+        @DisplayName("when Slack does not answer, the deployment is refused for now: 503")
+        void slackUnavailable() {
+            when(store.slackWorkspaceVerifier.workspaceOf("xoxb-b")).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null));
+            assertThrows(ServiceUnavailableException.class, () -> deploy("CATTACK01", "xoxb-b", "s"));
+        }
+
+        @Test
+        @DisplayName("an administrator is not asked about anything")
+        void administrator() {
+            when(accessGuard.seesEverything()).thenReturn(true);
+            assertDoesNotThrow(() -> deploy("CVICTIM01", "xoxb-b", "s"));
+        }
     }
 
     /**

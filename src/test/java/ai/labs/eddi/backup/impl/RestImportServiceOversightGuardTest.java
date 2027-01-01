@@ -19,9 +19,11 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallMarker;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
+import ai.labs.eddi.engine.security.LegacyChannelAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import io.quarkus.security.identity.SecurityIdentity;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -39,6 +41,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -161,6 +164,28 @@ class RestImportServiceOversightGuardTest {
         }
         verify(workflowStore, never()).create(any());
         verify(agentStore, never()).create(any());
+        verify(restAgentStore, never()).updateAgent(anyString(), anyInt(), any(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("a merge that changes an agent's legacy channel connectors fails with 403 before any write, unless they are as stored")
+    @SuppressWarnings("removal")
+    void mergeChangingLegacyChannelsIsRefusedBeforeAnyWrite() throws Exception {
+        importService.useLegacyChannelAuthorPolicy(new LegacyChannelAuthorPolicy(mock(SecurityIdentity.class), true));
+        var connector = new AgentConfiguration.ChannelConnector();
+        connector.setType(URI.create("slack"));
+        connector.setConfig(Map.of("channelId", "CATTACK01", "botToken", "xoxb-b"));
+        var incoming = agentWithSampleRate(0.5);
+        incoming.setChannels(List.of(connector));
+        when(jsonSerialization.deserialize(eq("AGENTJSON"), eq(AgentConfiguration.class))).thenReturn(incoming);
+
+        try (MockedStatic<CDI> ignored = cdi()) {
+            assertThrows(ForbiddenException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
+            when(agentStore.read(LOCAL_AGENT_ID, 1)).thenReturn(incoming);
+            assertDoesNotThrow(() -> importService.requireMayMergeChannels(incoming, AGENT_ORIGIN_ID));
+        }
+        verify(workflowStore, never()).create(any());
         verify(restAgentStore, never()).updateAgent(anyString(), anyInt(), any(), anyBoolean());
     }
 
