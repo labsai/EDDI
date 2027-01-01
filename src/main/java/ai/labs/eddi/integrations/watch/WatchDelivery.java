@@ -156,8 +156,17 @@ public class WatchDelivery {
                 dailyLimitReached(integration, day, now);
                 return;
             }
-            Optional<Delivery> claimed = ledger.claim(id, perItem ? 1 : Math.min(settings.maxItems(), remaining), now,
-                    now.plus(CLAIM_LEASE));
+            Optional<Delivery> claimed;
+            try {
+                claimed = ledger.claim(id, perItem ? 1 : Math.min(settings.maxItems(), remaining), now, now.plus(CLAIM_LEASE));
+            } catch (RuntimeException e) {
+                try {
+                    stateStore.releaseDelivery(id, day);
+                } catch (RuntimeException again) {
+                    e.addSuppressed(again);
+                }
+                throw e;
+            }
             if (claimed.isEmpty()) {
                 stateStore.releaseDelivery(id, day);
                 return;
@@ -259,8 +268,11 @@ public class WatchDelivery {
                 return true;
             }
             stateStore.releaseDelivery(id, day);
-            boolean temporary = !outcome.accepted() && (outcome.refusal().category() == Category.TEMPORARY
-                    || outcome.cause() instanceof ClusterUnavailableException || interrupted);
+            // Accepted and not run is a turn that was skipped: the same wait as one
+            // reported
+            // after the start returned.
+            boolean temporary = outcome.accepted() || outcome.refusal().category() == Category.TEMPORARY
+                    || outcome.cause() instanceof ClusterUnavailableException || interrupted;
             String reason = outcome.accepted() ? "turn_skipped" : outcome.refusal().name().toLowerCase(Locale.ROOT);
             if (temporary) {
                 ledger.release(id, delivery.claimToken(), clock.instant().plus(PAUSED_RETRY), reason);
@@ -462,7 +474,7 @@ public class WatchDelivery {
         }
         for (WatchItem item : items) {
             try {
-                ledger.redeliver(integrationId, item.sourceId(), item.itemKey(), clock.instant());
+                ledger.redeliver(integrationId, item.sourceId(), item.itemKey(), clock.instant().plus(PAUSED_RETRY));
             } catch (RuntimeException e) {
                 LOGGER.warnf("Watch %s: an item of a turn that did not run could not be queued again, redeliver it by hand: %s",
                         sanitize(integrationId), sanitize(e.getMessage()));

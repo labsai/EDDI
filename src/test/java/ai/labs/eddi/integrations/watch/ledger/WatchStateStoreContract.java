@@ -125,10 +125,17 @@ interface WatchStateStoreContract {
         store().deleteClosedCosts("int-1", DAY.plusDays(1));
         assertTrue(store().readCost("int-1", "a").isEmpty());
 
-        store().purgeCosts(NOW.minusSeconds(1));
+        store().purgeCosts(NOW.minusSeconds(1), DAY);
         assertTrue(store().readCost("int-1", "c").isPresent());
-        store().purgeCosts(NOW.plusSeconds(1));
+        store().purgeCosts(NOW.plusSeconds(1), DAY);
         assertTrue(store().readCost("int-1", "c").isEmpty());
+
+        store().trackCost("int-1", "d", CostKind.AGENT, NOW);
+        store().bookCost("int-1", "d", 0.0, 2.0, DAY);
+        store().purgeCosts(NOW.plusSeconds(1), DAY);
+        assertTrue(store().readCost("int-1", "d").isPresent(), "today's spend still needs it");
+        store().purgeCosts(NOW.plusSeconds(1), DAY.plusDays(1));
+        assertTrue(store().readCost("int-1", "d").isEmpty());
     }
 
     @Test

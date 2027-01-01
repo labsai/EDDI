@@ -125,6 +125,18 @@ input template as `{event...}`:
 }
 ```
 
+**A group gets no event context**, only the rendered input. Without an `inputTemplate` that
+is the list of titles and links: no summaries and no delivery id. To give the members more,
+put it into the template, for example:
+
+```text
+Delivery {event.id}
+{#for item in event.data.items}
+- {item.title} {item.url}
+{item.summary}
+{/for}
+```
+
 With `PER_ITEM` the type is `ai.labs.eddi.watch.item.new` or `…item.changed`. The target is
 chosen as for webhooks: a target whose `triggers` match the type (`ai.labs.eddi.watch.item.*`
 matches by prefix) receives it, otherwise the default target.
@@ -264,7 +276,10 @@ The tenant quota and a team's budget apply to the same work independently.
 - A source that fails is retried with a growing pause, up to 24 hours. `Retry-After` is
   respected. `410 Gone` stops the source until you change its URL.
 - Changing a URL starts a new baseline; nothing old is delivered, also when the first
-  reads of the new address fail.
+  reads of the new address fail. Items still waiting from the old address leave the queue
+  at the next poll and are listed as `BASELINE`, whether the new feed lists them or not.
+  An item that is being delivered at that moment is left, and is still retried if that
+  delivery does not go through.
 - If a read contains no item that was seen before, the source is marked with a
   **possible gap**: the feed moved faster than the poll interval.
 - A target that is busy, over quota or during a cluster outage leaves items waiting and

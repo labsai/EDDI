@@ -342,10 +342,12 @@ public class PostgresWatchStateStore implements IWatchStateStore {
     }
 
     @Override
-    public void purgeCosts(Instant startedBefore) {
+    public void purgeCosts(Instant startedBefore, LocalDate today) {
         try (Connection connection = connection();
-                PreparedStatement statement = connection.prepareStatement("DELETE FROM " + COSTS + " WHERE started_at < ?")) {
+                PreparedStatement statement = connection
+                        .prepareStatement("DELETE FROM " + COSTS + " WHERE started_at < ? AND (spend_day IS NULL OR spend_day < ?)")) {
             statement.setTimestamp(1, timestamp(startedBefore));
+            statement.setString(2, today.toString());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to purge watch costs", e);

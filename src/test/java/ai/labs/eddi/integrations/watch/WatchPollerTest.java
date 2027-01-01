@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.engine.alerts.AlertDispatcher;
 import ai.labs.eddi.engine.alerts.AlertEngine;
 import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
+import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -124,7 +125,18 @@ class WatchPollerTest {
     private final CrashingStateStore stateStore = new CrashingStateStore();
     /** Fails the next redelivery, like a store that drops one write. */
     private boolean dropNextRedelivery;
+    /** Fails the next claim. */
+    private boolean failNextClaim;
     private final InMemoryWatchItemLedger ledger = new InMemoryWatchItemLedger() {
+        @Override
+        public synchronized Optional<IWatchItemLedger.Delivery> claim(String integrationId, int maxItems, Instant now, Instant claimDeadline) {
+            if (failNextClaim) {
+                failNextClaim = false;
+                throw new IllegalStateException("claim failed");
+            }
+            return super.claim(integrationId, maxItems, now, claimDeadline);
+        }
+
         @Override
         public synchronized boolean redeliver(String integrationId, String sourceId, String itemKey, Instant now) {
             if (dropNextRedelivery) {
@@ -291,6 +303,52 @@ class WatchPollerTest {
         assertEquals(State.BASELINE, row("other-1").state());
         assertEquals(URL + "?v=2", stateStore.readSource(ID, "src").orElseThrow().sourceUrl());
         verify(fetcher).fetch(eq(URL + "?v=2"), isNull(), isNull());
+    }
+
+    @Test
+    @DisplayName("what still waits from the old address leaves the queue when the url changes, listed by the new feed or not")
+    void changedUrlDropsWhatWaits() throws Exception {
+        changedUrlWithItemsWaiting(new FeedFetchResult.Fetched(
+                new ParsedFeed("Feed", "en", List.of(item("a", "From the new address", "h-new")), true, List.of()), "etag", null,
+                TdmReservation.UNKNOWN));
+    }
+
+    @Test
+    @DisplayName("and also when the new address cannot be read")
+    void changedUrlDropsWhatWaitsWhenTheReadFails() throws Exception {
+        changedUrlWithItemsWaiting(new FeedFetchResult.Failed(FeedFetchResult.Kind.HTTP_ERROR, 500, null, "HTTP 500"));
+    }
+
+    private void changedUrlWithItemsWaiting(FeedFetchResult newAddress) throws Exception {
+        baselined();
+        when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome(null, null, Refusal.QUOTA_EXCEEDED, new RuntimeException()));
+        feed(item("a"), item("gone"));
+        poll();
+        assertEquals(State.PENDING, row("a").state());
+        assertEquals(State.PENDING, row("gone").state());
+
+        when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome("conv", null, null, null));
+        settings(new WatchSettings(900, List.of(new WatchSettings.Source("src", null, URL + "?v=2", null, null)), null, null, null, null,
+                null, null));
+        result(newAddress);
+        poll();
+
+        assertEquals(State.BASELINE, row("a").state());
+        assertEquals(State.BASELINE, row("gone").state());
+        verify(dispatcher, times(1)).startAgentTurn(any());
+    }
+
+    @Test
+    @DisplayName("a claim that fails gives its daily slot back")
+    void failedClaimGivesTheSlotBack() throws Exception {
+        baselined();
+        feed(item("a"));
+        failNextClaim = true;
+
+        poll();
+
+        assertEquals(0, stateStore.readUsage(ID).map(u -> u.deliveries()).orElse(0));
+        assertEquals(State.PENDING, row("a").state());
     }
 
     @Test
@@ -838,7 +896,7 @@ class WatchPollerTest {
     }
 
     @Test
-    @DisplayName("a turn reported as not run before the start returns counts as a failed attempt")
+    @DisplayName("a turn reported as not run before the start returns waits like a busy target and counts no attempt")
     void skippedTurn() throws Exception {
         when(dispatcher.startAgentTurn(any())).thenAnswer(a -> {
             AgentTurn turn = a.getArgument(0);
@@ -851,7 +909,9 @@ class WatchPollerTest {
         poll();
 
         assertEquals(State.PENDING, row("a").state());
-        assertEquals(1, row("a").attempts());
+        assertEquals(0, row("a").attempts());
+        assertEquals(clock.now.plusSeconds(60), row("a").nextAttemptAt());
+        assertEquals(0, stateStore.readUsage(ID).orElseThrow().deliveries());
     }
 
     @Test
@@ -978,6 +1038,9 @@ class WatchPollerTest {
         callback.turn.callback().onSkipped("conv", null);
 
         assertEquals(State.PENDING, row("a").state());
+        assertEquals(0, row("a").attempts());
+        // The same wait as a skip reported before the start returned.
+        assertEquals(clock.now.plusSeconds(60), row("a").nextAttemptAt());
     }
 
     private static final class TurnHolder {

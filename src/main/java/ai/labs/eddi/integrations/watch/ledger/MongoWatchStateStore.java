@@ -191,8 +191,9 @@ public class MongoWatchStateStore implements IWatchStateStore {
     }
 
     @Override
-    public void purgeCosts(Instant startedBefore) {
-        costs.deleteMany(Filters.lt("startedAt", date(startedBefore)));
+    public void purgeCosts(Instant startedBefore, LocalDate today) {
+        costs.deleteMany(Filters.and(Filters.lt("startedAt", date(startedBefore)),
+                Filters.or(Filters.eq("day", null), Filters.lt("day", today.toString()))));
     }
 
     @Override

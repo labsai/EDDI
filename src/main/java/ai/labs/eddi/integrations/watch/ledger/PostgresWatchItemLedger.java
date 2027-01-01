@@ -510,6 +510,13 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
     }
 
     @Override
+    public int dropPending(String integrationId, String sourceId) {
+        return update("UPDATE " + TABLE + " SET state = 'BASELINE', summary = NULL, updated_at = NULL, categories = NULL, language = NULL, "
+                + "delivery_id = NULL, next_attempt_at = NULL, last_error = NULL WHERE integration_id = ? AND source_id = ? AND state = 'PENDING'",
+                integrationId, sourceId);
+    }
+
+    @Override
     public long countPending(String integrationId) {
         return count("SELECT COUNT(*) FROM " + TABLE + " WHERE integration_id = ? AND state = 'PENDING'", integrationId);
     }

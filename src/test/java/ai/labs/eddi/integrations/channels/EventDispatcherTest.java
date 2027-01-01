@@ -26,12 +26,15 @@ import ai.labs.eddi.integrations.channels.EventDispatcher.Category;
 import ai.labs.eddi.integrations.channels.EventDispatcher.Origin;
 import ai.labs.eddi.integrations.channels.EventDispatcher.Outcome;
 import ai.labs.eddi.integrations.channels.EventDispatcher.Refusal;
+import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import io.quarkus.qute.Engine;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -359,6 +362,26 @@ class EventDispatcherTest {
 
         private String render(String template) {
             return dispatcher.renderInput(template, EVENT, "fallback", failures::add);
+        }
+
+        @Test
+        @DisplayName("the input template of docs/source-watch.md gives a group the delivery id and the summaries")
+        void documentedWatchTemplateForAGroup() {
+            var real = new EventDispatcher(conversationService, groupService, userConversationStore,
+                    new TemplatingEngine(Engine.builder().addDefaults().build()));
+            String template = """
+                    Delivery {event.id}
+                    {#for item in event.data.items}
+                    - {item.title} {item.url}
+                    {item.summary}
+                    {/for}""";
+            Map<String, Object> event = Map.of("id", "d-1", "data",
+                    Map.of("items", List.of(Map.of("title", "Budget", "url", "https://example.org/b", "summary", "Passed."))));
+
+            String input = real.renderInput(template, event, "fallback", failures::add);
+
+            assertTrue(failures.isEmpty(), failures.toString());
+            assertEquals("Delivery d-1\n- Budget https://example.org/b\nPassed.", input.strip());
         }
 
         @Test

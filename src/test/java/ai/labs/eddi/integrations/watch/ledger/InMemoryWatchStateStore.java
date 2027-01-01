@@ -149,8 +149,9 @@ public class InMemoryWatchStateStore implements IWatchStateStore {
     }
 
     @Override
-    public synchronized void purgeCosts(Instant startedBefore) {
-        costs.values().forEach(rows -> rows.values().removeIf(c -> c.startedAt().isBefore(startedBefore)));
+    public synchronized void purgeCosts(Instant startedBefore, LocalDate today) {
+        costs.values().forEach(
+                rows -> rows.values().removeIf(c -> c.startedAt().isBefore(startedBefore) && (c.day() == null || c.day().isBefore(today))));
     }
 
     private TreeMap<String, TrackedCost> rows(String integrationId) {

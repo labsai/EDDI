@@ -355,10 +355,20 @@ public interface IWatchItemLedger {
     int recoverExpired(String integrationId, Instant now, Instant nextAttemptAt, int maxAttempts);
 
     /**
-     * Makes one item pending again as a fresh delivery, whatever its state — except
-     * claimed, which is refused.
+     * Makes one item pending again as a fresh delivery, due at {@code due},
+     * whatever its state — except claimed, which is refused.
      */
-    boolean redeliver(String integrationId, String sourceId, String itemKey, Instant now);
+    boolean redeliver(String integrationId, String sourceId, String itemKey, Instant due);
+
+    /**
+     * Takes every pending row of one source out of the queue, because the source
+     * has a new address: the row becomes {@code BASELINE} with the reduced content
+     * such a row keeps, and leaves its delivery. Claimed rows are being delivered
+     * and are left; one that becomes pending again later stays queued.
+     *
+     * @return the rows taken out
+     */
+    int dropPending(String integrationId, String sourceId);
 
     long countPending(String integrationId);
 

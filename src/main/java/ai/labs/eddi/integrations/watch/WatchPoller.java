@@ -123,6 +123,7 @@ public class WatchPoller {
                 states.put(state.sourceId(), state);
             }
             forgetRemovedSources(integrationId, settings, states);
+            dropOldAddresses(integrationId, settings, states);
 
             int read = 0;
             int failed = 0;
@@ -184,6 +185,20 @@ public class WatchPoller {
             if (!configured.contains(sourceId)) {
                 stateStore.deleteSource(integrationId, sourceId);
                 states.remove(sourceId);
+            }
+        }
+    }
+
+    /**
+     * What still waits from a source's old address leaves the queue, whether or not
+     * the new one is reached by this poll or can be read. Done again by every poll
+     * until the new address is saved with the source.
+     */
+    private void dropOldAddresses(String integrationId, WatchSettings settings, Map<String, SourceState> states) {
+        for (WatchSettings.Source source : settings.effectiveSources()) {
+            SourceState state = states.get(source.id());
+            if (state != null && !source.url().strip().equals(state.sourceUrl())) {
+                ledger.dropPending(integrationId, source.id());
             }
         }
     }

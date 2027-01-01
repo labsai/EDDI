@@ -387,6 +387,16 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
     }
 
     @Override
+    public int dropPending(String integrationId, String sourceId) {
+        Bson pending = Filters.and(integration(integrationId), Filters.eq(F_SOURCE, sourceId), state(State.PENDING));
+        return (int) rows.updateMany(pending,
+                Updates.combine(Updates.set(F_STATE, State.BASELINE.name()), Updates.set("summary", null), Updates.set("updatedAt", null),
+                        Updates.set("categories", null), Updates.set("language", null), Updates.set(F_DELIVERY, null), Updates.set(F_NEXT, null),
+                        Updates.set(F_ERROR, null)))
+                .getModifiedCount();
+    }
+
+    @Override
     public long countPending(String integrationId) {
         return rows.countDocuments(Filters.and(integration(integrationId), state(State.PENDING)));
     }

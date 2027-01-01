@@ -174,7 +174,7 @@ public class WatchCostSettlement {
         LocalDate oldest = today().minusDays(MAX_AGE.toDays());
         unbooked.values().removeIf(reported -> reported.day().isBefore(oldest));
         try {
-            stateStore.purgeCosts(clock.instant().minus(MAX_AGE).minus(Duration.ofDays(1)));
+            stateStore.purgeCosts(clock.instant().minus(MAX_AGE).minus(Duration.ofDays(1)), today());
         } catch (RuntimeException e) {
             LOGGER.debugf("Old watch cost rows could not be removed: %s", sanitize(e.getMessage()));
         }

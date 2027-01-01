@@ -501,6 +501,35 @@ interface WatchItemLedgerContract {
     }
 
     @Test
+    @DisplayName("dropping a source's waiting items takes them out of the queue and leaves claimed rows and other sources")
+    default void dropPending() {
+        ledger().insertIfAbsent(List.of(item("src", "held", State.PENDING, T0)));
+        Delivery held = claim(1, T0.plusSeconds(1));
+        ledger().insertIfAbsent(List.of(item("src", "waiting", State.PENDING, T0.plusSeconds(2)),
+                item("src", "base", State.BASELINE, T0.plusSeconds(3)), item("other", "else", State.PENDING, T0.plusSeconds(4))));
+        Delivery retried = claim(1, T0.plusSeconds(5));
+        assertEquals(List.of("waiting"), keys(retried));
+        ledger().reschedule("int-1", retried.claimToken(), T0.plusSeconds(6), "boom");
+
+        assertEquals(1, ledger().dropPending("int-1", "src"));
+
+        WatchItem dropped = row("waiting");
+        assertEquals(State.BASELINE, dropped.state());
+        assertNull(dropped.deliveryId());
+        assertNull(dropped.nextAttemptAt());
+        assertNull(dropped.lastError());
+        assertNull(dropped.payload().summary());
+        assertEquals("h1", dropped.contentHash());
+        assertEquals(State.CLAIMED, row("held").state());
+        assertEquals(State.PENDING, ledger().findKnown("int-1", "other", List.of("else")).get("else").state());
+        assertEquals(0, ledger().dropPending("int-1", "src"));
+
+        // A claimed row was being delivered: released afterwards, it still waits.
+        ledger().release("int-1", held.claimToken(), T0.plusSeconds(7), "busy");
+        assertEquals(State.PENDING, row("held").state());
+    }
+
+    @Test
     @DisplayName("two nodes claiming at once never share a row, and a retried group is never split")
     default void concurrentClaims() throws Exception {
         List<WatchItem> items = new ArrayList<>();
@@ -534,12 +563,18 @@ interface WatchItemLedgerContract {
             Map<String, Integer> sizes = new HashMap<>();
             deliveries.forEach(d -> sizes.put(d.deliveryId(), d.items().size()));
             Set<String> retried = new HashSet<>();
-            for (Delivery retry : race(pool, nodes, 40, 7)) {
+            List<Delivery> retries = race(pool, nodes, 40, 7);
+            // Again whatever a caller that lost the race did not get.
+            while ((rest = ledger().claim("int-1", 7, T0.plusSeconds(3), LEASE)).isPresent()) {
+                retries.add(rest.get());
+            }
+            for (Delivery retry : retries) {
                 for (String key : keys(retry)) {
                     assertTrue(retried.add(key), "claimed twice on retry: " + key);
                 }
                 assertEquals(sizes.get(retry.deliveryId()), retry.items().size(), "group split");
             }
+            assertEquals(100, retried.size());
         } finally {
             pool.shutdownNow();
         }

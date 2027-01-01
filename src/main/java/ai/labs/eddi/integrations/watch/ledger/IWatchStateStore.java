@@ -172,9 +172,10 @@ public interface IWatchStateStore {
 
     /**
      * Removes, for every integration, rows started before {@code startedBefore}: a
-     * bound for rows nothing settles any more.
+     * bound for rows nothing settles any more. A row holding spend of {@code today}
+     * stays, as {@link #spentOn} still needs it.
      */
-    void purgeCosts(Instant startedBefore);
+    void purgeCosts(Instant startedBefore, LocalDate today);
 
     /**
      * Takes one of {@code dailyCap} delivery slots of {@code day}, atomically

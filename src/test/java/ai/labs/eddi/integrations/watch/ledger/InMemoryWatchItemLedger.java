@@ -174,6 +174,14 @@ public class InMemoryWatchItemLedger implements IWatchItemLedger {
     }
 
     @Override
+    public synchronized int dropPending(String integrationId, String sourceId) {
+        return change(pendingOf(integrationId).and(r -> r.sourceId().equals(sourceId)),
+                r -> new WatchItem(r.integrationId(), r.sourceId(), r.itemKey(), r.contentHash(), r.change(), r.payload().stripped(),
+                        State.BASELINE, null, null, null, r.conversationId(), r.groupConversationId(), r.taskId(), r.groupId(), r.attempts(),
+                        null, null, r.firstSeenAt(), r.lastSeenAt()));
+    }
+
+    @Override
     public synchronized long touch(String integrationId, String sourceId, Collection<String> itemKeys, Instant seenAt) {
         long found = 0;
         for (Key key : itemKeys.stream().map(k -> key(integrationId, sourceId, k)).distinct().toList()) {
