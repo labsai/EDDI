@@ -32,6 +32,8 @@ import jakarta.enterprise.event.Event;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
 import java.util.List;
@@ -124,6 +126,26 @@ class ConversationHitlServiceCancelTest {
                 service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
 
         verify(running).setCancelled(true);
+    }
+
+    @ParameterizedTest(name = "covered by the withdrawal: {0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("a turn that registers while the cancel withdraws is stopped only when it is a continuation the cancel withdrew")
+    void turnRegisteringDuringTheWithdrawal(boolean withdrawnContinuation) throws Exception {
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
+        when(store.compareAndSetState(eq(ID), any(), any())).thenReturn(false);
+        IConversationMemory late = mock(IConversationMemory.class);
+        when(late.isContinuationWithdrawn()).thenReturn(withdrawnContinuation);
+        when(conversationService.disarmContinuations(ID)).thenAnswer(inv -> {
+            inFlight.put(ID, late);
+            return 0;
+        });
+
+        var outcome = service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner");
+
+        assertEquals(withdrawnContinuation ? IConversationService.CancelOutcome.CANCELLED : IConversationService.CancelOutcome.NOTHING_TO_CANCEL,
+                outcome);
+        verify(late, withdrawnContinuation ? times(1) : never()).setCancelled(true);
     }
 
     @Test

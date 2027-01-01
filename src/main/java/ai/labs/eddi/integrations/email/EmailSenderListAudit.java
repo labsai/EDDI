@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.email;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
+import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,7 +19,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -54,6 +54,12 @@ public class EmailSenderListAudit {
 
     /** The action recorded for a sender-role change. */
     public static final String ROLES_ACTION = "EMAIL_SENDER_ROLES_CHANGED";
+
+    /** Task id of a send-out settings change entry. */
+    public static final String SEND_OUT_TASK_ID = "email.send-out";
+
+    /** Action of a send-out settings change entry. */
+    public static final String SEND_OUT_ACTION = "EMAIL_SEND_OUT_CHANGED";
 
     private final Instance<AuditLedgerService> ledger;
     private final Instance<GdprPseudonymizer> pseudonymizer;
@@ -156,6 +162,30 @@ public class EmailSenderListAudit {
         }
     }
 
+    /**
+     * One change of an integration's send-out settings (email plan v3 §10.2): the
+     * field names that changed and how many recipient patterns were added or
+     * removed — never a pattern, which can be an address. Never throws.
+     */
+    public void sendOutChanged(String integrationId, Integer previousVersion, Integer newVersion, List<String> changes, String reason) {
+        try {
+            if (ledger == null || !ledger.isResolvable() || !ledger.get().isEnabled()) {
+                return;
+            }
+            Map<String, Object> output = new LinkedHashMap<>();
+            output.put("integrationId", integrationId);
+            output.put("previousVersion", previousVersion);
+            output.put("version", newVersion);
+            output.put("changes", changes == null ? List.of() : List.copyOf(changes));
+            output.put("reason", scrubAddresses(reason));
+            ledger.get().submit(new AuditEntry(UUID.randomUUID().toString(), null, null, null, actor(), null, 0, SEND_OUT_TASK_ID, "email", 0,
+                    0, Map.of("action", SEND_OUT_ACTION), output, null, null, List.of(SEND_OUT_ACTION), 0.0, Instant.now(), null, null));
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not write the send-out audit entry of email integration %s: %s", LogSanitizer.sanitize(integrationId),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
     /** An address-shaped token inside free text; bounded classes, no nesting. */
     private static final Pattern ADDRESS_IN_TEXT = Pattern
             .compile("(?:\"[^\"\\r\\n]{1,64}\"|[^\\s@<>,;\"'()]{1,64})@[^\\s@<>,;\"'()]{1,255}");
@@ -199,7 +229,7 @@ public class EmailSenderListAudit {
             int at = address.lastIndexOf('@');
             return at > 0 ? "?@" + address.substring(at + 1) : "?";
         }
-        return pseudonymizer.get().pseudonymFor(address.toLowerCase(Locale.ROOT));
+        return pseudonymizer.get().pseudonymFor(AddressNormalizer.lowerCase(address));
     }
 
     private String actor() {

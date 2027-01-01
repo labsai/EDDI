@@ -61,9 +61,9 @@ public interface IScheduleStore {
      * {@link #readSchedule}, answered by the copy every write lands on first, so a
      * row written or changed a moment ago is seen as it is now. For a decision that
      * reads a missing row as "gone" or a stale reason as "withdrawn": a MongoDB
-     * client that reads the nearest member could otherwise be answered by a
-     * secondary that has not seen the insert yet. A store with one copy
-     * (PostgreSQL) answers it like {@link #readSchedule}.
+     * read from a secondary could otherwise be answered by one that has not seen
+     * the insert yet. A store with one copy (PostgreSQL) answers it like
+     * {@link #readSchedule}.
      */
     default ScheduleConfiguration readScheduleFromPrimary(String scheduleId)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
@@ -588,10 +588,10 @@ public interface IScheduleStore {
      * message. A refused claim is picked up by the next poll with the current row.
      *
      * <p>
-     * <b>The claim returns the row it claimed.</b> The poller reads due rows where
-     * it is cheapest (MongoDB: {@code ReadPreference.nearest()}), so the copy it
-     * holds can lag the primary. The fire derives its run id from the row's
-     * {@code fireStatus} and {@code occurrenceRunId}, and its conversation from
+     * <b>The claim returns the row it claimed.</b> The copy of a due row the poller
+     * read can lag the claim (another node may claim or change it in between). The
+     * fire derives its run id from the row's {@code fireStatus} and
+     * {@code occurrenceRunId}, and its conversation from
      * {@code persistentConversationId} / {@code occurrenceConversationId}; from a
      * stale copy a retry of a manual fire missed that fire's run id, and a
      * persistent schedule started a new conversation and overwrote the pointer an
@@ -707,6 +707,17 @@ public interface IScheduleStore {
     default void markFailed(String scheduleId, Instant nextRetryAt) throws IResourceStore.ResourceStoreException {
         markFailed(scheduleId, UNFENCED, nextRetryAt);
     }
+
+    /**
+     * {@link #markFailed} without the count: releases the claim of a fire this node
+     * could not finish because it is shutting down. The row becomes FAILED with
+     * {@code nextRetryAt}, so the next claim is a retry of the same run, and
+     * {@code failCount}, {@code nextFire} and the occurrence record are untouched.
+     *
+     * @param expectedFireId
+     *            fences the write to the claim that fired
+     */
+    void releaseClaim(String scheduleId, String expectedFireId, Instant nextRetryAt) throws IResourceStore.ResourceStoreException;
 
     /**
      * Release the claim of a fire that was SKIPPED and re-arm the schedule at

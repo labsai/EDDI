@@ -93,7 +93,11 @@ final class McpToolTiers {
                 "create_agent_trigger", "update_agent_trigger", "delete_agent_trigger", "list_channel_integrations",
                 "read_channel_integration", "create_channel_integration", "update_channel_integration",
                 "delete_channel_integration", "list_email_senders", "update_email_senders", "list_email_roles", "update_email_roles",
-                "run_email_self_test",
+                "list_email_send_out", "read_email_policy", "update_email_send_out",
+                "run_email_self_test", "register_discord_commands",
+                // McpPromptSnippetTools: the /snippetstore/snippets tier
+                "list_prompt_snippets", "read_prompt_snippet", "create_prompt_snippet", "update_prompt_snippet",
+                "delete_prompt_snippet",
                 // McpGroupTools: group configuration, templates and the team backlog
                 "list_groups", "read_group", "create_group", "update_group", "delete_group", "add_team_task",
                 "list_team_backlog", "list_group_templates", "create_group_from_template",
@@ -167,6 +171,11 @@ final class McpToolTiers {
         put(tiers, McpRoles.HEALTH_READ, "read_agent_health", "list_agent_health", "compare_agent_versions_health",
                 "list_agent_health_sessions", "suggest_outcome_mappings", "read_agent_health_profile",
                 "list_health_presets");
+
+        // The document library (McpDocumentLibraryTools): the REST /documentlibrary
+        // tier. Whose library and which team are checked per call, by the same code
+        put(tiers, McpRoles.LIBRARY, "list_library_documents", "read_library_document", "search_library_document",
+                "add_library_document", "delete_library_document");
 
         return Collections.unmodifiableMap(tiers);
     }

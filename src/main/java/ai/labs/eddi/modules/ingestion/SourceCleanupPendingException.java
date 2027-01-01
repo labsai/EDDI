@@ -15,6 +15,10 @@ package ai.labs.eddi.modules.ingestion;
  * its chunks from the old source's. The removal is settled first, which needs
  * the vault grant the knowledge base's vector store key is held under; until
  * then the run is refused and the REST layer answers 409.
+ *
+ * <p>
+ * Also refused so: a run of a personal knowledge base while the token that
+ * links what it may owe to the owner cannot be derived.
  */
 public class SourceCleanupPendingException extends RuntimeException {
 

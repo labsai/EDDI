@@ -13,7 +13,7 @@ regexes are there too, as the secondary signal.
 
 > **Scope.** This page describes suites, runs, tool mocks, REST, MCP and the
 > Manager: suites are edited under **Resources → Test Suites**, and an agent's
-> detail page has a **Golden conversations** section that starts a run, cancels
+> detail page has a **Golden conversations** section (**Quality** tab) that starts a run, cancels
 > one in progress and shows its results. Generating a suite from a recorded
 > conversation, an LLM-as-judge expectation and a deployment gate are planned
 > follow-ups. Suites are not yet included in agent export ZIPs.
@@ -145,7 +145,14 @@ A suite never stores a credential, so each `secretContext` value is one of:
   member of the space a `${vault:<tenant>/…}` reference names, as for deploying an
   agent (otherwise starting the run is refused with 403). If the secret is missing
   or not granted, the case fails before the conversation starts, naming the key
-  and the reason, and the reference is never sent as its literal text;
+  and the reason, and the reference is never sent as its literal text. A secret
+  that lists `allowedHosts` cannot be used here: the agent under test receives the
+  plain value and may place it in any request, so the list could not be enforced.
+  Saving such a suite and starting such a run are refused with 400, naming the case,
+  the key and the secret.
+  Use a test credential without a host list (you can still grant it to the agent
+  under test only), or write `${vault:...}` in the API call's header, where the
+  host is checked on every call;
 - **a fixture marker**, `"fixture-test-token"`: `fixture-` or `fixture_` followed
   by letters, digits, `.`, `_` or `-`. It is unmistakably a test value and is sent
   as it is — for a mocked or test endpoint that accepts any token.
@@ -418,7 +425,7 @@ A run record (`GET /agenttests/runs/{runId}`):
 {
   "id": "…", "suiteId": "…", "suiteVersion": 3, "agentId": "…", "agentVersion": 7,
   "status": "FAILED", "startedBy": "alice", "durationMs": 4120, "totalCostUsd": 0.0132,
-  "maxCostPerRun": 1.0, "costCeilingReached": false, "models": ["gpt-4o-mini"],
+  "maxCostPerRun": 1.0, "costCeilingReached": false, "models": ["gpt-6-luna"],
   "casesTotal": 1, "casesPassed": 0, "casesFailed": 1,
   "cases": [ {
     "name": "greeting then availability", "repetitions": 1, "passRate": 1.0, "passedRepetitions": 0, "passed": false,
@@ -462,9 +469,10 @@ addition such a run can show is `toolCallDetails` on a turn that called a tool.
 
 `status` is `PASSED` when every case met its pass rate, `FAILED` otherwise (or when
 the cost ceiling stopped the run), `ERROR` when the run could not execute,
-`ABORTED` when the node running it stopped before it finished, and `CANCELLED`
+`ABORTED` when the node running it stopped before it finished or could not store its result, and `CANCELLED`
 when it was [cancelled](#cancelling-a-run). `error` gives the reason for the last
-three. The newest `eddi.agent-tests.max-runs-per-agent` runs per agent are kept.
+three. The newest `eddi.agent-tests.max-runs-per-agent` runs per agent are kept. A run
+that is still running is not removed before it has ended.
 
 ### Cancelling a run
 
@@ -569,9 +577,13 @@ Metrics: `eddi_agent_tests_runs_total{status}`, `eddi_agent_tests_turns_total`,
   conversation, its result says so —
   `"reason":"no agent-test session on this node (…)"` — rather than *no mock
   defined in test mode*, so the two causes cannot be confused.
+- A run that could not delete one of its test conversations keeps its result and
+  shows `"conversationCleanup": "PENDING"`. The nodes keep trying to delete the
+  conversation, and the field goes away when that is done.
 - A run executes on the node that accepted it, and can be cancelled only there. If
   that node stops mid-run, the record is marked **`ABORTED`** (with the reason in
-  `error`) and the run's test conversations are deleted. Start the run again.
+  `error`). The run's test conversations are deleted, also when its suite was deleted
+  meanwhile, unless the run was started with `keepConversations: true`. Start the run again.
   Every node sharing the database checks, every minute, whether the `heartbeatAt`
   of each `RUNNING` run it does not execute itself has *changed* since it last
   looked; a run whose heartbeat has stood still for three minutes (90 seconds when

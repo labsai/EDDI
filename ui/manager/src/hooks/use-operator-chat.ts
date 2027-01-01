@@ -25,6 +25,7 @@ import { OPERATOR_PROBE_USER_ID, type OperatorConfig } from "@/lib/api/operator"
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import { parseToolCallEvent, toolCallActivity, type ToolActivity } from "@eddi/app-kit/lib/tool-labels";
 import { abortableSleep } from "@/lib/abortable-sleep";
+import i18n from "@/i18n/config";
 
 /**
  * Chat state for the Platform Operator.
@@ -584,7 +585,7 @@ async function findLatestOperatorConversation(agentId: string): Promise<string |
       undefined,
       undefined,
       undefined,
-      { mine: true },
+      { mine: true, excludeGroupMembers: true },
     );
     candidates.push(
       ...descriptors.filter(
@@ -1085,6 +1086,8 @@ export const useOperatorChatStore = create<OperatorChatStore>((set, get) => ({
             sizeBytes: a.sizeBytes,
             previewUrl: a.previewUrl,
             forwardableInline: a.forwardableInline,
+            storageRef: a.storageRef,
+            ...(a.reading ? { reading: a.reading } : {}),
           }))
         : undefined,
     };
@@ -1138,6 +1141,11 @@ export const useOperatorChatStore = create<OperatorChatStore>((set, get) => ({
         controller.signal,
       );
 
+      // Every stream ends with `done` or `error`. One that ends with neither was
+      // cut off (the server discarded the turn, or a proxy dropped the stream),
+      // and has to say so: it used to leave an empty bubble and nothing else.
+      let sawTerminalEvent = false;
+
       for await (const event of stream) {
         // A frame already buffered when Stop was pressed (or when a newer turn
         // took over) must not write into the answer stop() just settled.
@@ -1156,6 +1164,7 @@ export const useOperatorChatStore = create<OperatorChatStore>((set, get) => ({
           continue;
         }
         if (event.type === "error") {
+          sawTerminalEvent = true;
           // The payload is JSON — `{"message":…,"code":…}` for the conditions
           // the backend rejects by design, `{"message":"Internal server
           // error","correlationId":…}` for genuine failures. Render the
@@ -1242,6 +1251,7 @@ export const useOperatorChatStore = create<OperatorChatStore>((set, get) => ({
           continue;
         }
         if (event.type === "done") {
+          sawTerminalEvent = true;
           // The turn's own outcome, including a pause, lives in this snapshot —
           // discarding it (as this used to) meant a turn that paused mid-stream
           // left the input enabled with no indication anything needed a decision.
@@ -1403,6 +1413,23 @@ export const useOperatorChatStore = create<OperatorChatStore>((set, get) => ({
         if (pipelineEvent) {
           set((s) => ({ ...s, events: [...s.events, pipelineEvent] }));
         }
+      }
+
+      // Not after Stop, reset or a newer turn: those end a stream on purpose.
+      if (!sawTerminalEvent && !controller.signal.aborted && get().abortController === controller) {
+        set((s) => {
+          const bubble = s.messages.find((m) => m.id === agentId);
+          // A bubble with neither text nor a trace under it says nothing: drop it.
+          const isBlank = !bubble?.content.trim() && s.events.length === 0;
+          return {
+            ...s,
+            error: i18n.t(
+              "conversation.send.connectionLost",
+              "Connection lost — the response may be incomplete.",
+            ),
+            messages: isBlank ? s.messages.filter((m) => m.id !== agentId) : s.messages,
+          };
+        });
       }
     } catch (error) {
       if (controller.signal.aborted) {

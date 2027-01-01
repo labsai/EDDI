@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit;
  * {@link #find} checks the expiry itself, because the TTL monitor runs only
  * about once a minute.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 @DefaultBean

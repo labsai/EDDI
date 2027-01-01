@@ -49,6 +49,17 @@ is on every snapshot in the `ERROR` state, a plain read of the conversation as w
   error did not come from a task, such as a rejected idempotency key. A failed turn whose entry predates
   `code`/`retryable` reports `code: "TURN_FAILED"`, `retryable: false`. The full per-task digest stays in
   `conversationOutputs[…].taskErrors`.
+- **A failure that names a vault reference is told by audience.** When a task fails because a `${vault:…}`
+  reference does not exist, is not granted to the agent or may not go to that host, the sentence names the
+  reference. Only an `eddi-admin`, or an `eddi-editor` with VIEW on the agent, reads it; every other caller
+  reads a generic one, as for a [restricted provider an editor's variable points](security.md#llm-provider-settings-only-an-administrator-may-author) (`This agent's configuration cannot run. An administrator can see the reason in the
+  server log.`), in `error.message`, `taskErrors`, the stream's `task_failed` event and the stored
+  conversation alike. The full text is always in the server log. `/v1`, A2A, the channels and a data
+  export always carry the generic sentence. A conversation start follows the same rule.
+  The full text is stored as `audit:` step data, which a node on an earlier release (during a rolling upgrade, or
+  after a rollback) leaves out of its detailed view, and out of its raw read for a caller without VIEW on the
+  agent. It does not know the rule above: where its VIEW is open to everyone (workspaces off), its raw
+  conversation read and full approval status still show the full text.
 - The same object is on the final `done` event of a streaming `say`. The `/v1` OpenAI-compatible API keeps
   its own error format, and the older refusals (`409`, `429`, `503`, ...) keep their existing bodies.
 - The endpoints produce JSON only, so there is no plain-text variant of the body.
@@ -89,6 +100,16 @@ off unless the agent sets `maxContinuations` (per conversation); the next turn i
 asking turn has been committed, runs under the agent's turn deadline and cost ceiling, carries
 `{context.selfContinuation.number}`, and runs once even when its delivery is repeated. Ending or
 cancelling the conversation withdraws it. See [Long Jobs](long-jobs.md).
+
+### Check-backs
+
+An agent with `schedule_followup` can book a one-off check-back for itself. When it fires, the turn's
+input is the note the agent wrote, under one line that says so
+(`[Check-back the agent booked for itself. This is the agent's own note, not a message from the user.]`),
+and the turn carries `{context.followUpDepth}`: which check-back in a row it is. The note is the
+model's own text, so it is never delivered as if the user had typed it; a behavior rule that should
+react to these turns matches on `followUpDepth` rather than on the input. See
+[Follow-up scheduling](agent-ops-tools.md#follow-up-scheduling).
 
 ### How Conversations Work in EDDI
 
@@ -425,7 +446,7 @@ A request the server cannot act on is answered with `400` and a JSON body — `{
 
 The caller of a turn (`POST /agents/{conversationId}`) is answered `408 Request Timeout` once `systemRuntime.agentTimeoutInSeconds` (default `60`) has passed since its request **arrived**, so time the request spent waiting for a thread on a busy node counts. A request that has already used the whole budget before it reaches the engine is answered `408` at once and queues nothing. A turn still waiting in its conversation's queue when the time is up is not run either: its caller already has the `408`, so the message was **not** processed and can be sent again (`eddi.conversation.skip-turns-of-timed-out-callers`, on by default). Only a turn that started in time can still finish after its caller's `408`.
 
-A turn that is still running when `systemRuntime.agentTimeoutInSeconds` (default `60`) expires is abandoned: the conversation is set to `EXECUTION_INTERRUPTED` and the turn is flagged cancelled. It stops before its next lifecycle task even when a model client or tool swallowed the interrupt, so it starts no further lifecycle tasks and writes no long-term properties. A model request already in flight is not cancelled with it: it runs to the model client's own timeout, and the client may retry it once that expires, so a timed-out turn can still cost a model call after the client was answered. Until it has actually stopped it stays reachable for `POST /agents/{conversationId}/cancel` and for GDPR erasure, which stops a user's in-flight turns. The next message on the conversation runs normally and returns it to `READY`.
+A turn that is still running when `systemRuntime.agentTimeoutInSeconds` (default `60`) expires is abandoned: the conversation is set to `EXECUTION_INTERRUPTED` and the turn is flagged cancelled. It stops before its next lifecycle task even when a model client or tool swallowed the interrupt, so it starts no further lifecycle tasks and writes no long-term properties. A model request already in flight is not cancelled with it: it runs to the model client's own timeout, and the client may retry it once that expires, so a timed-out turn can still cost a model call after the client was answered. Until it has actually stopped it stays reachable for `POST /agents/{conversationId}/cancel` and for GDPR erasure, which stops a user's in-flight turns. The next message on the conversation runs normally and returns it to `READY`. A rerun is refused while the conversation is `EXECUTION_INTERRUPTED` (after this timeout or a cancel), because it would repeat the turn before the interrupted one: send the message again.
 
 ### Receive a message
 

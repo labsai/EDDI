@@ -34,7 +34,7 @@ describe("GDPR Privacy Admin Page", () => {
 
   it("renders the page title", () => {
     renderPage();
-    expect(screen.getByText(/Privacy & Compliance/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Privacy$/)).toBeInTheDocument();
   });
 
   it("renders the user ID input", () => {
@@ -282,7 +282,7 @@ describe("GDPR Privacy Admin Page", () => {
       ["Audit Pseudonymized", "23"],
       ["Logs Pseudonymized", "89"],
       ["Attachments Deleted", "4"],
-      ["Group Conversations Deleted", "3"],
+      ["Team discussions deleted", "3"],
       ["Schedules Deleted", "1"],
     ] as const) {
       const card = screen.getByText(label).closest("div");
@@ -463,6 +463,38 @@ describe("GDPR Privacy Admin Page", () => {
       expect(screen.getByTestId("gdpr-conversations-truncated")).toHaveTextContent("4200");
     });
     expect(screen.getByTestId("gdpr-failed-conversations")).toHaveTextContent("2");
+  });
+
+  it("names the sections the database could not deliver and a shortened audit section", async () => {
+    server.use(
+      http.get("*/admin/gdpr/:userId/export", ({ params }) =>
+        HttpResponse.json(
+          {
+            userId: params.userId as string,
+            memories: [],
+            conversations: [],
+            managedConversations: [],
+            auditEntries: [],
+            attachments: [],
+            totalConversations: 0,
+            conversationsTruncated: false,
+            failedConversationIds: [],
+            failedCategories: ["memories", "somethingNew"],
+            auditEntriesTruncated: true,
+            omittedCategories: [],
+            complete: false,
+          },
+          { status: 207 },
+        ),
+      ),
+    );
+    renderPage();
+    await runExport();
+
+    const missing = await screen.findByTestId("gdpr-failed-categories");
+    expect(missing).toHaveTextContent("Memories, somethingNew");
+    expect(missing).toHaveTextContent("Export again");
+    expect(screen.getByTestId("gdpr-audit-truncated")).toBeInTheDocument();
   });
 
   // ─── Restrict processing toggle ─────────────────────────────────────

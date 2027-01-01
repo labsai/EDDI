@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.engine.attachments.ClearedFiles;
 import ai.labs.eddi.engine.attachments.EgressGate;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundBlockedException;
@@ -27,7 +28,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -39,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -170,6 +175,19 @@ class A2AOutboundFilesTest {
         }
 
         @Test
+        @DisplayName("a file call whose task is not finished yet still reports the peer's state and that the files left")
+        void unfinishedTaskKeepsItsTextAndTheSentMark() throws Exception {
+            when(http.send(any(), any())).thenReturn((OutboundResponse) ok(
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"task\":{\"id\":\"t-1\",\"status\":{\"state\":\"TASK_STATE_WORKING\"}}}}"));
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+
+            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "review", List.of(file()));
+
+            assertTrue(result.sent());
+            assertEquals("A2A agent task is still working (task id t-1); no result yet", result.text());
+        }
+
+        @Test
         @DisplayName("a plain tool call is unchanged: one text part, the reply as before")
         void textCallUnchanged() throws Exception {
             when(http.send(any(), any())).thenReturn((OutboundResponse) ok(
@@ -198,11 +216,51 @@ class A2AOutboundFilesTest {
                 A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "x", List.of(file()));
 
                 assertFalse(result.sent());
-                assertTrue(result.text().startsWith("Refused"), result.text());
+                assertTrue(result.text().startsWith("Error: Refused"), result.text());
                 verify(http, never()).send(any(), any());
             } finally {
                 principals.clear();
             }
+        }
+
+        @Test
+        @DisplayName("a refused credential is named as such, as for a call without files, and nothing is sent")
+        void refusedCredentialIsNamed() throws Exception {
+            var secrets = mock(SecretResolver.class);
+            when(secrets.resolveValue(any(), any())).thenThrow(new SecretResolver.SecretNotGrantedException("vault secret 'peer-key'"));
+            var variables = mock(GlobalVariableResolver.class);
+            when(variables.resolveValue(any())).thenAnswer(inv -> inv.getArgument(0));
+            var config = new A2AAgentConfig();
+            config.setApiKey("${vault:peer-key}");
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), config);
+
+            A2AToolProviderManager.FileCallResult result = new A2AToolProviderManager(variables, secrets, false, 1024, 32_768, 524_288L,
+                    null, http).executeWithFiles(peer, "x", List.of(file()));
+
+            assertFalse(result.sent());
+            assertTrue(result.text().contains("its credential cannot be used for this agent"), result.text());
+            assertFalse(result.text().contains("peer-key"), result.text());
+            verify(http, never()).send(any(), any());
+        }
+
+        @Test
+        @DisplayName("an account that is not used on purpose is answered with the sentence written for the person, and nothing is sent")
+        void accountNotUsedOnPurpose() throws Exception {
+            var secrets = mock(SecretResolver.class);
+            when(secrets.resolveValue(any(), any())).thenThrow(new ConnectionException(ConnectionException.Reason.NOT_PERMITTED,
+                    "The connection 'mail' is not used for this agent. Its owner can allow it."));
+            var variables = mock(GlobalVariableResolver.class);
+            when(variables.resolveValue(any())).thenAnswer(inv -> inv.getArgument(0));
+            var config = new A2AAgentConfig();
+            config.setApiKey("${vault:peer-key}");
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), config);
+
+            A2AToolProviderManager.FileCallResult result = new A2AToolProviderManager(variables, secrets, false, 1024, 32_768, 524_288L,
+                    null, http).executeWithFiles(peer, "x", List.of(file()));
+
+            assertFalse(result.sent());
+            assertEquals("Error: The connection 'mail' is not used for this agent. Its owner can allow it.", result.text());
+            verify(http, never()).send(any(), any());
         }
 
         @Test
@@ -274,6 +332,20 @@ class A2AOutboundFilesTest {
             var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
 
             assertTrue(manager().executeWithFiles(peer, "x", List.of(file())).sent());
+
+            doThrow(new HttpTimeoutException("request timed out")).when(http).send(any(), any());
+            assertTrue(manager().executeWithFiles(peer, "x", List.of(file())).sent());
+        }
+
+        @Test
+        @DisplayName("a connection that was never made sent nothing")
+        void noConnectionIsNotSent() throws Exception {
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+            for (IOException failure : List.of(new ConnectException("refused"), new HttpConnectTimeoutException("connect timed out"))) {
+                doThrow(failure).when(http).send(any(), any());
+
+                assertFalse(manager().executeWithFiles(peer, "x", List.of(file())).sent(), failure.toString());
+            }
         }
     }
 

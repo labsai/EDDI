@@ -270,9 +270,15 @@ class ConfigurationReferenceCoverageTest {
             // The backend the Manager's Vite dev server proxies to
             // (ui/manager/vite.config.ts).
             "EDDI_BACKEND_URL",
+            // The bearer token the offline checkpoint verifier
+            // (tools/audit-checkpoint-verifier) reads.
+            "EDDI_TOKEN",
             // The opt-in gcp/provision-vm.sh reads at provision time to let a VM run
             // an install.sh that the release checksums do not list (docs/security.md).
-            "EDDI_ALLOW_UNVERIFIED_INSTALLER");
+            "EDDI_ALLOW_UNVERIFIED_INSTALLER",
+            // Read by install.sh and install.ps1 only: the vault key of a new installation,
+            // and the opt-in to the files beside the installer.
+            "EDDI_VAULT_KEY", "EDDI_LOCAL_FILES");
 
     /**
      * Names a document quotes deliberately because they do <em>not</em> work.

@@ -3,7 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 package ai.labs.eddi.engine.mcp;
-import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
+import ai.labs.eddi.engine.security.GroupHumanMembers;
+import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
+import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -237,10 +240,11 @@ public class McpHitlTools {
                 // and the running trace (all carrying raw tool arguments) reached
                 // every MCP caller the gate above admits.
                 var sanitized = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(snapshot);
-                // As REST: the compiled system prompt is the agent's configuration, so a
-                // caller without VIEW on the agent gets the snapshot without it.
-                if (resourceAccessGuard != null
-                        && (snapshot.getAgentId() == null || !resourceAccessGuard.hasAccess(snapshot.getAgentId(), AccessLevel.VIEW))) {
+                // As REST: a refused configuration's reason and the compiled system prompt are
+                // for the configuration's audience only. The errors before stripAuditData,
+                // which removes the record strip() judges by.
+                if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
+                    RestrictedTaskErrors.strip(sanitized);
                     ConversationMemoryUtilities.stripAuditData(sanitized);
                 }
                 return jsonSerialization.serialize(sanitized);
@@ -265,7 +269,11 @@ public class McpHitlTools {
             summary.put("planHash", planHash != null ? planHash : "");
             summary.put("pauseReason", paused && snapshot.getHitlPauseReason() != null ? snapshot.getHitlPauseReason() : "");
             summary.put("timeoutPolicy", paused && snapshot.getHitlTimeoutPolicy() != null ? snapshot.getHitlTimeoutPolicy().name() : "");
-            summary.put("approvalTimeout", paused && snapshot.getHitlApprovalTimeout() != null ? snapshot.getHitlApprovalTimeout() : "");
+            // Only under a finite policy: a deadline that never fires is not one to render.
+            String reportedTimeout = paused && snapshot.getHitlTimeoutPolicy() != null
+                    ? HitlTimeoutPolicy.reportedTimeout(snapshot.getHitlTimeoutPolicy().name(), snapshot.getHitlApprovalTimeout())
+                    : null;
+            summary.put("approvalTimeout", reportedTimeout != null ? reportedTimeout : "");
             // The same view REST serves: rendered once at pause commit, re-redacted now.
             summary.put("approvalContext", paused ? ApprovalContextViews.toView(snapshot.getHitlApprovalContext()) : null);
             // Email reply review (email plan v3 §8.2): the pause holds a reply; its text is
@@ -563,6 +571,9 @@ public class McpHitlTools {
             if (gc.getPendingHumanInput() != null) {
                 summary.put("pendingMemberId", gc.getPendingHumanInput().memberId());
                 summary.put("pendingMemberDisplayName", gc.getPendingHumanInput().displayName());
+                if (groupConversationService.isPendingMemberRemoved(gc)) {
+                    summary.put("pendingMemberRemoved", true);
+                }
                 // Same rule as the REST summary — see HitlAccessGuard.
                 boolean mayReadPrompt = hitlAccessGuard.mayReadPendingHumanPrompt(gc);
                 if (mayReadPrompt) {
@@ -577,7 +588,7 @@ public class McpHitlTools {
                             : null);
             return jsonSerialization.serialize(summary);
         } catch (ForbiddenException e) {
-            return errorJson("Access denied", "FORBIDDEN", null);
+            return errorJson(GroupHumanMembers.refusalText(e.getMessage(), "Access denied"), "FORBIDDEN", null);
         } catch (NotFoundException e) {
             return errorJson("Group conversation not found", "NOT_FOUND", null);
         } catch (ResourceNotFoundException e) {
@@ -734,6 +745,8 @@ public class McpHitlTools {
         } catch (HitlPlanBinding.PlanHashRequired e) {
             return errorJson("This approval requires planHash (from get_group_approval_status); nothing was changed",
                     "PLAN_HASH_REQUIRED", null);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return errorJson(IGroupConversationService.GroupEmailGateLostException.MESSAGE, "EMAIL_GATE_LOST", null);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             return errorJson("Group conversation is not awaiting approval — it may have been resolved, cancelled, "
                     + "or already approved", "WRONG_STATE", null);
@@ -792,7 +805,7 @@ public class McpHitlTools {
             meterRegistry.counter("eddi.mcp.hitl.decision", "surface", "group", "verdict", "HUMAN_INPUT").increment();
             return readableSubmission(result);
         } catch (ForbiddenException e) {
-            return errorJson("Access denied", "FORBIDDEN", null);
+            return errorJson(GroupHumanMembers.refusalText(e.getMessage(), "Access denied"), "FORBIDDEN", null);
         } catch (NotFoundException e) {
             return errorJson("Group conversation not found", "NOT_FOUND", null);
         } catch (IResourceStore.ResourceModifiedException e) {
@@ -800,6 +813,8 @@ public class McpHitlTools {
         } catch (ResourceNotFoundException
                 | IGroupConversationStore.GroupConversationGoneException e) {
             return errorJson("Group conversation not found", "NOT_FOUND", null);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return errorJson(IGroupConversationService.GroupEmailGateLostException.MESSAGE, "EMAIL_GATE_LOST", null);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             return errorJson("Group conversation is not awaiting human input — the turn may have been resolved, "
                     + "timed out, or cancelled", "WRONG_STATE", null);

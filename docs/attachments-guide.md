@@ -159,8 +159,77 @@ Content-Type: multipart/form-data
 | --- | --- | --- |
 | `GET` | `` | List the conversation's attachments |
 | `GET` | `/{storageRef}` | Download one blob |
+| `POST` | `/from-url` | Fetch a document from an `http`/`https` URL and store it ([Large uploads](#large-uploads)) |
+| `GET` | `/{storageRef}/structure` | A PDF's background-processing state and, once stored, its outline and units ([Large documents: cards](#large-documents-cards)) |
 | `DELETE` | `/{storageRef}` | Delete one blob |
 | `DELETE` | `` | Delete all of the conversation's attachments |
+
+**What may be uploaded.** `GET /conversations/attachment-limits` reports this deployment's upload limits, the same for every conversation, so a client can check a file before sending it:
+
+```json
+{
+  "maxSizeBytes": 20971520,
+  "maxPerTurn": 5,
+  "largeMaxSizeBytes": 536870912,
+  "largeMimeTypes": ["application/pdf"],
+  "urlUploads": true,
+  "maxJsonBodyBytes": 29010604
+}
+```
+
+`maxSizeBytes` is the largest ordinary file and `largeMaxSizeBytes` the largest file of a `largeMimeTypes` type ([Large uploads](#large-uploads)). Both are what an upload can really have: a configured limit above what `quarkus.http.limits.max-body-size` lets through is reported as the lower number. With large uploads off, `largeMaxSizeBytes` is `0`, `largeMimeTypes` is empty and `urlUploads` is `false`. `maxPerTurn` is how many files one message forwards; `0` means no cap. `maxJsonBodyBytes` is the largest request body an endpoint that takes files inline accepts (base64 in JSON, so about three quarters of it is left for the files). Quotas are not part of the answer.
+
+### Large uploads
+
+Off by default. With `eddi.attachments.large.max-size-bytes` above `eddi.attachments.max-size-bytes` (the switch; `0` is off, and a positive value at or below the ordinary limit fails startup with the reason), a PDF larger than the ordinary limit can be uploaded up to the large limit, by multipart or by URL:
+
+- **Streamed, never in memory.** The file goes from the HTTP layer's temporary file straight into the [blob backend](#storage-backends), with its SHA-256 computed on the way. It is judged by its first bytes, not by its name or declared type: only the types in `eddi.attachments.large.mime-types` (`application/pdf`) are accepted, and a declared type must be one of them too. A refused file is not stored and reserves nothing.
+- **Quota.** A large file is exempt from the per-conversation byte quota and counts against its user's byte quota (`eddi.attachments.max-total-bytes-per-user`, 1 GiB by default) and the conversation's file count. The quota is reserved before the first byte is stored, so parallel uploads cannot overshoot it; any failure gives the reservation back and leaves no partial file. A conversation without a known user cannot take a large upload (`400`).
+- **Processing.** A large file can only be read through background processing ([cards and status](#large-documents-cards)). When an LLM task of the conversation's agent has the document tools and `documents.large.processOnUpload: true`, processing is requested as soon as the upload is stored; otherwise the first turn or tool that needs it starts it. The upload's answer then carries `processingState` (`not_started`, `queued`, …) and `processingMessage`.
+- **Chunked uploads are refused.** The quota reservation needs the file's length before the first byte, so a multipart body without a `Content-Length` (`Transfer-Encoding: chunked`) is refused with `411` on this route, as everywhere else. Browsers and the common HTTP clients send the length for a file part.
+
+**By URL.** `POST /conversations/{conversationId}/attachments/from-url` with `{"url": "https://…", "fileName": "report.pdf"}` (`fileName` optional: the last segment of the URL's path) fetches the file on the server and stores it as an upload — under the large path above `eddi.attachments.max-size-bytes`, the ordinary one below it, PDFs only either way. Only `http` and `https`; the URL and every redirect hop are checked by the server's strict SSRF policy (no private, loopback, link-local or cloud-metadata address — see [security.md](security.md#ssrf-protection--urlvalidationutils)); the body is capped at the large limit and written to the [work directory](#large-documents-how-they-are-read), whose disk budget it reserves first; the response's `Content-Type` is ignored; the URL is logged without its query. Each user may have `eddi.attachments.large.max-concurrent-url-fetches-per-user` (1) fetches running at once on an instance — a second one answers `429` (`URL_UPLOAD_BUSY`); a full work directory answers `503`. A fetch may take `eddi.attachments.large.url-fetch-timeout-seconds` (150 s) per hop and four times that for the body. With large uploads off the route answers `404` (`URL_UPLOAD_DISABLED`). The quota is checked when the downloaded file is stored, so a download over the user's remaining quota is fetched and then refused.
+
+| Answer | When |
+| --- | --- |
+| `400 ATTACHMENT_TOO_LARGE` | Above `eddi.attachments.large.max-size-bytes` (or above `eddi.attachments.max-size-bytes` with large uploads off) |
+| `400 ATTACHMENT_TYPE_NOT_ALLOWED` | A large or fetched file whose first bytes are not an allowed type |
+| `400 ATTACHMENT_REJECTED` | A quota (`"quota": "user"`), a content check, or no user on the conversation |
+| `400 URL_UPLOAD_REFUSED` | A URL that is not `http`/`https`, a refused address or redirect, a status other than `200`, a body over the cap, a timeout |
+| `404 URL_UPLOAD_DISABLED` | `from-url` with large uploads off |
+| `404 CONVERSATION_NOT_FOUND` | The conversation was deleted while the file was being fetched or stored (a permanent delete that begins during an upload, multipart too, removes the file again) |
+| `503 ATTACHMENT_UPLOAD_FAILED` | Whether the conversation is being deleted could not be read after storing; the file is removed again |
+| `411` | A chunked body |
+| `429 URL_UPLOAD_BUSY` / `503 URL_UPLOAD_BUSY` | The user's fetch limit / the work directory's disk budget |
+
+**In the chats.** Workforce, the Manager's chats and the chat widget read `attachment-limits` and need no setting of their own; against a server without that endpoint they use 20 MB, 5 files and no links.
+
+- A file over the limit is refused before it is sent, with the limit named. Every refusal above is explained in the user's language; where only the server knows the reason (a refused link, a rejected file), its English sentence is added.
+- A file from 256 KB up shows its upload progress and can be cancelled. A file that reached the server anyway is deleted again.
+- "Add PDF by link" appears beside the paperclip when `urlUploads` is `true`. The server fetches the file; the browser never opens the link. The server cannot be told to stop a download: a cancelled one is deleted when it arrives, and until then it counts against the user's concurrent downloads.
+- While a large PDF is read in the background, its chip says so with the pages read, asking `…/structure` every 3 to 15 seconds. It does not ask in a hidden tab, and stops when the reading ends or makes no progress for about 30 minutes. "Not read yet" means nothing has asked for the document so far, for instance because the agent has no document tools.
+- A group discussion takes files up to `maxSizeBytes` only: it receives them inline, not as an upload. All of them together must also fit `maxJsonBodyBytes` once base64-encoded, less 1 MiB for the rest of the request; under the defaults that is 20 MiB.
+
+**On the Manager's conversation page**, the Attachments section shows the same state for each PDF that is or was read in the background: waiting, being read with the pages so far, ready, read with gaps, failed or stopped. It asks once per PDF when the page opens and goes on only while one is being read. A PDF nobody asked to read shows no state.
+
+**Raise these together** when you switch large uploads on, or uploads die before EDDI can say why:
+
+| Setting | To at least | Why |
+| --- | --- | --- |
+| `eddi.attachments.large.max-size-bytes` | The largest file you accept, above `eddi.attachments.max-size-bytes` | The switch |
+| `quarkus.http.limits.max-body-size` (60M) | The large limit plus 1 MB | The HTTP layer refuses a larger body with a bare `413` first; a WARN at startup names both settings when it is too small. `RequestBodyLimitGuard` raises the attachment route's own limit to the large limit plus 1 MB of multipart framing, for `POST` on that route only |
+| The body limit of the ingress or proxy in front of EDDI. Helm chart with ingress-nginx: `ingress.proxyBodySize` (60 MB) | The same as `quarkus.http.limits.max-body-size`, e.g. `513m` | The proxy refuses a larger body with its own `413`, and EDDI never sees the request. ingress-nginx allows 1 MB where nothing is set |
+| `eddi.attachments.max-total-bytes-per-user` (1 GiB) | A few large files | Large files count here |
+| `eddi.attachments.large.work-dir-max-bytes` (4 GiB) and the disk behind `eddi.attachments.large.work-dir` | Several large files, never less than one plus 64 MiB | Downloads by URL and processing copy files here, and reading a PDF takes 64 MiB besides the copy; a WARN at startup says so when it holds less |
+| The disk behind `quarkus.http.body.uploads-directory` | The large limit × concurrent uploads | The HTTP layer spools every multipart body there **before** EDDI sees it — and before the conversation's owner is checked — outside the work directory's budget. In Kubernetes, size the pod's ephemeral storage for it ([Helm values](kubernetes.md#large-uploads-helm)) |
+
+```properties
+eddi.attachments.large.max-size-bytes=536870912
+quarkus.http.limits.max-body-size=513M
+eddi.attachments.max-total-bytes-per-user=4294967296
+```
+
+Every node of a cluster must run this release or later before large uploads are switched on: an older node reads a file in a blob backend as empty.
 
 An unknown `storageRef` answers `404` (`ATTACHMENT_NOT_FOUND`), and so does a blob the conversation may not access — with the identical body, so a caller cannot use the endpoint to learn whether someone else's reference exists, and no response names the owning conversation. The same holds inside a conversation: a `storageRef` that cannot be read is noted in `attachments:errors` and told to the model with one fixed reason ("it does not exist or is not part of this conversation").
 
@@ -196,7 +265,7 @@ The declared type is checked against the file's content. Images and PDFs must ca
 
 The per-user quotas count every blob owned by the conversation's **owner**, across all of their conversations — an admin uploading into a user's conversation fills that user's quota. A group discussion's inline files count too: they are stored under the discussion's owner (before this, they were stored without one, so no per-user quota counted them). Blobs stored before the owner was recorded on them (earlier releases) do not count towards it. Both are on by default (they used to be off, so one user could fill the store alone); set either to `0` to disable it.
 
-Quotas are enforced atomically: the usage is counted and the blob stored under one lock per scope — a transaction-scoped advisory lock on PostgreSQL (`hashtextextended`, so PostgreSQL 11 or newer), a lease document in `attachments.quota_locks` on MongoDB — so concurrent uploads cannot each see room and together overshoot the limit. A write that runs too long to hold that lock (a large upload, a background job — none exists yet) instead holds a **quota reservation**, which counts toward the same quotas until its file is stored, it is given back, or it expires by the database's clock (at most 24 hours); deleting the conversation deletes its reservations. Reservations live in `attachment_reservations` (a table on PostgreSQL, a collection with a TTL index on MongoDB). Every write takes its locks in one order — conversation, then user, then team, then the uploaded file — so no two can wait on each other. A refusal is a `400` with `"code": "ATTACHMENT_REJECTED"` and `"quota": "conversation"` or `"user"`, counted on `eddi_attachments_quota_rejected_total{scope}`.
+Quotas are enforced atomically: the usage is counted and the blob stored under one lock per scope — a transaction-scoped advisory lock on PostgreSQL (`hashtextextended`, so PostgreSQL 11 or newer), a lease document in `attachments.quota_locks` on MongoDB — so concurrent uploads cannot each see room and together overshoot the limit. A write that runs too long to hold that lock (a [large upload](#large-uploads), a background job's output) instead holds a **quota reservation**, which counts toward the same quotas until its file is stored, it is given back, or it expires by the database's clock (at most 24 hours); deleting the conversation deletes its reservations. Reservations live in `attachment_reservations` (a table on PostgreSQL, a collection with a TTL index on MongoDB). Every write takes its locks in one order — conversation, then user, then team, then the uploaded file — so no two can wait on each other. A refusal is a `400` with `"code": "ATTACHMENT_REJECTED"` and `"quota": "conversation"` or `"user"`, counted on `eddi_attachments_quota_rejected_total{scope}`.
 
 | Response Code | Meaning |
 |---|---|
@@ -351,6 +420,7 @@ what the configured provider/model can actually accept, and emits accordingly:
 | `image/*` | `ImageContent` — the URL is passed through when the provider fetches URLs itself, otherwise the bytes are downloaded and inlined as base64 | Metadata note |
 | `application/pdf` | Native `PdfFileContent` | PDFBox text extraction, inlined as `TextContent` |
 | `application/pdf`, a part of a stored file ([Sending part of a file](#sending-part-of-a-file)) | A header `TextContent`, then a `PdfFileContent` of only those pages | Those pages' text, inlined as `TextContent` |
+| `application/pdf`, a whole stored file too large to send ([Large documents: cards](#large-documents-cards)) | A card: name, size, pages, processing state, outline, the document tools — the file is never loaded | The same |
 | `audio/*` | `AudioContent` | Metadata note |
 | text-like (`text/*`, JSON, XML, CSV, YAML) | Decoded and inlined as `TextContent` — **no capability required**, so this works on every model | — |
 | Anything else | Metadata note pointing the model at the `readAttachment` tool | Metadata note |
@@ -464,7 +534,7 @@ Two group-specific bounds: the per-turn cap (`eddi.attachments.max-per-turn`) ap
 
 Every path that hands a stored file from one conversation to another follows one rule, implemented once in `AttachmentShareService` (`engine/attachments`). Delegation — `converse_with_agent` with its `attachments` argument, see [Handing files to a delegated agent](#handing-files-to-a-delegated-agent) — calls the full service; the nested-group pass-through above uses only its read check (rule 3) and is neither metered nor audited as a share.
 
-1. **A model names files; it never holds a reference.** What a conversation's model may name is its **listing**: the files it owns or was granted (`listAccessible`), minus the withheld files: those of an earlier turn whose input was blocked or redacted, and those of the current turn when an earlier LLM task of it blocked the input or did not screen it (its spend was refused) — a turn whose input was only redacted keeps its files for the rest of that turn. The first turn a file arrived with decides: a file withheld there stays withheld when a later turn names it again, whole or as a part, and a file the model was given on an accepted turn stays available. `readAttachment` and the forwarding of a part of a PDF follow the same rule. Each entry is shown by its file name — `(unnamed)` for a file stored without one, never the `storageRef` — and can also be named by its 1-based number. The listing is sorted by name (then by reference), so the same files always list the same way, but a file added or granted later can shift the numbers: a number is only meaningful against the listing shown in the same turn. A name that matches several files is refused with their numbers; a name that is not in the listing is `not found`, whether the file exists elsewhere or not at all.
+1. **A model names files; it never holds a reference.** What a conversation's model may name is its **listing**: the files it owns or was granted (`listAccessible`), minus the withheld files: those of an earlier turn whose input was blocked or redacted, and those of the current turn when an earlier LLM task of it blocked the input or did not screen it (its spend was refused) — a turn whose input was only redacted keeps its files for the rest of that turn. The first turn a file arrived with decides: a file withheld there stays withheld when a later turn names it again, whole or as a part, and a file the model was given on an accepted turn stays available. `readAttachment` and the forwarding of a part of a PDF follow the same rule. What a refused turn attached can be a stored view of a file (a slice, say); its root is then withheld too, and for a turn stored before the root was recorded on it the attachment store is asked. **When the store cannot answer, every file is refused**, because none is known to be clear of the refused one: `listAttachments`, `readAttachment`, the document tools, sharing, sending files to an A2A peer and the library tools each say it could not be checked just now and to try again, and the next call asks the store again. Each entry is shown by its file name — `(unnamed)` for a file stored without one, never the `storageRef` — and can also be named by its 1-based number. A file or part gets the next free number when a tool first lists it (files listed for the first time together are numbered by name, then by reference) and keeps it for the whole conversation: on later turns, after an undo and after a pause for approval. The listing is in number order, so a file added or granted later comes last and shifts nothing. A number whose file is gone or withheld is refused and never given to another file. The same holds for a number two files got, which can happen when turns of one conversation run at once on nodes cut off from each other ([`eddi.cluster.degraded.turns=local`](clustering.md)): once both turns are stored, that number is refused. A file this leaves without a number gets a new one; a file that also has another, undisputed number keeps that. A name that matches several files is refused with their numbers; a name that is not in the listing is `not found`, whether the file exists elsewhere or not at all.
 2. **Server code picks both ends.** The source is the conversation the tool is bound to; the target is a conversation server code created for the share. Neither comes from a model or from client context.
 3. **The listing is checked, not trusted.** It must have been built for the source conversation; a withheld file is never shared, even from a listing assembled by hand; and the source must still be able to read the file when it shares it (owner or grantee). Each of these refusals reads `not found` and names no file. A grantee may share a file onward, within the hop limit.
 4. **Limits**, set by the caller from the agent's configuration: files per share, shares per turn (one count for the whole turn, whatever the number of tool assemblies), allowed MIME types and the hop limit. A refused file uses up no slot.
@@ -473,14 +543,14 @@ Every path that hands a stored file from one conversation to another follows one
 
 | Metric | Tag | Meaning |
 |---|---|---|
-| `eddi_attachment_shared_total` | `path` (`delegation`, `group_task`, `group_share`, `handoff`, `a2a_outbound`, `mcp`, `nested_group`) | Files shared |
-| `eddi_attachment_share_refused_total` | `reason` (`not_found`, `ambiguous`, `part`, `part_invalid`, `mime_type`, `depth`, `files_per_share`, `shares_per_turn`, `target`, `grant_failed`, `unavailable`) | Share requests refused |
+| `eddi_attachment_shared_total` | `path` (`delegation`, `group_task`, `group_share`, `handoff`, `a2a_outbound`, `mcp`, `nested_group`, `group_delegation`) | Files shared |
+| `eddi_attachment_share_refused_total` | `reason` (`not_found`, `ambiguous`, `part`, `part_invalid`, `mime_type`, `depth`, `files_per_share`, `shares_per_turn`, `target`, `grant_failed`, `unavailable`, `unreachable` for a store that did not answer) | Share requests refused |
 
 Granting is idempotent on both stores (MongoDB adds to a set, PostgreSQL appends only when absent), so sharing the same file twice leaves one grant.
 
 ## Handing files to a delegated agent
 
-An agent whose LLM task sets `documents.sharing.delegation: true` can hand files of its conversation — whole, or a part such as `report.pdf#u3` — to another agent: `converse_with_agent(agentId, message, conversationId, attachments)`, where `attachments` lists the file names of the conversation's files, as `listAttachments` shows them. (Numbers are accepted too, but `listAttachments` does not number its files: name a file by number only where a refusal for an ambiguous name offers the numbers.) The delegate's conversation is granted each file and receives it on the message turn as `attachment_<n>` = `{storageRef, fileName}` (a part also carries `pages`, `unit` and `split`) — the stored-reference form a client uses — so from there everything on this page applies to it unchanged: MIME and size come from the store, `eddi.attachments.max-per-turn` and the forward caps apply, and the delegate gets `readAttachment`.
+An agent whose LLM task sets `documents.sharing.delegation: true` can hand files of its conversation — whole, or a part such as `report.pdf#u3` — to another agent: `converse_with_agent(agentId, message, conversationId, attachments)`, where `attachments` lists the file names of the conversation's files, as `listAttachments` shows them. (Numbers are accepted too: `listAttachments` numbers its files, and a number is how two files of the same name are told apart; a refusal for an ambiguous name offers the numbers. A file keeps its number for the whole conversation, in every tool: a file added later gets the next number, wherever its name sorts, and the number of a file that is no longer available is refused and not given to another file. A text that is the name of one file and the number of another picks neither, in every tool: if a file is itself named `3` and number 3 of the list is a different file (or one that is gone), the argument `3` is refused, so a file cannot take over a number by its name. The refusal says which number the file called `3` has; the other file is named by its file name.) The delegate's conversation is granted each file and receives it on the message turn as `attachment_<n>` = `{storageRef, fileName}` (a part also carries `pages`, `unit` and `split`) — the stored-reference form a client uses — so from there everything on this page applies to it unchanged: MIME and size come from the store, `eddi.attachments.max-per-turn` and the forward caps apply, and the delegate gets `readAttachment`.
 
 Files go only to the conversation the call starts, or to one this conversation started earlier; a file the delegate received can be handed on again until `documents.sharing.maxDepth` hops — the stricter of the delegate's own limit and the one the file arrived with, so no delegate carries a file further than the agent that first shared it allowed. The configuration, the limits and the rules are in [langchain.md → Handing files to a delegated agent](langchain.md#handing-files-to-a-delegated-agent).
 
@@ -503,9 +573,9 @@ Each attachment store is a **metadata layer** (owner, grants, quotas, lineage, a
 
 `eddi.attachments.blob.backend` picks one (`auto`, the default, takes the database's own). A backend that cannot run on the configured database fails startup with the reason; `s3` and `pg-largeobject` are planned and refused as not available in this version. Every file records the backend its bytes went to, so changing the setting affects new files only. Keys in a backend are random and carry no user, team or file name.
 
-**Nothing stores large files yet.** The streaming store is in place, and large uploads are switched on by a later release; until then every file is at most `eddi.attachments.max-size-bytes` and is stored inline exactly as before.
+**Large files arrive only through [large uploads](#large-uploads)**, which are off by default; until they are switched on every file is at most `eddi.attachments.max-size-bytes` and is stored inline exactly as before.
 
-What the stores guarantee once large files arrive:
+What the stores guarantee for large files:
 
 - **Reading.** `IAttachmentStore.load` returns a file's bytes as one array only up to `eddi.attachments.max-size-bytes`; above it, it refuses with `AttachmentTooLargeForMemoryException` — judged on the file's size, so an inline file above a limit lowered later is refused too. Larger files are read as a stream (`open`, `openRange` for a byte range) or copied to a file of the store's naming in a work directory (`materialize`). A file whose bytes the backend cannot deliver is a store error, never "not found". Asking for a PDF's structure (`DocumentStructureService`) builds it from the whole file in memory, so a PDF above the guard whose structure was never stored is refused as unreadable ("too large to read its structure"), not as "not found"; a structure already cached or stored is still served.
 - **Writing.** A streamed upload holds its quota with a [quota reservation](#path-c-file-upload) taken before the first byte, so the write holds no lock while it streams. The declared type is judged on the first 8 KiB, the SHA-256 is computed while the bytes stream, and a stream longer or shorter than declared is refused. Any failure leaves no file and no bytes behind, with one exception: when the store cannot tell whether the file's record was written (a write whose reply was lost, or a delete that failed), the bytes are left to the tombstone sweep, which deletes them only if no file names them, so a file that was recorded stays whole and readable.
@@ -515,9 +585,27 @@ What the stores guarantee once large files arrive:
 A node of an earlier release reads a file stored in a blob backend as empty. That cannot happen before large uploads are switched on, which needs every node on this release or later.
 
 
+## Large documents: cards
+
+A whole stored PDF is sent as a **card** instead of the file when it is larger than `eddi.attachments.max-size-bytes` (any agent), or when the agent has the document tools (`documents.structure` not `OFF`) and the PDF is over its `documents.large` threshold (80 pages or 10 MB by default; the operator sets both with `eddi.documents.large.threshold-pages` and `.threshold-bytes`, and a designer may only lower them). An agent without the document tools gets a fixed note for a file too large to load, naming no tool; for any other file an agent that configured nothing keeps today's forms. `readAttachment` answers a PDF too large to load with the same card; other files keep its streamed read up to 32 MB. The forwarder decides on the stored size and the recorded page count only, so a card never loads or opens the file. Details, the status step data and the `attachment_progress` event: [document-handover.md → Large documents: cards and status](document-handover.md#large-documents-cards-and-status).
+
+`GET /conversations/{conversationId}/attachments/{storageRef}/structure` returns where the document's background reading stands:
+
+```json
+{
+  "fileName": "manual.pdf", "mimeType": "application/pdf", "sizeBytes": 31457280, "pageCount": 1200,
+  "state": "running", "message": "being read in the background: 300 of 1200 pages read.",
+  "pagesDone": 300, "pagesTotal": 1200, "failedWindows": [],
+  "outline": [{ "title": "Introduction", "firstPage": 1, "lastPage": 12 }],
+  "units": []
+}
+```
+
+`state` is `not_started`, `queued`, `running`, `ready`, `partial`, `failed`, `cancelled` or `unavailable`; `units` (under the deployment's split) are filled once the structure is stored. The endpoint reads only what is stored and never opens the file, carries no storage reference of the file or its parts, answers `404` (`ATTACHMENT_NOT_FOUND`) to a conversation that may not read the file exactly as for a missing one, and `400` (`NOT_A_PDF`) for another type.
+
 ## Large documents: how they are read
 
-A PDF larger than `eddi.attachments.max-size-bytes` is never read into memory. It is copied to disk, and PDFBox reads that file **one window of pages at a time**. This is the machinery that later releases use to process large documents in the background. **Nothing uses it yet**: large uploads are switched on by a later release.
+A PDF larger than `eddi.attachments.max-size-bytes` is never read into memory. It is copied to disk, and PDFBox reads that file **one window of pages at a time**. This is the machinery the background processing of large documents uses; large files arrive through [large uploads](#large-uploads).
 
 - **Work directory.** The file is copied to `eddi.attachments.large.work-dir` (by default `eddi-documents` under `java.io.tmpdir`). Each instance works only in its own subdirectory, `node-<eddi.cluster.node-id>`, and holds a lock on it while it runs, so several instances can share one volume. At startup an instance empties its own subdirectory and nobody else's. A second process that finds the lock taken (two instances with the same node id) uses a per-start subdirectory instead and deletes nothing. Directories and copied files are owner-only (`0700`, `0600`) where the file system supports permissions. A subdirectory that is a link, belongs to another user or is writable by others is refused rather than swept.
 - **Disk budget.** Bytes are reserved before the first one is copied. The reservation covers the file plus the reader's scratch space and is released when the copy is deleted. `eddi.attachments.large.work-dir-max-bytes` (4 GiB) is the most one instance's directory may hold. A read waits for space, and a file that could never fit is refused with that limit named. Size the volume for at least this much; in Kubernetes that is the pod's ephemeral storage.
@@ -529,7 +617,7 @@ A PDF larger than `eddi.attachments.max-size-bytes` is never read into memory. I
 
 ## Library documents
 
-The store can move an uploaded file into a user's **personal library** (`IAttachmentStore.promote`). The library tools call it — `saveToLibrary`, with `openLibraryDocument` to open a saved document in a later conversation ([Document Handover → The personal library](document-handover.md#the-personal-library)); the REST surface comes with a later release. The rules are fixed here, in both stores:
+The store can move an uploaded file into a user's **personal library** (`IAttachmentStore.promote`). The library tools call it — `saveToLibrary`, with `openLibraryDocument` to open a saved document in a later conversation ([Document Handover → The personal library](document-handover.md#the-personal-library)); a user saves, lists, removes, restores and downloads library documents over REST ([Document Handover → The library over REST](document-handover.md#the-library-over-rest)). The rules are fixed here, in both stores:
 
 - **The file moves; nothing is copied.** The file and every derived file of it change owner (owner scope `USER`, owner key the user's personal space) in one step. Views stored later belong to the library too.
 - **It leaves its conversation.** The conversation it came from keeps a grant and reads it like any other conversation it was shared with. It cannot delete it (`delete` refuses a library document for every conversation), does not list it among its own files, and deleting the conversation removes only its grant: the document stays in the library.

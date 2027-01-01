@@ -12,7 +12,7 @@ import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.security.OwnershipValidator;
-import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
+import ai.labs.eddi.engine.security.ReservedPrincipals;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -24,8 +24,10 @@ import org.jboss.logging.Logger;
 import java.util.LinkedHashSet;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -189,6 +191,26 @@ public class ResourceAccessGuard {
     }
 
     /**
+     * Whether a current descriptor records this resource. Without one
+     * {@link #requireAccess} falls back to the legacy-visibility policy, which is
+     * meant for resources older than ownership; data that outlives a purged
+     * resource must not be served on that fallback.
+     *
+     * @throws ForbiddenException
+     *             if the descriptor store cannot answer
+     */
+    public boolean isRecorded(String resourceId) {
+        try {
+            return documentDescriptorStore.readCurrentDescriptor(resourceId) != null;
+        } catch (ResourceNotFoundException e) {
+            return false;
+        } catch (ResourceStoreException e) {
+            LOGGER.warnf("Could not load descriptor of %s: %s", sanitize(resourceId), e.getMessage());
+            throw new ForbiddenException("Access denied: unable to verify ownership of this resource");
+        }
+    }
+
+    /**
      * Non-throwing {@link #requireAccess}: whether the caller holds at least
      * {@code required} on the resource. See {@link #currentLevel(String)}.
      */
@@ -341,6 +363,31 @@ public class ResourceAccessGuard {
      */
     public boolean principalMayUse(String resourceId, String principal) {
         return principalMayUse(resourceId, principal, false);
+    }
+
+    /**
+     * The owner recorded on {@code resourceId}'s current descriptor, or
+     * {@code null} when it has none or the descriptor cannot be read. For engine
+     * work done on a resource's behalf rather than a caller's — an email turn's
+     * delegation is checked against its integration's owner.
+     */
+    public String ownerOf(String resourceId) {
+        if (resourceId == null || resourceId.isBlank()) {
+            return null;
+        }
+        try {
+            DocumentDescriptor descriptor = documentDescriptorStore.readCurrentDescriptor(resourceId);
+            String owner = descriptor == null ? null : descriptor.getOwnerId();
+            // An owner that is no person — erased (the GDPR pseudonym), anonymous, or
+            // any other synthetic principal — lends no rights: the caller falls back to
+            // a principal that holds none.
+            return owner == null || owner.isBlank() || ReservedPrincipals.isReserved(owner) ? null : owner;
+        } catch (ResourceNotFoundException e) {
+            return null;
+        } catch (ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not load descriptor of %s to read its owner: %s", sanitize(resourceId), e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -740,12 +787,74 @@ public class ResourceAccessGuard {
         return mayReadGrants(descriptor, effectiveLevel(descriptor));
     }
 
+    /**
+     * Whether this caller may change who can reach {@code descriptor}: grant,
+     * revoke, publish or move it. The same structural question as
+     * {@link #mayReadGrants(DocumentDescriptor)} — the administrator role, or real
+     * ownership — and for the same reason: the answer must not depend on the
+     * enforcement flag.
+     * <p>
+     * While enforcement is off, {@link #requireAccess} answers OWN for everyone,
+     * and the sharing state written then is recorded and becomes authoritative the
+     * moment an operator switches enforcement on. Decided that way, any editor
+     * could grant themselves OWN on, publish, or move somebody else's resource
+     * during the documented "record attribution, check owners, then enable" window,
+     * and keep it afterwards. An unowned (legacy) resource stays the
+     * administrator's to share, as it is under enforcement.
+     */
+    public boolean mayManageSharing(DocumentDescriptor descriptor) {
+        return descriptor != null && mayReadGrants(descriptor);
+    }
+
+    /**
+     * {@link #mayManageSharing(DocumentDescriptor)} for a resource addressed by id,
+     * throwing as {@link #requireAccess} does.
+     *
+     * @throws ForbiddenException
+     *             when the caller neither owns the resource nor holds the
+     *             administrator role, whatever the enforcement flag says, or when
+     *             its descriptor cannot be read
+     */
+    public void requireMayManageSharing(String resourceId, String resourceType) {
+        if (ownershipValidator.isAdmin(identity)) {
+            return;
+        }
+        if (settings.isEnforcing()) {
+            requireAccess(resourceId, AccessLevel.OWN, resourceType);
+            return;
+        }
+        DocumentDescriptor descriptor;
+        try {
+            descriptor = resourceId == null || resourceId.isBlank() ? null : documentDescriptorStore.readCurrentDescriptor(resourceId);
+        } catch (ResourceNotFoundException | ResourceStoreException e) {
+            descriptor = null;
+        }
+        if (!mayManageSharing(descriptor)) {
+            LOGGER.warnf("Sharing change refused: caller does not own the %s", resourceType);
+            throw new ForbiddenException("Access denied: only the owner of this " + resourceType + " or an administrator may change who "
+                    + "can reach it, also while workspaces are not enforced");
+        }
+    }
+
     private String ownerLabel(String ownerId) {
-        if (directory == null || ownerId == null || ownerId.isBlank()) {
+        if (ownerId == null || ownerId.isBlank()) {
             return null;
         }
-        DirectoryUser owner = directory.lookup(List.of(ownerId)).get(ownerId);
-        return owner == null ? null : owner.label();
+        return principalLabels(List.of(ownerId)).get(ownerId);
+    }
+
+    /**
+     * How to show these principals by name, as {@code ownerName} does: the
+     * directory's label for each one it knows. A principal it does not know is
+     * absent from the answer, never answered with the raw principal.
+     */
+    public Map<String, String> principalLabels(Collection<String> principals) {
+        Map<String, String> labels = new HashMap<>();
+        if (directory == null || principals == null || principals.isEmpty()) {
+            return labels;
+        }
+        directory.lookup(principals).forEach((principal, user) -> labels.put(principal, user.label()));
+        return labels;
     }
 
     /** The caller's principal name, or {@code null} when unauthenticated. */

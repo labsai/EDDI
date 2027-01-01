@@ -5,8 +5,11 @@
 package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
+import ai.labs.eddi.modules.ingestion.IngestionCursorStoreContract;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
+import ai.labs.eddi.modules.ingestion.IngestionChangeFeedContract;
+import ai.labs.eddi.modules.ingestion.IngestionMediaContract;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
@@ -21,23 +24,32 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.Date;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The shared {@link IngestionStateStoreContract} against MongoDB.
  */
 @DisplayName("MongoIngestionStateStore")
-class MongoIngestionStateStoreTest extends MongoTestBase implements IngestionStateStoreContract, IngestionWorkQueueContract {
+class MongoIngestionStateStoreTest extends MongoTestBase
+        implements
+            IngestionStateStoreContract,
+            IngestionWorkQueueContract,
+            IngestionChangeFeedContract,
+            IngestionCursorStoreContract,
+            IngestionMediaContract {
 
     private MongoIngestionStateStore store;
 
     @BeforeEach
     void setUp() {
-        dropCollections("rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups");
+        dropCollections("rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups",
+                "rag_ingestion_spend");
         // Rebuilt per test: the constructor creates the indexes, including the
         // partial unique index that enforces one in-flight run per source, and
         // dropping the collections drops those with them.
@@ -47,6 +59,18 @@ class MongoIngestionStateStoreTest extends MongoTestBase implements IngestionSta
     @Override
     public IIngestionStateStore store() {
         return store;
+    }
+
+    @Test
+    @DisplayName("a pending cleanup written before forgotten content was noted reads as not noted, and takes the note")
+    void aCleanupWithoutTheNoteReads() {
+        getDatabase().getCollection("rag_ingestion_pending_cleanups").insertOne(new Document("cleanupKey", "kb-1:a@loc")
+                .append("ragConfigId", "kb-1").append("recordId", "r").append("vectorsRemoved", false));
+
+        var owed = store.pendingCleanup("kb-1:a@loc").orElseThrow();
+        assertFalse(owed.contentForgotten());
+        assertTrue(store.markPendingCleanupContentForgotten(owed));
+        assertTrue(store.pendingCleanup("kb-1:a@loc").orElseThrow().contentForgotten());
     }
 
     @Test
@@ -69,6 +93,13 @@ class MongoIngestionStateStoreTest extends MongoTestBase implements IngestionSta
         getDatabase().getCollection("rag_ingestion_documents").updateOne(
                 Filters.and(Filters.eq("sourceId", sourceId), Filters.eq("documentId", documentId)),
                 Updates.set("claimedBy", claimer));
+    }
+
+    @Override
+    public void ingestedByAnEarlierRelease(String sourceId, String documentId) {
+        getDatabase().getCollection("rag_ingestion_documents").updateOne(
+                Filters.and(Filters.eq("sourceId", sourceId), Filters.eq("documentId", documentId)),
+                Updates.set("lastIngestedAt", Date.from(Instant.now().plusSeconds(5))));
     }
 
     @Override

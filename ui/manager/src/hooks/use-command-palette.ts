@@ -1,4 +1,6 @@
 import { create } from "zustand";
+import { onSessionPrincipal, readPersonal, RECENT_PAGES_KEY, writePersonal } from "@eddi/app-kit/lib/personal-storage";
+import { onSignOut } from "@eddi/app-kit/lib/session-events";
 
 // ==================== Types ====================
 
@@ -19,7 +21,7 @@ const MAX_RECENT = 5;
 
 function loadRecent(): Array<{ path: string; label: string }> {
   try {
-    const raw = localStorage.getItem("eddi-recent-pages");
+    const raw = readPersonal(RECENT_PAGES_KEY);
     if (raw) return JSON.parse(raw);
   } catch {
     /* noop */
@@ -29,7 +31,7 @@ function loadRecent(): Array<{ path: string; label: string }> {
 
 function saveRecent(pages: Array<{ path: string; label: string }>) {
   try {
-    localStorage.setItem("eddi-recent-pages", JSON.stringify(pages));
+    writePersonal(RECENT_PAGES_KEY, JSON.stringify(pages));
   } catch {
     /* noop */
   }
@@ -53,3 +55,8 @@ export const useCommandPalette = create<CommandPaletteState>((set) => ({
       return { recentPages: updated };
     }),
 }));
+
+// The store is created when the app loads, before anybody is signed in: the
+// list is the signed-in person's own, so it is read once they are known.
+onSessionPrincipal(() => useCommandPalette.setState({ recentPages: loadRecent() }));
+onSignOut(() => useCommandPalette.setState({ recentPages: [] }));

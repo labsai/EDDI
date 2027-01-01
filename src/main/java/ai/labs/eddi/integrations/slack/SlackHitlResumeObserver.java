@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.ObservesAsync;
 import jakarta.inject.Inject;
@@ -37,6 +38,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * from a group discussion (the parentTs is the thread)</li>
  * </ul>
  * If the conversation is not Slack-routed, this is a no-op.
+ * <p>
+ * In a channel, the agent's answer is added only while the channel still has
+ * the agent as a target; otherwise the outcome is posted alone. A direct
+ * message is answered with the token of the app that signed it and a follow-up
+ * belongs to a member of the group, so neither names a target of a channel to
+ * compare with.
  * <p>
  * Timeout and cancellation outcomes flow through the same event: a verdict-less
  * event ({@code verdict == null}, terminal state
@@ -108,6 +115,7 @@ public class SlackHitlResumeObserver {
         }
 
         String botToken = channelTargetRouter.getBotToken("slack", route.channelId());
+        boolean servedChannel = botToken != null && !botToken.isBlank();
         // The fallback is for a DM only, and needs positive evidence that the route IS
         // one: a Slack DM's conversation id starts with 'D'. An unowned channel may
         // simply be one whose integration was removed while the approval was pending;
@@ -133,7 +141,10 @@ public class SlackHitlResumeObserver {
         List<String> continuationChunks = List.of();
         if (event.verdict() == HitlVerdict.APPROVED && !isError(event.snapshot())) {
             String continuation = SlackHitlSupport.extractSlackResponseText(event.snapshot());
-            if (continuation != null && !continuation.startsWith("_")) {
+            if (servedChannel && route.agentId() != null && !channelTargetRouter.channelTargetsAgent("slack", route.channelId(), route.agentId())) {
+                LOGGER.infof("The agent of conversation %s is no longer a target of Slack channel %s — its answer is not posted",
+                        sanitize(conversationId), sanitize(route.channelId()));
+            } else if (continuation != null && !SlackHitlSupport.producedNoText(continuation)) {
                 // The agent's text, after EDDI's own summary (which may mention the
                 // approver): only the continuation is escaped, and split so Slack does
                 // not truncate it. The summary and its mention stay in the first message.
@@ -222,28 +233,8 @@ public class SlackHitlResumeObserver {
      */
     static String decisionSummary(HitlVerdict verdict, String decidedBy,
                                   SimpleConversationMemorySnapshot snapshot) {
-        boolean automated = decidedBy != null && decidedBy.startsWith("system:");
-        String who = automated
-                ? "(" + decidedBy + ")"
-                : (decidedBy != null ? "by " + slackMention(decidedBy) : "");
-
-        // A resumed turn that failed — do NOT render the verdict as "continuing".
-        if (isError(snapshot)) {
-            return ("⚠️ Approval processed " + who).trim()
-                    + " — but the continuation failed. Please check the agent configuration or logs.";
-        }
-
-        if (verdict == HitlVerdict.REJECTED) {
-            return ("⛔ Approval rejected " + who).trim() + " — the paused action was not performed.";
-        }
-        if (verdict == HitlVerdict.APPROVED) {
-            return ("✅ Approved " + who).trim() + " — continuing.";
-        }
-
-        // Null verdict — cancellation / timeout-abort / end (terminal state, no
-        // decision). Make the dead branch live and correct (H-consume).
-        return ("⛔ The pending approval was cancelled or expired " + who).trim()
-                + " — the paused action was not performed.";
+        // A resumed turn that failed is never rendered as "continuing".
+        return ChatHitlNotices.decisionSummary(verdict, decidedBy, isError(snapshot), SlackHitlResumeObserver::slackMention);
     }
 
     /**

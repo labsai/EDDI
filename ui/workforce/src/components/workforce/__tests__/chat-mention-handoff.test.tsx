@@ -161,7 +161,7 @@ describe("hand-off links and the team start state", () => {
       </>,
     );
     const origin = screen.getByTestId("handoff-origin-h1");
-    expect(origin).toHaveTextContent("You handed “Should we ship?” over to the team Product Review Panel.");
+    expect(origin).toHaveTextContent("You handed “Should we ship?” over to the agent team Product Review Panel.");
     // Said in visible text, not only in a title a touch or keyboard user never sees.
     expect(origin).not.toHaveAttribute("title");
     expect(origin).toHaveTextContent("Recorded in this browser only");
@@ -250,7 +250,7 @@ describe("ChatPanel — @mention combobox", () => {
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
       "Ada from SupportAgent",
       "Travel PlannerAgent",
-      "Product Review PanelTeam",
+      "Product Review PanelAgent team",
     ]);
     expect(screen.getByTestId("chat-mention-status")).toHaveTextContent("Suggestions: 3.");
 
@@ -277,10 +277,10 @@ describe("ChatPanel — @mention combobox", () => {
 
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.queryByRole("listbox")).toBeNull();
-    expect(screen.getByTestId("chat-mention-target")).toHaveTextContent("Hand over to the team Product Review Panel");
+    expect(screen.getByTestId("chat-mention-target")).toHaveTextContent("Hand over to the agent team Product Review Panel");
     expect(input.value).toBe("");
     expect(input).toHaveAttribute("aria-describedby");
-    expect(screen.getByTestId("chat-mention-status")).toHaveTextContent("Hand over to the team Product Review Panel");
+    expect(screen.getByTestId("chat-mention-status")).toHaveTextContent("Hand over to the agent team Product Review Panel");
 
     type("Should we ship the beta?");
     fireEvent.keyDown(input, { key: "Enter" });

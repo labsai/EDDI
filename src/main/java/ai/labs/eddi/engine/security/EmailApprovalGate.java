@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.regex.Pattern;
 
 /**
  * The email approval gate (email plan v3 §8.1): its own gate, applied to a turn
@@ -54,7 +56,10 @@ import java.util.Set;
  * mail's turn carried. The gate is armed only for a turn that is also tainted
  * {@code origin=email} ({@link TurnOrigin}). A conversation a mail turn starts
  * (a delegation, a group member) is tainted but carries no target, so it has no
- * email gate of its own: the delegating tool call is itself gated.
+ * email gate of its own: the delegating tool call is itself gated. The
+ * exception is a discussion a team cadence starts from a schedule that carries
+ * a gate: nobody decides on its later runs, so the discussion carries the gate
+ * and hands it to every member turn ({@link #callWithDiscussionGate}).
  */
 public final class EmailApprovalGate {
 
@@ -297,7 +302,8 @@ public final class EmailApprovalGate {
      * </ol>
      * A gate that is present but cannot be read fails closed too. A tainted
      * conversation the email channel did not start (a delegation, a group member)
-     * has no gate of its own: the call that started it was gated.
+     * has no gate of its own: the call that started it was gated. A member of a
+     * discussion that carries a gate has it on its step ({@link #putGate}).
      */
     public static Policy of(IConversationMemory memory) {
         if (memory == null) {
@@ -417,6 +423,90 @@ public final class EmailApprovalGate {
     }
 
     /**
+     * The sticky form of {@link #FAIL_CLOSED} ({@code actions}, nothing read-only):
+     * the gate a schedule carries when a tainted request created or changed it and
+     * the gate of the turn behind that request is unknown.
+     */
+    public static Map<String, Object> failClosedCarried() {
+        return recordable(FAIL_CLOSED);
+    }
+
+    /**
+     * The metadata a schedule created through the schedule API is stored with:
+     * {@code metadata} without any gate the body named (only EDDI may set one),
+     * and, when the result is tainted ({@link TurnOrigin#fromMetadata}: by the
+     * creating request or by the body itself), with {@code carried} under
+     * {@link #SCHEDULE_METADATA_KEY} — or {@link #failClosedCarried()} when
+     * {@code carried} is null, because the gate of the turn behind the request
+     * could not be resolved. A tainted schedule never leaves here ungated by
+     * omission: an explicit {@code policy: "none"} is the only ungated form.
+     *
+     * @param metadata
+     *            the schedule's metadata, origin already stamped
+     * @param carried
+     *            the gate the creating turn runs under, in its sticky form
+     *            ({@code none} explicit), or null when it is not known
+     */
+    public static Map<String, Object> gateCreatedSchedule(Map<String, Object> metadata, Map<String, Object> carried) {
+        boolean tainted = TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(metadata));
+        if (!tainted && (metadata == null || !metadata.containsKey(SCHEDULE_METADATA_KEY))) {
+            return metadata;
+        }
+        Map<String, Object> gated = metadata == null ? new LinkedHashMap<>() : new LinkedHashMap<>(metadata);
+        gated.remove(SCHEDULE_METADATA_KEY);
+        if (tainted) {
+            gated.put(SCHEDULE_METADATA_KEY, carried != null ? new LinkedHashMap<>(carried) : failClosedCarried());
+        }
+        return gated;
+    }
+
+    /**
+     * The metadata an edit of a schedule writes, after {@link #keepStoredGate}:
+     * when the result is tainted, {@code gateable} says the edit is the one that
+     * taints it (a tainted request, or a body bringing a taint the stored row did
+     * not have) and the stored row carries no armed gate (none at all, or
+     * {@code policy: "none"}), the edit is gated as a create would be
+     * ({@code carried}, or {@link #failClosedCarried()} when unknown) — otherwise
+     * rewriting the message of an ungated schedule would be an ungated conversation
+     * start. A stored armed gate is kept as it is. An untainted edit of a row that
+     * was already tainted without a gate (stored before schedules were gated) adds
+     * none.
+     *
+     * @param kept
+     *            the edit's metadata, the stored gate already kept
+     * @param gateable
+     *            whether the edit is gateable: the editing request is tainted, or
+     *            the stored row was not
+     * @param carried
+     *            the gate the editing turn runs under, or null when unknown
+     */
+    public static Map<String, Object> gateEditedSchedule(Map<String, Object> kept, boolean gateable, Map<String, Object> carried) {
+        if (!gateable || !TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(kept))) {
+            return kept;
+        }
+        Object stored = kept.get(SCHEDULE_METADATA_KEY);
+        if (stored != null && parse(stored) != null) {
+            return kept;
+        }
+        Map<String, Object> gated = new LinkedHashMap<>(kept);
+        gated.put(SCHEDULE_METADATA_KEY, carried != null ? new LinkedHashMap<>(carried) : failClosedCarried());
+        return gated;
+    }
+
+    /**
+     * Whether {@code recorded}, the gate a conversation recorded
+     * ({@link IConversationMemory#getEmailApprovalGate()}), is the gate
+     * {@code carried} describes, as far as a later turn of that conversation is
+     * concerned (policy, read-only tools, replies — not the per-turn {@code preRun}
+     * or held mail). A conversation that recorded none records no armed gate.
+     */
+    public static boolean records(Map<String, Object> recorded, Map<String, Object> carried) {
+        Policy wanted = carried == null || carried.isEmpty() ? null : parse(carried);
+        Policy has = recorded == null || recorded.isEmpty() ? null : parse(recorded);
+        return recordable(wanted).equals(recordable(has));
+    }
+
+    /**
      * The start-context value for a conversation a check-back opens, from the gate
      * the booking turn carried ({@link #SCHEDULE_METADATA_KEY}); null for none.
      * <p>
@@ -433,11 +523,111 @@ public final class EmailApprovalGate {
         if (carried == null || carried.isEmpty()) {
             return null;
         }
-        Policy gate = parse(carried);
+        return contextOf(parse(carried));
+    }
+
+    private static Context contextOf(Policy gate) {
         if (gate == null) {
             return null;
         }
         return contextValue(gate.policy(), gate.readOnlyTools(), false, gate.rejectedReply(), gate.pauseReason(), null, gate.readOnlyOnly());
+    }
+
+    /**
+     * The gate a schedule's metadata carries ({@link #SCHEDULE_METADATA_KEY}), or
+     * null for none. A value that is not a map cannot be read, and an unreadable
+     * gate fails closed: it comes back as a policy no gate knows, which every
+     * reader takes for {@link #FAIL_CLOSED}.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> carriedIn(Map<String, Object> metadata) {
+        Object carried = metadata == null ? null : metadata.get(SCHEDULE_METADATA_KEY);
+        if (carried == null) {
+            return null;
+        }
+        return carried instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of(FIELD_POLICY, "unreadable");
+    }
+
+    /**
+     * The gate a team cadence's fire hands to its discussion: {@link #carriedIn},
+     * except that a schedule a mail touched ({@link TurnOrigin#fromMetadata})
+     * without any gate gets {@link #failClosedCarried()}. Either a mail added or
+     * edited it before schedules carried a gate, or a person made it and a
+     * mail-started turn has fired, retried or enabled it since, which records the
+     * origin alone. The two look the same in storage, so both are gated.
+     */
+    public static Map<String, Object> carriedByCadence(Map<String, Object> metadata) {
+        Map<String, Object> carried = carriedIn(metadata);
+        return carried == null && TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(metadata)) ? failClosedCarried() : carried;
+    }
+
+    /**
+     * {@code metadata} with the gate {@code source} carries, as a new map. Only
+     * ever adds or replaces a gate: a {@code source} without one leaves
+     * {@code metadata} as it is, and one that says {@code none} never replaces a
+     * gate {@code metadata} already carries.
+     */
+    public static Map<String, Object> withGateOf(Map<String, Object> source, Map<String, Object> metadata) {
+        Object gate = source == null ? null : source.get(SCHEDULE_METADATA_KEY);
+        if (gate == null || (parse(gate) == null && metadata != null && metadata.get(SCHEDULE_METADATA_KEY) != null)) {
+            return metadata;
+        }
+        Map<String, Object> gated = metadata == null ? new LinkedHashMap<>() : new LinkedHashMap<>(metadata);
+        gated.put(SCHEDULE_METADATA_KEY, gate);
+        return gated;
+    }
+
+    /**
+     * The gate of the group discussion being created on this thread, in its sticky
+     * form; set only while {@link #callWithDiscussionGate} runs.
+     */
+    private static final ThreadLocal<Map<String, Object>> DISCUSSION_GATE = new ThreadLocal<>();
+
+    /**
+     * Runs {@code work}, with every group discussion it creates on this thread
+     * carrying the gate {@code carried} describes, the way
+     * {@link TurnOrigin#callWith} carries the taint: a team cadence's fire, and a
+     * gated discussion starting a nested one. {@code carried} is null or an
+     * explicit {@code none} for no gate, which leaves a gate already bound in
+     * place; one that cannot be read binds the fail-closed gate.
+     */
+    public static <T> T callWithDiscussionGate(Map<String, Object> carried, Callable<T> work) throws Exception {
+        Policy gate = carried == null ? null : parse(carried);
+        if (gate == null) {
+            return work.call();
+        }
+        Map<String, Object> previous = DISCUSSION_GATE.get();
+        DISCUSSION_GATE.set(recordable(gate));
+        try {
+            return work.call();
+        } finally {
+            if (previous == null) {
+                DISCUSSION_GATE.remove();
+            } else {
+                DISCUSSION_GATE.set(previous);
+            }
+        }
+    }
+
+    /**
+     * The gate a group discussion created on this thread carries, or null for none.
+     */
+    public static Map<String, Object> discussionGate() {
+        return DISCUSSION_GATE.get();
+    }
+
+    /**
+     * Puts the gate a group discussion carries into the context of a member's
+     * conversation start or turn ({@link #startContextValue}); nothing for a
+     * discussion without one. On every turn, not only the start: a turn that names
+     * its gate never inherits the wait of {@code everyTurn}, which nobody in a
+     * group could answer.
+     */
+    public static void putGate(Map<String, Context> context, Map<String, Object> carried) {
+        Context gate = carried == null ? null : contextOf(parse(carried));
+        if (gate != null) {
+            context.put(CONTEXT_KEY, gate);
+        }
     }
 
     /** The sticky form of {@code policy}: null (no gate) is {@code none}. */
@@ -732,9 +922,10 @@ public final class EmailApprovalGate {
     public static final String HELD_MAIL_SOURCE = "email";
 
     /**
-     * The held mail as the approver reads it: sender, whether the sender was
-     * authenticated, subject, attachment names, then the start of the text. Data
-     * only — the values are never treated as a template.
+     * The held mail as the approver reads it: the sender's address, whether it was
+     * authenticated, then the name the sender gave, in quotes; subject, attachment
+     * names, then the start of the text. Each value stays on the line of its label.
+     * Data only — the values are never treated as a template.
      *
      * @return the text, or null when {@code mail} is null
      */
@@ -745,18 +936,18 @@ public final class EmailApprovalGate {
         StringBuilder text = new StringBuilder();
         Object fromName = mail.get("fromName");
         Object from = mail.get("from");
-        text.append("From: ");
+        text.append("From: <").append(from == null ? "unknown" : oneLine(from)).append('>');
+        text.append(Boolean.TRUE.equals(mail.get("authenticated")) ? " (authenticated)" : " (not authenticated)");
         if (fromName != null && !String.valueOf(fromName).isBlank()) {
-            text.append(fromName).append(' ');
+            text.append(", name given: \"").append(oneLine(fromName).replace('"', '\'')).append('"');
         }
-        text.append('<').append(from == null ? "unknown" : from).append('>');
-        text.append(Boolean.TRUE.equals(mail.get("authenticated")) ? " (authenticated)" : " (not authenticated)").append('\n');
+        text.append('\n');
         Object subject = mail.get("subject");
-        text.append("Subject: ").append(subject == null ? "" : subject).append('\n');
+        text.append("Subject: ").append(subject == null ? "" : oneLine(subject)).append('\n');
         if (mail.get("attachments") instanceof List<?> attachments && !attachments.isEmpty()) {
             text.append("Attachments: ");
             for (int i = 0; i < attachments.size(); i++) {
-                text.append(i > 0 ? ", " : "").append(attachments.get(i));
+                text.append(i > 0 ? ", " : "").append(oneLine(attachments.get(i)));
             }
             text.append('\n');
         }
@@ -769,6 +960,14 @@ public final class EmailApprovalGate {
         }
         return text.toString();
     }
+
+    /** Without line breaks, other control characters and marks that turn text. */
+    private static String oneLine(Object value) {
+        return NOT_ON_ONE_LINE.matcher(String.valueOf(value)).replaceAll(" ").strip();
+    }
+
+    private static final Pattern NOT_ON_ONE_LINE = Pattern
+            .compile("[\\p{Cc}\\p{Zl}\\p{Zp}\\x{061C}\\x{200E}\\x{200F}\\x{202A}-\\x{202E}\\x{2066}-\\x{2069}]+");
 
     /** The policies a gate can carry ({@code ChannelTarget.ApprovalPolicy}). */
     private static final Set<String> KNOWN_POLICIES = Set.of(POLICY_ACTIONS, "firstContact", POLICY_EVERY_TURN);

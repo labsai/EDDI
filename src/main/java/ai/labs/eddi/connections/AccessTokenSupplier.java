@@ -64,6 +64,18 @@ public interface AccessTokenSupplier {
     }
 
     /**
+     * The provider refused {@code rejectedToken}, a service account's stored access
+     * token, before it expired. Drops it, so that the next request obtains a new
+     * one.
+     *
+     * @return whether the next request may get another token; the default keeps no
+     *         token and returns false
+     */
+    default boolean discardRejected(ConnectionConfiguration connection, String principal, String rejectedToken) {
+        return false;
+    }
+
+    /**
      * An access token and the fingerprint of the client credential it was obtained
      * with ({@code SecretResolver#credentialBinding}); {@code null} when unknown.
      * {@link #toString()} does not print the token.

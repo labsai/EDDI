@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -21,11 +22,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,13 +38,15 @@ import static org.mockito.Mockito.when;
 /**
  * Which files the {@code readAttachment} tool of a turn is assembled without:
  * the withheld ones, by the rule the forwarder and file sharing follow
- * ({@code AttachmentContextExtractor.withheldStorageRefs}).
+ * ({@code AttachmentContextExtractor.withheldFiles}).
  */
 class ContextualToolsProviderWithheldAttachmentsTest {
 
     private static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
     private static final String AGENT = "64b7f0c2a1d3e4f5a6b7c8e0";
     private static final String REF = "65a1b2c3d4e5f60718293a4b";
+    private static final String SLICE = "65a1b2c3d4e5f60718293a4c";
+    private static final String NOTES = "65a1b2c3d4e5f60718293a4d";
 
     private IAttachmentStore store;
     private ContextualToolsProvider provider;
@@ -109,5 +115,32 @@ class ContextualToolsProviderWithheldAttachmentsTest {
                 List.of(Map.of("phase", "input", "type", "pii", "action", "redact", "taskId", "llm"))));
 
         assertTrue(tool().readAttachment("payload.txt", 0).contains("the file's text"));
+    }
+
+    @Test
+    @DisplayName("while the store cannot say what a refused reference is a view of, nothing is served; the same tool serves again once it can")
+    void unresolvedWithheldFilesServeNothing() throws Exception {
+        attach(new Attachment("text/plain", "slice.txt", 5, SLICE));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "llm", Boolean.TRUE));
+        memory.startNextStep();
+        attach(new Attachment("text/plain", "notes.txt", 5, NOTES));
+        when(store.listAccessible(CONV)).thenReturn(List.of(new IAttachmentStore.Attachment(REF, "payload.txt", "text/plain", 40, CONV),
+                new IAttachmentStore.Attachment(NOTES, "notes.txt", "text/plain", 5, CONV)));
+        when(store.load(NOTES, CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+        when(store.rootOf(SLICE, CONV)).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+        ReadAttachmentTool tool = tool();
+
+        String listed = tool.listAttachments();
+        assertFalse(listed.contains("payload.txt"), listed);
+        assertTrue(listed.contains("Try again"), listed);
+        assertTrue(tool.readAttachment("payload.txt", 0).contains("Try again"));
+        verify(store, never()).load(any(), any());
+
+        doReturn(REF).when(store).rootOf(SLICE, CONV);
+        when(store.getDerivation(SLICE, CONV))
+                .thenReturn(Optional.of(new Derivation(REF, null, Derivation.Kind.TEXT_PART, "u1", null, null)));
+        assertTrue(tool.readAttachment("payload.txt", 0).startsWith("No attachment named"));
+        assertTrue(tool.readAttachment("notes.txt", 0).contains("the notes"));
+        verify(store, never()).load(eq(REF), any());
     }
 }

@@ -14,10 +14,10 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
+import ai.labs.eddi.modules.apicalls.impl.StoredReferenceRefusedException;
 import ai.labs.eddi.modules.apicalls.impl.ToolArgumentBodyEscaper;
 import ai.labs.eddi.modules.llm.capability.ResponseSchemaConverter;
 import ai.labs.eddi.modules.llm.guardrails.ToolArgumentSchemaValidator;
-import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.tools.spi.ToolArgumentValidator;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -27,6 +27,7 @@ import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import com.fasterxml.jackson.core.JsonLocation;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -87,14 +88,6 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
     private static final String HTTPCALLS_TYPE = "eddi://ai.labs.httpcalls";
 
     /**
-     * Cap for tool arguments echoed into a log line. Deliberately small: a log is
-     * for identifying WHICH call failed to parse, not for reproducing its payload,
-     * and an unbounded model-supplied string is a log-flooding vector on top of the
-     * redaction concern below.
-     */
-    private static final int ARGS_LOG_MAX_BYTES = 512;
-
-    /**
      * Bounds the cause walk in {@link #connectFailureKind} so a self-referential
      * chain cannot spin.
      */
@@ -117,9 +110,10 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      * echoed. Greedy up to the LAST {@code @} before the path: an admin-typed,
      * un-encoded password such as {@code p@ss} would otherwise leave its tail
      * behind. A legal authority has no {@code @} after the userinfo, so greedy is
-     * strictly the safer reading.
+     * strictly the safer reading. The scheme is bounded, so a long text without a
+     * URL costs time in proportion to its length.
      */
-    private static final Pattern URL_USERINFO = Pattern.compile("(?i)\\b([a-z][a-z0-9+.-]*://)[^/\\s]+@");
+    private static final Pattern URL_USERINFO = Pattern.compile("(?i)([a-z][a-z0-9+.-]{0,30}+://)[^/\\s]+@");
 
     /**
      * Keys produced by {@link IMemoryItemConverter#convert} that carry
@@ -135,10 +129,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      * {@code {vars.<key>}} — leaving it unreserved let a prompt-injected tool
      * argument named {@code vars} shadow the whole namespace for that call.
      */
-    private static final Set<String> RESERVED_TEMPLATE_KEYS = Set.of(
-            "context", "properties", "memory",
-            "snippets", "vars",
-            "userInfo", "conversationInfo", "conversationLog");
+    private static final Set<String> RESERVED_TEMPLATE_KEYS = IApiCallExecutor.CONVERSATION_TEMPLATE_KEYS;
 
     /**
      * A body template that is nothing but one Qute variable — the shape
@@ -283,7 +274,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
                     executors.put(apiCall.getName(), new HttpCallToolExecutor() {
                         @Override
                         public List<String> argumentViolations(ToolExecutionRequest toolRequest) {
-                            return argumentViolationsOf(apiCall, toolRequest);
+                            return violationsOf(apiCall, toolRequest);
                         }
 
                         @Override
@@ -299,6 +290,19 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
                         @Override
                         public Outcome executeJudged(ToolExecutionRequest toolRequest, ToolMockRegistry.MockResult mock) {
                             return executeHttpCallTool(apiCall, memory, toolRequest, targetServerUrl, mock);
+                        }
+
+                        @Override
+                        public String requireGrant() {
+                            // Only the result cache asks. The call checks its own references.
+                            return apiCallExecutor.resultAudience(apiCall, targetServerUrl, memory) == IApiCallExecutor.ResultAudience.AS_SCOPED
+                                    ? null
+                                    : NOT_CACHED;
+                        }
+
+                        @Override
+                        public boolean cacheable(String checkedBinding) {
+                            return !NOT_CACHED.equals(checkedBinding);
                         }
                     });
                 }
@@ -349,7 +353,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
             // here because an approved call resumed after the configuration changed, or
             // any other path straight to the executor, must not send what the schema
             // now refuses.
-            List<String> violations = argumentViolationsOf(apiCall, toolRequest);
+            List<String> violations = violationsOf(apiCall, toolRequest);
             if (!violations.isEmpty()) {
                 return RefusalAwareToolExecutor.Outcome.refused(ToolArgumentSchemaValidator.refusal(violations));
             }
@@ -376,7 +380,13 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
 
             String serialized = jsonSerialization.serialize(result);
             LOGGER.debugf("Httpcall tool '%s' result: keys=%s size=%d", apiCall.getName(), result.keySet(), serialized.length());
-            return RefusalAwareToolExecutor.Outcome.ran(serialized);
+            // The code is the engine's own only for a repeated call; a server may answer
+            // a single one with it.
+            boolean itemsFailed = apiCall.getForEach() != null
+                    && Integer.valueOf(IApiCallExecutor.FOR_EACH_PARTIAL_HTTP_CODE).equals(result.get("httpCode"));
+            return itemsFailed
+                    ? RefusalAwareToolExecutor.Outcome.ranIncompletely(serialized)
+                    : RefusalAwareToolExecutor.Outcome.ran(serialized);
         } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
             // Names the argument and the expectation, never the value.
             ToolArgumentBodyEscaper.countRefusal(refused);
@@ -423,25 +433,13 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
                 safeTemplateMerge(templateData, args);
                 return new ToolCallData(templateData, protectRequest(apiCall, templateData, args.keySet(), Map.of()));
             } catch (IOException e) {
-                // Redacted and capped, never raw: these are model-supplied arguments
-                // that routinely carry credentials — the pause record keeps only a
-                // SecretRedactionFilter'd copy for exactly this reason, and a log line
-                // is no safer a place for the plaintext than that record was.
-                //
-                // The throwable is deliberately NOT passed: a Jackson parse error
-                // quotes the offending source in its own message, which would undo the
-                // redaction on the line right next to it. See errorType.
-                // Order is load-bearing. Redact FIRST, on the full string: capping
-                // first would cut a credential mid-token, and the fragment left behind
-                // no longer matches the shape rules — a partial secret in the log
-                // instead of a marker. Sanitize LAST: these arguments are model-chosen
-                // and therefore prompt-injectable, and SecretRedactionFilter only
-                // substitutes secret-shaped VALUES — it leaves \r and \n untouched, so
-                // a model could forge whole log records in the HITL audit stream. The
-                // tool name beside it was already sanitized for exactly this reason;
-                // the argument string is the more attacker-controllable of the two.
-                LOGGER.warnf("Failed to parse arguments for tool '%s' (%s): %s", sanitize(toolRequest.name()), errorType(e),
-                        sanitize(capUtf8(SecretRedactionFilter.redact(toolRequest.arguments()), ARGS_LOG_MAX_BYTES)));
+                // Normally unreachable: arguments that do not parse are refused before
+                // the gate and again before execution (violationsOf). Logged by type and
+                // length only — these are model-supplied arguments, they may carry
+                // credentials or personal data that no shape rule recognises, and a
+                // Jackson parse error quotes the source, so the throwable is not passed.
+                LOGGER.warnf("Failed to parse arguments for tool '%s' (%s, %d characters)", sanitize(toolRequest.name()), errorType(e),
+                        toolRequest.arguments().length());
             }
         }
         return new ToolCallData(templateData, null);
@@ -475,9 +473,19 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
         return guard;
     }
 
-    /** An httpcall tool: mock-aware and able to judge its arguments up front. */
-    private interface HttpCallToolExecutor extends MockAwareToolExecutor, ToolArgumentValidator, RefusalAwareToolExecutor {
+    /**
+     * An httpcall tool: mock-aware, able to judge its arguments up front, and able
+     * to say that its result must not be cached.
+     */
+    private interface HttpCallToolExecutor extends MockAwareToolExecutor, ToolArgumentValidator, RefusalAwareToolExecutor, GrantCheckedToolExecutor {
     }
+
+    /**
+     * What an httpcall tool answers {@link GrantCheckedToolExecutor#requireGrant()}
+     * when its request carries one person's credential or reads the conversation
+     * ({@link IApiCallExecutor#resultAudience}).
+     */
+    private static final String NOT_CACHED = "not cached";
 
     /**
      * Whether the call declares a non-empty {@code argumentSchema}. Every typed
@@ -486,6 +494,39 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      */
     static boolean hasArgumentSchema(ApiCall apiCall) {
         return apiCall.getArgumentSchema() != null && !apiCall.getArgumentSchema().isEmpty();
+    }
+
+    /**
+     * The refusal of arguments that are not one JSON object. A call without an
+     * {@code argumentSchema} used to run with its arguments silently dropped —
+     * after an approver had been shown them — because the request was built from
+     * whatever parsed, which was nothing. Value-free: the model is told what to
+     * fix, the log and the trace see no argument.
+     */
+    static final String UNPARSEABLE_ARGUMENTS = "the arguments are not a valid JSON object — nothing was sent; call the tool again "
+            + "with its arguments as one JSON object";
+
+    /**
+     * Every reason this call's arguments are refused before anything runs: the
+     * schema's violations for a typed call, and for a call without a schema,
+     * non-blank arguments that are not exactly one JSON object. Strict: text after
+     * the object and a key given twice are refused, because the request would be
+     * built from only part of what an approver reads.
+     */
+    List<String> violationsOf(ApiCall apiCall, ToolExecutionRequest toolRequest) {
+        if (hasArgumentSchema(apiCall)) {
+            return argumentViolationsOf(apiCall, toolRequest);
+        }
+        String arguments = toolRequest.arguments();
+        if (arguments == null || arguments.isBlank()) {
+            return List.of();
+        }
+        try {
+            Object parsed = STRICT_JSON.readerFor(Map.class).with(StreamReadFeature.STRICT_DUPLICATE_DETECTION).readValue(arguments);
+            return parsed != null ? List.of() : List.of(UNPARSEABLE_ARGUMENTS);
+        } catch (IOException | RuntimeException e) {
+            return List.of(UNPARSEABLE_ARGUMENTS);
+        }
     }
 
     /** The call's schema violations; always empty for a call without a schema. */
@@ -795,6 +836,10 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      * credentials, e.g. {@code https://user:pass@host}.
      */
     static String describeToolFailure(Exception e, String targetServerUrl, ApiCall apiCall) {
+        if (StoredReferenceRefusedException.causedBy(e)) {
+            // The model passes this on to the chat user, who may have entered the value.
+            return StoredReferenceRefusedException.CHAT_MESSAGE;
+        }
         String raw = e != null && e.getMessage() != null ? e.getMessage() : "Unknown error";
         if (raw.startsWith(SSRF_REFUSAL_PREFIX) || raw.startsWith(SSRF_PRIVATE_PREFIX)) {
             // Not a network failure: EDDI's own SSRF protection refused the address
@@ -921,11 +966,6 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      */
     private static String errorType(Throwable e) {
         return e == null ? "unknown" : e.getClass().getSimpleName();
-    }
-
-    /** @see ToolApprovalGateSupport#capUtf8 */
-    private static String capUtf8(String s, int maxBytes) {
-        return ToolApprovalGateSupport.capUtf8(s, maxBytes);
     }
 
     /** {@link #indexOutsideTemplate}: a <code>{</code> that is never closed. */

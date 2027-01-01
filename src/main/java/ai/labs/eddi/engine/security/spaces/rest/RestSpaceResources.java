@@ -18,6 +18,7 @@ import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultGrantImpactAnalyzer;
 import ai.labs.eddi.secrets.VaultGrantRequests;
+import ai.labs.eddi.secrets.VaultGrantService;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -69,6 +70,10 @@ public class RestSpaceResources implements IRestSpaceResources {
      */
     @Inject
     VaultGrantImpactAnalyzer grantImpactAnalyzer;
+
+    /** Records who changed a secret's lists. */
+    @Inject
+    VaultGrantService grantService;
 
     @Inject
     public RestSpaceResources(ResourceAccessGuard accessGuard, ISecretProvider secretProvider, SecretResolver secretResolver,
@@ -128,8 +133,9 @@ public class RestSpaceResources implements IRestSpaceResources {
         }
         try {
             String createWarning = null;
-            boolean exists = exists(reference);
-            if (!exists) {
+            SecretMetadata before = stored(reference);
+            boolean defaultsGrant = false;
+            if (before == null) {
                 try {
                     VaultGrantRequests.requireGrantOnCreate(grantEnforcement, allowedAgents);
                     VaultGrantRequests.requireHostsOnCreate(grantEnforcement, body.allowedHosts());
@@ -138,6 +144,7 @@ public class RestSpaceResources implements IRestSpaceResources {
                 }
                 if (allowedAgents == null) {
                     // warn / off: the convenience those modes opted into, said here.
+                    defaultsGrant = true;
                     allowedAgents = List.of(SecretMetadata.WILDCARD_AGENT);
                 }
                 // As on RestSecretStore: refused (409) under enforce unless every node is
@@ -153,12 +160,49 @@ public class RestSpaceResources implements IRestSpaceResources {
                     createWarning = check.message();
                 }
             }
-            secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
-            // A model built with the old key, or with the unresolved reference, is cached
-            // downstream — the same reason RestSecretStore always invalidates.
-            secretResolver.invalidateCache(reference);
+            // The defaulted wildcard is not a list that was sent.
+            List<String> sentAgents = defaultsGrant ? null : allowedAgents;
+            boolean sendsLists = sentAgents != null || allowedHosts != null;
+            ISecretProvider.GrantWrite write;
+            try {
+                // A default for a new secret only: see RestSecretStore.
+                write = defaultsGrant
+                        ? secretProvider.storeGrantingAllOnCreate(reference, body.value(), body.description(), allowedHosts)
+                        : secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
+            } catch (ISecretProvider.WriteOutcomeUnknownException e) {
+                // It may be stored: neither the old value nor the old lists may stay cached.
+                try {
+                    secretResolver.invalidateCache(reference);
+                } catch (RuntimeException eviction) {
+                    e.addSuppressed(eviction); // Logged with it; the caller must learn of the write.
+                }
+                if (sendsLists && e.isUpdate() && grantService != null) {
+                    grantService.recordAttemptedGrantEdit(reference, sentAgents, allowedHosts, accessGuard.currentPrincipal(), "space");
+                }
+                throw e;
+            }
+            boolean recorded;
+            try {
+                // A model built with the old key, or with the unresolved reference, is cached
+                // downstream — the same reason RestSecretStore always invalidates. Before the
+                // ledger entry, so a slow ledger does not keep a revoked agent or host in use.
+                secretResolver.invalidateCache(reference);
+            } finally {
+                recorded = !sendsLists || write.before() == null || grantService == null
+                        || grantService.recordGrantEdit(write, accessGuard.currentPrincipal(), "space");
+            }
             LOGGER.infof("Space secret stored: %s/%s by '%s'", sanitize(tenant), sanitize(keyName), sanitize(accessGuard.currentPrincipal()));
-            var ok = Response.ok(toSecret(secretProvider.getMetadata(reference)));
+            // As stored: storing a value works also while the grant awaits confirmation.
+            var ok = Response.ok(toSecret(secretProvider.getStoredMetadata(reference)));
+            if (createWarning == null && secretProvider.isGrantUnverified(reference)) {
+                createWarning = "The value was stored, but this secret is not used until an administrator confirms its allowed agents and "
+                        + "hosts, or you store it again with both lists.";
+            }
+            if (!recorded) {
+                createWarning = createWarning == null
+                        ? VaultGrantService.AUDIT_LOST_WARNING
+                        : createWarning + " " + VaultGrantService.AUDIT_LOST_WARNING;
+            }
             if (createWarning != null) {
                 // One header line: the message is built from ids and references, never a
                 // value, and carries no line breaks.
@@ -276,12 +320,12 @@ public class RestSpaceResources implements IRestSpaceResources {
         }
     }
 
-    private boolean exists(SecretReference reference) throws ISecretProvider.SecretProviderException {
+    /** The secret as stored, or {@code null} when there is none. */
+    private SecretMetadata stored(SecretReference reference) throws ISecretProvider.SecretProviderException {
         try {
-            secretProvider.getMetadata(reference);
-            return true;
+            return secretProvider.getStoredMetadata(reference);
         } catch (ISecretProvider.SecretNotFoundException e) {
-            return false;
+            return null;
         }
     }
 

@@ -170,7 +170,7 @@ function QuestionBubble({ content, delay }: { content: string | null; delay: num
         </div>
         <div className="flex flex-col items-end gap-1">
           <div className="bg-foreground/10 text-foreground rounded-2xl rounded-ee-md px-4 py-2.5">
-            <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">{content ?? ""}</p>
+            <p dir="auto" className="text-sm whitespace-pre-wrap break-words leading-relaxed">{content ?? ""}</p>
           </div>
         </div>
       </div>
@@ -328,7 +328,7 @@ function SynthesisCard({ content, delay }: { content: string; delay: number }) {
           collapsible && !expanded && "max-h-72",
         )}
       >
-        <div className="prose prose-sm dark:prose-invert max-w-none overflow-hidden text-foreground [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
+        <div dir="auto" className="prose prose-sm dark:prose-invert max-w-none overflow-hidden text-foreground [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
           {isAgentFailurePlaceholder(content) ? (
             <AgentFailedNotice />
           ) : (
@@ -501,7 +501,7 @@ function LiveRow() {
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary animate-bounce" style={{ animationDelay: "160ms" }} />
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary animate-bounce" style={{ animationDelay: "320ms" }} />
       </span>
-      {t("Workforce.board.stillDiscussing", "The task force is still discussing…")}
+      {t("Workforce.board.stillDiscussing", "The team is still discussing…")}
     </div>
   );
 }

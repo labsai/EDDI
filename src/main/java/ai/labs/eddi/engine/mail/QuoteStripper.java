@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.mail;
 
+import ai.labs.eddi.modules.ingestion.HtmlNodes;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -19,6 +20,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -64,11 +66,9 @@ public final class QuoteStripper {
             Pattern.compile("^op\\s.{3,300}\\sschreef.{0,300}:$", Pattern.CASE_INSENSITIVE));
 
     /*
-     * Possessive, so a failed match cannot re-split a run of blanks: with the old
-     * "\s*\**\s*:" the two \s* could divide the same whitespace run in
-     * quadratically many ways when no colon followed ("from" + 50,000 spaces + "x"
-     * took seconds). Neither blanks nor stars can be the ':' or letter that
-     * follows, so giving no characters back loses no match.
+     * Possessive, so a failed match does not divide a run of blanks in other ways.
+     * Neither blanks nor stars can be the ':' or letter that follows, so giving no
+     * characters back loses no match.
      */
     private static final String LABEL_PREFIX = "^\\**+\\s*+";
     private static final String LABEL_SUFFIX = "\\s*+(?:\\*\\s*+)*+:";
@@ -82,15 +82,21 @@ public final class QuoteStripper {
     private static final Pattern SUBJECT_LABEL = Pattern.compile(LABEL_PREFIX + "(subject|betreff|objet)" + LABEL_SUFFIX + ".*",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
+    /** The label a header block flattened into one paragraph starts with. */
+    private static final Pattern HEADER_BLOCK_START = Pattern.compile("^\\s*+(?:from|von|de)\\s*+:",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
     /**
-     * Outlook's header block flattened into one paragraph, as in its HTML: From,
-     * Sent/Date, To and Subject, in that order. Without the Subject label a
-     * sender's own "From: Vienna / Date: 12 December / To: Berlin" paragraph
-     * matched and was cut with everything after it (branch review B-d8).
+     * The labels that follow it: group 1 Sent/Date, group 2 To, group 3 Subject.
      */
-    private static final Pattern HEADER_BLOCK_TEXT = Pattern.compile(
-            "^\\s*(from|von|de)\\s*:.{1,400}?\\b(sent|date|gesendet|datum|envoy[ée])\\s*:.{1,400}?\\b(to|an|[àa])\\s*:.{1,400}?\\b(subject|betreff|objet)\\s*:.*",
-            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL);
+    private static final Pattern HEADER_BLOCK_LABEL = Pattern.compile(
+            "\\b(?:(sent|date|gesendet|datum|envoy[ée])|(to|an|[àa])|(subject|betreff|objet))\\s*+:",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    /**
+     * Characters (code points) between one label of a header block and the next.
+     */
+    private static final int MAX_LABEL_GAP = 400;
 
     private static final Pattern ORIGINAL_MESSAGE = Pattern.compile(
             "^\\s*-{2,}\\s*(original message|ursprüngliche nachricht|message d'origine|mensaje original|messaggio originale)\\s*-{2,}\\s*$",
@@ -101,7 +107,10 @@ public final class QuoteStripper {
      */
     private static final int MAX_HEADER_BLOCK_CHARS = 4000;
 
-    /** Characters of candidate text the Outlook search may read in one document. */
+    /**
+     * Characters of candidate text, and nodes walked to collect it, the Outlook
+     * search may read in one document.
+     */
     private static final long HEADER_SEARCH_BUDGET = 2_000_000;
 
     private static final Pattern UNDERSCORE_RULE = Pattern.compile("^\\s*_{10,}\\s*$");
@@ -389,13 +398,15 @@ public final class QuoteStripper {
      * <p>
      * Linear in the document: an element's text includes all of its descendants, so
      * asking every candidate for it costs size times depth on deeply nested markup.
-     * Subtree text sizes are computed once, bottom-up; only candidates small enough
-     * to be a header block are materialised, deepest first, within a total budget.
-     * Running out of budget means "not recognised" — the history is kept, which
-     * costs tokens, never content.
+     * Subtree sizes are computed once, bottom-up; only candidates small enough to
+     * be a header block are materialised, deepest first, within a total budget.
+     * Nodes count as well as text: a subtree of empty elements or comments has no
+     * text and is walked all the same. Running out of budget means "not recognised"
+     * — the history is kept, which costs tokens, never content.
      */
     static Element outlookHeaderElement(Document doc) {
         Map<Element, Integer> textLength = new IdentityHashMap<>();
+        Map<Element, Integer> nodeCount = new IdentityHashMap<>();
         List<Element> postOrder = new ArrayList<>();
         NodeTraversor.traverse(new NodeVisitor() {
             @Override
@@ -406,14 +417,17 @@ public final class QuoteStripper {
             public void tail(Node node, int depth) {
                 if (node instanceof Element element) {
                     long length = 0;
+                    int nodes = element.childNodeSize();
                     for (Node child : element.childNodes()) {
                         if (child instanceof TextNode text) {
                             length += text.getWholeText().length();
                         } else if (child instanceof Element childElement) {
                             length += textLength.getOrDefault(childElement, 0);
+                            nodes += nodeCount.getOrDefault(childElement, 0);
                         }
                     }
                     textLength.put(element, (int) Math.min(Integer.MAX_VALUE, length));
+                    nodeCount.put(element, nodes);
                     if ("p".equals(element.normalName()) || "div".equals(element.normalName())) {
                         postOrder.add(element);
                     }
@@ -426,17 +440,62 @@ public final class QuoteStripper {
             if (length > MAX_HEADER_BLOCK_CHARS || length == 0) {
                 continue;
             }
-            budget -= length;
+            budget -= length + nodeCount.get(candidate);
             if (budget < 0) {
                 return null;
             }
             // Post-order: a candidate's descendants were tried first, so the first
             // match is the deepest one.
-            if (HEADER_BLOCK_TEXT.matcher(candidate.text()).matches()) {
+            if (isHeaderBlock(candidate.text())) {
                 return candidate;
             }
         }
         return null;
+    }
+
+    /**
+     * Whether a text starts with Outlook's header block flattened into one
+     * paragraph, as in its HTML: From, Sent/Date, To and Subject, in that order,
+     * each 1 to {@link #MAX_LABEL_GAP} characters behind the one before it. Without
+     * the Subject label a sender's own "From: Vienna / Date: 12 December / To:
+     * Berlin" paragraph matched and was cut with everything after it.
+     * <p>
+     * One pass over the labels, not one regular expression for the whole block. For
+     * each label only the latest place it can stand matters, because that is the
+     * one nearest to whatever follows; the place before that is kept for a label
+     * that follows without a gap.
+     */
+    static boolean isHeaderBlock(String text) {
+        Matcher start = HEADER_BLOCK_START.matcher(text);
+        if (!start.lookingAt()) {
+            return false;
+        }
+        // Per label (0 is From): where its latest and second latest match ended, as
+        // characters from the start of the text, or -1.
+        int[] latest = {text.codePointCount(0, start.end()), -1, -1};
+        int[] previous = {-1, -1, -1};
+        int index = start.end();
+        int position = latest[0];
+        Matcher label = HEADER_BLOCK_LABEL.matcher(text);
+        for (boolean found = label.find(index); found; found = label.find()) {
+            position += text.codePointCount(index, label.start());
+            int kind = label.start(1) >= 0 ? 1 : label.start(2) >= 0 ? 2 : 3;
+            boolean follows = isWithinGap(latest[kind - 1], position) || isWithinGap(previous[kind - 1], position);
+            if (follows && kind == 3) {
+                return true;
+            }
+            position += text.codePointCount(label.start(), label.end());
+            index = label.end();
+            if (follows) {
+                previous[kind] = latest[kind];
+                latest[kind] = position;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isWithinGap(int labelEnd, int nextLabelStart) {
+        return labelEnd >= 0 && nextLabelStart > labelEnd && nextLabelStart - labelEnd <= MAX_LABEL_GAP;
     }
 
     private static boolean stripGmail(Document doc) {
@@ -472,7 +531,7 @@ public final class QuoteStripper {
         if (hasContentAfter(quote)) {
             return false;
         }
-        attributions.forEach(Element::remove);
+        HtmlNodes.removeAll(attributions);
         Element previous = quote.previousElementSibling();
         while (previous != null && "br".equals(previous.tagName())) {
             // Apple Mail puts a <br class="Apple-interchange-newline"> between the
@@ -530,7 +589,7 @@ public final class QuoteStripper {
             return false;
         }
         Element copy = container.clone();
-        copy.select("blockquote, .gmail_attr").remove();
+        HtmlNodes.removeAll(copy.select("blockquote, .gmail_attr"));
         // Older Gmail writes "On … wrote:" as a bare text node in the container.
         String rest = copy.text().strip();
         return !rest.isEmpty() && !isAttribution(rest);
@@ -565,18 +624,15 @@ public final class QuoteStripper {
 
     /** Removes {@code element} and everything after it in document order. */
     private static void removeFromHereToEnd(Element element) {
-        Element current = element;
-        while (current != null && !"body".equals(current.tagName())) {
-            Element parent = current.parent();
-            List<Node> following = new ArrayList<>();
-            for (Node sibling = current.nextSibling(); sibling != null; sibling = sibling.nextSibling()) {
-                following.add(sibling);
-            }
-            following.forEach(Node::remove);
+        List<Node> rest = new ArrayList<>();
+        for (Element current = element; current != null && !"body".equals(current.tagName()); current = current.parent()) {
             if (current == element) {
-                current.remove();
+                rest.add(element);
             }
-            current = parent;
+            for (Node sibling = current.nextSibling(); sibling != null; sibling = sibling.nextSibling()) {
+                rest.add(sibling);
+            }
         }
+        HtmlNodes.removeAll(rest);
     }
 }

@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.teams;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.RatingConfig;
+import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.api.IRestConversationRating.RatingRequest;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -51,7 +52,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * it.</li>
  * </ul>
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsFeedback {
@@ -214,7 +215,7 @@ public class TeamsFeedback {
             metrics.activity(TeamsMetrics.FEEDBACK_UNKNOWN_MESSAGE);
             return;
         }
-        String clicker = TeamsUserIdentity.eddiUserId(tenantId, activity.fromAadObjectId());
+        String clicker = TeamsUserIdentity.eddiUserId(appId, tenantId, activity.fromAadObjectId());
         TeamsReply rated = reply.get();
         // The row names who the reply was for; the descriptor is asked as well, so a
         // conversation that changed hands (or was erased) is not rated in the old
@@ -230,7 +231,7 @@ public class TeamsFeedback {
                     new RatingRequest(score, List.of(), comment, TeamsChannelType.ID));
             LOGGER.debugf("[TEAMS] Feedback on message %s stored as rating %s", sanitize(messageId), sanitize(stored.id()));
             metrics.activity(TeamsMetrics.FEEDBACK_RECORDED);
-        } catch (WebApplicationException e) {
+        } catch (WebApplicationException | ProcessingRestrictedException e) {
             // Ratings switched off since, the window closed, the step gone, or the
             // user's processing restricted: the same refusals the REST endpoint gives.
             LOGGER.infof("[TEAMS] Feedback on message %s was not stored: %s", sanitize(messageId), sanitize(e.getMessage()));

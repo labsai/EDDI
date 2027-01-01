@@ -7,6 +7,10 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
@@ -36,6 +40,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -277,16 +282,25 @@ public class PostgresScheduleStore implements IScheduleStore {
      * operator decide (attribute them, or delete them wholesale).
      */
     /**
+     * The metadata markers of the deployment's own maintenance schedules. They
+     * belong to no user by design, and only the server can set the markers (a
+     * client schedule claiming one is refused by {@code RestScheduleStore}). A new
+     * ownerless system schedule adds its marker here.
+     */
+    static final List<String> SYSTEM_SCHEDULE_MARKERS = List.of(AlertSchedules.METADATA_TYPE_KEY, HitlAutonomySchedules.METADATA_TYPE_KEY,
+            HealthSchedules.METADATA_TYPE_KEY, DocumentJobSchedules.METADATA_TYPE_KEY, DocumentLibrarySchedules.METADATA_TYPE_KEY,
+            AuditCheckpointSchedules.METADATA_TYPE_KEY);
+
+    /**
      * Schedules without an owner, less the deployment's own maintenance schedules
-     * ({@code alerts-maintenance}, {@code hitl-autonomy-maintenance}): they belong
-     * to no user by design, so counting them warned on every restart of every
-     * deployment about rows nobody has to attribute. Recognised by the metadata
-     * marker that only the server can set (a client schedule claiming it is
-     * refused).
+     * ({@link #SYSTEM_SCHEDULE_MARKERS}): counting them warned on every restart of
+     * every deployment about rows nobody has to attribute, and told the operator to
+     * delete them.
      */
     static final String UNATTRIBUTABLE_SCHEDULES_QUERY = "SELECT COUNT(*) FROM eddi_schedules WHERE user_id IS NULL"
-            + " AND (metadata IS NULL OR (metadata->>'" + AlertSchedules.METADATA_TYPE_KEY + "' IS NULL AND metadata->>'"
-            + HitlAutonomySchedules.METADATA_TYPE_KEY + "' IS NULL))";
+            + " AND (metadata IS NULL OR (" + SYSTEM_SCHEDULE_MARKERS.stream().map(marker -> "metadata->>'" + marker + "' IS NULL")
+                    .collect(Collectors.joining(" AND "))
+            + "))";
 
     private static void warnAboutUnattributableSchedules(Statement stmt) {
         // Purely diagnostic: schema initialisation must never fail because a count
@@ -488,8 +502,12 @@ public class PostgresScheduleStore implements IScheduleStore {
                 UPDATE eddi_schedules SET name=?, agent_id=?, tenant_id=?, user_id=?, trigger_type=?, cron_expression=?,
                     heartbeat_interval_seconds=?, conversation_strategy=?, max_cost_per_fire=?,
                     next_fire=CASE WHEN fire_status IN ('CLAIMED', 'FAILED', 'DEAD_LETTERED') THEN next_fire ELSE ? END,
-                    metadata=CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'
-                        THEN COALESCE(?::jsonb, '{}'::jsonb) || '{"turnOrigin":"email"}'::jsonb ELSE ?::jsonb END,
+                    metadata=CASE WHEN metadata->'emailApprovalGate' IS NOT NULL
+                        THEN COALESCE(CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'
+                            THEN COALESCE(?::jsonb, '{}'::jsonb) || '{"turnOrigin":"email"}'::jsonb ELSE ?::jsonb END, '{}'::jsonb)
+                            || jsonb_build_object('emailApprovalGate', metadata->'emailApprovalGate')
+                        ELSE CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'
+                            THEN COALESCE(?::jsonb, '{}'::jsonb) || '{"turnOrigin":"email"}'::jsonb ELSE ?::jsonb END END,
                     updated_at=?,
                     message=?, one_time_at=?, time_zone=?, environment=?, agent_version=?, allow_self_scheduling=?
                 WHERE id=?
@@ -505,20 +523,22 @@ public class PostgresScheduleStore implements IScheduleStore {
             ps.setString(8, schedule.getConversationStrategy());
             setNullableDouble(ps, 9, schedule.getMaxCostPerFire());
             setNullableEpoch(ps, 10, schedule.getNextFire());
-            // Twice: the CASE above keeps a stored origin taint (email plan v3 §5.3)
-            // inside this one UPDATE, so a caller's copy read before a tainted write
-            // landed cannot write the taint away.
+            // Four times: the CASE above keeps a stored origin taint (email plan v3 §5.3)
+            // and a stored email approval gate inside this one UPDATE, so a caller's
+            // copy read before a tainted or gated write landed cannot write either away.
             String metadata = serializeMetadata(schedule.getMetadata());
             ps.setString(11, metadata);
             ps.setString(12, metadata);
-            setNullableEpoch(ps, 13, schedule.getUpdatedAt());
-            ps.setString(14, schedule.getMessage());
-            ps.setString(15, schedule.getOneTimeAt());
-            ps.setString(16, schedule.getTimeZone());
-            ps.setString(17, schedule.getEnvironment());
-            ps.setInt(18, schedule.getAgentVersion());
-            ps.setBoolean(19, schedule.isAllowSelfScheduling());
-            ps.setString(20, scheduleId);
+            ps.setString(13, metadata);
+            ps.setString(14, metadata);
+            setNullableEpoch(ps, 15, schedule.getUpdatedAt());
+            ps.setString(16, schedule.getMessage());
+            ps.setString(17, schedule.getOneTimeAt());
+            ps.setString(18, schedule.getTimeZone());
+            ps.setString(19, schedule.getEnvironment());
+            ps.setInt(20, schedule.getAgentVersion());
+            ps.setBoolean(21, schedule.isAllowSelfScheduling());
+            ps.setString(22, scheduleId);
             int rows = ps.executeUpdate();
             if (rows == 0) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
@@ -1525,6 +1545,25 @@ public class PostgresScheduleStore implements IScheduleStore {
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to mark failed: " + scheduleId, e);
+        }
+    }
+
+    @Override
+    public void releaseClaim(String scheduleId, String expectedFireId, Instant nextRetryAt) throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        long nowMs = Instant.now().toEpochMilli();
+        String sql = """
+                UPDATE eddi_schedules SET fire_status='FAILED', next_retry_at=?,
+                    claimed_by=NULL, claimed_at=NULL, updated_at=?
+                WHERE id=?""" + fenceOn(expectedFireId);
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, nextRetryAt.toEpochMilli());
+            ps.setLong(2, nowMs);
+            ps.setString(3, scheduleId);
+            bindFence(ps, 4, expectedFireId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to release claim: " + scheduleId, e);
         }
     }
 

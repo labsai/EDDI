@@ -69,6 +69,11 @@ final class TaskSpend implements PaidCallGate {
         return new Call(admission);
     }
 
+    @Override
+    public boolean ceilingApplies() {
+        return memory != null && LlmSpendGate.ceilingApplies(LlmSpendGate.effectiveCeiling(memory));
+    }
+
     private final class Call implements PaidCall {
         private final LlmSpendGate.Admission admission;
 

@@ -5,6 +5,7 @@
 package ai.labs.eddi.secrets.crypto;
 
 import ai.labs.eddi.secrets.model.EncryptedDek;
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 import ai.labs.eddi.secrets.persistence.PersistenceException;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,6 +62,35 @@ class VaultSaltManagerTest {
 
             assertArrayEquals(existingSalt, saltManager.getSalt());
             assertFalse(saltManager.isUsingLegacySalt());
+        }
+
+        @Test
+        @DisplayName("a salt entry without text stops the start and says to restore it, not to check the connection; no new salt is written")
+        void damagedSalt() {
+            when(persistence.getMetaValue(VaultSaltManager.SALT_META_KEY))
+                    .thenThrow(new DamagedMetadataException(VaultSaltManager.SALT_META_KEY));
+
+            var failure = assertThrows(IllegalStateException.class, () -> saltManager.initialize());
+
+            assertTrue(failure.getMessage().contains(VaultSaltManager.SALT_META_KEY), failure.getMessage());
+            assertTrue(failure.getMessage().contains("from a backup"), failure.getMessage());
+            assertFalse(failure.getMessage().contains("connection"), failure.getMessage());
+            verify(persistence, never()).setMetaValueIfAbsent(anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("a left-over marker without text is removed once the salt is persisted")
+        void damagedMarkersAreRemoved() {
+            when(persistence.getMetaValue(VaultSaltManager.SALT_META_KEY)).thenReturn(Base64.getEncoder().encodeToString(OTHER_SALT));
+            for (String marker : List.of(VaultSaltManager.PENDING_SALT_META_KEY, VaultSaltManager.LEGACY_SALT_SEEN_META_KEY)) {
+                when(persistence.getMetaValue(marker)).thenThrow(new DamagedMetadataException(marker));
+            }
+
+            saltManager.initialize();
+
+            assertArrayEquals(OTHER_SALT, saltManager.getSalt());
+            verify(persistence).deleteMetaValue(VaultSaltManager.PENDING_SALT_META_KEY);
+            verify(persistence).deleteMetaValue(VaultSaltManager.LEGACY_SALT_SEEN_META_KEY);
         }
 
         @Test

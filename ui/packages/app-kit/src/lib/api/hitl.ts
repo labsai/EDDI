@@ -162,6 +162,9 @@ export interface PendingApprovalSummary {
   pendingMemberId?: string | null;
   /** What a HUMAN_TURN asks for: `TURN`, `TIE_BREAK` or `TASK`. */
   pendingKind?: "TURN" | "TIE_BREAK" | "TASK" | string | null;
+  /** `true` when the member the turn waits on was taken out of the group since:
+   *  they can no longer answer, so the owner cancels or waits for the timeout. */
+  pendingMemberRemoved?: boolean | null;
 }
 
 /** Group discussion approval request body. */
@@ -211,8 +214,17 @@ export interface PendingToolCallView {
   arguments?: string | null;
   /** When true, the call cannot be executed on resume and cannot be amended. */
   argsTruncated: boolean;
+  /** Why, when `argsTruncated` is true; absent on an older server. */
+  argsNotShownReason?: "TOO_LARGE" | "NOT_ONE_JSON_OBJECT" | null;
   /** The requireApproval pattern that gated this call, e.g. "mcp:*". */
   gateReason?: string | null;
+  /**
+   * Why a rule, not a pattern, demands this approval: text the server or the
+   * agent's author wrote, never the call's arguments. Present only on such a
+   * call, together with `mandatoryReasonCode`; its arguments cannot be amended.
+   */
+  mandatorySummary?: string | null;
+  mandatoryReasonCode?: string | null;
   /**
    * True when `requestPreview` is backed by a fingerprint that will be
    * re-checked immediately before execution — false for every non-http tool
@@ -371,6 +383,8 @@ export interface ApprovalRule {
   pendingMessage?: string | null;
   /** Context blocks for the calls this rule governs; `call.*` is available. At most 4. */
   context?: ApprovalContextBlock[] | null;
+  /** The category decisions on these calls are recorded under. Default `tool:<gating pattern>`. */
+  approvalCategory?: string | null;
 }
 
 /** Agent-level HITL configuration. */
@@ -398,6 +412,66 @@ export interface AgentHitlConfig {
   notify?: HitlNotifyConfig | null;
   /** What the approver sees next to the decision — draft, sources, claims. At most 8 blocks. */
   approvalContext?: ApprovalContextBlock[] | null;
+  /** What an approver may change, and how decisions are classified. */
+  review?: HitlReviewConfig | null;
+  /** Spot checks of ungated tool calls, and earned autonomy. */
+  oversight?: OversightConfig | null;
+}
+
+/** `hitlConfig.review` of an agent (backend `HitlReviewConfig`). */
+export interface HitlReviewConfig {
+  /** An approver may approve a rule pause with their own answer. Default false. */
+  allowAnswerEdits?: boolean | null;
+  /** Default `OUTPUT_GUARDRAILS`. */
+  screenEdits?: "OUTPUT_GUARDRAILS" | "NONE" | null;
+  /** 1..65536, default 16000. */
+  maxEditChars?: number | null;
+  /** Default `rule:<agentId>`. */
+  approvalCategory?: string | null;
+  /** Code → label. Present, it replaces the built-in vocabulary. */
+  reasonCodes?: Record<string, string> | null;
+}
+
+/** `hitlConfig.oversight` (backend `OversightConfig`). See docs/hitl-oversight.md. */
+export interface OversightConfig {
+  sampledAudit?: SampledAuditConfig | null;
+  autonomyPolicy?: AutonomyPolicyConfig | null;
+}
+
+export interface SampledAuditConfig {
+  rules?: SampledAuditRule[] | null;
+  /** 1..1000, default 50. */
+  maxSamplesPerCategoryPerDay?: number | null;
+  /** ISO-8601, PT1H..P30D, default P3D. */
+  reviewWithin?: string | null;
+  includeResult?: boolean | null;
+}
+
+export interface SampledAuditRule {
+  /** A tool-approval pattern, matched against the calls the gate allowed. */
+  match?: string | null;
+  /** 0..1, required. */
+  rate?: number | null;
+  /** Default `tool:<match>`. */
+  category?: string | null;
+}
+
+export interface AutonomyPolicyConfig {
+  defaults?: AutonomyCategoryPolicy | null;
+  /** Only the categories named here are evaluated. */
+  categories?: Record<string, AutonomyCategoryPolicy | null> | null;
+}
+
+/** An absent field comes from `defaults`, then from the built-in default. */
+export interface AutonomyCategoryPolicy {
+  promoteAfter?: number | null;
+  minUneditedRate?: number | null;
+  window?: string | null;
+  demoteOnReasonCodes?: string[] | null;
+  demoteOnFlaggedSamples?: number | null;
+  promotedSampleRate?: number | null;
+  cooldownAfterDemotion?: string | null;
+  evidenceChannels?: string[] | null;
 }
 
 /** Backend `hitlConfig.onRejection`. */
@@ -428,6 +502,18 @@ export const MAX_NOTIFY_INTEGRATION_NAME = 255;
 /** Mirrors `HitlConfigValidation.MAX_NOTIFY_RECIPIENTS`. */
 export const MAX_NOTIFY_RECIPIENTS = 20;
 
+/** A group's `hitlConfig.review` (`GroupHitlReviewConfig`). */
+export interface GroupHitlReviewConfig {
+  /** An approver may replace a task's result or a synthesis phase's output. Absent = false. */
+  allowResultEdits?: boolean | null;
+  /** Longest edited result in characters, 1..65536. Absent = 16000. */
+  maxEditChars?: number | null;
+  /** Phase name to approval category; absent = derived from the group and phase. */
+  phaseCategories?: Record<string, string> | null;
+  /** Code to label; replaces the built-in reasons. Edited in the JSON only. */
+  reasonCodes?: Record<string, string> | null;
+}
+
 /** Group-level HITL configuration (extends agent-level with granularity). */
 export interface GroupHitlConfig {
   approvalTimeout?: string | null;
@@ -440,10 +526,22 @@ export interface GroupHitlConfig {
    * not count. Absent = false.
    */
   approvalCompletesBacklogTask?: boolean;
+  /**
+   * Standing teams: how many paused cadence runs may be set aside while new ones
+   * start (0 to 10). Absent = 0: a paused run holds the whole team.
+   */
+  maxPausedCadenceRuns?: number | null;
+  /**
+   * Standing teams: a run that ends without completing keeps the tasks it had
+   * finished. Absent = false: all of them return to the backlog.
+   */
+  stoppedRunKeepsFinishedTasks?: boolean;
   /** What the approver sees next to the decision; `group.*` is available. At most 8 blocks. */
   approvalContext?: ApprovalContextBlock[] | null;
   /** `notify.slack` only — the backend refuses `notify.email` for groups (6.8+). */
   notify?: HitlNotifyConfig | null;
+  /** What an approver may edit and how decisions are recorded; absent = approve or reject only. */
+  review?: GroupHitlReviewConfig | null;
 }
 
 // ── SSE payload types (group surface) ─────────────────────────────

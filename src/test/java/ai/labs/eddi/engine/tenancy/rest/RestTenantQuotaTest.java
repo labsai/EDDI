@@ -8,6 +8,8 @@ import ai.labs.eddi.engine.tenancy.InMemoryTenantQuotaStore;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
+import ai.labs.eddi.engine.tenancy.model.TenantQuotaUpdate;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.NotFoundException;
@@ -82,9 +84,43 @@ class RestTenantQuotaTest {
      * opposite of what an admin typing a negative number means. A blank tenant id
      * created a row nothing could reach.
      */
+    /**
+     * health F1: a PUT body that left out maxAgentsPerTenant was stored as 0 and
+     * every deployment of the tenant was refused with a 429. The body goes through
+     * Jackson here, as over HTTP: a constructed TenantQuota cannot be "absent".
+     */
+    @Test
+    void shouldRejectABodyThatLeavesOutALimitNamingIt() throws Exception {
+        var body = new ObjectMapper().readValue("""
+                {"tenantId":"default","enabled":true,"maxConversationsPerDay":-1,"maxApiCallsPerMinute":-1,"maxMonthlyCostUsd":100}
+                """, TenantQuotaUpdate.class);
+
+        var refused = assertThrows(BadRequestException.class, () -> restTenantQuota.updateQuota(TENANT_ID, body));
+
+        assertTrue(refused.getMessage().contains("missing: maxAgentsPerTenant."), refused.getMessage());
+        assertEquals(-1, quotaStore.getQuota(TENANT_ID).maxAgentsPerTenant(), "a refused PUT writes nothing");
+    }
+
+    @Test
+    void shouldNameEveryMissingFieldAndAcceptAnExplicitZero() throws Exception {
+        var mapper = new ObjectMapper();
+        var refused = assertThrows(BadRequestException.class,
+                () -> restTenantQuota.updateQuota(TENANT_ID, mapper.readValue("{\"maxAgentsPerTenant\":5}", TenantQuotaUpdate.class)));
+        assertTrue(refused.getMessage().contains("maxConversationsPerDay, maxApiCallsPerMinute, maxMonthlyCostUsd, enabled"),
+                refused.getMessage());
+
+        var zero = mapper.readValue("""
+                {"maxConversationsPerDay":0,"maxAgentsPerTenant":0,"maxApiCallsPerMinute":0,"maxMonthlyCostUsd":0,"enabled":true}
+                """, TenantQuotaUpdate.class);
+        try (Response response = restTenantQuota.updateQuota(TENANT_ID, zero)) {
+            assertEquals(200, response.getStatus());
+        }
+        assertEquals(0, quotaStore.getQuota(TENANT_ID).maxAgentsPerTenant());
+    }
+
     @Test
     void shouldRejectAnEmptyBodyWithBadRequestNot500() {
-        assertThrows(BadRequestException.class, () -> restTenantQuota.updateQuota(TENANT_ID, null));
+        assertThrows(BadRequestException.class, () -> restTenantQuota.updateQuota(TENANT_ID, (TenantQuota) null));
     }
 
     @Test

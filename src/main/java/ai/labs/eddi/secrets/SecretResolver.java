@@ -591,7 +591,7 @@ public class SecretResolver {
         // parameter carrying one fails closed via requireResolved().
         if (SecretReference.isReservedKeyName(ref.keyName())) {
             LOGGER.warnf("Refusing to resolve reserved vault reference %s via a configuration/template — this namespace is "
-                    + "readable only by the internal service that owns it", fullMatch);
+                    + "readable only by the internal service that owns it", sanitize(fullMatch));
             resolveErrorCounter.increment();
             return fullMatch;
         }
@@ -632,7 +632,7 @@ public class SecretResolver {
         }
         if (grantEnforcement == VaultGrantGate.Mode.ENFORCE) {
             LOGGER.warnf("Vault reference %s not resolved: the vault changed during each of %d attempts, so its grant could not be "
-                    + "bound to the value read", SecretReference.describe(fullMatch), GRANT_BINDING_ATTEMPTS);
+                    + "bound to the value read", sanitize(SecretReference.describe(fullMatch)), GRANT_BINDING_ATTEMPTS);
             resolveErrorCounter.increment();
             // Transient, not a missing secret: a retry once the change settles succeeds,
             // so a caller answers 503 rather than reporting a broken configuration.
@@ -645,7 +645,7 @@ public class SecretResolver {
         // in place only if that read cannot produce a value either.
         LOGGER.warnf("Vault reference %s: the vault changed during each of %d attempts, so its grant is not bound to the value read; "
                 + "under eddi.vault.grant-enforcement=warn it is resolved against the grant read now",
-                SecretReference.describe(fullMatch), GRANT_BINDING_ATTEMPTS);
+                sanitize(SecretReference.describe(fullMatch)), GRANT_BINDING_ATTEMPTS);
         return resolveOnce(ref, fullMatch, access);
     }
 
@@ -855,7 +855,7 @@ public class SecretResolver {
                     sanitize(cause.getMessage()));
             refuse(ref, access, null, "its grant could not be read", true);
         }
-        LOGGER.errorf("Failed to resolve vault reference: %s — %s", SecretReference.describe(fullMatch), sanitize(cause.getMessage()));
+        LOGGER.errorf("Failed to resolve vault reference: %s — %s", sanitize(SecretReference.describe(fullMatch)), sanitize(cause.getMessage()));
         return fullMatch;
     }
 
@@ -868,7 +868,7 @@ public class SecretResolver {
 
     /** A reference to a secret that does not exist, left in place. */
     private String absent(String fullMatch) {
-        LOGGER.warnf("Vault reference not found: %s — passing through unchanged", fullMatch);
+        LOGGER.warnf("Vault reference not found: %s — passing through unchanged", sanitize(fullMatch));
         resolveErrorCounter.increment();
         return fullMatch;
     }
@@ -1297,7 +1297,7 @@ public class SecretResolver {
         }
         if (grantEnforcement == VaultGrantGate.Mode.ENFORCE) {
             LOGGER.warnf("Vault reference %s not resolved: the vault changed during each of %d attempts, so its grant could not be "
-                    + "bound to the value read", SecretReference.describe(reference), GRANT_BINDING_ATTEMPTS);
+                    + "bound to the value read", sanitize(SecretReference.describe(reference)), GRANT_BINDING_ATTEMPTS);
             resolveErrorCounter.increment();
             throw new SecretChangingException(SecretReference.describe(reference)
                     + " is being changed, so its grant cannot be bound to the value read. Retry shortly.");
@@ -1455,14 +1455,17 @@ public class SecretResolver {
     /**
      * @param unavailable
      *            the grant could not be read at all (a provider outage), which says
-     *            nothing about what it allows: still refused, but as a temporary
-     *            condition ({@link SecretChangingException}: 503, not counted as a
-     *            refusal, retried by background work instead of dead-lettered)
+     *            nothing about what it allows: still refused, but as a condition
+     *            that may pass ({@link SecretChangingException}: 503, not counted
+     *            as a refusal, retried by background work instead of dead-lettered)
      */
     private boolean refuse(SecretReference ref, SecretAccess access, String usedFor, String why, boolean unavailable) {
         String message = "Vault secret " + ref.toReferenceString() + " is not resolved for " + access.describe()
-                + (usedFor != null ? " (" + usedFor + ")" : "") + ": " + why + ". The grant is checked whenever a secret is resolved, "
-                + "not only when an agent is deployed. " + fixFor(ref, access);
+                + (usedFor != null ? " (" + usedFor + ")" : "") + ": " + why + ". " + (unavailable
+                        // Says nothing about what the grant allows, so nobody is told to widen it.
+                        ? "Try again later. If it stays so, an administrator checks the vault and this secret's access list; the server "
+                                + "log has the reason."
+                        : "The grant is checked whenever a secret is resolved, not only when an agent is deployed. " + fixFor(ref, access));
         if (grantEnforcement == VaultGrantGate.Mode.WARN) {
             String warnedKey = cacheKey(ref) + "|" + access.kind() + "|" + access.agentId() + "|" + access.purpose();
             if (grantWarnings.asMap().putIfAbsent(warnedKey, Boolean.TRUE) == null) {
@@ -1472,7 +1475,7 @@ public class SecretResolver {
         }
         if (unavailable) {
             LOGGER.warn(sanitize(message));
-            throw new SecretChangingException(message + " This is temporary: retry shortly.");
+            throw new SecretChangingException(message);
         }
         grantRefusalCounter.increment();
         LOGGER.warn(sanitize(message));
@@ -1635,7 +1638,7 @@ public class SecretResolver {
             finishInvalidationOf(cacheKey);
             intervalsFinished(intervals);
         }
-        LOGGER.infof("Cache invalidated for: %s", cacheKey);
+        LOGGER.infof("Cache invalidated for: %s", sanitize(cacheKey));
         fireInvalidationListeners(reference);
     }
 

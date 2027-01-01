@@ -16,6 +16,7 @@ import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
+import org.bouncycastle.openssl.jcajce.JcaPKCS8Generator;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
 import java.io.ByteArrayOutputStream;
@@ -27,6 +28,7 @@ import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
+import java.security.interfaces.ECPrivateKey;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Duration;
 import java.time.Instant;
@@ -200,8 +202,12 @@ public final class SmimeTestCertificates {
     }
 
     public static Issued issue(Leaf leaf) throws Exception {
+        return issue(leaf, leaf.useEc() ? ec() : rsa());
+    }
+
+    /** As {@link #issue(Leaf)}, for a given key pair (another curve or size). */
+    public static Issued issue(Leaf leaf, KeyPair pair) throws Exception {
         X509Certificate ca = ca();
-        KeyPair pair = leaf.useEc() ? ec() : rsa();
         X500Name subject = new X500Name("CN=EDDI Test Mailbox");
         X500Name issuer = leaf.selfSigned() ? subject : new X500Name(ca.getSubjectX500Principal().getName());
         X509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(issuer, BigInteger.valueOf(SERIAL.incrementAndGet()),
@@ -230,7 +236,14 @@ public final class SmimeTestCertificates {
     public static String pem(Issued issued) throws Exception {
         StringWriter out = new StringWriter();
         try (JcaPEMWriter writer = new JcaPEMWriter(out)) {
-            writer.writeObject(issued.key());
+            if (issued.key() instanceof ECPrivateKey) {
+                // PKCS#8 keeps the curve in the algorithm identifier. Written as SEC1 ("EC
+                // PRIVATE KEY"), a JDK-generated P-384 key carries neither its curve nor its
+                // public point, which no reader can turn back into a key.
+                writer.writeObject(new JcaPKCS8Generator(issued.key(), null));
+            } else {
+                writer.writeObject(issued.key());
+            }
             for (X509Certificate certificate : issued.chain()) {
                 writer.writeObject(certificate);
             }
@@ -255,8 +268,20 @@ public final class SmimeTestCertificates {
     }
 
     private static KeyPair ec() throws Exception {
+        return ecKey("secp256r1");
+    }
+
+    /** An EC key pair on {@code curve} ({@code secp384r1}, {@code secp521r1}…). */
+    public static KeyPair ecKey(String curve) throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
-        generator.initialize(new ECGenParameterSpec("secp256r1"));
+        generator.initialize(new ECGenParameterSpec(curve));
+        return generator.generateKeyPair();
+    }
+
+    /** An RSA key pair of {@code bits}. */
+    public static KeyPair rsaKey(int bits) throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(bits);
         return generator.generateKeyPair();
     }
 }

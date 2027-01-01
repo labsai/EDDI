@@ -47,6 +47,20 @@ public class EncryptedSecret {
      * {@link ai.labs.eddi.secrets.VaultHostAllowlist}.
      */
     private List<String> allowedHosts;
+    /**
+     * The keyed tag of {@link #allowedAgents}, or null on a row written before tags
+     * existed. Stored and replaced together with the list, never on its own except
+     * to tag a list that has none. See
+     * {@link ai.labs.eddi.secrets.crypto.VaultGrantBinding}.
+     */
+    private String allowedAgentsTag;
+    /** The keyed tag of {@link #allowedHosts}; as {@link #allowedAgentsTag}. */
+    private String allowedHostsTag;
+    /**
+     * The stored fields whose value has the wrong type. Not stored: set by the
+     * store when it reads such a row, which is then never handed out.
+     */
+    private List<String> unreadableFields = List.of();
     private Instant createdAt;
     private Instant lastAccessedAt;
     /** When the secret value was last rotated (updated) */
@@ -162,6 +176,30 @@ public class EncryptedSecret {
 
     public void setAllowedHosts(List<String> allowedHosts) {
         this.allowedHosts = allowedHosts;
+    }
+
+    public String getAllowedAgentsTag() {
+        return allowedAgentsTag;
+    }
+
+    public void setAllowedAgentsTag(String allowedAgentsTag) {
+        this.allowedAgentsTag = allowedAgentsTag;
+    }
+
+    public String getAllowedHostsTag() {
+        return allowedHostsTag;
+    }
+
+    public void setAllowedHostsTag(String allowedHostsTag) {
+        this.allowedHostsTag = allowedHostsTag;
+    }
+
+    public List<String> getUnreadableFields() {
+        return unreadableFields;
+    }
+
+    public void setUnreadableFields(List<String> unreadableFields) {
+        this.unreadableFields = unreadableFields == null ? List.of() : List.copyOf(unreadableFields);
     }
 
     public Instant getCreatedAt() {

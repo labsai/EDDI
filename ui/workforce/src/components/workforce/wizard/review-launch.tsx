@@ -181,7 +181,7 @@ function ReviewLaunch({
           <h2 className="text-lg font-semibold text-foreground">
             {hasError && !isCreating
               ? t("Workforce.wizard.creationFailed", "Creation failed")
-              : t("Workforce.wizard.settingUp", "Setting up your Workforce…")}
+              : t("Workforce.wizard.settingUp", "Setting up your team…")}
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
             {hasError && !isCreating
@@ -191,7 +191,7 @@ function ReviewLaunch({
                 )
               : t(
                   "Workforce.wizard.settingUpDesc",
-                  "Creating advisors and configuring the board. This may take a moment.",
+                  "Creating the members and configuring the team. This may take a moment.",
                 )}
           </p>
         </div>
@@ -240,7 +240,7 @@ function ReviewLaunch({
       {/* Summary card */}
       <div className="br-surface rounded-xl p-6">
         <h2 className="text-xl font-semibold text-foreground">
-          {boardName || t("Workforce.wizard.untitled", "Untitled Board")}
+          {boardName || t("Workforce.wizard.untitled", "Untitled team")}
         </h2>
         {boardDescription && (
           <p className="mt-1 text-sm text-muted-foreground">
@@ -260,7 +260,7 @@ function ReviewLaunch({
       {/* Team section */}
       <div>
         <h3 className="mb-3 text-sm font-semibold text-foreground">
-          {t("Workforce.wizard.team", "Team")}
+          {t("Workforce.wizard.team", "Members")}
         </h3>
         <div className="space-y-2">
           {members.map((member) => {
@@ -295,6 +295,7 @@ function ReviewLaunch({
                     <span className="mt-1 block truncate text-xs text-muted-foreground" dir="ltr">
                       {providerLabel(llm.provider)}
                       {llm.model ? ` · ${llm.model}` : ""}
+                      {llm.baseUrl ? ` · ${llm.baseUrl}` : ""}
                     </span>
                     {member.systemPrompt.trim() && (
                       <span className="mt-1 block text-xs text-muted-foreground/80 line-clamp-2">
@@ -335,7 +336,7 @@ function ReviewLaunch({
         onClick={onCreateClick}
         data-testid="workforce-wizard-create"
       >
-        {t("Workforce.wizard.createWorkforce", "Create Workforce")}
+        {t("Workforce.wizard.createWorkforce", "Create team")}
       </Button>
     </div>
   );

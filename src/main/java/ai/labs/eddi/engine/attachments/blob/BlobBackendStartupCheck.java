@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments.blob;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -30,6 +31,10 @@ public class BlobBackendStartupCheck {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:BlobBackendStartupCheck.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         check();
     }
 

@@ -5,7 +5,13 @@
 package ai.labs.eddi.modules.ingestion;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Function;
 
 /**
  * The durable per-document work table of a source: what discovery listed and
@@ -60,6 +66,15 @@ import java.util.List;
  * that reaches the cap is poisoned until its version changes or
  * {@link #retryFailedWork} re-arms it.</li>
  * </ul>
+ *
+ * <p>
+ * <b>The deletion invariant:</b> a document that is still reachable must never
+ * lose its vectors through a queued deletion. So the latest report about a
+ * document wins: a live one replaces its queued deletion ({@link #enqueueWork})
+ * or, when processed without being queued, withdraws it
+ * ({@link #cancelQueuedDeletion}). And a producer queues a deletion only when
+ * nothing it can see still reaches the document; where it cannot tell (a folder
+ * reached through a shortcut) it owes a full listing instead.
  */
 public interface IngestionWorkQueue {
 
@@ -99,9 +114,31 @@ public interface IngestionWorkQueue {
      *            what the drain needs to rebuild the work item — the connector's
      *            hints and the citation — as opaque text, at most
      *            {@link #MAX_PAYLOAD_LENGTH} characters
+     * @param folderChain
+     *            the folder chain discovery found the document under
+     *            ({@code /a/b/}), recorded on the row so that a folder which later
+     *            leaves the scope can find the documents below it; null keeps what
+     *            the row has
      */
-    record WorkRequest(String documentId, String versionToken, String payload) {
+    record WorkRequest(String documentId, String versionToken, String payload, String folderChain) {
+
+        /** A document without a folder chain. */
+        public WorkRequest(String documentId, String versionToken, String payload) {
+            this(documentId, versionToken, payload, null);
+        }
     }
+
+    /**
+     * The version token of queued work that removes a document instead of ingesting
+     * it — a change feed's deletion. No source reports it, so a deletion queued
+     * over pending ingest work re-arms the row rather than passing for equal work,
+     * and the reverse. A complete listing does not withdraw it
+     * ({@link #cancelUnlistedWork}): a document the listing did not see is exactly
+     * one whose deletion must still happen. Two deletions are equal work only with
+     * equal payloads: a real one replaces a queued media withdrawal, which is
+     * dropped when media is read again.
+     */
+    String DELETE_TOKEN = "!delete";
 
     /** The longest payload a row carries. */
     int MAX_PAYLOAD_LENGTH = 16_384;
@@ -178,20 +215,92 @@ public interface IngestionWorkQueue {
      * Queues up to {@link #MAX_ENQUEUE_BATCH} documents in a few statements — one
      * listing page at a time, not one round trip per document.
      *
+     * <p>
+     * A document named more than once is judged by its last request alone
+     * ({@link #lastPerDocument}): a deletion followed by the live file again must
+     * leave the live file queued.
+     *
      * @return the outcome of each request, in order
      */
     List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests, Instant now);
 
     /**
-     * Claims up to {@code limit} due rows for {@code claimer}, oldest
-     * {@code notBefore} first: pending rows due by {@code now}, and claimed rows
-     * whose lease passed or that another run holds. Only rows {@code claimer} owns
-     * are claimed.
+     * The one collapse rule of every store: per document, the last request is
+     * written and keeps its own outcome; the earlier ones report
+     * {@link EnqueueOutcome#ALREADY_QUEUED}, or {@link EnqueueOutcome#FENCED} when
+     * the last one did. A folder chain only an earlier request named is kept.
+     *
+     * @param write
+     *            queues requests that name each document once, one outcome each
+     */
+    static List<EnqueueOutcome> lastPerDocument(List<WorkRequest> requests,
+                                                Function<List<WorkRequest>, List<EnqueueOutcome>> write) {
+        Map<String, WorkRequest> latest = new LinkedHashMap<>();
+        for (WorkRequest request : requests) {
+            latest.merge(request.documentId(), request, (earlier, later) -> later.folderChain() != null
+                    ? later
+                    : new WorkRequest(later.documentId(), later.versionToken(), later.payload(), earlier.folderChain()));
+        }
+        List<WorkRequest> distinct = List.copyOf(latest.values());
+        List<EnqueueOutcome> written = write.apply(distinct);
+        Map<String, EnqueueOutcome> byDocument = new HashMap<>();
+        Map<String, Integer> lastIndex = new HashMap<>();
+        for (int i = 0; i < distinct.size(); i++) {
+            byDocument.put(distinct.get(i).documentId(), written.get(i));
+        }
+        for (int i = 0; i < requests.size(); i++) {
+            lastIndex.put(requests.get(i).documentId(), i);
+        }
+        List<EnqueueOutcome> outcomes = new ArrayList<>(requests.size());
+        for (int i = 0; i < requests.size(); i++) {
+            String documentId = requests.get(i).documentId();
+            EnqueueOutcome outcome = byDocument.get(documentId);
+            outcomes.add(i == lastIndex.get(documentId) || outcome == EnqueueOutcome.FENCED
+                    ? outcome
+                    : EnqueueOutcome.ALREADY_QUEUED);
+        }
+        return outcomes;
+    }
+
+    /**
+     * Claims up to {@code limit} due rows for {@code claimer}: queued deletions
+     * ({@link #DELETE_TOKEN}) before anything else, each group oldest
+     * {@code notBefore} first. Due are pending rows due by {@code now}, and claimed
+     * rows whose lease passed or that another run holds. Only rows {@code claimer}
+     * owns are claimed.
      */
     List<WorkClaim> claimWork(String sourceId, String claimer, int limit, Instant now, Instant claimUntil);
 
     /** Marks a claimed row done. Conditional on the claimer and the version. */
     boolean completeWork(String sourceId, String documentId, String claimer, long workVersion);
+
+    /**
+     * Marks a claimed row done, as {@link #completeWork} does, for a document whose
+     * embedding costs more than a whole dollar ceiling, and keeps that cost on the
+     * row for {@link #forgetPricedOut}. Conditional on the claimer and the version.
+     */
+    boolean completeWorkPricedOut(String sourceId, String documentId, String claimer, long workVersion,
+                                  long costMicros);
+
+    /**
+     * Forgets the version token of every priced-out document a whole ceiling of
+     * {@code affordableMicros} now covers, so the next listing that names it queues
+     * it again. A change feed does not name an unchanged document: the caller lists
+     * in full when this returns more than zero. Fenced on {@code runId}.
+     *
+     * @return how many documents were forgotten
+     */
+    int forgetPricedOut(String sourceId, String runId, long affordableMicros);
+
+    /**
+     * What a priced-out row keeps as its last error. Fixed width, so the cost
+     * compares as text on every database.
+     */
+    static String pricedOutNote(long costMicros) {
+        return PRICED_OUT_PREFIX + String.format(Locale.ROOT, "%019d", Math.max(0, costMicros));
+    }
+
+    String PRICED_OUT_PREFIX = "priced-out=";
 
     /**
      * Returns a claimed row to pending, due at {@code notBefore}, with its attempts
@@ -220,18 +329,74 @@ public interface IngestionWorkQueue {
     int releaseClaims(String sourceId, String claimer);
 
     /**
+     * Moves every pending row of a source that is due before {@code notBefore} to
+     * {@code notBefore}, attempts unchanged — a budget stop: nothing more can be
+     * spent before then, so nothing is due before then. Queued deletions
+     * ({@link #DELETE_TOKEN}) cost nothing and stay due. Rows due later keep their
+     * time; claimed and poisoned rows are untouched. Fenced on {@code runId}: a run
+     * that no longer owns the source moves nothing.
+     *
+     * @return how many rows were deferred
+     */
+    int deferDueWork(String sourceId, String runId, Instant notBefore);
+
+    /**
+     * Makes the pending rows held until exactly {@code deferredUntil} due at
+     * {@code now}: what a daily budget stop deferred, once a listing run may find
+     * that the ceiling was raised or removed. A row waiting for another time (a
+     * throttle, a retry backoff) is left alone, and attempts are not touched.
+     * Fenced on {@code runId}. Returns the number of rows moved.
+     */
+    int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now);
+
+    /**
      * Withdraws the pending and poisoned work of every document this run's complete
      * listing did not see: they are not in the source, or not in its scope, any
-     * more. Call it only for a listing that covered the whole source — a partial
-     * one saw an arbitrary subset. Fenced on {@code runId}.
+     * more. A claim a closed run still holds is withdrawn too, as in
+     * {@link #cancelWork}. Call it only for a listing that covered the whole source
+     * — a partial one saw an arbitrary subset. Queued deletions
+     * ({@link #DELETE_TOKEN}) are kept. Fenced on {@code runId}.
      *
      * @return how many rows lost their work
      */
     int cancelUnlistedWork(String sourceId, String runId);
+
+    /**
+     * Withdraws the pending or poisoned work of one document — a change feed that
+     * reports it deleted after an earlier listing queued it. Left in place, the
+     * drain would fetch and index the document again after the cursor has passed
+     * its deletion. A row still claimed by another (closed) run is withdrawn too:
+     * this run's drain would take that claim over. Work queued after this call is
+     * untouched. Fenced on {@code runId}, like {@link #cancelUnlistedWork}.
+     *
+     * @return whether the document had work that was withdrawn
+     */
+    boolean cancelWork(String sourceId, String documentId, String runId);
+
+    /**
+     * Withdraws the queued deletion of one document: a listing reported it live and
+     * its item is processed where it was found, so no queued upsert replaces the
+     * deletion. Pending, claimed and poisoned deletions alike; any other work
+     * stays. Fenced on {@code runId} like {@link #cancelUnlistedWork}.
+     *
+     * @return whether a deletion was withdrawn
+     */
+    boolean cancelQueuedDeletion(String sourceId, String documentId, String runId);
 
     /** Counts by work state; {@link WorkCounts#NONE} for a source without work. */
     WorkCounts workCounts(String sourceId, Instant now);
 
     /** Re-arms every poisoned row of a source, due at once with no attempts. */
     int retryFailedWork(String sourceId, Instant now);
+
+    /**
+     * Re-arms the poisoned deletions of a source: due at {@code now}, their
+     * attempts kept, so one that fails again is tried once a day. This build never
+     * gives a deletion up; a node from before that rule, in a mixed cluster or
+     * after a rollback, can. Fenced on {@code runId}, like
+     * {@link #cancelUnlistedWork}.
+     *
+     * @return how many were re-armed
+     */
+    int rearmFailedDeletions(String sourceId, String runId, Instant now);
 }

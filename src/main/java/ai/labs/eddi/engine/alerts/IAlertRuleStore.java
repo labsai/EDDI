@@ -11,21 +11,31 @@ import java.util.Optional;
 
 /**
  * Storage of {@link AlertRule}s — MongoDB ({@code alertrules}) or PostgreSQL
- * ({@code alert_rules}), selected by {@code DataStoreProducers}. Rules are not
- * versioned: a rule is operational configuration of the deployment, like a
- * schedule, not part of an agent.
+ * ({@code alert_rules}), selected by {@code DataStoreProducers}. A rule has a
+ * version against lost updates but no history: it is operational configuration
+ * of the deployment, like a schedule, not part of an agent.
  * <p>
  * Access control is the caller's business; the store answers what it is asked.
  */
 public interface IAlertRuleStore {
 
-    /** Stores a new rule under a generated id and returns it with that id. */
+    /**
+     * Stores a new rule under a generated id, as version 1, and returns it with
+     * both.
+     */
     AlertRule create(AlertRule rule);
 
     Optional<AlertRule> read(String id);
 
-    /** Replaces the rule; {@code false} when no rule has the id. */
-    boolean update(AlertRule rule);
+    /**
+     * Replaces the rule while its stored version is {@code expectedVersion}, in one
+     * conditional write, and stores it as the version after that. A rule stored
+     * before rules had a version counts as version 0, and reads as such.
+     *
+     * @return the rule as stored; empty when no rule has the id or its version is
+     *         another one
+     */
+    Optional<AlertRule> update(AlertRule rule, int expectedVersion);
 
     boolean delete(String id);
 

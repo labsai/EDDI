@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.gdpr.erasure;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -33,6 +34,10 @@ public class ErasureGuardMaintenance {
 
     @Scheduled(every = "5m", delayed = "2m", identity = "gdpr-erasure-guard-maintenance")
     void run() {
+        OrgJobs.run("job:ErasureGuardMaintenance.run", () -> runBound());
+    }
+
+    private void runBound() {
         try {
             int cleared = guard.retryDuePending();
             if (cleared > 0) {

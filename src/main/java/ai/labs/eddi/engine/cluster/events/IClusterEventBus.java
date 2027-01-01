@@ -40,6 +40,18 @@ public interface IClusterEventBus {
     void subscribe(String type, Consumer<ClusterEvent> handler);
 
     /**
+     * {@link #subscribe}, for a handler that no {@link #onResync} step makes up for
+     * and that may safely see an event again. Such a handler also receives an event
+     * the node could not accept because its nonce replay cache was full: the event
+     * is genuine and fresh, only a second copy of it could not be told from the
+     * first. So the handler must be idempotent — it records what the event says,
+     * and doing so twice changes nothing that matters.
+     */
+    default void subscribeIdempotent(String type, Consumer<ClusterEvent> handler) {
+        subscribe(type, handler);
+    }
+
+    /**
      * Registers a full local flush, run when this node may have missed events (a
      * gap in the event stream, a disconnection longer than the event retention, an
      * outbox overflow somewhere in the cluster).

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.secrets.crypto;
 
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 import ai.labs.eddi.secrets.persistence.PersistenceException;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -179,6 +180,11 @@ public class VaultSaltManager {
                         ? "[VAULT] Fresh deployment — generated per-deployment salt (" + SALT_LENGTH + " bytes)."
                         : "[VAULT] Fresh deployment — another replica generated the per-deployment salt first; using it.");
             }
+        } catch (DamagedMetadataException e) {
+            // Not generated anew: the stored DEKs may be wrapped with the old one.
+            throw new IllegalStateException("[VAULT] The per-deployment KEK salt cannot be used: " + e.getMessage()
+                    + ". The database answers, so this does not end by itself. Restore that entry of the vault metadata from a backup and "
+                    + "restart. No new salt is generated, because it could not open what is stored.", e);
         } catch (PersistenceException e) {
             // Fail the start. Falling back to the legacy salt here used to be the
             // "safe" choice, and on any deployment that already has a random salt it
@@ -199,21 +205,31 @@ public class VaultSaltManager {
      * salt is persisted ({@link #migrateSalt} refuses a different one), and a
      * replica still on the legacy salt that finds the marker gone is refused at
      * verification rather than re-wrapping anything. Best-effort — a failure here
-     * is logged and never fails the start.
+     * is logged and never fails the start. A marker that holds no text is removed
+     * as well: with the salt persisted, its value is not used for anything.
      */
     private void clearStalePendingSalt() {
         try {
-            if (persistence.getMetaValue(PENDING_SALT_META_KEY) != null) {
+            if (isStored(PENDING_SALT_META_KEY)) {
                 LOGGER.warn("[VAULT] A pending-salt marker was left behind by a completed salt migration; removing it.");
                 persistence.deleteMetaValue(PENDING_SALT_META_KEY);
             }
-            if (persistence.getMetaValue(LEGACY_SALT_SEEN_META_KEY) != null) {
+            if (isStored(LEGACY_SALT_SEEN_META_KEY)) {
                 // The per-deployment salt is in place: the legacy-salt boot record has
                 // served its purpose.
                 persistence.deleteMetaValue(LEGACY_SALT_SEEN_META_KEY);
             }
         } catch (PersistenceException e) {
             LOGGER.warn("[VAULT] Could not remove a stale pending-salt marker: " + e.getMessage());
+        }
+    }
+
+    /** Whether there is such an entry, readable or not. */
+    private boolean isStored(String key) {
+        try {
+            return persistence.getMetaValue(key) != null;
+        } catch (DamagedMetadataException e) {
+            return true;
         }
     }
 

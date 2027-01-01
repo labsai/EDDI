@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.security.spaces.settings;
 
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import io.quarkus.arc.DefaultBean;
@@ -44,8 +46,8 @@ public class PostgresWorkspaceSettingsStore implements IWorkspaceSettingsStore {
             """;
 
     static final String UPSERT = """
-            INSERT INTO workspace_settings (tenant_id, default_space, legacy_visibility, updated_at, updated_by)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO workspace_settings (tenant_id, default_space, legacy_visibility, updated_at, updated_by, org_id)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (tenant_id) DO UPDATE SET
                 default_space = EXCLUDED.default_space,
                 legacy_visibility = EXCLUDED.legacy_visibility,
@@ -70,8 +72,9 @@ public class PostgresWorkspaceSettingsStore implements IWorkspaceSettingsStore {
                 return;
             }
             try {
-                PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresWorkspaceSettingsStore", statement -> {
+                PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresWorkspaceSettingsStore", (conn, statement) -> {
                     statement.execute(CREATE_TABLE);
+                    OrgSql.ensureOrgColumn(conn, "workspace_settings");
                 });
                 schemaInitialized = true;
                 LOGGER.info("PostgresWorkspaceSettingsStore initialized (table=workspace_settings)");
@@ -84,10 +87,12 @@ public class PostgresWorkspaceSettingsStore implements IWorkspaceSettingsStore {
     @Override
     public Optional<StoredWorkspaceSettings> read(String tenantId) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement(
-                        "SELECT default_space, legacy_visibility, updated_at, updated_by FROM workspace_settings WHERE tenant_id = ?")) {
+                        "SELECT default_space, legacy_visibility, updated_at, updated_by FROM workspace_settings WHERE tenant_id = ?" + org.sql())) {
             statement.setString(1, tenantId);
+            org.bind(statement, 2);
             try (ResultSet row = statement.executeQuery()) {
                 if (!row.next()) {
                     return Optional.empty();
@@ -104,7 +109,9 @@ public class PostgresWorkspaceSettingsStore implements IWorkspaceSettingsStore {
     @Override
     public void write(String tenantId, StoredWorkspaceSettings settings) {
         ensureSchema();
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(UPSERT)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(UPSERT + org.conflictGuard("workspace_settings"))) {
             statement.setString(1, tenantId);
             statement.setString(2, settings.defaultSpace());
             statement.setString(3, settings.legacyVisibility());
@@ -114,7 +121,13 @@ public class PostgresWorkspaceSettingsStore implements IWorkspaceSettingsStore {
                 statement.setTimestamp(4, Timestamp.from(settings.updatedAt()));
             }
             statement.setString(5, settings.updatedBy());
-            statement.executeUpdate();
+            statement.setString(6, OrgSql.stampValue());
+            // Before the marker an upsert always writes its row. After it, zero rows means
+            // the tenant's row is another org's: the conflict guard refused to overwrite
+            // it.
+            if (statement.executeUpdate() == 0 && org.active()) {
+                throw OrgCollisionException.refused("workspace settings of tenant " + tenantId);
+            }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write workspace settings for tenant " + tenantId, e);
         }

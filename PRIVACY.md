@@ -56,7 +56,8 @@ Returns user data as JSON: memories, conversations (with chat history),
 managed conversation mappings, audit processing records, attachment metadata,
 linked (OAuth) accounts, and the group discussions the user started with their shared
 artifacts. Schedules and HITL tool-journal entries are not exported yet (the
-erasure does delete them); they are named in `omittedCategories`, so the
+erasure does delete them), and documents the user added to a team's library belong
+to the team; all three are named in `omittedCategories`, so the
 response is currently always `207 Multi-Status` with `complete: false` — see
 [gdpr-compliance.md](docs/gdpr-compliance.md#2-right-of-access-gdpr-art-15--data-portability-art-20--right-to-know-ccpa-1798100).
 

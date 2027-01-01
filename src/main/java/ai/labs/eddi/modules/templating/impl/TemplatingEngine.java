@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -256,6 +257,21 @@ public class TemplatingEngine implements ITemplatingEngine {
             String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
             int lineEnd = message.indexOf('\n');
             return lineEnd > 0 ? message.substring(0, lineEnd) : message;
+        }
+    }
+
+    /**
+     * Reads the compiled template the next render uses, so a text is parsed once.
+     */
+    @Override
+    public boolean readsOtherThan(String template, Set<String> names) {
+        if (!containsTemplateExpression(template)) {
+            return false;
+        }
+        try {
+            return new TemplateReads(settings.iterationMetadataPrefix()).otherThan(names, compiledTemplates.get(template, engine::parse));
+        } catch (RuntimeException | StackOverflowError e) {
+            return true;
         }
     }
 

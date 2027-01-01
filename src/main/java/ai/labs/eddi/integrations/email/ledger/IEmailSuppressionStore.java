@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import ai.labs.eddi.engine.mail.AddressNormalizer;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -34,6 +36,9 @@ import java.util.Objects;
  * integration is deleted, or the address is erased.
  */
 public interface IEmailSuppressionStore {
+
+    /** The {@link Suppression#reason()} of an address somebody stopped by hand. */
+    String REASON_MANUAL = "manual";
 
     /**
      * One suppressed address.
@@ -82,20 +87,40 @@ public interface IEmailSuppressionStore {
     /** Removes every entry of a deleted integration. */
     long removeAll(String integrationId);
 
-    /** The entries of one address across integrations, for GDPR export. */
-    List<Suppression> findByAddress(String normalizedAddress);
+    /**
+     * The entries of one address across integrations, for GDPR export.
+     *
+     * @param address
+     *            as the request spells it: an entry stored under that very spelling
+     *            is found too
+     */
+    List<Suppression> findByAddress(String address);
 
-    /** Removes the entries of one address, for GDPR erasure. */
-    long deleteByAddress(String normalizedAddress);
+    /**
+     * Removes the entries of one address, for GDPR erasure; {@code address} as for
+     * {@link #findByAddress}.
+     */
+    long deleteByAddress(String address);
 
-    /** {@code sha256:<hex>} of the lower-cased address. */
+    /**
+     * {@code sha256:<hex>} of the address in lower case.
+     */
     static String hash(String normalizedAddress) {
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(normalizedAddress.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(AddressNormalizer.lowerCase(normalizedAddress).getBytes(StandardCharsets.UTF_8));
             return "sha256:" + HexFormat.of().formatHex(digest);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }
+    }
+
+    /**
+     * The hashes an entry of the address can be stored under, those of its
+     * {@linkplain AddressNormalizer#storedSpellings spellings}.
+     */
+    static List<String> storedHashes(String address) {
+        return AddressNormalizer.storedSpellings(address).stream().map(IEmailSuppressionStore::hash).toList();
     }
 
     /** The domain part of an address, lower-case, or null. */

@@ -18,7 +18,7 @@ import { API_BASE, authHeaders, tokenFor, waitForBackend } from "./auth-helpers"
  *
  * The compose file enables the adapter with this key; the value is a fixture.
  */
-const SHARED_KEY = "e2e-shared-key";
+const SHARED_KEY = "e2e-shared-key-for-openwebui-tests";
 const OPEN_WEBUI_USER = "e2e-openwebui-user";
 
 const sharedKeyHeaders = (key = SHARED_KEY) => ({

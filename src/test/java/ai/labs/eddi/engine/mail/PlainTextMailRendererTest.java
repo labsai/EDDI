@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PlainTextMailRendererTest {
@@ -169,6 +171,14 @@ class PlainTextMailRendererTest {
             assertEquals("Re: Fwd: Order", PlainTextMailRenderer.replySubject("Fwd: Order"));
             assertEquals("Re: Reunion", PlainTextMailRenderer.replySubject("Reunion"));
             assertEquals("Re:", PlainTextMailRenderer.replySubject(null));
+            assertEquals("Re: Order", PlainTextMailRenderer.replySubject(" re (2) : AW : Order"));
+        }
+
+        @Test
+        @DisplayName("a prefix with many spaces and no colon is read once")
+        void longReplySubject() {
+            String subject = "Re" + " ".repeat(300_000) + "x";
+            assertEquals("Re: " + subject, assertTimeoutPreemptively(Duration.ofSeconds(5), () -> PlainTextMailRenderer.replySubject(subject)));
         }
 
         @Test

@@ -50,7 +50,7 @@ export function AuditSampleQueue({ agentId }: { agentId?: string }) {
         title={t("oversight.samplesEmptyTitle", "No samples waiting for review")}
         description={t(
           "oversight.samplesEmptyDescription",
-          "Tool calls that ran without approval are sampled here when the agent's hitlConfig.oversight.sampledAudit names them.",
+          "Tool calls that ran without approval are sampled here once spot checks are switched on: open an agent, then Review and oversight.",
         )}
       />
     );

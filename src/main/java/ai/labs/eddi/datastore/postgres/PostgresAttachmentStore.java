@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservation;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.attachments.blob.BlobBackend;
 import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.blob.BlobKeys;
@@ -216,7 +217,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS contributed_by TEXT",
             "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS saved_at TIMESTAMPTZ",
             "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ",
-            "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS retention_days INT");
+            "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS retention_days INT",
+            "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS approved_by TEXT",
+            "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS on_behalf_of TEXT");
     /**
      * The library listings, the reaper's scans and the slug check, for library
      * roots only; built CONCURRENTLY with the lineage indexes.
@@ -231,7 +234,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     /** A library root: owned by a library, not a conversation. */
     private static final String LIBRARY_ROOT = "owner_scope <> 'CONVERSATION' AND root_ref IS NULL";
     private static final String ENTRY_COLUMNS = "storage_ref, library_title, library_slug, owner_scope, owner_key, agent_scope, "
-            + "contributed_by, filename, mime_type, size_bytes, page_count, saved_at, last_accessed_at, removed_at, retention_days";
+            + "contributed_by, filename, mime_type, size_bytes, page_count, saved_at, last_accessed_at, removed_at, retention_days, approved_by, "
+            + "on_behalf_of";
     private static final String LIBRARY_DELETE_DENIED = "Delete denied: this is a library document; library documents are removed through the library";
     /**
      * How often a derived write starts over when its root changed owner meanwhile.
@@ -288,7 +292,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     private static final String LINEAGE_COLUMNS = "a.storage_ref, a.filename, a.mime_type, a.size_bytes, a.root_ref, a.parent_ref, a.kind, "
             + "a.unit_id, a.page, a.sha256, r.storage_ref AS lineage_root, r.conversation_id, r.tenant_id AS root_tenant_id, "
             + "r.user_id AS root_user_id, r.owner_scope AS root_owner_scope, COALESCE(r.owner_key, r.conversation_id) AS root_owner_key, "
-            + "r.page_count AS root_page_count, r.grants, "
+            + "r.page_count AS root_page_count, r.removed_at AS root_removed_at, r.grants, "
             + "EXISTS (SELECT 1 FROM attachment_grants g WHERE g.storage_ref = r.storage_ref AND g.conversation_id = ?) AS granted";
     private static final String LINEAGE_JOIN = " FROM attachments a JOIN attachments r "
             + "ON r.storage_ref = COALESCE(a.root_ref, a.storage_ref) AND r.root_ref IS NULL";
@@ -361,6 +365,20 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     @ConfigProperty(name = "eddi.documents.library.max-grants-per-document",
                     defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT)
     int libraryMaxGrantsPerDocument = LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-per-team", defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_PER_TEAM)
+    long teamLibraryMaxPerTeam = LibraryStoreSupport.DEFAULT_MAX_PER_TEAM;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-total-bytes-per-team",
+                    defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM)
+    long teamLibraryMaxTotalBytesPerTeam = LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM;
+
+    /**
+     * A team's own settings, which tighten its quota; {@code null} outside CDI
+     * (tests).
+     */
+    @Inject
+    Instance<TeamLibraryPolicy> teamLibraryPolicy;
 
     /**
      * The longest a streamed upload may take: the reservation the store takes for
@@ -1044,7 +1062,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         if (located.locator() == null) {
             return located.data();
         }
-        try (InputStream in = openLocated(located.locator(), 0, -1)) {
+        try (InputStream in = BlobStreams.whole(openLocated(located.locator(), 0, -1), located.sizeBytes())) {
             return in.readAllBytes();
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to read the attachment's bytes from its blob backend", e);
@@ -1060,7 +1078,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     : new InlineSliceInputStream(storageRef, 0, located.sizeBytes());
         }
         try {
-            return openLocated(located.locator(), 0, -1);
+            return BlobStreams.whole(openLocated(located.locator(), 0, -1), located.sizeBytes());
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
         }
@@ -1082,7 +1100,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             return new ByteArrayInputStream(data, from, count);
         }
         try {
-            return openLocated(located.locator(), offset, length);
+            return BlobStreams.wholeRange(openLocated(located.locator(), offset, length), located.sizeBytes(), offset, length);
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
         }
@@ -1129,7 +1147,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     private Located locate(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         ensureSchema();
         String sql = "SELECT CASE WHEN a.blob_key IS NULL AND a.size_bytes <= ? THEN a.data END AS data, "
-                + "(a.data IS NOT NULL) AS has_inline, a.blob_backend, a.blob_key, " + LINEAGE_COLUMNS + LINEAGE_FROM;
+                + "(a.blob_key IS NULL AND (a.data IS NULL OR octet_length(a.data) < a.size_bytes)) AS damaged, a.blob_backend, a.blob_key, "
+                + LINEAGE_COLUMNS + LINEAGE_FROM;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, maxSizeBytes);
             ps.setString(2, requestingConversationId);
@@ -1145,8 +1164,10 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 String key = rs.getString("blob_key");
                 BlobLocator locator = key != null ? new BlobLocator(rs.getString("blob_backend"), key) : null;
                 byte[] data = rs.getBytes("data");
-                if (locator == null && data == null && !rs.getBoolean("has_inline")) {
-                    throw new AttachmentStoreException("Attachment " + storageRef + " has no bytes");
+                // Decided by the database, which knows the length without reading the
+                // value: a row above the memory guard comes back without its bytes.
+                if (rs.getBoolean("damaged")) {
+                    throw new AttachmentDamagedException("Attachment " + storageRef + " has lost its bytes or a part of them");
                 }
                 located = new Located(size, data, locator);
                 slice = Kind.PDF_SLICE.name().equals(rs.getString("kind"));
@@ -1287,6 +1308,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Override
     public void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException {
+        grant(storageRef, conversationId, null);
+    }
+
+    @Override
+    public void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException {
+        grant(storageRef, conversationId, Objects.requireNonNull(expectedOwnerKey, "expectedOwnerKey"));
+    }
+
+    private void grant(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException {
         ensureSchema();
         // One transaction, both shapes, always on the root (a derived ref grants its
         // root). The legacy UPDATE goes first: it locks the root's row, so a
@@ -1298,6 +1328,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 + "CASE WHEN ? = ANY(COALESCE(grants, '{}')) THEN grants "
                 + "ELSE array_append(COALESCE(grants, '{}'), ?) END "
                 + "WHERE storage_ref = COALESCE((SELECT root_ref FROM attachments WHERE storage_ref = ?), ?) AND root_ref IS NULL "
+                // In the locking statement itself: an UPDATE that waited for a move
+                // evaluates this against the row the move committed.
+                + (expectedOwnerKey == null ? "" : "AND owner_key = ? ")
                 + "RETURNING storage_ref, owner_scope";
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             inTransaction(conn, () -> {
@@ -1308,6 +1341,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     ps.setString(2, conversationId);
                     ps.setString(3, storageRef);
                     ps.setString(4, storageRef);
+                    if (expectedOwnerKey != null) {
+                        ps.setString(5, expectedOwnerKey);
+                    }
                     try (ResultSet rs = ps.executeQuery()) {
                         if (rs.next()) {
                             rootRef = rs.getString(1);
@@ -1660,10 +1696,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * {@link #grantAccess} on one of them to commit, so the grant delete that
      * follows sees its row.
      * <p>
-     * The legacy prune runs after the commit, as its own statement: it locks
+     * The legacy prune runs after the commit, in a transaction of its own: it locks
      * <em>other</em> conversations' blob rows, and holding this conversation's
      * deleted rows at the same time let two such deletes wait on each other in
-     * opposite order (A's blob granted to B, B's blob granted to A).
+     * opposite order (A's blob granted to B, B's blob granted to A). It locks those
+     * rows in storage_ref order, as every delete locks its roots.
      * <p>
      * The conversation's roots are locked first, in a fixed order, before the bulk
      * DELETE touches any view: that statement locks rows in no defined order, and a
@@ -1759,12 +1796,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 }
             });
             committed = true;
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "UPDATE attachments SET grants = array_remove(grants, ?) WHERE grants @> ARRAY[?]::text[]")) {
-                ps.setString(1, conversationId);
-                ps.setString(2, conversationId);
-                ps.executeUpdate();
-            }
+            pruneLegacyGrants(conn, conversationId);
             if (!refs.isEmpty() || held > 0) {
                 LOGGER.debugf("Deleted %d attachments (%d roots) and %d grant rows for conversation '%s'", refs.size(), roots.size(), held,
                         sanitize(conversationId));
@@ -1783,6 +1815,25 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         return roots.size();
     }
 
+    /**
+     * Takes {@code conversationId} out of the legacy grant lists. The rows are
+     * other conversations' and libraries', which their own deletions lock in
+     * storage_ref order, so they are locked in that order before the UPDATE, which
+     * by itself would lock them as it scans them and deadlock. None is skipped: a
+     * skipped row would keep the grant. A row that lost the grant while this waited
+     * for it is left out by the locking SELECT, which reads it again.
+     */
+    private static void pruneLegacyGrants(Connection conn, String conversationId) throws SQLException, AttachmentStoreException {
+        inTransaction(conn, () -> {
+            List<String> refs = update(conn,
+                    "SELECT storage_ref FROM attachments WHERE grants @> ARRAY[?]::text[] ORDER BY storage_ref FOR UPDATE", conversationId);
+            if (!refs.isEmpty()) {
+                update(conn, "UPDATE attachments SET grants = array_remove(grants, ?) WHERE storage_ref = ANY(?)", conversationId, refs);
+            }
+            return null;
+        });
+    }
+
     /** Sweep batches an erasure runs to reach its own tombstones. */
     private static final int ERASURE_SWEEP_ROUNDS = 10;
 
@@ -1795,8 +1846,25 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * check.
      */
     private void requireNoPendingBlobs(String ownerKey) {
-        if (pendingTombstones(ownerKey) == 0) {
+        if (!sweepOwnerTombstones(ownerKey)) {
             return;
+        }
+        long pending = pendingTombstones(ownerKey);
+        if (pending > 0) {
+            throw new IllegalStateException(
+                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
+                            .formatted(sanitize(ownerKey), pending));
+        }
+    }
+
+    /**
+     * Makes the owner's blob tombstones due and sweeps them, batch by batch.
+     *
+     * @return whether the owner had any tombstone to begin with
+     */
+    private boolean sweepOwnerTombstones(String ownerKey) {
+        if (pendingTombstones(ownerKey) == 0) {
+            return false;
         }
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(
@@ -1810,12 +1878,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // The owner's markers only, so those of others cannot use up the batch; until
             // it comes back short.
         }
-        long pending = pendingTombstones(ownerKey);
-        if (pending > 0) {
-            throw new IllegalStateException(
-                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
-                            .formatted(sanitize(ownerKey), pending));
-        }
+        return true;
     }
 
     /** Work run by {@link #inTransaction}. */
@@ -1973,17 +2036,27 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         String sha256 = DerivedBlobs.sha256Hex(bytes);
         Kind kind = derivation.kind();
         ensureSchema();
-        try (Connection conn = dataSourceInstance.get().getConnection()) {
+        try {
             // The owner is the root's at write time: when it changes between the read
             // and the lock (a promote), the write starts over with the new owner — its
             // buckets and locks — rather than failing.
             for (int attempt = 1;; attempt++) {
-                Lineage from = resolveSource(conn, derivation, requestingConversationId);
-                try {
-                    return storeDerivedOnce(conn, from, bytes, resolvedMime, filename, derivation, sha256);
+                Lineage from;
+                try (Connection conn = dataSourceInstance.get().getConnection()) {
+                    from = resolveSource(conn, derivation, requestingConversationId);
+                }
+                // A team's settings come from another store, on another connection: read
+                // them while this thread holds none, or a small pool deadlocks on itself.
+                // On every attempt, since a retry may have a different owner.
+                OwnerScope scope = OwnerScope.fromStored(from.ownerScope());
+                LibraryStoreSupport.Limits libraryLimits = DerivedCaps.countsTowardOwnerQuota(kind) && scope != OwnerScope.CONVERSATION
+                        ? libraryLimits(scope, from.ownerKey())
+                        : null;
+                try (Connection conn = dataSourceInstance.get().getConnection()) {
+                    return storeDerivedOnce(conn, from, bytes, resolvedMime, filename, derivation, sha256, libraryLimits);
                 } catch (OwnerChangedException e) {
                     if (attempt >= OWNER_CHANGE_ATTEMPTS) {
-                        throw new AttachmentStoreException("The owner of this file changed while a view of it was being stored. Please retry.");
+                        throw new AttachmentBusyException("The owner of this file changed while a view of it was being stored. Please retry.");
                     }
                 }
             }
@@ -2000,7 +2073,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     private Attachment storeDerivedOnce(Connection conn, Lineage from, byte[] bytes, String resolvedMime, String filename, Derivation derivation,
-                                        String sha256)
+                                        String sha256, LibraryStoreSupport.Limits libraryLimits)
             throws SQLException, AttachmentStoreException {
         Kind kind = derivation.kind();
         String rootRef = from.lineageRoot();
@@ -2010,7 +2083,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         boolean library = scope != OwnerScope.CONVERSATION;
         boolean conversationQuota = media && !library && maxTotalBytesPerConversation > 0;
         boolean userQuota = media && !library && from.userId() != null && maxTotalBytesPerUser > 0;
-        boolean libraryQuota = media && library && libraryMaxTotalBytesPerUser > 0;
+        boolean libraryQuota = media && library;
+        // libraryLimits was read by the caller, before this connection was taken.
+
         String[] stored = new String[1];
         Attachment result = inTransaction(conn, () -> {
             // Lock order: conversation → user → team → source, as every writer takes
@@ -2032,7 +2107,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // insert and then deletes it with the lineage (delete() locks the root
             // FOR UPDATE before it deletes; deleteByConversation() deletes the
             // lineage again in a statement after its wait).
-            String ownerKey = lockRoot(conn, rootRef, from);
+            LockedRoot locked = lockRoot(conn, rootRef, from);
+            String ownerKey = locked.ownerKey();
             Attachment existing = findByContent(conn, ownerKey, rootRef, sha256);
             if (existing != null) {
                 if (kind == Kind.PDF_SLICE) {
@@ -2063,7 +2139,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                         bytes.length, 0, maxTotalBytesPerUser);
             }
             if (libraryQuota) {
-                LibraryStoreSupport.checkQuota(0, libraryUsage(conn, scope, ownerKey)[1], 0, bytes.length, libraryLimits());
+                LibraryStoreSupport.checkQuota(0, libraryUsage(conn, scope, ownerKey)[1], 0, bytes.length, libraryLimits);
             }
             if (!evict.isEmpty()) {
                 try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attachments WHERE root_ref = ? AND storage_ref = ANY(?)")) {
@@ -2073,7 +2149,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 }
             }
             String storageRef = UUID.randomUUID().toString();
-            insertDerived(conn, storageRef, from, ownerKey, filename, resolvedMime, bytes,
+            insertDerived(conn, storageRef, from, locked, filename, resolvedMime, bytes,
                     derivation.resolved(rootRef, parentRef, sha256));
             stored[0] = storageRef;
             return new Attachment(storageRef, filename, resolvedMime, bytes.length, from.conversationId());
@@ -2104,12 +2180,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     /**
-     * Locks the root's row for the rest of the transaction and returns its owner
-     * key; a root that is gone is not found, and one whose owner changed since it
-     * was read makes the write start over ({@link OwnerChangedException}).
+     * What a view takes from its root as it is under the lock: an erasure may have
+     * cleared the uploader since the root was first read.
      */
-    private static String lockRoot(Connection conn, String rootRef, Lineage expected) throws SQLException, AttachmentStoreException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT conversation_id, COALESCE(owner_key, conversation_id), owner_scope "
+    private record LockedRoot(String ownerKey, String userId) {
+    }
+
+    /**
+     * Locks the root's row for the rest of the transaction and returns what it
+     * records now; a root that is gone is not found, and one whose owner changed
+     * since it was read makes the write start over ({@link OwnerChangedException}).
+     */
+    private static LockedRoot lockRoot(Connection conn, String rootRef, Lineage expected) throws SQLException, AttachmentStoreException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT conversation_id, COALESCE(owner_key, conversation_id), owner_scope, user_id "
                 + "FROM attachments WHERE storage_ref = ? AND root_ref IS NULL FOR SHARE")) {
             ps.setString(1, rootRef);
             try (ResultSet rs = ps.executeQuery()) {
@@ -2121,7 +2204,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                         || OwnerScope.fromStored(rs.getString(3)) != OwnerScope.fromStored(expected.ownerScope())) {
                     throw new OwnerChangedException();
                 }
-                return ownerKey;
+                return new LockedRoot(ownerKey, rs.getString(4));
             }
         }
     }
@@ -2161,7 +2244,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 derivedMaxTextBytesPerSource);
     }
 
-    private static void insertDerived(Connection conn, String storageRef, Lineage root, String ownerKey, String filename, String mime,
+    private static void insertDerived(Connection conn, String storageRef, Lineage root, LockedRoot locked, String filename, String mime,
                                       byte[] bytes, Derivation derivation)
             throws SQLException {
         // clock_timestamp(), not the column default NOW(): NOW() is the transaction's
@@ -2176,13 +2259,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             ps.setString(1, storageRef);
             ps.setString(2, root.conversationId());
             ps.setString(3, root.tenantId());
-            ps.setString(4, root.userId());
+            ps.setString(4, locked.userId());
             ps.setString(5, filename);
             ps.setString(6, mime);
             ps.setLong(7, bytes.length);
             ps.setBytes(8, bytes);
             ps.setString(9, OwnerScope.fromStored(root.ownerScope()).name());
-            ps.setString(10, ownerKey);
+            ps.setString(10, locked.ownerKey());
             ps.setString(11, derivation.rootRef());
             ps.setString(12, derivation.parentRef());
             ps.setString(13, derivation.kind().name());
@@ -2255,6 +2338,25 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     public OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         Lineage lineage = readLineage(storageRef, requestingConversationId);
         return new OwnerRef(OwnerScope.fromStored(lineage.ownerScope()), lineage.ownerKey(), lineage.userId());
+    }
+
+    @Override
+    public Map<String, OwnerRef> currentOwners(Collection<String> rootRefs) {
+        ensureSchema();
+        Map<String, OwnerRef> owners = new HashMap<>();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("SELECT storage_ref, owner_scope, COALESCE(owner_key, conversation_id), user_id "
+                        + "FROM attachments WHERE storage_ref = ANY (?) AND root_ref IS NULL")) {
+            ps.setArray(1, conn.createArrayOf("text", rootRefs.toArray()));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    owners.put(rs.getString(1), new OwnerRef(OwnerScope.fromStoredOrNull(rs.getString(2)), rs.getString(3), rs.getString(4)));
+                }
+            }
+            return owners;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read the owners of attachments", e);
+        }
     }
 
     @Override
@@ -2398,8 +2500,18 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     // ------------------------------------------------------------------ library
 
-    private LibraryStoreSupport.Limits libraryLimits() {
-        return new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument);
+    /**
+     * The limits of the library {@code ownerKey}: a personal library's are the
+     * per-user properties, a team library's the per-team ones, tightened by the
+     * team's settings.
+     */
+    private LibraryStoreSupport.Limits libraryLimits(OwnerScope scope, String ownerKey) {
+        TeamLibraryPolicy policy = teamLibraryPolicy != null && teamLibraryPolicy.isResolvable() ? teamLibraryPolicy.get() : null;
+        return LibraryStoreSupport.limitsFor(scope, ownerKey,
+                new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument),
+                new LibraryStoreSupport.Limits(teamLibraryMaxPerTeam, teamLibraryMaxTotalBytesPerTeam, libraryRetentionDays,
+                        libraryMaxGrantsPerDocument),
+                policy);
     }
 
     /**
@@ -2473,11 +2585,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     @Override
     public LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
             throws AttachmentStoreException {
-        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        LibraryStoreSupport.requirePromotionOwner(newOwner);
         if (meta == null) {
             throw new IllegalArgumentException("A library document needs its title and slug");
         }
         ensureSchema();
+        // Before the transaction, for the reason storeDerivedOnce gives.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         String[] oldOwnerKey = new String[1];
         LibraryEntry entry;
         try (Connection conn = dataSourceInstance.get().getConnection()) {
@@ -2508,10 +2622,12 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     }
                 }
                 long[] usage = libraryUsage(conn, newOwner.scope(), newOwner.ownerKey());
-                LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef), libraryLimits());
+                LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef),
+                        limits);
                 String slug = LibraryStoreSupport.uniqueSlug(meta.slug(), slugLookup(conn, newOwner.ownerKey()));
                 try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET owner_scope = ?, owner_key = ?, library_title = ?, "
-                        + "library_slug = ?, agent_scope = ?, contributed_by = ?, retention_days = ?, saved_at = NOW(), last_accessed_at = NOW(), "
+                        + "library_slug = ?, agent_scope = ?, contributed_by = ?, retention_days = ?, approved_by = ?, on_behalf_of = ?, saved_at = NOW(), "
+                        + "last_accessed_at = NOW(), "
                         + "removed_at = NULL WHERE storage_ref = ?")) {
                     ps.setString(1, newOwner.scope().name());
                     ps.setString(2, newOwner.ownerKey());
@@ -2520,7 +2636,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     ps.setString(5, meta.agentScope());
                     ps.setString(6, newOwner.ownerUserId());
                     ps.setObject(7, meta.retentionDays(), Types.INTEGER);
-                    ps.setString(8, storageRef);
+                    ps.setString(8, meta.approvedBy());
+                    ps.setString(9, meta.onBehalfOf());
+                    ps.setString(10, storageRef);
                     ps.executeUpdate();
                 }
                 rekeyLineage(conn, storageRef, newOwner);
@@ -2559,6 +2677,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             throw new IllegalArgumentException("A document moves to another owner, not to its own");
         }
         ensureSchema();
+        // Before the transaction, for the reason storeDerivedOnce gives.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         LibraryEntry entry;
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             entry = inTransaction(conn, () -> {
@@ -2579,7 +2699,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     }
                 }
                 long[] usage = libraryUsage(conn, newOwner.scope(), newOwner.ownerKey());
-                LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef), libraryLimits());
+                LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, size + mediaBytesOfLineage(conn, storageRef),
+                        limits);
                 String slug = LibraryStoreSupport.uniqueSlug(wantedSlug, slugLookup(conn, newOwner.ownerKey()));
                 try (PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET owner_scope = ?, owner_key = ?, library_slug = ?, "
                         + "saved_at = NOW() WHERE storage_ref = ?")) {
@@ -2616,7 +2737,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 OwnerScope.fromStored(rs.getString("owner_scope")), rs.getString("owner_key"), rs.getString("agent_scope"),
                 rs.getString("contributed_by"), rs.getString("filename"), rs.getString("mime_type"), rs.getLong("size_bytes"),
                 (Integer) rs.getObject("page_count"), instant(rs, "saved_at"), instant(rs, "last_accessed_at"), instant(rs, "removed_at"),
-                (Integer) rs.getObject("retention_days"));
+                (Integer) rs.getObject("retention_days"), rs.getString("approved_by"), rs.getString("on_behalf_of"));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {
@@ -2663,6 +2784,16 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 + (includeRemoved ? "" : " AND removed_at IS NULL");
         Object[] params = agentScopeOrNull != null ? new Object[]{ownerKey, agentScopeOrNull} : new Object[]{ownerKey};
         return entriesWhere(where, "COALESCE(last_accessed_at, saved_at) DESC, storage_ref", limit, offset, params);
+    }
+
+    @Override
+    public List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit) {
+        if (ownerKey == null) {
+            return List.of();
+        }
+        return afterStorageRefOrNull == null
+                ? entriesWhere(" AND owner_key = ?", "storage_ref", limit, 0, ownerKey)
+                : entriesWhere(" AND owner_key = ? AND storage_ref > ?", "storage_ref", limit, 0, ownerKey, afterStorageRefOrNull);
     }
 
     @Override
@@ -2715,6 +2846,14 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     @Override
+    public boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter) {
+        if (savedNotAfter == null) {
+            throw new IllegalArgumentException("The purge needs the start of the grace period");
+        }
+        return storageRef != null && deleteLibraryRoots(ownerKey, storageRef, savedNotAfter) > 0;
+    }
+
+    @Override
     public boolean deleteLibraryDocument(String ownerKey, String storageRef) {
         return storageRef != null && deleteLibraryRoots(ownerKey, storageRef) > 0;
     }
@@ -2724,10 +2863,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * {@code storageRef} {@code null} (and then the owner's reservations too) —
      * with their lineage and the grants on them, in one transaction; then their
      * located bytes and one announcement per root. The roots are locked FOR UPDATE
-     * first, so the lineage DELETE, a later statement, sees a view a concurrent
-     * {@code storeDerived} committed while it waited.
+     * first, in storage_ref order like every multi-row writer's, so the lineage
+     * DELETE, a later statement, sees a view a concurrent {@code storeDerived}
+     * committed while it waited.
      */
     private long deleteLibraryRoots(String ownerKey, String storageRef) {
+        return deleteLibraryRoots(ownerKey, storageRef, null);
+    }
+
+    /**
+     * With {@code savedNotAfter}, only a root saved by then: part of the locking
+     * SELECT, so a move that committed while it waited is seen.
+     */
+    private long deleteLibraryRoots(String ownerKey, String storageRef, Instant savedNotAfter) {
         if (ownerKey == null) {
             return 0;
         }
@@ -2739,10 +2887,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 roots.clear();
                 located.clear();
                 try (PreparedStatement ps = conn.prepareStatement("SELECT storage_ref, owner_scope, conversation_id, user_id FROM attachments "
-                        + "WHERE owner_key = ? AND " + LIBRARY_ROOT + (storageRef != null ? " AND storage_ref = ?" : "") + " FOR UPDATE")) {
+                        + "WHERE owner_key = ? AND " + LIBRARY_ROOT + (storageRef != null ? " AND storage_ref = ?" : "")
+                        + (savedNotAfter != null ? " AND saved_at <= ?" : "") + " ORDER BY storage_ref FOR UPDATE")) {
                     ps.setString(1, ownerKey);
+                    int next = 2;
                     if (storageRef != null) {
-                        ps.setString(2, storageRef);
+                        ps.setString(next++, storageRef);
+                    }
+                    if (savedNotAfter != null) {
+                        ps.setTimestamp(next, Timestamp.from(savedNotAfter));
                     }
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
@@ -2788,28 +2941,270 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         if (!roots.isEmpty()) {
             LOGGER.debugf("Deleted %d library documents", roots.size());
         }
+        // A retried erasure reaches the owner's backed-off tombstones here, as on
+        // MongoDB.
+        if (storageRef == null) {
+            try {
+                sweepOwnerTombstones(ownerKey);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Sweeping the library owner's tombstones failed: %s", e.getClass().getSimpleName());
+            }
+        }
         return roots.size();
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public List<LibraryEntry> expired(Instant now, int offset, int limit) {
         if (now == null) {
             throw new IllegalArgumentException("Expiry is decided at a given time");
         }
         // Retention counts from the last access; a document without its own retention
         // has the deployment's, and zero (its own or the default) never runs out.
         int fallback = Math.max(0, libraryRetentionDays);
-        return entriesWhere(" AND COALESCE(retention_days, ?) > 0 "
+        // A soft-removed document is the purge's (removedBefore): its grace period
+        // keeps it restorable whatever its retention. A team's document is not expired
+        // here: its retention is the team's (expiredOfTeam).
+        return entriesWhere(" AND owner_scope = 'USER' AND removed_at IS NULL AND COALESCE(retention_days, ?) > 0 "
                 + "AND COALESCE(last_accessed_at, saved_at) + COALESCE(retention_days, ?) * INTERVAL '1 day' <= ?",
-                "COALESCE(last_accessed_at, saved_at), storage_ref", limit, 0, fallback, fallback, now);
+                "COALESCE(last_accessed_at, saved_at), storage_ref", limit, offset, fallback, fallback, now);
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit) {
+        if (now == null) {
+            throw new IllegalArgumentException("Expiry is decided at a given time");
+        }
+        if (ownerKey == null) {
+            return List.of();
+        }
+        // The shorter of the two bounds that are set; LEAST ignores NULL and is NULL
+        // when neither is, which no comparison matches.
+        String retention = "LEAST(NULLIF(GREATEST(retention_days, 0), 0), NULLIF(?::int, 0))";
+        int team = Math.max(0, teamRetentionDays);
+        return entriesWhere(" AND owner_scope = 'TEAM' AND owner_key = ? AND removed_at IS NULL "
+                + "AND COALESCE(last_accessed_at, saved_at) + " + retention + " * INTERVAL '1 day' <= ?",
+                "COALESCE(last_accessed_at, saved_at), storage_ref", limit, offset, ownerKey, team, now);
+    }
+
+    @Override
+    public List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit) {
+        if (contributor == null) {
+            return List.of();
+        }
+        return entriesWhere(" AND owner_scope = 'TEAM' AND contributed_by = ?", "storage_ref", limit, offset, contributor);
+    }
+
+    @Override
+    public long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions) {
+        LibraryStoreSupport.requirePseudonym(userId, pseudonym);
+        ensureSchema();
+        rewriteTeamRows("approved_by", pseudonym, userId);
+        rewriteTeamRows("on_behalf_of", pseudonym, userId);
+        // Twice: the first waits for a view being stored under a root it locks, and
+        // only a run started after that sees the view.
+        for (int run = 0; run < 2; run++) {
+            rewriteTeamRows("user_id", null, userId);
+        }
+        // Last: it is what a retry finds the documents by.
+        return contributions ? rewriteTeamRows("contributed_by", pseudonym, userId) : 0;
+    }
+
+    /**
+     * Writes {@code value} into {@code column} of the team rows that hold
+     * {@code userId} there, after locking them in the order every multi-row writer
+     * takes: roots by storage_ref, then views.
+     *
+     * @param column
+     *            a column name of this class's own, never a caller's
+     * @return the number of rows written
+     */
+    private long rewriteTeamRows(String column, String value, String userId) {
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            return inTransaction(conn, () -> {
+                List<String> refs = update(conn, "SELECT storage_ref FROM attachments WHERE owner_scope = 'TEAM' AND " + column
+                        + " = ? ORDER BY root_ref IS NOT NULL, storage_ref FOR UPDATE", userId);
+                if (!refs.isEmpty()) {
+                    update(conn, "UPDATE attachments SET " + column + " = ? WHERE storage_ref = ANY(?)", value, refs);
+                }
+                return (long) refs.size();
+            });
+        } catch (SQLException | AttachmentStoreException e) {
+            throw new RuntimeException("Failed to pseudonymise team library references", e);
+        }
+    }
+
+    @Override
+    public long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys) {
+        if (conversationId == null) {
+            return 0;
+        }
+        // What the conversation holds first, each branch through its own index; an OR
+        // over the array and the subquery would scan every attachment.
+        return withdraw("""
+                WHERE storage_ref IN (
+                        SELECT storage_ref FROM attachments WHERE grants @> ARRAY[?]::text[]
+                        UNION
+                        SELECT storage_ref FROM attachment_grants WHERE conversation_id = ?)
+                  AND owner_scope = 'TEAM' AND root_ref IS NULL AND NOT (owner_key = ANY(?))""",
+                List.of(conversationId, conversationId, keptOwnerKeys == null ? List.<String>of() : keptOwnerKeys), (conn, refs) -> {
+                    update(conn, "UPDATE attachments SET grants = array_remove(grants, ?) WHERE storage_ref = ANY(?)", conversationId, refs);
+                    update(conn, "DELETE FROM attachment_grants WHERE conversation_id = ? AND storage_ref = ANY(?)", conversationId, refs);
+                    return (long) refs.size();
+                });
+    }
+
+    @Override
+    public long revokeGrantsOfTeam(String ownerKey) {
+        if (ownerKey == null) {
+            return 0;
+        }
+        return withdraw("WHERE owner_scope = 'TEAM' AND root_ref IS NULL AND owner_key = ?", List.of(ownerKey), (conn, refs) -> {
+            Set<String> withdrawn = new HashSet<>(update(conn,
+                    "UPDATE attachments SET grants = '{}' WHERE storage_ref = ANY(?) AND cardinality(grants) > 0 RETURNING storage_ref", refs));
+            withdrawn.addAll(update(conn, "DELETE FROM attachment_grants WHERE storage_ref = ANY(?) RETURNING storage_ref", refs));
+            return (long) withdrawn.size();
+        });
+    }
+
+    /**
+     * Withdraws grants on team documents in one transaction: locks the roots
+     * {@code where} selects, as a grant does, and only then writes. Each later
+     * statement takes a snapshot of its own, so it sees a grant row committed while
+     * the lock was waited for.
+     */
+    private long withdraw(String where, List<?> params, BiWork work) {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            return inTransaction(conn, () -> {
+                List<String> refs = update(conn, "SELECT storage_ref FROM attachments " + where + " ORDER BY storage_ref FOR UPDATE",
+                        params.toArray());
+                return refs.isEmpty() ? 0L : work.apply(conn, refs);
+            });
+        } catch (SQLException | AttachmentStoreException e) {
+            throw new RuntimeException("Failed to withdraw grants on team documents", e);
+        }
+    }
+
+    private interface BiWork {
+        long apply(Connection conn, List<String> refs) throws SQLException;
+    }
+
+    /**
+     * Runs one statement and returns the first column of what it returns, if
+     * anything. A collection is bound as a text array.
+     */
+    private static List<String> update(Connection conn, String sql, Object... params) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < params.length; i++) {
+                if (params[i] instanceof Collection<?> values) {
+                    ps.setArray(i + 1, conn.createArrayOf("text", values.toArray()));
+                } else {
+                    ps.setString(i + 1, (String) params[i]);
+                }
+            }
+            List<String> returned = new ArrayList<>();
+            if (ps.execute()) {
+                try (ResultSet rs = ps.getResultSet()) {
+                    while (rs.next()) {
+                        returned.add(rs.getString(1));
+                    }
+                }
+            }
+            return returned;
+        }
+    }
+
+    @Override
+    public List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         if (cutoff == null) {
             throw new IllegalArgumentException("A purge needs its cutoff");
         }
-        return entriesWhere(" AND removed_at IS NOT NULL AND removed_at < ?", "removed_at, storage_ref", limit, 0, cutoff);
+        return entriesWhere(" AND removed_at IS NOT NULL AND removed_at < ?", "removed_at, storage_ref", limit, offset, cutoff);
+    }
+
+    @Override
+    public InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException {
+        BlobStreams.requireValidRange(offset, length);
+        if (ownerKey == null || storageRef == null) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        ensureSchema();
+        long size;
+        BlobLocator locator;
+        byte[] inline = null;
+        // The owner predicate is the authorization: a library root of this owner key,
+        // nothing else. An inline row's range is cut in the database.
+        // An inline row above the memory guard (lowered since it was stored) comes back
+        // without its bytes and is streamed in bounded slices, as open() does.
+        String sql = "SELECT blob_backend, blob_key, size_bytes, "
+                + "CASE WHEN blob_key IS NULL AND size_bytes <= ? THEN substring(data FROM ? FOR ?) END AS part, "
+                + "(blob_key IS NULL AND (data IS NULL OR octet_length(data) < size_bytes)) AS damaged "
+                + "FROM attachments WHERE storage_ref = ? AND owner_key = ? AND " + LIBRARY_ROOT;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            // An inline row is far below 2 GiB (bytea), so the int arithmetic is exact
+            // for every row that can be inline; a larger offset reads as past the end.
+            ps.setLong(1, maxSizeBytes);
+            ps.setInt(2, (int) Math.min(offset, Integer.MAX_VALUE - 1L) + 1);
+            ps.setInt(3, length < 0 ? Integer.MAX_VALUE : (int) Math.min(length, Integer.MAX_VALUE));
+            ps.setString(4, storageRef);
+            ps.setString(5, ownerKey);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+                }
+                size = rs.getLong("size_bytes");
+                String key = rs.getString("blob_key");
+                locator = key != null ? new BlobLocator(rs.getString("blob_backend"), key) : null;
+                if (rs.getBoolean("damaged")) {
+                    throw new AttachmentDamagedException("Attachment " + storageRef + " has lost its bytes or a part of them");
+                }
+                if (locator == null) {
+                    inline = rs.getBytes("part");
+                }
+            }
+        } catch (SQLException e) {
+            throw new AttachmentStoreException("Failed to read a library document", e);
+        }
+        if (locator == null) {
+            if (inline == null && size > maxSizeBytes) {
+                long from = Math.min(offset, size);
+                long count = length < 0 ? size - from : Math.min(length, size - from);
+                return count <= 0 ? new ByteArrayInputStream(new byte[0]) : new InlineSliceInputStream(storageRef, from, count);
+            }
+            return new ByteArrayInputStream(inline != null && offset < size ? inline : new byte[0]);
+        }
+        try {
+            return BlobStreams.wholeRange(openLocated(locator, offset, length), size, offset, length);
+        } catch (IOException e) {
+            throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
+        }
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
+        if (ownerKey == null || storageRef == null) {
+            return List.of();
+        }
+        ensureSchema();
+        // One statement: the views of the root only if ownerKey owns it as a library
+        // document.
+        String sql = "SELECT COALESCE(v.kind, 'UNKNOWN') AS view_kind, COUNT(*), COALESCE(SUM(v.size_bytes), 0) FROM attachments v "
+                + "WHERE v.root_ref = (SELECT storage_ref FROM attachments WHERE storage_ref = ? AND owner_key = ? AND " + LIBRARY_ROOT + ") "
+                + "GROUP BY view_kind ORDER BY view_kind";
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, storageRef);
+            ps.setString(2, ownerKey);
+            List<ViewSummary> views = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    views.add(new ViewSummary(rs.getString(1), rs.getLong(2), rs.getLong(3)));
+                }
+            }
+            return views;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read the views of a library document", e);
+        }
     }
 
     // ------------------------------------------------------- quota reservations
@@ -3003,13 +3398,30 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
         }
         if (OwnerScope.fromStored(rs.getString("root_owner_scope")) != OwnerScope.CONVERSATION) {
+            if (isRemovedLibraryRoot(rs)) {
+                // Hidden while removed, from the conversations that opened it too.
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
             throw new AttachmentAccessDeniedException("Access denied: this library document has not been opened in this conversation");
         }
         // The owner is not named: see GridFsAttachmentStore#authorize.
         throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
+    /** A soft-removed library document: no grant reads it until it is restored. */
+    private static boolean isRemovedLibraryRoot(ResultSet rs) throws SQLException {
+        return rs.getTimestamp("root_removed_at") != null && OwnerScope.fromStored(rs.getString("root_owner_scope")) != OwnerScope.CONVERSATION;
+    }
+
+    /**
+     * Owner or grantee of the row's root. A soft-removed library document is read
+     * by nobody through its grants, which stay, so a restore gives the
+     * conversations that opened it their access back.
+     */
     private static boolean mayRead(ResultSet rs, String rawRequester) throws SQLException {
+        if (isRemovedLibraryRoot(rs)) {
+            return false;
+        }
         // the row holds what the sanitizing data source stored, so compare the same
         // text
         String requester = PostgresText.text(rawRequester);
@@ -3039,5 +3451,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             }
         }
         return false;
+    }
+
+    @Override
+    public Optional<LibraryEntry> teamDocument(String storageRef) {
+        if (storageRef == null) {
+            return Optional.empty();
+        }
+        return entriesWhere(" AND owner_scope = 'TEAM' AND storage_ref = ?", "storage_ref", 1, 0, storageRef).stream().findFirst();
     }
 }

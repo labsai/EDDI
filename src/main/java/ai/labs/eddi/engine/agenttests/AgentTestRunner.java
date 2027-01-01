@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import java.util.Objects;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.Approval;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.CallApproval;
@@ -24,6 +25,7 @@ import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.internal.HitlTimeoutHandler;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
@@ -33,9 +35,9 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
-import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -109,8 +111,13 @@ public class AgentTestRunner {
     static final int LATE_CHARGE_CAS_ATTEMPTS = 5;
     static final int MAX_OUTPUT_CHARS = 2_000;
     static final int STORED_STEP_WAIT_SECONDS = 5;
+    /** How long after its timeout an abandoned turn is still waited for. */
+    static final long ABANDONED_TURN_GRACE_SECONDS = 60;
     /** How often a running run's record is touched as a sign of life. */
     static final long HEARTBEAT_INTERVAL_MS = 30_000;
+    /** Attempts to write a run's record that somebody else keeps writing to. */
+    private static final int RECORD_WRITE_ATTEMPTS = 5;
+
     /** How often a waiting turn looks whether its run was cancelled. */
     static final long CANCEL_POLL_MS = 500;
 
@@ -152,7 +159,7 @@ public class AgentTestRunner {
     private final int maxRunsPerAgent;
     private final long heartbeatIntervalMs;
     /** The runs executing on this node, by id. */
-    private final Map<String, RunContext> activeRuns = new ConcurrentHashMap<>();
+    private final Map<String, Heartbeat> activeRuns = new ConcurrentHashMap<>();
     /** {@link #MAX_RECORD_BYTES_PER_RUN}; lowered by tests. */
     long recordByteBudget = MAX_RECORD_BYTES_PER_RUN;
 
@@ -204,12 +211,13 @@ public class AgentTestRunner {
     /** Everything one run shares across its parallel attempts. */
     record RunContext(AgentTestRun run, AgentTestSuite suite, AgentTestSuite.Defaults defaults, double maxCost, DoubleAdder cost,
             AtomicBoolean costCeilingReached, Set<String> models, AtomicReference<String> cancelledBy, AtomicBoolean ownershipLost,
-            LateChargeLedger lateCharges, AtomicLong recordBytesLeft, RunAuthority authority) {
+            LateChargeLedger lateCharges, AtomicLong recordBytesLeft, RunAuthority authority, AtomicBoolean cleanupFailed) {
 
         RunContext(AgentTestRun run, AgentTestSuite suite, AgentTestSuite.Defaults defaults, double maxCost, DoubleAdder cost,
                 AtomicBoolean costCeilingReached, Set<String> models, AtomicReference<String> cancelledBy, AtomicBoolean ownershipLost) {
             this(run, suite, defaults, maxCost, cost, costCeilingReached, models, cancelledBy, ownershipLost, new LateChargeLedger(),
-                    new AtomicLong(MAX_RECORD_BYTES_PER_RUN), RunAuthority.none(run != null ? run.startedBy() : null));
+                    new AtomicLong(MAX_RECORD_BYTES_PER_RUN), RunAuthority.none(run != null ? run.startedBy() : null),
+                    new AtomicBoolean());
         }
 
         boolean overBudget() {
@@ -285,16 +293,17 @@ public class AgentTestRunner {
     /**
      * Asks a run executing on this node to stop. Cooperative: no new turn starts, a
      * turn waiting for the engine is abandoned, every conversation is ended and
-     * (unless kept) deleted, and the run is stored {@code CANCELLED}.
+     * (unless kept) deleted, and the run is stored {@code CANCELLED}. Who cancelled
+     * it is on the record before this returns.
      *
      * @return false when the run is not executing on this node
      */
     public boolean cancel(String runId, String cancelledBy) {
-        RunContext ctx = runId != null ? activeRuns.get(runId) : null;
-        if (ctx == null) {
+        Heartbeat run = runId != null ? activeRuns.get(runId) : null;
+        if (run == null) {
             return false;
         }
-        ctx.cancelledBy().compareAndSet(null, cancelledBy != null ? cancelledBy : "anonymous");
+        run.cancel(cancelledBy != null ? cancelledBy : "anonymous");
         return true;
     }
 
@@ -321,11 +330,11 @@ public class AgentTestRunner {
         var ctx = new RunContext(started, suite, suite.effectiveDefaults(), suite.effectiveMaxCostPerRun(), new DoubleAdder(),
                 new AtomicBoolean(), Collections.synchronizedSet(new LinkedHashSet<>()), new AtomicReference<>(), new AtomicBoolean(),
                 new LateChargeLedger(), new AtomicLong(recordByteBudget),
-                authority != null ? authority : RunAuthority.none(started.startedBy()));
-        if (started.id() != null) {
-            activeRuns.put(started.id(), ctx);
-        }
+                authority != null ? authority : RunAuthority.none(started.startedBy()), new AtomicBoolean());
         var heartbeat = new Heartbeat(ctx);
+        if (started.id() != null) {
+            activeRuns.put(started.id(), heartbeat);
+        }
         AgentTestRun finished;
         try {
             heartbeat.start();
@@ -334,7 +343,7 @@ public class AgentTestRunner {
             boolean allPassed = passed == cases.size() && !ctx.costCeilingReached().get();
             if (ctx.cancelledBy().get() != null) {
                 finished = finish(ctx, startNanos, AgentTestRun.Status.CANCELLED, cases, passed,
-                        "Cancelled by " + ctx.cancelledBy().get() + " before it finished; the cases that did not run to the end are failed.");
+                        AgentTestRun.cancelledText(ctx.cancelledBy().get()));
             } else {
                 finished = finish(ctx, startNanos, allPassed ? AgentTestRun.Status.PASSED : AgentTestRun.Status.FAILED, cases, passed, null);
             }
@@ -346,16 +355,19 @@ public class AgentTestRunner {
         // Stopped before the final write: a heartbeat landing after it would put the
         // RUNNING record back. The run stays in activeRuns until the record is
         // terminal, so this node's own sweep never mistakes it for an orphan.
-        long storedHeartbeat = heartbeat.stop();
+        heartbeat.stop();
         boolean stored = false;
         try {
-            if (ctx.ownershipLost().get() || !storeFinal(finished, storedHeartbeat)) {
+            finished = heartbeat.withStoredCancellation(finished);
+            AgentTestRun written = ctx.ownershipLost().get() ? null : heartbeat.storeFinal(finished);
+            if (written == null) {
                 // Another node closed the run (its heartbeat looked stopped) and deleted
                 // its conversations: these results are not evidence of anything, and the
                 // record already says so.
                 LOGGER.warnf("Agent test run %s was closed by another node while it ran; its result is not stored", sanitize(started.id()));
                 return finished;
             }
+            finished = written;
             stored = true;
         } catch (Exception e) {
             LOGGER.errorf(e, "Could not store the result of agent test run %s", sanitize(started.id()));
@@ -364,7 +376,7 @@ public class AgentTestRunner {
             finished = finish(ctx, startNanos, AgentTestRun.Status.ERROR, List.of(), 0,
                     "The run finished but its result could not be stored: " + e.getClass().getSimpleName());
             try {
-                stored = storeFinal(finished, storedHeartbeat);
+                stored = heartbeat.storeFinal(finished) != null;
             } catch (Exception fallback) {
                 LOGGER.errorf(fallback, "Could not store the fallback result of agent test run %s", sanitize(started.id()));
             }
@@ -378,6 +390,10 @@ public class AgentTestRunner {
             // From here on a late charge adjusts the stored record; any that arrived
             // since the record was built is collected now.
             settleLateCharges(ctx, true);
+            if (ctx.cleanupFailed().get() && finished.conversationCleanup() == null) {
+                // Failed after the record was built.
+                markCleanupPending(finished.id());
+            }
         }
         try {
             runStore.pruneOlderRuns(finished.agentId(), maxRunsPerAgent);
@@ -389,50 +405,40 @@ public class AgentTestRunner {
         return finished;
     }
 
-    /**
-     * The terminal write: a compare-and-swap on the heartbeat this run last stored,
-     * so it cannot overwrite another node's abort.
-     *
-     * @return false when the record no longer holds that heartbeat
-     */
-    private boolean storeFinal(AgentTestRun finished, long storedHeartbeat) throws Exception {
-        if (storedHeartbeat < 0) {
-            runStore.update(finished); // a record without a heartbeat: nothing to compare
-            return true;
-        }
-        try {
-            runStore.updateIfHeartbeat(finished, storedHeartbeat);
-            return true;
-        } catch (IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {
-            return false;
-        }
-    }
-
     private AgentTestRun finish(RunContext ctx, long startNanos, AgentTestRun.Status status, List<CaseResult> cases, int passed, String error) {
         AgentTestRun s = ctx.run();
         long now = System.currentTimeMillis();
         double cost = ctx.cost().sum();
         List<String> models = List.copyOf(ctx.models());
         ctx.lateCharges().accounted(cost, models);
-        return new AgentTestRun(s.id(), s.suiteId(), s.suiteVersion(), s.suiteName(), s.agentId(), s.agentVersion(), status, s.startedBy(),
+        var finished = new AgentTestRun(s.id(), s.suiteId(), s.suiteVersion(), s.suiteName(), s.agentId(), s.agentVersion(), status, s.startedBy(),
                 s.startedAt(), now, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), round(cost), ctx.maxCost(),
                 ctx.costCeilingReached().get(), models, cases.size(), passed, cases.size() - passed, cases,
                 s.keepConversations(), error, s.ownerNode(), now);
+        return ctx.cleanupFailed().get() ? finished.withPendingCleanup() : finished;
     }
 
     /**
-     * Refreshes the RUNNING record's {@code heartbeatAt} until stopped. Every write
-     * is a compare-and-swap on the value this run wrote last: if the record holds
-     * another one, another node has closed the run as an orphan, and the run stops
-     * ({@link RunContext#ownershipLost}) instead of writing {@code RUNNING} back
-     * over the {@code ABORTED} that pollers already saw. Writes and {@link #stop}
-     * exclude each other, so once {@code stop} returns no heartbeat write is in
-     * flight or still to come.
+     * Refreshes the RUNNING record's {@code heartbeatAt} until stopped, and makes
+     * every other write of this run. Each is a compare-and-swap on the heartbeat
+     * last stored or read. When the record holds another one it is read again:
+     * <ul>
+     * <li>Still {@code RUNNING} on this node: a name on it was replaced. The run
+     * goes on from the record as it is now, so its next write keeps the
+     * replacement.</li>
+     * <li>Anything else: another node has closed the run as an orphan, and the run
+     * stops ({@link RunContext#ownershipLost}) instead of writing {@code RUNNING}
+     * back over the {@code ABORTED} that pollers already saw.</li>
+     * </ul>
+     * Writes and {@link #stop} exclude each other, so once {@code stop} returns no
+     * heartbeat write is in flight or still to come.
      */
     private final class Heartbeat {
         private final RunContext ctx;
         private final AgentTestRun started;
         private final Object lock = new Object();
+        /** The record as this node last wrote or read it. */
+        private AgentTestRun record;
         private boolean stopped;
         /** The heartbeat the record holds; -1 when it holds none. */
         private long stored;
@@ -441,6 +447,7 @@ public class AgentTestRunner {
         Heartbeat(RunContext ctx) {
             this.ctx = ctx;
             this.started = ctx.run();
+            this.record = started;
             this.stored = started.heartbeatAt() != null ? started.heartbeatAt() : -1;
         }
 
@@ -448,7 +455,7 @@ public class AgentTestRunner {
             if (started.id() == null) {
                 return;
             }
-            thread = Thread.ofVirtual().name("agent-test-heartbeat-" + started.id()).start(() -> {
+            thread = Thread.ofVirtual().name("agent-test-heartbeat-" + started.id()).start(OrgPropagation.wrap(() -> {
                 while (true) {
                     try {
                         Thread.sleep(heartbeatIntervalMs);
@@ -465,42 +472,124 @@ public class AgentTestRunner {
                         }
                     }
                 }
-            });
+            }));
         }
 
         /** @return false when the run was closed elsewhere */
         private boolean beat() {
-            // Strictly increasing, so two beats in one millisecond still differ.
-            long next = Math.max(System.currentTimeMillis(), stored + 1);
             try {
-                if (stored < 0) {
-                    runStore.update(started.withHeartbeat(next));
-                } else {
-                    runStore.updateIfHeartbeat(started.withHeartbeat(next), stored);
+                if (!write(current -> current)) {
+                    LOGGER.warnf("Agent test run %s was closed by another node (its heartbeat looked stopped); stopping it",
+                            sanitize(started.id()));
+                    ctx.ownershipLost().set(true);
+                    return false;
                 }
-                stored = next;
-            } catch (IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {
-                LOGGER.warnf("Agent test run %s was closed by another node (its heartbeat looked stopped); stopping it",
-                        sanitize(started.id()));
-                ctx.ownershipLost().set(true);
-                return false;
             } catch (Exception e) {
                 LOGGER.warnf("Could not refresh the heartbeat of agent test run %s: %s", sanitize(started.id()), e.getMessage());
             }
             return true;
         }
 
-        /** Stops it; @return the heartbeat the record holds, -1 for none. */
-        long stop() {
-            long last;
+        /**
+         * Stores {@code change} of the record with a fresh heartbeat.
+         *
+         * @return false when the run was closed elsewhere
+         */
+        private boolean write(UnaryOperator<AgentTestRun> change) throws IResourceStore.ResourceStoreException {
+            for (int attempt = 0; attempt < RECORD_WRITE_ATTEMPTS; attempt++) {
+                // Strictly increasing, so two writes in one millisecond still differ.
+                long next = Math.max(System.currentTimeMillis(), stored + 1);
+                AgentTestRun changed = change.apply(record).withHeartbeat(next);
+                if (stored < 0) {
+                    runStore.update(changed); // a record without a heartbeat: nothing to compare
+                } else {
+                    try {
+                        runStore.updateIfHeartbeat(changed, stored);
+                    } catch (IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {
+                        if (!readAgain()) {
+                            return false;
+                        }
+                        continue;
+                    }
+                }
+                record = changed;
+                stored = next;
+                return true;
+            }
+            throw new IResourceStore.ResourceStoreException("the record kept changing");
+        }
+
+        /** @return false when the record is not this run any more */
+        private boolean readAgain() throws IResourceStore.ResourceStoreException {
+            AgentTestRun held;
+            try {
+                held = runStore.read(started.id());
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                return false;
+            }
+            if (held == null || held.status() != AgentTestRun.Status.RUNNING || held.heartbeatAt() == null
+                    || !Objects.equals(held.ownerNode(), started.ownerNode())) {
+                return false;
+            }
+            record = held;
+            stored = held.heartbeatAt();
+            return true;
+        }
+
+        /**
+         * Records who cancels the run, then stops it. In that order: from the first
+         * moment the name is held, an erasure of that person finds it on the record.
+         * When it cannot be recorded, the run stops all the same and names nobody.
+         */
+        void cancel(String who) {
+            synchronized (lock) {
+                if (!stopped && stored >= 0 && ctx.cancelledBy().get() == null) {
+                    try {
+                        if (!write(current -> current.withCancellation(AgentTestRun.cancelledText(who), who))) {
+                            ctx.ownershipLost().set(true);
+                        }
+                    } catch (Exception e) {
+                        LOGGER.warnf("Could not record who cancelled agent test run %s; it is stopped without the name: %s",
+                                sanitize(started.id()), e.getMessage());
+                    }
+                }
+                ctx.cancelledBy().compareAndSet(null, who);
+            }
+        }
+
+        /** The final record, naming who cancelled the run as the record does. */
+        AgentTestRun withStoredCancellation(AgentTestRun finished) {
+            synchronized (lock) {
+                if (stored < 0) {
+                    return finished;
+                }
+                String error = finished.error();
+                if (finished.status() == AgentTestRun.Status.CANCELLED) {
+                    error = record.error() != null ? record.error() : AgentTestRun.CANCELLED_TEXT;
+                }
+                return finished.withCancellation(error, record.cancelledBy());
+            }
+        }
+
+        /**
+         * The terminal write.
+         *
+         * @return what was stored, or null when the run was closed elsewhere
+         */
+        AgentTestRun storeFinal(AgentTestRun finished) throws IResourceStore.ResourceStoreException {
+            synchronized (lock) {
+                return write(current -> withStoredCancellation(finished)) ? record : null;
+            }
+        }
+
+        /** Stops it. */
+        void stop() {
             synchronized (lock) {
                 stopped = true;
-                last = stored;
             }
             if (thread != null) {
                 thread.interrupt();
             }
-            return last;
         }
     }
 
@@ -522,14 +611,14 @@ public class AgentTestRunner {
                 for (int r = 1; r <= repetitions; r++) {
                     final int caseIndex = c;
                     final int repetition = r;
-                    perCase.add(executor.submit(() -> {
+                    perCase.add(executor.submit(OrgPropagation.wrap(() -> {
                         limiter.acquire();
                         try {
                             return TurnOrigin.callWith(origin, () -> runAttempt(ctx, caseIndex, testCase, repetition));
                         } finally {
                             limiter.release();
                         }
-                    }));
+                    })));
                 }
                 futures.add(perCase);
             }
@@ -660,9 +749,9 @@ public class AgentTestRunner {
             error = "Could not run the conversation: " + safeMessage(e);
         } finally {
             if (conversationId != null) {
-                cleanUp(conversationId, run.id(), Boolean.TRUE.equals(run.keepConversations()));
+                cleanUp(ctx, conversationId, Boolean.TRUE.equals(run.keepConversations()));
                 if (!abandoned.isEmpty() && !Boolean.TRUE.equals(run.keepConversations())) {
-                    purgeAfterAbandonedTurns(conversationId, run.id(), abandoned, ctx.defaults().turnTimeoutSeconds());
+                    purgeAfterAbandonedTurns(ctx, conversationId, abandoned);
                 }
             }
             // Only after the conversation is ended: from here on any late call of it is
@@ -740,7 +829,7 @@ public class AgentTestRunner {
                 PendingToolCallBatch batch = paused.getHitlPendingToolCalls();
                 List<PendingToolCallBatch.PendingToolCall> pending = batch != null && batch.getCalls() != null
                         && HITL_PAUSE_TOOL_CALL.equals(pauseType) ? batch.getCalls() : List.of();
-                pending.forEach(c -> gated.add(new TurnObservation.ObservedToolCall(c.getToolName(), c.getArgumentsRedacted())));
+                pending.forEach(c -> gated.add(new TurnObservation.ObservedToolCall(c.getToolName(), HitlToolCallPreview.shownArguments(c))));
                 String pauseId = HitlDecision.pauseIdOf(paused.getHitlPausedAt());
                 if (approval == null) {
                     // Observed, not decided: the case stops at the pause, as before.
@@ -933,6 +1022,16 @@ public class AgentTestRunner {
             }
         });
         return values;
+    }
+
+    /**
+     * Why {@code suite} cannot be run with the secrets its cases name, or null: the
+     * first case whose {@code secretContext} names a secret restricted to
+     * particular hosts. Asked before a run is started, so its starter is told at
+     * once; every case is checked again when its values are resolved.
+     */
+    public String refusedSecretContext(AgentTestSuite suite) {
+        return secrets != null ? secrets.restrictedReferenceIn(suite) : null;
     }
 
     /** The turn's decision, else the case's, else the suite's; null for none. */
@@ -1156,8 +1255,8 @@ public class AgentTestRunner {
     }
 
     /** The gated calls of a pause as the run record keeps them. */
-    private static List<GatedCall> gatedCalls(List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision,
-                                              UnaryOperator<String> scrub) {
+    static List<GatedCall> gatedCalls(List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision,
+                                      UnaryOperator<String> scrub) {
         if (pending.isEmpty()) {
             return null;
         }
@@ -1169,9 +1268,12 @@ public class AgentTestRunner {
                 HitlDecision.HitlVerdict resolved = own != null && own.getVerdict() != null ? own.getVerdict() : decision.getVerdict();
                 verdict = resolved != null ? resolved.name() : null;
             }
-            RecordedArguments args = recordArguments(call.getArgumentsRedacted(), scrub);
+            HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
+            // From the whole call: a copy that was cut is no JSON any more, and its
+            // values could not be told from their names.
+            RecordedArguments args = recordArguments(call.getArgumentsRaw() != null ? call.getArgumentsRaw() : shown.text(), scrub);
             calls.add(new GatedCall(call.getCallId(), call.getToolName(), args.text(),
-                    call.isArgsTruncated() || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
+                    shown.truncated() || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
         }
         return calls;
     }
@@ -1205,7 +1307,7 @@ public class AgentTestRunner {
         if (arguments == null) {
             return new RecordedArguments(null, null);
         }
-        String text = SecretRedactionFilter.redact(scrub.apply(arguments));
+        String text = HitlToolCallPreview.recordedCopyOf(scrub.apply(arguments));
         boolean cut = false;
         if (text.length() > MAX_RECORDED_ARGUMENT_CHARS) {
             text = text.substring(0, MAX_RECORDED_ARGUMENT_CHARS) + "…";
@@ -1325,12 +1427,14 @@ public class AgentTestRunner {
         // The cost is read from the stored step, as for a turn that answered in time
         // (withStoredCost waits for the write-back), on a thread of its own: the
         // completion runs on the engine's thread.
+        // captured now: the stage completes on the engine's thread, not the run's
+        OrgPropagation.Captured org = OrgPropagation.capture();
         outcome.thenAcceptAsync(late -> {
             if (late != null) {
                 charge(ctx, withStoredCost(conversationId, stepIndex, TurnObservation.fromTurnSnapshot(late)));
                 settleLateCharges(ctx, false);
             }
-        }, task -> Thread.ofVirtual().name("agent-test-late-charge").start(task));
+        }, task -> Thread.ofVirtual().name("agent-test-late-charge").start(() -> org.run(task)));
     }
 
     private static double charge(RunContext ctx, TurnObservation observed) {
@@ -1342,9 +1446,11 @@ public class AgentTestRunner {
     /**
      * Ends the conversation — which resolves a pending approval and tells an
      * in-flight turn not to write back — and deletes it unless it is to be kept.
-     * Best effort: a test result is never lost to a cleanup failure.
+     * Best effort: a test result is never lost to a cleanup failure. A delete that
+     * fails is noted on the run's record ({@link AgentTestRun#CLEANUP_PENDING}),
+     * and {@link AgentTestRunRecovery} finishes it.
      */
-    private void cleanUp(String conversationId, String runId, boolean keep) {
+    private void cleanUp(RunContext ctx, String conversationId, boolean keep) {
         try {
             if (conversationService.getConversationState(conversationId) != ConversationState.ENDED) {
                 conversationService.endConversation(conversationId, AgentTestConversations.SYSTEM_ACTOR);
@@ -1356,8 +1462,9 @@ public class AgentTestRunner {
             return;
         }
         try {
-            purgeService.purgeAgentTestConversation(conversationId, runId);
+            purgeService.purgeAgentTestConversation(conversationId, ctx.run().id());
         } catch (Exception e) {
+            ctx.cleanupFailed().set(true);
             LOGGER.warnf("Could not delete test conversation %s: %s", sanitize(conversationId), e.getMessage());
         }
     }
@@ -1369,11 +1476,12 @@ public class AgentTestRunner {
      * write-back has had time to land, the conversation is deleted again. A no-op
      * when nothing came back. Runs in the background: it must not hold the run.
      */
-    private void purgeAfterAbandonedTurns(String conversationId, String runId, List<CompletableFuture<?>> abandoned, int turnTimeoutSeconds) {
+    private void purgeAfterAbandonedTurns(RunContext ctx, String conversationId, List<CompletableFuture<?>> abandoned) {
+        String runId = ctx.run().id();
         var pending = CompletableFuture.allOf(abandoned.toArray(CompletableFuture[]::new));
-        Thread.ofVirtual().name("agent-test-repurge-" + conversationId).start(() -> {
+        Thread.ofVirtual().name("agent-test-repurge-" + conversationId).start(OrgPropagation.wrap(() -> {
             try {
-                pending.get(turnTimeoutSeconds + 60L, TimeUnit.SECONDS);
+                pending.get(ctx.defaults().turnTimeoutSeconds() + ABANDONED_TURN_GRACE_SECONDS, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -1387,8 +1495,13 @@ public class AgentTestRunner {
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
                 LOGGER.warnf("Could not delete test conversation %s after its abandoned turn: %s", sanitize(conversationId), e.getMessage());
+                // While the run is active, it looks at this once its record is stored.
+                ctx.cleanupFailed().set(true);
+                if (runId != null && !isActive(runId)) {
+                    markCleanupPending(runId);
+                }
             }
-        });
+        }));
     }
 
     /**
@@ -1410,7 +1523,7 @@ public class AgentTestRunner {
             return;
         }
         try {
-            AgentTestRun adjusted = adjustStoredRun(ctx.run().id(), adjustment);
+            AgentTestRun adjusted = changeStoredRun(ctx.run().id(), current -> withLateCharge(current, adjustment));
             auditLateCharge(adjusted, adjustment);
         } catch (Exception e) {
             ctx.lateCharges().giveBack(adjustment);
@@ -1420,35 +1533,52 @@ public class AgentTestRunner {
     }
 
     /**
+     * Makes {@link AgentTestRunRecovery} delete what is left of the run's
+     * conversations.
+     */
+    private void markCleanupPending(String runId) {
+        try {
+            changeStoredRun(runId, AgentTestRun::withPendingCleanup);
+        } catch (Exception e) {
+            LOGGER.warnf("Could not record that agent test run %s left test conversations: %s", sanitize(runId), e.getMessage());
+        }
+    }
+
+    private static AgentTestRun withLateCharge(AgentTestRun current, LateAdjustment adjustment) {
+        var models = new LinkedHashSet<String>(current.models() != null ? current.models() : List.of());
+        models.addAll(adjustment.models());
+        double total = round((current.totalCostUsd() != null ? current.totalCostUsd() : 0.0) + adjustment.costUsd());
+        return new AgentTestRun(current.id(), current.suiteId(), current.suiteVersion(), current.suiteName(), current.agentId(),
+                current.agentVersion(), current.status(), current.startedBy(), current.startedAt(), current.finishedAt(), current.durationMs(),
+                total, current.maxCostPerRun(), current.costCeilingReached(), List.copyOf(models), current.casesTotal(), current.casesPassed(),
+                current.casesFailed(), current.cases(), current.keepConversations(), current.error(), current.ownerNode(),
+                current.heartbeatAt(), current.cancelledBy(), current.conversationCleanup());
+    }
+
+    /**
      * Compare-and-swap loop on the record's {@code heartbeatAt}: a terminal record
      * no longer has a heartbeat to keep, so it doubles as the version counter of
-     * these adjustments. Concurrent adjustments therefore never overwrite each
-     * other.
+     * these changes. Concurrent changes therefore never overwrite each other.
      */
-    private AgentTestRun adjustStoredRun(String runId, LateAdjustment adjustment) throws Exception {
+    private AgentTestRun changeStoredRun(String runId, UnaryOperator<AgentTestRun> change) throws Exception {
         for (int attempt = 0; attempt < LATE_CHARGE_CAS_ATTEMPTS; attempt++) {
             AgentTestRun current = runStore.read(runId);
             if (current.status() == AgentTestRun.Status.RUNNING) {
                 throw new IllegalStateException("the run is not finished");
             }
-            var models = new LinkedHashSet<String>(current.models() != null ? current.models() : List.of());
-            models.addAll(adjustment.models());
-            double total = round((current.totalCostUsd() != null ? current.totalCostUsd() : 0.0) + adjustment.costUsd());
             Long heartbeat = current.heartbeatAt();
-            AgentTestRun adjusted = new AgentTestRun(current.id(), current.suiteId(), current.suiteVersion(), current.suiteName(),
-                    current.agentId(), current.agentVersion(), current.status(), current.startedBy(), current.startedAt(), current.finishedAt(),
-                    current.durationMs(), total, current.maxCostPerRun(), current.costCeilingReached(), List.copyOf(models), current.casesTotal(),
-                    current.casesPassed(), current.casesFailed(), current.cases(), current.keepConversations(), current.error(),
-                    current.ownerNode(), heartbeat != null ? heartbeat + 1 : null);
-            if (heartbeat == null) {
-                runStore.update(adjusted); // a record without a heartbeat: nothing to compare
-                return adjusted;
-            }
+            AgentTestRun changed = change.apply(current);
             try {
-                runStore.updateIfHeartbeat(adjusted, heartbeat);
-                return adjusted;
+                if (heartbeat == null) {
+                    // Closed by another node.
+                    runStore.updateIfWithoutHeartbeat(changed, current);
+                    return changed;
+                }
+                changed = changed.withHeartbeat(heartbeat + 1);
+                runStore.updateIfHeartbeat(changed, heartbeat);
+                return changed;
             } catch (IResourceStore.ResourceModifiedException e) {
-                // another adjustment landed first: read again and add to that
+                // another change landed first: read again and change that
             }
         }
         throw new IllegalStateException("the record kept changing");

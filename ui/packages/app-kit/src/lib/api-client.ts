@@ -268,6 +268,51 @@ export function createsResources(path: string): boolean {
   return /^\/[a-z]+store\//i.test(bare);
 }
 
+/** The reason for a configuration change, percent-encoded UTF-8. */
+export const CHANGE_NOTE_HEADER = "X-EDDI-Change-Note";
+
+/** Who to ask why a change is made, for a write refused for lack of a reason. */
+export interface ChangeNoteProvider {
+  /**
+   * The user action a write starting now belongs to. A reason covers the writes
+   * of the action it was asked for (a cascade, a wizard) and no other.
+   */
+  action(): number;
+  /**
+   * Resolves the headers to send with the write, or rejects when the user gives
+   * no reason.
+   *
+   * @param refusal the server's words
+   * @param again whether the reason this provider gave a moment ago was refused
+   * @param action what {@link action} answered when the write started
+   */
+  ask(refusal: string, again: boolean, action: number): Promise<Record<string, string>>;
+  /** A write carrying the provider's reason was accepted. */
+  accepted(): void;
+}
+
+/**
+ * `ChangeNotePolicy`'s refusal of a request that carries no note.
+ *
+ * Up to the opening bracket on purpose. A write the server makes on a request's
+ * behalf is refused in almost the same words ("… header with the request that made
+ * this change"); by then the outer request may have written something, so it must
+ * not be sent a second time.
+ */
+const MISSING_CHANGE_NOTE = `This deployment requires a change note: send the ${CHANGE_NOTE_HEADER} header (`;
+
+/** `ChangeNotePolicy`'s and `ConfigChangeRequestFilter`'s refusals of the note itself. */
+const REFUSED_CHANGE_NOTES = [
+  "The change note is longer than ",
+  "Change notes must not contain credentials",
+  `${CHANGE_NOTE_HEADER} must be percent-encoded`,
+];
+
+/** Whether a 400's text says that the request itself needs a reason. */
+export function isMissingChangeNote(text: string): boolean {
+  return text.startsWith(MISSING_CHANGE_NOTE);
+}
+
 class ApiClient {
   private baseUrl: string;
   private headers: Record<string, string> = {
@@ -322,6 +367,51 @@ class ApiClient {
     this.unauthorizedHandler = handler;
   }
 
+  /**
+   * Registers who to ask for a reason (see {@link ChangeNoteProvider}). Every
+   * configuration write that carries none of its own (a create, a delete, a
+   * duplicate, a wizard) is covered here, so no list of them is kept: the server
+   * says which writes need a reason, and refuses them in a request filter, before
+   * writing anything, which is what makes sending the request again safe.
+   */
+  setChangeNoteProvider(provider: ChangeNoteProvider | null) {
+    this.changeNoteProvider = provider;
+  }
+
+  private changeNoteProvider: ChangeNoteProvider | null = null;
+
+  /**
+   * Sends a write, and again with the user's reason while the server refuses it
+   * for its reason alone. For a transport of its own (an XMLHttpRequest upload)
+   * as well as for every call of this client.
+   *
+   * @param send sends the write with these extra headers
+   * @param refusalOf the body of a 400, or null for any other answer
+   */
+  async withChangeNote<R>(
+    send: (noteHeaders?: Record<string, string>) => Promise<R>,
+    refusalOf: (result: R) => Promise<string | null>,
+  ): Promise<R> {
+    // Read before the first send: by the time it is refused, the user may have
+    // started something else.
+    const action = this.changeNoteProvider?.action() ?? 0;
+    let result = await send();
+    const provider = this.changeNoteProvider;
+    if (!provider) return result;
+    let refusal = await refusalOf(result);
+    if (refusal === null || !isMissingChangeNote(refusal)) return result;
+    for (let again = false; ; again = true) {
+      result = await send(await provider.ask(refusal, again, action));
+      const next = await refusalOf(result);
+      if (next === null || !(isMissingChangeNote(next) || REFUSED_CHANGE_NOTES.some((start) => next.startsWith(start)))) {
+        break;
+      }
+      refusal = next;
+    }
+    provider.accepted();
+    return result;
+  }
+
   private tokenRefresher: ((force: boolean) => Promise<boolean>) | null = null;
   private unauthorizedHandler: (() => void) | null = null;
 
@@ -339,14 +429,10 @@ class ApiClient {
   private async send(
     url: string,
     method: string,
-    path: string,
     body: unknown,
     requestHeaders?: Record<string, string>,
   ): Promise<Response> {
     const mergedHeaders: Record<string, string> = { ...this.headers, ...requestHeaders };
-    if (method === "POST" && this.createSpace && createsResources(path) && !(SPACE_HEADER in mergedHeaders)) {
-      mergedHeaders[SPACE_HEADER] = this.createSpace;
-    }
     try {
       return await fetch(url, {
         method,
@@ -479,16 +565,15 @@ class ApiClient {
   private async sendWithRefresh(
     url: string,
     method: string,
-    path: string,
     body: unknown,
     requestHeaders?: Record<string, string>,
   ): Promise<Response> {
     await this.refreshToken(false);
-    let response = await this.send(url, method, path, body, requestHeaders);
+    let response = await this.send(url, method, body, requestHeaders);
     if (response.status === 401 && this.tokenRefresher) {
       const refreshed = await this.refreshToken(true);
       if (refreshed) {
-        response = await this.send(url, method, path, body, requestHeaders);
+        response = await this.send(url, method, body, requestHeaders);
       }
       if (response.status === 401) this.unauthorizedHandler?.();
     }
@@ -502,7 +587,7 @@ class ApiClient {
    */
   async getRaw(path: string, requestHeaders?: Record<string, string>): Promise<Response> {
     const url = `${this.baseUrl}${path}`;
-    const response = await this.sendWithRefresh(url, "GET", path, undefined, requestHeaders);
+    const response = await this.sendWithRefresh(url, "GET", undefined, requestHeaders);
     if (!response.ok) throw await apiErrorFromResponse(response, response.statusText, url);
     return response;
   }
@@ -523,8 +608,18 @@ class ApiClient {
     requestHeaders?: Record<string, string>
   ): Promise<ApiResponse<T>> {
     const url = `${this.baseUrl}${path}`;
+    // The destination is chosen once, when the write is made. A resend (for a
+    // change note, or after a 401) must not follow a choice changed since.
+    if (method === "POST" && this.createSpace && createsResources(path) && !(SPACE_HEADER in (requestHeaders ?? {}))) {
+      requestHeaders = { ...requestHeaders, [SPACE_HEADER]: this.createSpace };
+    }
 
-    const response = await this.sendWithRefresh(url, method, path, body, requestHeaders);
+    const send = (noteHeaders?: Record<string, string>) =>
+      this.sendWithRefresh(url, method, body, noteHeaders ? { ...noteHeaders, ...requestHeaders } : requestHeaders);
+    const response =
+      method === "GET" || (requestHeaders && CHANGE_NOTE_HEADER in requestHeaders)
+        ? await send()
+        : await this.withChangeNote(send, async (r) => (r.status === 400 ? r.clone().text().catch(() => null) : null));
 
     if (!response.ok) {
       throw await apiErrorFromResponse(response, response.statusText, url);

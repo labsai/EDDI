@@ -1,6 +1,7 @@
 import { api } from "../api-client";
 import type { AgentDescriptor } from "./agents";
 import { getDescriptorVersions } from "./descriptors";
+import { changeHeaders, type ChangeInfo } from "./change-note";
 import { seg } from "./path-segment";
 
 export { type AgentDescriptor as WorkflowDescriptor };
@@ -54,11 +55,32 @@ export function getWorkflowCurrentVersion(id: string): Promise<number> {
 export function updateWorkflow(
   id: string,
   version: number,
-  config: WorkflowConfiguration
+  config: WorkflowConfiguration,
+  change?: ChangeInfo
 ): Promise<{ location: string }> {
   return api.put(
     `/workflowstore/workflows/${seg(id)}?version=${version}`,
-    config
+    config,
+    changeHeaders(change)
+  );
+}
+
+/**
+ * Repoints the workflow's references to one resource, on the server
+ * (`PUT /workflowstore/workflows/{id}/updateResourceUri`). For a workflow whose
+ * read hides a credential: sending that read back is refused, while the server
+ * changes the stored document and keeps what the caller cannot see.
+ */
+export function repointWorkflowResource(
+  id: string,
+  version: number,
+  resourceUri: string,
+  change?: ChangeInfo
+): Promise<{ location: string }> {
+  return api.put(
+    `/workflowstore/workflows/${seg(id)}/updateResourceUri?version=${version}`,
+    resourceUri,
+    { ...changeHeaders(change), "Content-Type": "text/plain" }
   );
 }
 

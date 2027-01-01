@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email.reply;
 
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.modules.output.model.OutputItem;
 
 import java.util.ArrayList;
@@ -17,21 +18,38 @@ import java.util.Map;
  * have been sent (email plan §12).
  * <p>
  * A mail's step is the output whose {@code context.mail.messageId} is the
- * mail's Message-ID: the inbound processor puts the mail map into the turn's
- * context, so the step carries, in conversation memory, the facts the reply
- * needs — subject, threading ids, the authentication verdict — and the ledger
- * never stores any of them.
+ * mail's Message-ID (or, for a mail the ledger keys otherwise, the output whose
+ * {@code context.mail.ledgerKey} is that key): the inbound processor puts the
+ * mail map into the turn's context, so the step carries, in conversation
+ * memory, the facts the reply needs — subject, threading ids, the
+ * authentication verdict — and the ledger never stores any of them.
  */
 public final class EmailReplyThread {
 
     /** The context key the inbound processor writes the mail map under. */
     static final String MAIL_KEY = "mail";
 
+    /**
+     * In the mail map of a mail whose ledger row is not keyed on its Message-ID:
+     * the row's key.
+     */
+    public static final String LEDGER_KEY = "ledgerKey";
+
     private EmailReplyThread() {
     }
 
     /**
-     * The index of the last output that carries the mail {@code messageId}, or -1.
+     * Whether {@code mail}, a step's mail map, is the mail of the ledger row keyed
+     * {@code key} ({@code LedgerEntry#messageId}).
+     */
+    public static boolean isMail(Map<String, Object> mail, String key) {
+        Object ledgerKey = mail == null ? null : mail.get(LEDGER_KEY);
+        return mail != null && key != null && key.equals(ledgerKey != null ? ledgerKey : mail.get("messageId"));
+    }
+
+    /**
+     * The index of the last output that carries the mail of the ledger row keyed
+     * {@code messageId}, or -1.
      */
     public static int mailStep(List<? extends Map<String, Object>> outputs, String messageId) {
         if (outputs == null || messageId == null) {
@@ -39,7 +57,7 @@ public final class EmailReplyThread {
         }
         for (int i = outputs.size() - 1; i >= 0; i--) {
             Map<String, Object> mail = mailOf(outputs.get(i));
-            if (mail != null && messageId.equals(mail.get("messageId"))) {
+            if (isMail(mail, messageId)) {
                 return i;
             }
         }
@@ -94,7 +112,9 @@ public final class EmailReplyThread {
     /**
      * The text of one output: its {@code output} items (strings, text items, or
      * their stored map form), else its {@code output:text:*} keys; empty when it
-     * has none. The same two shapes the Slack channel reads.
+     * has none. The same two shapes the Slack channel reads. What the model said
+     * ahead of a gated tool call ({@link MemoryKeys#HITL_NARRATION_OUTPUT_KEY}) is
+     * left out: it can name the tool and its arguments.
      */
     public static String textOf(Map<String, Object> output) {
         if (output == null) {
@@ -102,9 +122,15 @@ public final class EmailReplyThread {
         }
         List<String> texts = new ArrayList<>();
         if (output.get("output") instanceof List<?> items) {
-            for (Object item : items) {
+            List<?> narration = output.get(MemoryKeys.HITL_NARRATION_OUTPUT_KEY) instanceof List<?> positions ? positions : List.of();
+            for (int i = 0; i < items.size(); i++) {
+                Object item = items.get(i);
+                int position = i;
                 if (item instanceof String s) {
-                    texts.add(s);
+                    // Numbers may come back from the store as another type than Integer.
+                    if (narration.stream().noneMatch(n -> n instanceof Number number && number.intValue() == position)) {
+                        texts.add(s);
+                    }
                 } else if (item instanceof OutputItem outputItem && outputItem.toString() != null) {
                     texts.add(outputItem.toString());
                 } else if (item instanceof Map<?, ?> map && map.get("text") instanceof String s) {

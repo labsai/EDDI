@@ -66,7 +66,7 @@ class TeamsFeedbackTest {
     private static final String TENANT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     private static final String USER = "99999999-8888-7777-6666-555555555555";
     private static final String OTHER_USER = "88888888-8888-7777-6666-555555555555";
-    private static final String OWNER = "teams:" + TENANT + ":" + USER;
+    private static final String OWNER = "teams:" + APP + ":" + TENANT + ":" + USER;
     private static final String CONVERSATION = "conv-1";
     private static final String AGENT = "6aba70011a25f8be7920e055";
     private static final Instant NOW = Instant.parse("2026-12-04T12:00:00Z");
@@ -78,6 +78,7 @@ class TeamsFeedbackTest {
     private ITeamsReplyStore replies;
     private SimpleMeterRegistry registry;
     private TeamsFeedback feedback;
+    private final GdprComplianceService gdpr = mock(GdprComplianceService.class);
     private ConversationDescriptor descriptor;
     private ConversationMemorySnapshot snapshot;
     private RatingConfig config;
@@ -126,7 +127,7 @@ class TeamsFeedbackTest {
                 rows.get(inv.getArgument(0) + "|" + inv.getArgument(1) + "|" + inv.getArgument(2))));
 
         registry = new SimpleMeterRegistry();
-        var writer = new ConversationRatingWriter(descriptorStore, null, memoryStore, policy, ratingStore, mock(GdprComplianceService.class),
+        var writer = new ConversationRatingWriter(descriptorStore, null, memoryStore, policy, ratingStore, gdpr,
                 new ConversationRatingMetrics(registry), Clock.fixed(NOW, ZoneOffset.UTC));
         feedback = new TeamsFeedback(writer, replies, memoryStore, MAPPER, new TeamsMetrics(registry), Clock.fixed(NOW, ZoneOffset.UTC));
     }
@@ -284,6 +285,16 @@ class TeamsFeedbackTest {
     void ratingChecksApply() {
         rememberLatestReply();
         config.getMessageRating().setEnabled(false);
+        feedback.handleFeedback(APP, TENANT, click(USER, "like", null));
+        verify(ratingStore, never()).upsert(any());
+        assertEquals(1, count(TeamsMetrics.FEEDBACK_REFUSED));
+    }
+
+    @Test
+    @DisplayName("a click of a user whose processing is restricted is refused and counted, not an error")
+    void processingRestricted() {
+        rememberLatestReply();
+        when(gdpr.isProcessingRestricted(OWNER)).thenReturn(true);
         feedback.handleFeedback(APP, TENANT, click(USER, "like", null));
         verify(ratingStore, never()).upsert(any());
         assertEquals(1, count(TeamsMetrics.FEEDBACK_REFUSED));

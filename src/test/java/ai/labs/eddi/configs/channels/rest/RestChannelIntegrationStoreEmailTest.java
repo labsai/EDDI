@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import java.util.Optional;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
@@ -56,6 +57,7 @@ class RestChannelIntegrationStoreEmailTest {
     private IChannelIntegrationStore channelStore;
     private EmailChannelSupport support;
     private RestChannelIntegrationStore sut;
+    private ResourceAccessGuard guard;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -67,7 +69,8 @@ class RestChannelIntegrationStoreEmailTest {
         Instance<EmailChannelSupport> instance = mock(Instance.class);
         when(instance.isResolvable()).thenReturn(true);
         when(instance.get()).thenReturn(support);
-        sut = new RestChannelIntegrationStore(channelStore, descriptors, mock(ResourceAccessGuard.class), instance);
+        guard = mock(ResourceAccessGuard.class);
+        sut = new RestChannelIntegrationStore(channelStore, descriptors, guard, instance);
         when(channelStore.create(any())).thenReturn(resourceId(ID, 1));
         when(channelStore.getCurrentResourceId(ID)).thenReturn(resourceId(ID, 1));
     }
@@ -105,8 +108,9 @@ class RestChannelIntegrationStoreEmailTest {
 
     /**
      * o30-1: an email integration logs in to its mailbox with the named connection,
-     * so a save naming a connection the caller may not use is refused like one for
-     * a connection-backed type.
+     * so a save naming a connection the caller may not use is refused. The
+     * deployment check decides it, against the stored version; the store must not
+     * decide it without one, or no edit is possible without USE.
      */
     @Test
     @DisplayName("email naming a connection the caller may not use: 400, nothing stored")
@@ -114,7 +118,8 @@ class RestChannelIntegrationStoreEmailTest {
     void emailConnectionNeedsUse() throws Exception {
         var credentials = mock(ChannelConnectionCredentials.class);
         when(credentials.validateForSave(any(), any())).thenReturn(List.of());
-        when(credentials.requireUsableConnection(any())).thenReturn(List.of("platformConfig.connection: no usable connection 'exo'"));
+        doThrow(new BadRequestException("platformConfig.connection: no usable connection 'exo'")).when(support)
+                .validateAgainstDeployment(any(), isNull());
         Instance<EmailChannelSupport> instance = mock(Instance.class);
         when(instance.isResolvable()).thenReturn(true);
         when(instance.get()).thenReturn(support);
@@ -206,6 +211,21 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
+    @DisplayName("mail to an address is stopped by the address, or as a mail log row reports it; a row with nothing to confirm about it is a 404")
+    void suppress() throws Exception {
+        when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
+        when(support.suppress(ID, "row-1", "alice@example.com")).thenReturn(Optional.of("alice@example.com"));
+        when(support.suppress(ID, "row-2", "alice@example.com")).thenReturn(Optional.empty());
+
+        var stopped = sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-1", "alice@example.com"));
+
+        assertEquals("example.com", stopped.domain());
+        assertEquals(IEmailSuppressionStore.hash("alice@example.com"), stopped.addressHash());
+        assertThrows(NotFoundException.class,
+                () -> sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-2", "alice@example.com")));
+    }
+
+    @Test
     @DisplayName("a channel that is not an email integration has no suppression list")
     void suppressionsOnlyForEmail() throws Exception {
         var slack = email(Map.of());
@@ -225,10 +245,13 @@ class RestChannelIntegrationStoreEmailTest {
                 "SEND: relay answered 401 for Authorization: Bearer hunter2secretTokenValue0123456789", Instant.parse("2026-11-17T10:00:00Z"),
                 Instant.parse("2026-11-17T10:00:01Z"), Instant.parse("2026-12-17T10:00:00Z"));
 
-        EmailLogView view = RestChannelIntegrationStore.logView(row);
+        EmailLogView view = RestChannelIntegrationStore.logView(row,
+                List.of(new IEmailMessageLedger.ReplyRecipient("row-2", ID, null, "carol@example.com", IEmailMessageLedger.RecipientRole.CC,
+                        row.createdAt(), row.expiresAt(), "5.1.1")));
 
         assertFalse(view.reason().contains("hunter2secret"), view.reason());
         assertEquals("SEND", view.reasonCategory());
+        assertEquals(List.of(new EmailLogView.Undelivered("carol@example.com", "5.1.1")), view.undelivered());
     }
 
     @Test
@@ -280,6 +303,7 @@ class RestChannelIntegrationStoreEmailTest {
         assertEquals(50, q.limit());
 
         assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, "sideways", null, null, null, null, null, null, null));
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, "unknown", null, null, null, null, null, null));
         assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, "LOST", null, null, null, null, null));
         assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, "yesterday", null, null, null));
         assertThrows(BadRequestException.class,
@@ -337,7 +361,7 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
-    @DisplayName("mail log: edit access is checked first; a caller without it reads nothing")
+    @DisplayName("mail log: edit access is checked first; a caller without it reads and stops nothing")
     void mailLogNeedsEditAccess() throws Exception {
         ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
         doThrow(new ForbiddenException("no")).when(guard).requireAccess(eq(ID), eq(AccessLevel.EDIT), any());
@@ -350,6 +374,8 @@ class RestChannelIntegrationStoreEmailTest {
 
         assertThrows(ForbiddenException.class, () -> guarded.readEmailLog(ID, null, null, null, null, null, null, null, null));
         assertThrows(ForbiddenException.class, () -> guarded.lookupEmailLog(ID, new EmailLogView.LookupRequest("<m@x.example>")));
+        assertThrows(ForbiddenException.class, () -> guarded.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-1", null)));
+        verify(support, never()).suppress(any(), any(), any());
         verify(support, never()).mailLog(any(), any());
         verify(support, never()).lookup(any(), any());
         verify(support, never()).lookup(any(), any());
@@ -517,6 +543,117 @@ class RestChannelIntegrationStoreEmailTest {
         empty.setPlatformConfig(new HashMap<>(Map.of("channelId", "C1")));
         empty.getTargets().get(0).setMentions(List.of());
         assertEquals(201, sut.createChannel(empty).getStatus(), "an empty list says nothing");
+    }
+
+    @Test
+    @DisplayName("consultable is email-only: refused on a Slack integration, where no mail could request a consultation")
+    void consultableOnlyForEmail() throws Exception {
+        var slack = email(Map.of());
+        slack.setChannelType("slack");
+        slack.setPlatformConfig(new HashMap<>(Map.of("channelId", "C1")));
+        slack.getTargets().get(0).setConsultable(List.of("legal"));
+        slack.setTargets(List.of(slack.getTargets().get(0), second("legal")));
+
+        assertTrue(refusal(slack, sut).contains("only supported for email integrations"));
+        verify(channelStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("consultable: a later target may be named, and the name is stored as that target spells it")
+    void consultableStored() {
+        var config = email(Map.of());
+        var intake = config.getTargets().get(0);
+        intake.setConsultable(List.of(" LEGAL "));
+        config.setTargets(List.of(intake, second("Legal")));
+
+        assertEquals(201, sut.createChannel(config).getStatus());
+
+        assertEquals(List.of("Legal"), intake.getConsultable());
+    }
+
+    @Test
+    @DisplayName("consultable: a target whose stored name has surrounding spaces is still named by its trimmed name")
+    void consultableSpacedName() {
+        var config = email(Map.of());
+        var intake = config.getTargets().get(0);
+        intake.setConsultable(List.of("Legal"));
+        config.setTargets(List.of(intake, second("Legal ")));
+
+        assertEquals(201, sut.createChannel(config).getStatus());
+
+        assertEquals(List.of("Legal "), intake.getConsultable());
+    }
+
+    @Test
+    @DisplayName("target names that differ only by surrounding spaces are one name, so a consultable entry cannot resolve to another target")
+    void namesDifferingBySpacesAreDuplicates() {
+        var config = email(Map.of());
+        var intake = config.getTargets().get(0);
+        intake.setConsultable(List.of(" legal "));
+        config.setTargets(List.of(intake, second("legal"), second(" legal ")));
+
+        var refused = assertThrows(BadRequestException.class, () -> sut.createChannel(config));
+
+        assertTrue(refused.getMessage().contains("Duplicate target name"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("consultable: a save warns when the integration's owner may not use a consulted agent, and not when it may")
+    void consultOwnerWarning() {
+        when(support.warnings(any())).thenReturn(List.of());
+        var config = email(Map.of());
+        var intake = config.getTargets().get(0);
+        intake.setConsultable(List.of("legal"));
+        config.setTargets(List.of(intake, second("legal")));
+        when(guard.ownerOf(ID)).thenReturn("alice");
+        when(guard.principalMayUse("agent-2", "alice")).thenReturn(false);
+
+        assertEquals("email.consult-owner-cannot-use", sut.createChannel(config).getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER));
+
+        when(guard.principalMayUse("agent-2", "alice")).thenReturn(true);
+        assertNull(sut.createChannel(config).getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER));
+
+        when(guard.ownerOf(ID)).thenReturn(null);
+        assertEquals("email.consult-owner-cannot-use", sut.createChannel(config).getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER),
+                "an owner that cannot be named lends nothing");
+    }
+
+    @Test
+    @DisplayName("consultable: unknown names, the target's own agent, a GROUP, duplicates and more than 10 are refused")
+    void consultableRefused() throws Exception {
+        var unknown = email(Map.of());
+        unknown.getTargets().get(0).setConsultable(List.of("hr"));
+        assertTrue(refusal(unknown, sut).contains("'hr' is not the name of a target"));
+
+        var self = email(Map.of());
+        var sameAgent = second("twin");
+        sameAgent.setTargetId("agent-1");
+        self.getTargets().get(0).setConsultable(List.of("twin"));
+        self.setTargets(List.of(self.getTargets().get(0), sameAgent));
+        assertTrue(refusal(self, sut).contains("this target's own agent"));
+
+        var group = email(Map.of());
+        var panel = second("panel");
+        panel.setType(ChannelTarget.TargetType.GROUP);
+        group.getTargets().get(0).setConsultable(List.of("panel"));
+        group.setTargets(List.of(group.getTargets().get(0), panel));
+        assertTrue(refusal(group, sut).contains("must be an AGENT target"));
+
+        var fromGroup = email(Map.of());
+        fromGroup.getTargets().get(0).setType(ChannelTarget.TargetType.GROUP);
+        fromGroup.getTargets().get(0).setConsultable(List.of("legal"));
+        fromGroup.setTargets(List.of(fromGroup.getTargets().get(0), second("legal")));
+        assertTrue(refusal(fromGroup, sut).contains("only supported for AGENT targets"));
+
+        var twice = email(Map.of());
+        twice.getTargets().get(0).setConsultable(List.of("legal", "Legal"));
+        twice.setTargets(List.of(twice.getTargets().get(0), second("legal")));
+        assertTrue(refusal(twice, sut).contains("listed twice"));
+
+        var tooMany = email(Map.of());
+        tooMany.getTargets().get(0).setConsultable(List.of("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"));
+        assertTrue(refusal(tooMany, sut).contains("at most 10 consultable"));
+        verify(channelStore, never()).create(any());
     }
 
     @Test

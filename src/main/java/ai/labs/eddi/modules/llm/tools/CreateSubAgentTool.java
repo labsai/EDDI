@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
+import java.util.function.BooleanSupplier;
 import java.time.Instant;
 import java.util.UUID;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
@@ -16,9 +18,11 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.engine.setup.AgentSetupService.AgentSetupException;
 import ai.labs.eddi.engine.setup.SetupAgentRequest;
@@ -31,7 +35,6 @@ import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,9 +68,24 @@ import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
         // bean
 public class CreateSubAgentTool {
 
+    /**
+     * Marks the conversation this tool opens as another agent's, whose answer goes
+     * back into that agent's conversation. Only ever read to withhold: a knowledge
+     * base with audience {@code OWNER} does not answer in it.
+     */
+    public static final String CONTEXT_OPENED_BY_AGENT = "openedByAgent";
+
     private static final Logger LOGGER = Logger.getLogger(CreateSubAgentTool.class);
     private static final Environment DEFAULT_ENV = Environment.production;
 
+    /**
+     * The first message was refused because somebody joined the discussion while
+     * the sub-agent was started, at once or when its turn came up.
+     */
+    private static final String NOT_FOR_AUDIENCE = "[Initial message not delivered: another person joined this discussion while the "
+            + "sub-agent was being started. Send it with converse_with_agent, without a conversationId]";
+
+    private volatile BooleanSupplier peerOrigin = () -> false;
     private final AgentSetupService agentSetupService;
     private final IConversationService conversationService;
     private final String parentAgentId;
@@ -75,6 +93,28 @@ public class CreateSubAgentTool {
 
     /** Attributes the sub-agent's writes; {@code null} in hand-built tests. */
     private ConfigChangeContext changeContext;
+
+    /**
+     * How this tool learns whether an A2A peer reached the conversation it acts
+     * for; asked before the sub-agent's conversation is started.
+     */
+    public CreateSubAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
+        this.peerOrigin = peerOrigin;
+        return this;
+    }
+
+    private Map<String, Context> handOverContext = Map.of();
+
+    /**
+     * Engine-owned context the sub-agent's conversation is given, on its start and
+     * on the initial message: what it inherits from the creating turn (the
+     * discussion whose participants read the answer, the check-back chain it runs
+     * in).
+     */
+    public CreateSubAgentTool withHandOverContext(Map<String, Context> handOverContext) {
+        this.handOverContext = handOverContext == null ? Map.of() : Map.copyOf(handOverContext);
+        return this;
+    }
 
     /**
      * The change context the sub-agent's configuration writes are attributed
@@ -361,7 +401,7 @@ public class CreateSubAgentTool {
                                  @P("Name for the new agent (will be prefixed with parent agent ID)") String name,
                                  @P("System prompt defining the agent's behavior and expertise") String systemPrompt,
                                  @P("LLM provider (e.g. 'openai', 'anthropic'). Optional — inherits parent if omitted") String provider,
-                                 @P("Model name (e.g. 'gpt-4o'). Optional — inherits parent if omitted") String model,
+                                 @P("Model name (e.g. 'gpt-6.2-sol'). Optional — inherits parent if omitted") String model,
                                  @P("Optional initial message to send to the agent after creation") String initialMessage,
                                  @P(value = "If true, the agent will be retained after the discussion ends. Default: false",
                                     required = false) Boolean retain) {
@@ -705,7 +745,9 @@ public class CreateSubAgentTool {
                 hold.release();
                 // The sub-agent exists; its first turn would spend past the creating
                 // conversation's ceiling, so it is not sent.
-                response = "[Initial message not sent: this conversation's cost ceiling is reached]";
+                response = hold.storeUnavailable()
+                        ? "[Initial message not sent: the delegation's budget could not be recorded]"
+                        : "[Initial message not sent: this conversation's cost ceiling is reached]";
             } else if (initialMessage != null && !initialMessage.isBlank()) {
                 boolean charged = false;
                 // The new conversation's total as last read (after its start turn), or NaN:
@@ -717,10 +759,19 @@ public class CreateSubAgentTool {
                     // first turn (and its start), as for converse_with_agent.
                     Map<String, Context> ceilingContext = new HashMap<>();
                     DelegationBudget.addCeiling(ceilingContext, remaining);
+                    hold.mark(ceilingContext);
+                    ceilingContext.put(CONTEXT_OPENED_BY_AGENT, new Context(Context.ContextType.string, "true"));
+                    // What the sub-agent inherits from this turn; the message turn below
+                    // copies this context, so it rides on both.
+                    handOverContext.forEach(ceilingContext::putIfAbsent);
+                    if (peerOrigin.getAsBoolean()) {
+                        // As converse_with_agent: a peer's sub-agent gets no document library.
+                        ceilingContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
+                    }
                     ConversationResult convResult;
                     try {
                         convResult = conversationService.startConversation(
-                                DEFAULT_ENV, agentId, userId, ceilingContext.isEmpty() ? Collections.emptyMap() : ceilingContext);
+                                DEFAULT_ENV, agentId, userId, ceilingContext);
                     } catch (Exception startFailure) {
                         // No conversation id to read the start turn's spend from: a failure
                         // after the start turn ran keeps the allowance held for this turn.
@@ -729,6 +780,7 @@ public class CreateSubAgentTool {
                         throw startFailure;
                     }
                     conversationId = convResult.conversationId();
+                    boolean calleeRecorded = hold.started(conversationId);
 
                     // One allowance for both turns: the start turn's spend is not handed to
                     // the message turn again.
@@ -752,10 +804,18 @@ public class CreateSubAgentTool {
                             throw new IConversationService.ConversationAwaitingApprovalException(
                                     "the sub-agent's start turn is awaiting approval");
                         }
+                        if (!calleeRecorded) {
+                            // As converse_with_agent: no message, and the start turn's spend
+                            // charged.
+                            hold.charge(budget, startCost);
+                            hold.finish(startCost);
+                            charged = true;
+                            throw new IllegalStateException("the sub-agent's budget could not be recorded, so the message was not sent");
+                        }
                         messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                         if (!(messageAllowance.getAsDouble() > 0.0)) {
-                            budget.charge(startCost);
-                            hold.release();
+                            hold.charge(budget, startCost);
+                            hold.finish(startCost);
                             charged = true;
                             throw new IllegalStateException("this conversation's cost ceiling was reached while the sub-agent started");
                         }
@@ -767,6 +827,10 @@ public class CreateSubAgentTool {
                         Map<String, Context> messageContext = new HashMap<>(ceilingContext);
                         DelegationBudget.addCeiling(messageContext, messageAllowance);
                         inputData.setContext(messageContext);
+                        // Somebody may join the discussion between the start and this message:
+                        // the turn is then not run on what the start loaded for its user alone.
+                        String discussionId = DiscussionAudience.idOf(messageContext);
+                        inputData.setHistoryAudience(discussionId == null ? null : Set.of(discussionId));
                     }
 
                     CompletableFuture<SimpleConversationMemorySnapshot> responseFuture = new CompletableFuture<>();
@@ -776,6 +840,7 @@ public class CreateSubAgentTool {
                     // treated as a fresh response — the default onSkipped→onComplete would
                     // report the PREVIOUS turn's output as the "Initial response".
                     // Flag the skip and discriminate below (busy vs not-active).
+                    hold.messageSent();
                     conversationService.say(DEFAULT_ENV, agentId, conversationId,
                             false, true, null, inputData, false,
                             new IConversationService.ConversationResponseHandler() {
@@ -804,13 +869,17 @@ public class CreateSubAgentTool {
                         // settled as a pause would be (as converse_with_agent does).
                         DelegationBudget.settlePaused(budget, hold, spent, remaining);
                     } else {
-                        budget.charge(spent);
-                        hold.release();
+                        hold.charge(budget, spent);
+                        hold.finish(spent);
                     }
                     charged = true;
                     // Finding 25: a sub-agent that pauses for approval on its first
                     // message must report the pending approval, not "[no response]".
-                    if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                    if (skipped.get() && refusedForAudience(snapshot)) {
+                        // Refused when its turn came up, as say() refuses it at once: neither
+                        // busy nor worth a retry in this conversation.
+                        response = NOT_FOR_AUDIENCE;
+                    } else if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
                         response = "PAUSED_FOR_APPROVAL: the sub-agent's conversation " + conversationId
                                 + " requires human approval before it can continue. A reviewer must decide via "
                                 + "POST /agents/" + conversationId + "/resume." + toolPauseSuffix(snapshot);
@@ -841,7 +910,10 @@ public class CreateSubAgentTool {
                             + " is awaiting human approval; a reviewer must decide via POST /agents/"
                             + conversationId + "/resume before it can continue.";
                 } catch (Exception e) {
-                    if (!charged) {
+                    boolean cutOff = conversationId != null && (e instanceof InterruptedException || Thread.currentThread().isInterrupted());
+                    // As converse_with_agent: a call that is cut off leaves the accounting to
+                    // the stored allowance.
+                    if (!charged && !(cutOff && hold.abandon())) {
                         // The start turn may have run (and spent) before the message failed;
                         // a timed-out message may still be spending.
                         // The original allowance: the observed spend already includes the start turn.
@@ -853,7 +925,9 @@ public class CreateSubAgentTool {
                     }
                     LOGGER.warnf("[SUB-AGENT] Initial message failed for agent '%s': %s",
                             agentId, e.getMessage());
-                    response = "[Initial message failed: " + e.getMessage() + "]";
+                    response = e instanceof IConversationService.ConversationHistoryAudienceException
+                            ? NOT_FOR_AUDIENCE
+                            : "[Initial message failed: " + e.getMessage() + "]";
                 }
             }
 
@@ -906,6 +980,11 @@ public class CreateSubAgentTool {
      */
     private String extractResponse(SimpleConversationMemorySnapshot snapshot) {
         return ConversationOutputExtractor.extractResponse(snapshot);
+    }
+
+    private static boolean refusedForAudience(SimpleConversationMemorySnapshot snapshot) {
+        return snapshot != null && snapshot.getError() != null
+                && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code());
     }
 
     /**

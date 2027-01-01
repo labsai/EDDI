@@ -55,7 +55,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * platform's verified user. Both end here, so a rating is checked the same way
  * whichever way it came in.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class ConversationRatingWriter {

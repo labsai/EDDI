@@ -177,7 +177,7 @@ export function QuotasPage() {
           </div>
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-foreground">
-              {t("quotas.title", "Tenant Quotas")}
+              {t("quotas.title", "Quotas")}
             </h1>
             <p className="text-sm text-muted-foreground">
               {t("quotas.description", "Configure rate limits, usage caps, and cost budgets per tenant.")}

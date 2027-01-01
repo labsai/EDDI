@@ -44,6 +44,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -407,6 +408,52 @@ class RestImportServiceSnippetResilienceTest {
         assertEquals(201, response.getStatus(), "snippets are best-effort: the refusal costs the snippet, not the agent");
         verify(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
         verify(restSnippetStore, never()).createSnippet(any());
+    }
+
+    /**
+     * The export-placeholder warning is about what this instance now holds: a
+     * snippet write the store refused leaves none, and a created one is named by
+     * its new URI.
+     */
+    @Test
+    @DisplayName("only a snippet the store took is warned about for the export placeholder")
+    void refusedSnippetWritesLeaveNoPlaceholderWarning() throws Exception {
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            writeSnippet(dir, "merged", "{\"name\":\"cautious_mode\",\"content\":\"${vault:REDACTED}\"}");
+            writeSnippet(dir, "refused", "{\"name\":\"refused_new\",\"content\":\"${vault:REDACTED}\"}");
+            writeSnippet(dir, "taken", "{\"name\":\"taken_new\",\"content\":\"${vault:REDACTED}\"}");
+        });
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create(
+                "eddi://ai.labs.snippet/snippetstore/snippets/" + EXISTING_SNIPPET_ID + "?version=2"));
+        when(restSnippetStore.readSnippetDescriptors("", 0, 0)).thenReturn(List.of(descriptor));
+        var existing = new PromptSnippet();
+        existing.setName("cautious_mode");
+        when(restSnippetStore.readSnippet(EXISTING_SNIPPET_ID, 2)).thenReturn(existing);
+        doReturn(Response.status(409).build()).when(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
+        doAnswer(inv -> "taken_new".equals(((PromptSnippet) inv.getArgument(0)).getName())
+                ? created(CREATED_SNIPPET_ID)
+                : Response.status(409).build()).when(restSnippetStore).createSnippet(any());
+        var snippetStore = mock(IPromptSnippetStore.class);
+        when(snippetStore.read(EXISTING_SNIPPET_ID, 2)).thenReturn(existing);
+
+        var agentStore = mock(IAgentStore.class);
+        when(agentStore.create(any())).thenReturn(resourceId(NEW_AGENT_ID, 1));
+        when(documentDescriptorStore.getCurrentResourceId(NEW_AGENT_ID)).thenReturn(resourceId(NEW_AGENT_ID, 1));
+        var agentDescriptor = new DocumentDescriptor();
+        agentDescriptor.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/" + NEW_AGENT_ID + "?version=1"));
+        when(documentDescriptorStore.readDescriptor(NEW_AGENT_ID, 1)).thenReturn(agentDescriptor);
+
+        Response response;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestPromptSnippetStore.class, restSnippetStore,
+                IPromptSnippetStore.class, snippetStore)) {
+            response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null);
+        }
+
+        var warnings = (List<?>) ((Map<?, ?>) response.getEntity()).get("warnings");
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().toString().contains("/" + CREATED_SNIPPET_ID + "?version="), warnings.toString());
     }
 
     /**

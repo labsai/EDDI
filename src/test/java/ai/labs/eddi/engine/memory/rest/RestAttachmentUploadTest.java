@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory.rest;
 
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
@@ -13,23 +14,31 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMem
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.container.AsyncResponse;
+import jakarta.ws.rs.container.CompletionCallback;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.eclipse.microprofile.context.ManagedExecutor;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -139,6 +148,56 @@ class RestAttachmentUploadTest {
             assertEquals("conv-1", body.get("conversationId"));
             assertEquals(true, body.get("forwardableInline"));
 
+            Files.deleteIfExists(tempFile);
+        }
+
+        @Test
+        void anUploadedPdfHasItsPageCountRecorded() throws Exception {
+            // WP-4.4a: the card rule compares the recorded count with
+            // large.thresholdPages; without it only the size decides.
+            byte[] pdf;
+            try (PDDocument document = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                for (int i = 0; i < 3; i++) {
+                    document.addPage(new PDPage());
+                }
+                document.save(out);
+                pdf = out.toByteArray();
+            }
+            var attachment = new Attachment("ref-pdf", "report.pdf", "application/pdf", pdf.length, "conv-1");
+            when(attachmentStore.store(any(byte[].class), eq("application/pdf"), eq("report.pdf"), eq("conv-1"), isNull(), any()))
+                    .thenReturn(attachment);
+            endpoint.pageCounter = new AttachmentTextExtractor(10_000);
+            Path tempFile = Files.createTempFile("test-upload", ".pdf");
+            Files.write(tempFile, pdf);
+            FileUpload file = mock(FileUpload.class);
+            when(file.fileName()).thenReturn("report.pdf");
+            when(file.contentType()).thenReturn("application/pdf");
+            when(file.uploadedFile()).thenReturn(tempFile);
+
+            Response response = captureAsync(ar -> endpoint.uploadAttachment("conv-1", file, null, ar));
+
+            assertEquals(201, response.getStatus());
+            verify(attachmentStore).setPageCount("ref-pdf", 3);
+            Files.deleteIfExists(tempFile);
+        }
+
+        @Test
+        void anUnreadablePdfIsStoredWithoutAPageCount() throws Exception {
+            var attachment = new Attachment("ref-bad", "broken.pdf", "application/pdf", 9, "conv-1");
+            when(attachmentStore.store(any(byte[].class), eq("application/pdf"), eq("broken.pdf"), eq("conv-1"), isNull(), any()))
+                    .thenReturn(attachment);
+            endpoint.pageCounter = new AttachmentTextExtractor(10_000);
+            Path tempFile = Files.createTempFile("test-upload", ".pdf");
+            Files.write(tempFile, "not a pdf".getBytes(StandardCharsets.UTF_8));
+            FileUpload file = mock(FileUpload.class);
+            when(file.fileName()).thenReturn("broken.pdf");
+            when(file.contentType()).thenReturn("application/pdf");
+            when(file.uploadedFile()).thenReturn(tempFile);
+
+            Response response = captureAsync(ar -> endpoint.uploadAttachment("conv-1", file, null, ar));
+
+            assertEquals(201, response.getStatus());
+            verify(attachmentStore, never()).setPageCount(any(), anyInt());
             Files.deleteIfExists(tempFile);
         }
 
@@ -495,6 +554,92 @@ class RestAttachmentUploadTest {
         }
 
         @Test
+        void shouldAnnounceTheLengthOfAStreamedFileAndFailWhenItEndsEarly() throws Exception {
+            var meta = new Attachment("ref-1", "doc.pdf", "application/pdf", 4, "conv-1");
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(meta);
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+
+            for (byte[] stored : List.of(new byte[]{1, 2, 3, 4}, new byte[]{1, 2, 3, 4, 5})) {
+                when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(stored));
+                Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+                assertEquals("4", response.getHeaderString("Content-Length"));
+                var body = new ByteArrayOutputStream();
+                ((StreamingOutput) response.getEntity()).write(body);
+                assertArrayEquals(new byte[]{1, 2, 3, 4}, body.toByteArray(), "never more than announced");
+            }
+
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3}));
+            Response cut = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+            assertEquals("4", cut.getHeaderString("Content-Length"), "the client sees that a byte is missing, however the body ends");
+            assertThrows(IOException.class, () -> ((StreamingOutput) cut.getEntity()).write(new ByteArrayOutputStream()));
+        }
+
+        @Test
+        void shouldStreamAFileOfUnknownSizeWithoutALength() throws Exception {
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(new Attachment("ref-1", "doc.pdf", "application/pdf", 0, "conv-1"));
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3}));
+
+            Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+            assertNull(response.getHeaderString("Content-Length"));
+            var body = new ByteArrayOutputStream();
+            ((StreamingOutput) response.getEntity()).write(body);
+            assertArrayEquals(new byte[]{1, 2, 3}, body.toByteArray());
+        }
+
+        @Test
+        void shouldCloseTheStreamOfAHeadRequest() throws Exception {
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(new Attachment("ref-1", "doc.pdf", "application/pdf", 1, "conv-1"));
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            InputStream opened = mock(InputStream.class);
+            when(opened.read()).thenReturn(1);
+            when(opened.read(any(), anyInt(), anyInt())).thenReturn(1);
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(opened);
+            AsyncResponse asyncResponse = mock(AsyncResponse.class);
+            when(asyncResponse.resume(any(Object.class))).thenReturn(true);
+
+            endpoint.downloadAttachment("conv-1", "ref-1", asyncResponse);
+
+            verify(asyncResponse, timeout(5000)).resume(any(Object.class));
+            verify(opened, never()).close();
+            var done = ArgumentCaptor.forClass(Object.class);
+            verify(asyncResponse).register(done.capture());
+            ((CompletionCallback) done.getValue()).onComplete(null);
+            verify(opened).close();
+        }
+
+        @Test
+        void shouldNameAStoreErrorWhenAStreamedFileHasLostItsBytes() throws Exception {
+            var meta = new Attachment("ref-1", "doc.pdf", "application/pdf", 4, "conv-1");
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(meta);
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            for (Exception lost : List.of(new IllegalStateException("no chunk"), new IOException("no chunk"))) {
+                var closed = new CountDownLatch(1);
+                when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        if (lost instanceof IOException io) {
+                            throw io;
+                        }
+                        throw (RuntimeException) lost;
+                    }
+
+                    @Override
+                    public void close() {
+                        closed.countDown();
+                    }
+                });
+
+                Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+                assertEquals(500, response.getStatus());
+                assertEquals("ATTACHMENT_STORE_ERROR", ((Map<?, ?>) response.getEntity()).get("code"));
+                assertTrue(closed.await(5, TimeUnit.SECONDS), "the stream is closed");
+            }
+        }
+
+        @Test
         void shouldCloseAStreamTheResponseNeverSends() throws Exception {
             var meta = new Attachment("ref-1", "doc.pdf", "application/pdf", 4, "conv-1");
             when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(meta);
@@ -760,6 +905,36 @@ class RestAttachmentUploadTest {
         void listingAnUnknownConversationIs404() {
             assertThrows(NotFoundException.class,
                     () -> endpoint.listAttachments(INVENTED, mock(AsyncResponse.class)));
+
+            verifyNoInteractions(attachmentStore);
+        }
+
+        @Test
+        void aDownloadWithdrawsTheGrantsOfTeamsLeftBeforeItReads() throws Exception {
+            when(conversationAccessGuard.requireExistingConversationOwner("conv-1")).thenReturn("owner-7");
+            endpoint.teamGrantPruner = mock(TeamGrantPruner.class);
+            when(endpoint.teamGrantPruner.beforeDownload("conv-1", "owner-7")).thenReturn(true);
+
+            captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+            var order = inOrder(endpoint.teamGrantPruner, attachmentStore);
+            order.verify(endpoint.teamGrantPruner).beforeDownload("conv-1", "owner-7");
+            order.verify(attachmentStore).getMetadata("ref-1", "conv-1");
+        }
+
+        @Test
+        void nothingIsReadWhenTheGrantsOfTeamsLeftCannotBeWithdrawn() {
+            when(conversationAccessGuard.requireExistingConversationOwner("conv-1")).thenReturn("owner-7");
+            endpoint.teamGrantPruner = mock(TeamGrantPruner.class);
+
+            for (var call : List.<Consumer<AsyncResponse>>of(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar),
+                    ar -> endpoint.getStructure("conv-1", "ref-1", ar))) {
+                var response = mock(AsyncResponse.class);
+                call.accept(response);
+                var answered = ArgumentCaptor.forClass(Response.class);
+                verify(response).resume(answered.capture());
+                assertEquals(503, answered.getValue().getStatus());
+            }
 
             verifyNoInteractions(attachmentStore);
         }

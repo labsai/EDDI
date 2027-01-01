@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.teams.feedback;
 
 import ai.labs.eddi.engine.gdpr.IGdprParticipant;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.integrations.teams.TeamsUserIdentity;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,7 +22,7 @@ import java.util.List;
  * The sweep is retention, not enforcement — {@code find} already ignores an
  * expired row — so a failure is a log line.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsReplyMaintenance implements IGdprParticipant {
@@ -37,6 +38,10 @@ public class TeamsReplyMaintenance implements IGdprParticipant {
 
     @Scheduled(every = "1h", delayed = "10m", identity = "teams-reply-retention")
     void sweepExpired() {
+        OrgJobs.run("job:TeamsReplyMaintenance.sweepExpired", this::sweepExpiredBound);
+    }
+
+    private void sweepExpiredBound() {
         try {
             long deleted = store.deleteExpired();
             if (deleted > 0) {

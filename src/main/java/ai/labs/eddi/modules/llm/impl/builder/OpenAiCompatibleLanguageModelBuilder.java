@@ -109,6 +109,16 @@ public class OpenAiCompatibleLanguageModelBuilder implements ILanguageModelBuild
     }
 
     @Override
+    public Set<String> endpointParameters() {
+        return delegate.endpointParameters();
+    }
+
+    @Override
+    public String modelName(Map<String, String> parameters) {
+        return merged(parameters, provider).get(KEY_MODEL_NAME);
+    }
+
+    @Override
     public ChatModel build(Map<String, String> parameters) {
         Prepared prepared = prepare(parameters);
         return delegate.build(prepared.parameters(), prepared.body());
@@ -207,6 +217,14 @@ public class OpenAiCompatibleLanguageModelBuilder implements ILanguageModelBuild
     }
 
     private Map<String, String> merged(Map<String, String> parameters) {
+        Map<String, String> merged = merged(parameters, provider);
+        if (isBlank(merged.get(KEY_API_KEY))) {
+            throw new IllegalArgumentException(provider.displayName() + " requires an apiKey, e.g. ${vault:" + provider.id() + "-key}");
+        }
+        return merged;
+    }
+
+    private static Map<String, String> merged(Map<String, String> parameters, OpenAiCompatibleProvider provider) {
         Map<String, String> merged = new HashMap<>(parameters == null ? Map.of() : parameters);
         // A present-but-blank value counts as absent: the Manager and templated
         // configs submit "" for an untouched field, and that must not switch a
@@ -220,9 +238,6 @@ public class OpenAiCompatibleLanguageModelBuilder implements ILanguageModelBuild
 
         if (isBlank(merged.get(KEY_MODEL_NAME))) {
             merged.put(KEY_MODEL_NAME, provider.defaultModel());
-        }
-        if (isBlank(merged.get(KEY_API_KEY))) {
-            throw new IllegalArgumentException(provider.displayName() + " requires an apiKey, e.g. ${vault:" + provider.id() + "-key}");
         }
         return merged;
     }

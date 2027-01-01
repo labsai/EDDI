@@ -16,6 +16,7 @@ import com.mongodb.MongoCommandException;
 import com.mongodb.MongoClientSettings;
 import java.util.Set;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.IUserMemoryStore.RecallWindow;
 import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
@@ -651,5 +652,70 @@ class MongoUserMemoryStoreTest {
                 null, false, 0, Instant.now(), Instant.now());
         assertThrows(IUserMemoryStore.ReservedMemoryKeyException.class,
                 () -> store.replaceIfUnchanged(new ObjectId().toHexString(), reserved, Instant.now()));
+    }
+
+    // ==================== the group's entries ====================
+
+    private FindIterable<Document> oneDocument(Document doc) {
+        FindIterable<Document> iterable = mock(FindIterable.class);
+        when(collection.find(any(Bson.class))).thenReturn(iterable);
+        when(iterable.sort(any())).thenReturn(iterable);
+        when(iterable.limit(anyInt())).thenReturn(iterable);
+        MongoCursor<Document> cursor = mock(MongoCursor.class);
+        doReturn(cursor).when(iterable).iterator();
+        when(cursor.hasNext()).thenReturn(true, false);
+        when(cursor.next()).thenReturn(doc);
+        return iterable;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"note", "", "   "})
+    @DisplayName("searchGroupEntries — one bounded page, a blank query included, and no access count is raised")
+    void searchGroupEntriesIsBoundedAndCountsNothing(String query) throws Exception {
+        FindIterable<Document> iterable = oneDocument(
+                createMemoryDoc(TEST_OID, "team_note", "val1", Visibility.group, Instant.parse("2024-01-01T00:00:00Z")));
+
+        List<UserMemoryEntry> result = store.searchGroupEntries(TEST_USER, TEST_AGENT, List.of("g1"), query, false, false);
+
+        assertEquals(1, result.size());
+        verify(iterable).limit(IUserMemoryStore.MAX_FILTER_RESULTS);
+        verify(collection, never()).updateMany(any(Bson.class), any(Bson.class));
+        verify(collection, never()).updateOne(any(Bson.class), any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("searchGroupEntries — a query without a letter or digit matches nothing and asks nothing; no groups: nothing")
+    void searchGroupEntriesWithoutATermOrAGroup() throws Exception {
+        clearInvocations(collection);
+
+        assertTrue(store.searchGroupEntries(TEST_USER, TEST_AGENT, List.of("g1"), "?!", false, false).isEmpty());
+        assertTrue(store.searchGroupEntries(TEST_USER, TEST_AGENT, List.of(), "note", false, false).isEmpty());
+        assertTrue(store.getGroupEntries(TEST_USER, TEST_AGENT, null, "most_accessed", 10, false, false).isEmpty());
+
+        verifyNoInteractions(collection);
+    }
+
+    @Test
+    @DisplayName("getGroupEntries — most_accessed keeps its two-query window over the group's entries and counts only what it returned")
+    void getGroupEntriesMostAccessedKeepsTheWindow() throws Exception {
+        FindIterable<Document> iterable = oneDocument(
+                createMemoryDoc(TEST_OID, "team_note", "val1", Visibility.group, Instant.parse("2024-01-01T00:00:00Z")));
+        when(collection.updateMany(any(Bson.class), any(Bson.class))).thenReturn(mock(UpdateResult.class));
+
+        List<UserMemoryEntry> result = store.getGroupEntries(TEST_USER, TEST_AGENT, List.of("g1"), "most_accessed", 10, false, false);
+
+        assertEquals(1, result.size());
+        // The access query and the reserved recency query, each with a limit of its
+        // own: never unbounded.
+        var window = RecallWindow.forMaxEntries(10);
+        verify(iterable).limit(window.accessSlots());
+        verify(iterable).limit(window.recencySlots());
+        ArgumentCaptor<Bson> filters = ArgumentCaptor.forClass(Bson.class);
+        verify(collection, times(2)).find(filters.capture());
+        for (Bson filter : filters.getAllValues()) {
+            String json = filter.toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
+            assertTrue(json.contains("{\"visibility\": \"group\"}"), json);
+        }
+        verify(collection).updateMany(any(Bson.class), any(Bson.class));
     }
 }

@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.health.HealthMeasures.PeriodData;
 import ai.labs.eddi.engine.health.HealthMeasures.Totals;
 import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
 import ai.labs.eddi.engine.health.model.HealthUsage;
+import ai.labs.eddi.engine.health.report.HealthMessageCode;
 import ai.labs.eddi.engine.health.report.HealthReports.BreakdownEntry;
 import ai.labs.eddi.engine.health.report.HealthReports.EffectivenessSection;
 import ai.labs.eddi.engine.health.report.HealthReports.Measure;
@@ -28,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("HealthMeasures — effectiveness from session outcomes")
 class HealthMeasuresOutcomeTest {
+
+    private static final HealthHint PENDING = HealthHint.of(HealthMessageCode.OUTCOMES_PENDING, "Outcomes are still being evaluated");
 
     static HealthOutcomeCount c(String outcome, String evidence, long sessions) {
         return new HealthOutcomeCount(null, null, outcome, evidence, true, false, sessions, sessions * 3);
@@ -181,7 +184,7 @@ class HealthMeasuresOutcomeTest {
     @DisplayName("M4: a pending evaluation's hint rides on every outcome-based measure, values kept")
     void pendingHint() {
         Totals totals = new Totals(10, 0, 0, 0, Map.of(), Map.of(), 1.0, 0, 0, 0, 0, 0, List.of(), null);
-        PeriodData data = new PeriodData(totals, null, null, 1.0, OutcomeStats.of(sample(), 0.5).withPending("Outcomes are still being evaluated"));
+        PeriodData data = new PeriodData(totals, null, null, 1.0, OutcomeStats.of(sample(), 0.5).withPending(PENDING));
         for (String id : List.of("resolutionRate", "sessions", "engagedSessions", "outcomeCoverage")) {
             Measure m = HealthMeasures.pointOf(id, data);
             assertNotNull(m.value(), id);
@@ -195,7 +198,7 @@ class HealthMeasuresOutcomeTest {
     void pendingHintKeepsWithholdingReason() {
         List<HealthOutcomeCount> counts = List.of(c("ASSUMED_RESOLVED", "agent_closed", 20), c("ENDED_QUIETLY", "inferred", 80));
         Totals totals = new Totals(10, 0, 0, 0, Map.of(), Map.of(), 1.0, 0, 0, 0, 0, 0, List.of(), null);
-        PeriodData data = new PeriodData(totals, null, null, 1.0, OutcomeStats.of(counts, 0.5).withPending("Outcomes are still being evaluated"));
+        PeriodData data = new PeriodData(totals, null, null, 1.0, OutcomeStats.of(counts, 0.5).withPending(PENDING));
         Measure m = HealthMeasures.pointOf("resolutionRate", data);
         assertNull(m.value());
         assertTrue(m.hint().contains("coverage"), m.hint());

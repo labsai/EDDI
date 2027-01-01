@@ -40,6 +40,14 @@ class PathNavigatorTest {
     @Test
     void shouldReturnNullForEmptyPath() {
         assertNull(PathNavigator.getValue("", Map.of()));
+        Map<String, Object> root = new HashMap<>(Map.of("a", "1"));
+        for (String dots : List.of(".", "..", " . ", ".[0]", ".a", "..a", ". + ''", "'' + .", "a + .")) {
+            Object value = PathNavigator.getValue(dots, root);
+            assertTrue(value == null || !value.toString().contains("="), dots + " gives " + value);
+        }
+        assertNull(PathNavigator.getValue(".", root));
+        PathNavigator.setValue(".", root, "x");
+        assertEquals(Map.of("a", "1"), root);
     }
 
     @Test

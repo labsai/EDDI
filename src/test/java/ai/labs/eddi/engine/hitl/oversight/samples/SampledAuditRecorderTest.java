@@ -210,6 +210,16 @@ class SampledAuditRecorderTest {
     }
 
     @Test
+    @DisplayName("a sample masks every name with a credential word, one an approver would be shown included")
+    void sampleMasksMoreThanAnApproverSees() {
+        AuditSample sample = recorder(true).consider(memory, call("c1", "{\"tokenAddress\":\"0xfixture-address-1\"}"), SOURCES, ENDPOINTS,
+                exempting(),
+                traceWithResult("ok", false));
+
+        assertEquals("{\"tokenAddress\":\"<REDACTED>\"}", sample.argumentsRedacted());
+    }
+
+    @Test
     @DisplayName("with includeResult the redacted result is stored, capped at 4 KB")
     void includeResult() {
         audit.setIncludeResult(true);

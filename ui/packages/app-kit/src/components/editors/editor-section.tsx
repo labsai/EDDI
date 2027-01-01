@@ -1,6 +1,7 @@
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { EditorSectionOverridesContext } from "./editor-section-overrides";
 
 /**
  * Shared collapsible section wrapper used across all form editors.
@@ -37,7 +38,15 @@ export function EditorSection({
   children,
 }: EditorSectionProps) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(defaultOpen);
+  const overrides = useContext(EditorSectionOverridesContext);
+  const [userOpen, setUserOpen] = useState(overrides?.defaultOpen ?? defaultOpen);
+  const open = userOpen || !!overrides?.forceOpen;
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open && !wasOpen) setWasOpen(true);
+  const mounted = open || (!!overrides?.keepMounted && wasOpen);
+  // While forced open the header has nothing to collapse.
+  const toggle = () => setUserOpen(!open);
+  const content = <EditorSectionOverridesContext.Provider value={null}>{children}</EditorSectionOverridesContext.Provider>;
   const modifiedPill = modified && (
     <span
       className="inline-flex items-center gap-1 rounded-full bg-warn-100 px-2 py-0.5 text-[10px] font-medium normal-case tracking-normal text-warn-800 dark:bg-warn-900/30 dark:text-warn-400"
@@ -57,7 +66,7 @@ export function EditorSection({
         <h2 className="text-lg font-semibold text-foreground">
           <button
             type="button"
-            onClick={() => setOpen(!open)}
+            onClick={toggle}
             aria-expanded={open}
             aria-controls={panelId}
             data-testid={toggleTestId}
@@ -73,9 +82,9 @@ export function EditorSection({
             {modifiedPill}
           </button>
         </h2>
-        {open && (
-          <div id={panelId} className="p-5 space-y-4">
-            {children}
+        {mounted && (
+          <div id={panelId} className="p-5 space-y-4" hidden={!open}>
+            {content}
           </div>
         )}
       </section>
@@ -86,7 +95,7 @@ export function EditorSection({
     <div>
       <button
         type="button"
-        onClick={() => setOpen(!open)}
+        onClick={toggle}
         aria-expanded={open}
         aria-controls={panelId}
         data-testid={toggleTestId}
@@ -101,9 +110,9 @@ export function EditorSection({
         {label}
         {modifiedPill}
       </button>
-      {open && (
-        <div id={panelId} className="space-y-2">
-          {children}
+      {mounted && (
+        <div id={panelId} className="space-y-2" hidden={!open}>
+          {content}
         </div>
       )}
     </div>

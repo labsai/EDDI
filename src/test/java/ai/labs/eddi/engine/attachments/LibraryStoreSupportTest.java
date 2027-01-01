@@ -119,14 +119,43 @@ class LibraryStoreSupportTest {
     class Owners {
 
         @Test
-        void onlyAUserLibraryIsAnOwnerInThisRelease() {
+        void aUserOrATeamLibraryIsAnOwnerAndATeamPromotionNamesItsContributor() {
             assertDoesNotThrow(() -> LibraryStoreSupport.requireLibraryOwner(new OwnerRef(OwnerScope.USER, "space-1", "u")));
+            assertDoesNotThrow(() -> LibraryStoreSupport.requireLibraryOwner(new OwnerRef(OwnerScope.TEAM, "space-1", "u")));
+            assertDoesNotThrow(() -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.USER, "space-1", "u")));
             assertThrows(IllegalArgumentException.class,
-                    () -> LibraryStoreSupport.requireLibraryOwner(new OwnerRef(OwnerScope.TEAM, "space-1", "u")));
+                    () -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.TEAM, "space-1", " ")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.TEAM, "space-1", null)));
+            assertDoesNotThrow(() -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.TEAM, "space-1", "u")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> LibraryStoreSupport.requirePromotionOwner(new OwnerRef(OwnerScope.CONVERSATION, "6aba70011a25f8be7920e001", "u")));
             assertThrows(IllegalArgumentException.class,
                     () -> LibraryStoreSupport.requireLibraryOwner(new OwnerRef(OwnerScope.CONVERSATION, "6aba70011a25f8be7920e001", "u")));
             assertThrows(IllegalArgumentException.class, () -> LibraryStoreSupport.requireLibraryOwner(new OwnerRef(OwnerScope.USER, " ", "u")));
             assertThrows(IllegalArgumentException.class, () -> LibraryStoreSupport.requireLibraryOwner(null));
+        }
+
+        @Test
+        void aTeamLibraryHasTheTeamLimitsTightenedByItsPolicy() {
+            var personal = new LibraryStoreSupport.Limits(50, 100, 365, 1000);
+            var team = new LibraryStoreSupport.Limits(500, 1000, 365, 1000);
+            var tighter = new LibraryStoreSupport.Limits(5, 10, 30, 1000);
+            TeamLibraryPolicy policy = new TeamLibraryPolicy() {
+                @Override
+                public LibraryStoreSupport.Limits libraryLimits(String teamOwnerKey, LibraryStoreSupport.Limits operator) {
+                    return "t.eng".equals(teamOwnerKey) ? tighter : operator;
+                }
+
+                @Override
+                public int maxConcurrentJobs(String teamOwnerKey, int operatorMax) {
+                    return operatorMax;
+                }
+            };
+            assertEquals(personal, LibraryStoreSupport.limitsFor(OwnerScope.USER, "u.alice", personal, team, policy));
+            assertEquals(team, LibraryStoreSupport.limitsFor(OwnerScope.TEAM, "t.sales", personal, team, policy));
+            assertEquals(tighter, LibraryStoreSupport.limitsFor(OwnerScope.TEAM, "t.eng", personal, team, policy));
+            assertEquals(team, LibraryStoreSupport.limitsFor(OwnerScope.TEAM, "t.eng", personal, team, null), "no policy: the operator's");
         }
 
         @Test

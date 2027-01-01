@@ -26,6 +26,7 @@ import {
 } from "@eddi/app-kit/hooks/use-group-discussion-stream";
 import { useCancelGroupDiscussion, useSubmitHumanInput } from "@eddi/app-kit/hooks/use-hitl";
 import { useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { DiscussionTranscript } from "@/components/groups/discussion-transcript";
 import { DiscussionPanel } from "@eddi/app-kit/components/groups/overview/discussion-panel";
 import { DiscussionInsights } from "@eddi/conversation/team";
@@ -369,7 +370,7 @@ export function GroupDetailPage() {
   }, [groupHasNoMembers, streamState.isStreaming, selectedConvId, selectedConversation, composerIntent]);
 
   const disabledMessage = useMemo(() => {
-    if (groupHasNoMembers) return t("groups.inputDisabledNoMembers", "Add at least one member to this group to start a discussion");
+    if (groupHasNoMembers) return t("groups.inputDisabledNoMembers", "Add at least one member to this team to start a discussion");
     if (streamState.isStreaming) return t("groups.inputDisabledInProgress", "Discussion in progress…");
     if (!selectedConvId) return undefined;
     if (!selectedConversation) return t("common.loading", "Loading…");
@@ -730,9 +731,9 @@ export function GroupDetailPage() {
   if (versionLookupFailed) {
     return (
       <div className="space-y-4">
-        <BackLink to="/manage/groups" label={t("groups.backToGroups", "Back to Groups")} />
+        <BackLink to="/manage/groups" label={t("groups.backToGroups", "Back to agent teams")} />
         <ErrorState
-          message={t("groups.versionLookupFailed", "Could not find this group's current version.")}
+          message={t("groups.versionLookupFailed", "Could not find this team's current version.")}
           onRetry={retryVersionLookup}
           retryLabel={t("common.retry")}
         />
@@ -752,7 +753,7 @@ export function GroupDetailPage() {
   if (configError || !groupConfig) {
     return (
       <div className="space-y-4">
-        <BackLink to="/manage/groups" label={t("groups.backToGroups", "Back to Groups")} />
+        <BackLink to="/manage/groups" label={t("groups.backToGroups", "Back to agent teams")} />
         <ErrorState error={configErr} message={t("common.error")} onRetry={() => refetchConfig()} retryLabel={t("common.retry")} />
       </div>
     );
@@ -1059,11 +1060,11 @@ export function GroupDetailPage() {
               variant="outline"
               size="sm"
               onClick={() => navigate(`/manage/groups/${groupId}/workspace?version=${version}`)}
-              title={t("groupWorkspace.title", "Standing Team Workspace")}
+              title={t("groupWorkspace.title", "Backlog & schedule")}
               data-testid="open-workspace-btn"
             >
               <SquareKanban className="h-4 w-4" />
-              <span className="hidden sm:inline">{t("groupWorkspace.navLabel", "Workspace")}</span>
+              <span className="hidden sm:inline">{t("groupWorkspace.navLabel", "Backlog & schedule")}</span>
             </Button>
           )}
 
@@ -1143,10 +1144,10 @@ export function GroupDetailPage() {
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn-500" aria-hidden="true" />
               <div className="text-xs">
                 <p className="font-medium text-warn-600 dark:text-warn-400">
-                  {t("groups.driftTitle", "Group configuration changed while paused")}
+                  {t("groups.driftTitle", "Team configuration changed while paused")}
                 </p>
                 <p className="mt-0.5 text-muted-foreground">
-                  {t("groups.driftRecovery", "The resume was aborted because the group's phases changed. The discussion is still awaiting approval — fix the configuration (Edit, in the Configuration panel) and approve again, or cancel it.")}
+                  {t("groups.driftRecovery", "The resume was aborted because the team's phases changed. The discussion is still awaiting approval — fix the configuration (Edit, in the Configuration panel) and approve again, or cancel it.")}
                 </p>
               </div>
             </div>
@@ -1215,6 +1216,7 @@ export function GroupDetailPage() {
                   conversation={panelConversation}
                   retroRecorded={isStreamActive ? streamState.retroRecorded : undefined}
                   artifactUpdates={isStreamActive ? streamState.artifactUpdates : undefined}
+                  teamHandoffs={isStreamActive ? streamState.teamHandoffs : undefined}
                 />
               </>
             }
@@ -1323,6 +1325,14 @@ export function GroupDetailPage() {
               onEditingChange={setConfigEditing}
               className="flex-1 min-h-0"
             />
+            <ChangeHistoryPanel
+              key={`history-${groupId}`}
+              collection={{ store: "groupstore", plural: "groups" }}
+              resourceId={groupId ?? ""}
+              currentVersion={version}
+              latestVersion={version}
+              className="max-h-[50%] shrink-0 overflow-y-auto rounded-none border-x-0 border-b-0 shadow-none"
+            />
           </div>
         )}
       </div>
@@ -1343,6 +1353,14 @@ export function GroupDetailPage() {
             groupVersion={version}
             onVersionChange={setVersion}
             onEditingChange={setConfigEditing}
+          />
+          <ChangeHistoryPanel
+            key={`history-${groupId}`}
+            collection={{ store: "groupstore", plural: "groups" }}
+            resourceId={groupId ?? ""}
+            currentVersion={version}
+            latestVersion={version}
+            className="rounded-none border-x-0 border-b-0 shadow-none"
           />
         </div>
       </AccessibleDialog>

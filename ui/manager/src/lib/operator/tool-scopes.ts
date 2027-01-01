@@ -202,6 +202,12 @@ export const READ_ENDPOINTS: readonly string[] = [
   // untrusted mail text, nor the decision POST: deciding held mail is a person's
   // decision, made on the Approvals page.
   "GET /channelstore/channels/{id}/email-held",
+  // The send-out settings (email plan v3 §10), read only for the same reason: their
+  // PUT can widen outboundRecipients, who an agent may mail.
+  "GET /channelstore/channels/{id}/email-send-out",
+  // The policy in plain words (email plan v3 §11): derived from the stored
+  // version, read-only by construction — the endpoint has no write.
+  "GET /channelstore/channels/{id}/email-policy",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",
@@ -258,7 +264,7 @@ export const READ_ENDPOINTS: readonly string[] = [
   // - Every `/administration/branding` endpoint, the reads included (`GET`
   //   the brand, `GET …/keycloak-theme.zip`, the writes, the image uploads and
   //   the reset), and the public `/branding/*` assets. A brand change is seen by
-  //   every user at once and is a one-click action on the Admin → Branding page,
+  //   every user at once and is a one-click action on the System → Branding page,
   //   so a tool would add risk without saving work (white-label plan, R9). The
   //   prompt names the page instead; `tool-scopes.test.ts` keeps them out.
   //
@@ -377,6 +383,23 @@ export const READ_ENDPOINTS: readonly string[] = [
   // nothing the agent read above does not. "Who changed this agent's prompt?" is
   // the question an admin asks first after a misbehaving deploy.
   "GET /auditstore/admin-actions",
+  // `GET /auditstore/document-library` (who opened, added or searched what in a
+  // team's document library) is deliberately not granted: unlike the actions
+  // above it records what people READ, so an operator holding it could be asked to
+  // follow a colleague. An administrator reads it over REST. Neither are
+  // `verify/admin-actions` and `verify/document-library`; the checkpoint
+  // verification below covers those records too.
+  // Audit checkpoints (EDDI 6.8.0+, backend `IRestAuditCheckpoints`): whether
+  // they are switched on, the newest one, the public checkpoint keys, and the
+  // verification report ("is the ledger still what was signed?"). Counts,
+  // hashes, entry ids and PUBLIC keys only — no entry content, and the private
+  // half never leaves the vault. `POST /auditstore/checkpoints`, which writes
+  // one, is deliberately not granted: a read-only operator must not add to the
+  // evidence chain, and the schedule does it anyway.
+  // `verify` checks one page: `allValid` covers only that page, so the chain is
+  // verified only once calls with `from=nextFrom` have run until it is null.
+  "GET /auditstore/checkpoints/status",
+  "GET /auditstore/checkpoints/verify",
   // Conversation ratings (EDDI 6.6.0+): what the people chatting thought of an
   // agent — the list, the aggregates and the triage-queue count. "How is agent X
   // rated since version N?" is answered from the summary grouped by agentVersion.
@@ -428,7 +451,7 @@ export const READ_ENDPOINTS: readonly string[] = [
   // Deliberately NOT granted:
   // - `PUT /administration/model-prices` and `GET …/model-prices/reference`: a
   //   price is a budget lever — a $0 price raises every budget that model counts
-  //   against — so price edits stay a human's, on the Manager's Model Prices page;
+  //   against — so price edits stay a human's, on the Manager's Model prices page;
   //   the reference list is only useful for such an edit.
   // - `POST /administration/quotas/{tenantId}/usage/reset` and
   //   `PUT /administration/quotas/{tenantId}`: resetting usage or changing a quota
@@ -446,7 +469,7 @@ export const READ_ENDPOINTS: readonly string[] = [
   // Cross-team handoff intake (EDDI 6.7.0+): a standing team's inbox of handoffs
   // waiting for review and where each handed-off backlog task came from — the read
   // that answers "why didn't Account Desk get the lead?". The backend checks VIEW
-  // on the group, as the Manager's workspace page does.
+  // on the group, as the Manager's Backlog & schedule page does.
   //
   // Deliberately NOT granted: `POST …/handoffs/{handoffId}/accept`, `…/decline`
   // and `DELETE …/backlog/{taskId}`. An intake decision is a human decision — the
@@ -534,6 +557,23 @@ export const READ_ENDPOINTS: readonly string[] = [
   // `…/mailbox-grants/unlink` (it stops an integration reading mail): both stay
   // the admin's, on the connection's page.
   "GET /connections/{name}/mailbox-grants",
+  // --- the document library (WP-5a.6) ---
+  // The caller's own library, or a team's (`team=team:<path>`; an administrator
+  // reaches every team's): titles, sizes, processing state and dates, never a
+  // document's text. For "why does the agent not find this file", "is it still
+  // being processed", "when is it deleted". Deliberately NOT granted: the
+  // download (`…/{ref}/content`), adding, removing, restoring and moving, which
+  // the backend refuses to an agent's tool call for a team anyway, and the team
+  // settings, which are the administrator's, on the Team libraries page.
+  "GET /documentlibrary/documents",
+  "GET /documentlibrary/documents/{ref}",
+  // --- end WP-5a.6 ---
+  // Deliberately NOT granted (WP-4.6):
+  // `GET /conversations/{conversationId}/attachments/{storageRef}/structure`,
+  // where the background reading of a conversation's PDF stands. It needs a
+  // storage reference, which no granted read is meant to hand out, and it answers
+  // with the chapter titles of a user's document. The conversation's page in the
+  // manager shows the state, and the prompt sends the admin there.
 ] as const;
 
 /**
@@ -643,10 +683,13 @@ export const READ_ENDPOINTS: readonly string[] = [
  * for the same document-integrity reason as `PUT`. Also excluded: any
  * schedule verb but disable (creating one is attacker persistence — see
  * above), every `DELETE` (no undo exists in any of these stores), and
- * `POST /agentstore/agents/{id}/signing-keys` and its `/{keyVersion}/revoke`:
- * both are eddi-admin only on the backend because whoever mints or retires an
- * agent's signing key decides what signs as that agent, and the system prompt
- * sends the administrator to the Manager instead.
+ * `POST /agentstore/agents/{id}/signing-keys`, its `/{keyVersion}/supersede`
+ * and `/{keyVersion}/revoke`, and
+ * `POST /agentstore/agents/{id}/minimum-signature-algorithm/{algorithm}`:
+ * all are eddi-admin only on the backend because whoever mints or retires an
+ * agent's signing key, or lowers the algorithm it must use, decides what signs
+ * as that agent, and the system prompt sends the administrator to the Manager
+ * instead.
  *
  * Because `buildToolApprovals` gates every `http.{post,put,patch,delete}:*`
  * unconditionally, anything added here is gated the moment it is added — the

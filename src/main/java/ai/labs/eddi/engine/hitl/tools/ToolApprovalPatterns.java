@@ -26,10 +26,15 @@ public final class ToolApprovalPatterns {
      */
     private static final Pattern LEGAL_CHARS = Pattern.compile("[A-Za-z0-9_\\-.:*/{}]+");
 
-    /**
-     * The only source whose tools carry an endpoint, so the only one qualifiable.
-     */
+    /** The source whose tools carry an endpoint path, qualifiable by method. */
     private static final String HTTP_SOURCE = "http";
+
+    /**
+     * The tools an MCP server marks read-only, where the agent's MCP configuration
+     * trusts that server's hints ({@code McpCallsConfiguration.trustToolHints});
+     * the target is the tool name. Any other mcp qualifier is refused.
+     */
+    private static final String MCP_READ_ONLY = "mcp.readonly";
 
     /** HTTP methods that may qualify the http source, as {@code http.post:…}. */
     private static final List<String> KNOWN_METHODS = List.of("get", "post", "put", "patch", "delete", "head", "options");
@@ -144,10 +149,10 @@ public final class ToolApprovalPatterns {
             boolean wildcardPrefix = prefix.contains("*");
             boolean methodQualified = isMethodQualifiedSource(prefix);
 
-            if (!wildcardPrefix && !KNOWN_SOURCES.contains(prefix) && !methodQualified) {
+            if (!wildcardPrefix && !KNOWN_SOURCES.contains(prefix) && !methodQualified && !MCP_READ_ONLY.equals(prefix)) {
                 return Optional.of("unknown tool source prefix '" + prefix + ":' in pattern '" + pattern + "'"
                         + suggestionFor(prefix) + " — known sources: " + String.join(", ", KNOWN_SOURCES)
-                        + "; only the http source may be qualified by method, e.g. 'http.post:'");
+                        + "; only http may be qualified by method, e.g. 'http.post:', and only mcp by 'mcp.readonly:'");
             }
             // The remaining shapes save cleanly and match nothing at runtime, which for
             // a require-pattern is an ungated call. Only a method-qualified http prefix
@@ -189,12 +194,11 @@ public final class ToolApprovalPatterns {
      * Whether a prefix is {@code http.<httpMethod>}, e.g. {@code http.post}.
      * <p>
      * Deliberately restricted to {@code http}: it is the only source whose tools
-     * carry an endpoint (see {@code AgentOrchestrator} — the mcp and a2a branches
-     * register a source and no endpoint). Accepting {@code mcp.post:} would let a
-     * pattern save cleanly and then match nothing at runtime, and since the gate
-     * allows an unmatched call, that is an ungated write — the very failure this
-     * validation exists to prevent. Widen this only together with whatever
-     * populates endpoints for the other source.
+     * carry an endpoint path ({@link #MCP_READ_ONLY} is the one other qualifier).
+     * Accepting {@code mcp.post:} would let a pattern save cleanly and then match
+     * nothing at runtime, and since the gate allows an unmatched call, that is an
+     * ungated write — the very failure this validation exists to prevent. Widen
+     * this only together with whatever populates endpoints for the other source.
      * <p>
      * A typo like {@code http.pots:} is reported for the same reason.
      */

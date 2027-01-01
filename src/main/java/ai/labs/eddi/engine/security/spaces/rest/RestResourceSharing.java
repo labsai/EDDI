@@ -79,6 +79,9 @@ public class RestResourceSharing implements IRestResourceSharing {
         // Resolved against the user directory rather than taken as typed: a grant
         // for a principal nobody holds is stored, answered with 200, and reaches
         // nobody — which is what sharing with an email address used to do.
+        // Authority first: when what was typed fits more than one account the
+        // refusal names them, and that is for somebody who may share this resource.
+        sharingService.requireMayShare(id);
         String normalizedSubject = directory.resolveSubject(subject, accessGuard.callerSpaces(), accessGuard.isAdmin());
         AccessLevel accessLevel = AccessLevel.parseOrNull(level);
         if (accessLevel == null) {
@@ -116,6 +119,8 @@ public class RestResourceSharing implements IRestResourceSharing {
         if (ownerId == null || ownerId.isBlank()) {
             throw new BadRequestException("ownerId is required");
         }
+        // As in share(): the directory is asked only for a caller who may do this.
+        sharingService.requireMayTransferOwnership(id);
         String owner = directory.resolvePrincipal(ownerId);
         return Response.ok(sharingService.transferOwnership(id, owner, spaceId, !Boolean.FALSE.equals(cascade), Boolean.TRUE.equals(dryRun)))
                 .build();

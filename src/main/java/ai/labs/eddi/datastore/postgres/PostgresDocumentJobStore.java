@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.job.ClaimPlaces;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
@@ -17,6 +18,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.bson.types.ObjectId;
+import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
 import java.sql.Array;
@@ -27,8 +29,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -36,6 +40,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * PostgreSQL {@link IDocumentJobStore}: one row per job in
@@ -48,15 +55,19 @@ import java.util.Optional;
  * carrying the state it moves from (and, for a runner's writes,
  * {@code claimed_by} and the never-reset claim counter {@code claims}):
  * PostgreSQL re-evaluates the condition on the latest row version after a
- * concurrent update commits, so two claimers never both win. The schema is
- * created on first use (the datasource bean is inactive on a MongoDB
- * deployment, so nothing touches it at construction).
+ * concurrent update commits, so two claimers never both win. A claim also takes
+ * a place among its user's and its team's running jobs, which partial unique
+ * indexes give out once ({@link ClaimPlaces}). The schema is created on first
+ * use (the datasource bean is inactive on a MongoDB deployment, so nothing
+ * touches it at construction).
  *
  * @since 6.8.0
  */
 @ApplicationScoped
 @DefaultBean
 public class PostgresDocumentJobStore implements IDocumentJobStore {
+
+    private static final Logger LOGGER = Logger.getLogger(PostgresDocumentJobStore.class);
 
     static final String TABLE = "document_jobs";
 
@@ -77,6 +88,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 heartbeat_at TIMESTAMPTZ,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 claims INTEGER NOT NULL DEFAULT 0,
+                reopens INTEGER NOT NULL DEFAULT 0,
                 windows_done INTEGER NOT NULL DEFAULT 0,
                 failed_windows TEXT[],
                 pages_done INTEGER NOT NULL DEFAULT 0,
@@ -85,6 +97,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 reason TEXT,
                 created_at TIMESTAMPTZ NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL,
+                user_place TEXT,
+                team_place TEXT,
                 CONSTRAINT uq_document_jobs_key UNIQUE (owner_key, root_ref, stages, config_hash)
             )
             """;
@@ -95,15 +109,50 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             "CREATE INDEX IF NOT EXISTS idx_document_jobs_claimed ON document_jobs (claimed_by) WHERE state = 'RUNNING'",
             "CREATE INDEX IF NOT EXISTS idx_document_jobs_root ON document_jobs (root_ref)",
             "CREATE INDEX IF NOT EXISTS idx_document_jobs_user ON document_jobs (acting_user_id, state)",
-            "CREATE INDEX IF NOT EXISTS idx_document_jobs_requester ON document_jobs (requested_by)"};
+            "CREATE INDEX IF NOT EXISTS idx_document_jobs_requester ON document_jobs (requested_by)",
+            // One running job at a time has a place (ClaimPlaces).
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_jobs_user_place ON document_jobs (user_place) WHERE state = 'RUNNING'",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_jobs_team_place ON document_jobs (team_place) WHERE state = 'RUNNING'"};
+
+    static final String PAGES_TABLE = "document_job_pages";
+
+    private static final String CREATE_PAGES_TABLE = """
+            CREATE TABLE IF NOT EXISTS document_job_pages (
+                user_id TEXT NOT NULL,
+                day DATE NOT NULL,
+                pages BIGINT NOT NULL,
+                PRIMARY KEY (user_id, day)
+            )
+            """;
+
+    /**
+     * The jobs of an owner scope this release knows: the sweep neither starts nor
+     * fails the others, which a later release wrote.
+     */
+    private static final String KNOWN_SCOPE = Stream.of(OwnerScope.values()).map(scope -> "'" + scope.name() + "'")
+            .collect(Collectors.joining(", ", "owner_scope IN ('', ", ")"));
+
+    /** The jobs of a state this release knows. */
+    private static final String KNOWN_STATE = Stream.of(State.values()).map(state -> "'" + state.name() + "'")
+            .collect(Collectors.joining(", ", "state IN (", ")"));
 
     private static final String COLUMNS = "id, owner_scope, owner_key, root_ref, stages, config_hash, state, acting_user_id, acting_teams, "
             + "acting_tenant_id, requested_by, claimed_by, heartbeat_at, attempts, windows_done, failed_windows, pages_done, pages_total, "
-            + "cost_usd, reason, created_at, updated_at, claims";
+            + "cost_usd, reason, created_at, updated_at, claims, reopens";
+
+    /**
+     * Part of every write that takes a job out of RUNNING. An older instance, in a
+     * rolling upgrade or a rollback, moves a job to RUNNING without writing places,
+     * so one left on the row would collide with the job that holds it since.
+     */
+    private static final String NO_PLACES = "user_place = NULL, team_place = NULL, ";
 
     private static final String ACTIVE = "state IN ('QUEUED', 'RUNNING')";
     private static final String OF_USER = "(acting_user_id = ? OR requested_by = ?)";
     private static final String CLAIM_HELD = "id = ? AND state = 'RUNNING' AND claimed_by = ? AND claims = ?";
+    /** The claim is held, or {@link #failStale} ended the job under it. */
+    private static final String CLAIM_HELD_OR_FAILED_STALE = "id = ? AND claimed_by = ? AND claims = ? "
+            + "AND (state = 'RUNNING' OR (state = 'FAILED' AND reason = ?))";
     private static final String UNIQUE_VIOLATION = "23505";
 
     private final Instance<DataSource> dataSourceInstance;
@@ -126,9 +175,14 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         }
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
             statement.execute(CREATE_TABLE);
+            statement.execute("ALTER TABLE document_jobs ADD COLUMN IF NOT EXISTS reopens INTEGER NOT NULL DEFAULT 0");
+            statement.execute("ALTER TABLE document_jobs ADD COLUMN IF NOT EXISTS user_place TEXT");
+            statement.execute("ALTER TABLE document_jobs ADD COLUMN IF NOT EXISTS team_place TEXT");
             for (String index : CREATE_INDEXES) {
                 statement.execute(index);
             }
+            statement.execute(CREATE_PAGES_TABLE);
+            statement.execute("CREATE INDEX IF NOT EXISTS idx_document_job_pages_day ON document_job_pages (day)");
             schemaInitialized = true;
         } catch (SQLException e) {
             // schemaInitialized stays false, so the next call retries the DDL.
@@ -139,7 +193,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     @Override
     public DocumentJob create(DocumentJob job) {
         ensureSchema();
-        String sql = "INSERT INTO document_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        String sql = "INSERT INTO document_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 + "ON CONFLICT (owner_key, root_ref, stages, config_hash) DO NOTHING";
         try (Connection connection = dataSourceInstance.get().getConnection()) {
             for (int attempt = 0; attempt < 3; attempt++) {
@@ -193,6 +247,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         ps.setObject(21, timestamp(job.createdAt()));
         ps.setObject(22, timestamp(job.updatedAt()));
         ps.setInt(23, job.claims());
+        ps.setInt(24, job.reopens());
     }
 
     @Override
@@ -207,13 +262,14 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now) {
+    public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged) {
         ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'QUEUED', attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
+        String sql = "UPDATE document_jobs SET " + NO_PLACES
+                + "state = 'QUEUED', attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
                 + "acting_user_id = ?, acting_teams = ?, acting_tenant_id = ?, requested_by = ?, windows_done = 0, failed_windows = '{}', "
-                + "pages_done = 0, pages_total = NULL, cost_usd = 0, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
-                + "RETURNING " + COLUMNS;
+                + "pages_done = 0, pages_total = NULL, reopens = reopens + 1, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
+                + (judged == null ? "" : "AND state = ? AND claims = ? AND reopens = ? AND reason IS NOT DISTINCT FROM ? ") + "RETURNING " + COLUMNS;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, acting.userId());
             ps.setArray(2, connection.createArrayOf("text", acting.teams().toArray(new String[0])));
@@ -221,6 +277,12 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             ps.setString(4, requestedBy);
             ps.setObject(5, timestamp(now));
             ps.setString(6, jobId);
+            if (judged != null) {
+                ps.setString(7, judged.state().name());
+                ps.setInt(8, judged.claims());
+                ps.setInt(9, judged.reopens());
+                ps.setString(10, judged.reason());
+            }
             return single(ps);
         } catch (SQLException e) {
             throw new DocumentJobStoreException("Could not re-queue a document job", e);
@@ -228,18 +290,70 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
+    public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam) {
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'RUNNING', claimed_by = ?, heartbeat_at = ?, updated_at = ?, attempts = attempts + 1, claims = claims + 1 "
-                + "WHERE id = ? AND state = 'QUEUED' RETURNING " + COLUMNS;
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection()) {
+            for (int i = 0; i < ClaimPlaces.TRIES; i++) {
+                Optional<DocumentJob> job;
+                try (PreparedStatement ps = connection
+                        .prepareStatement("SELECT " + COLUMNS + " FROM document_jobs WHERE id = ? AND state = 'QUEUED'")) {
+                    ps.setString(1, jobId);
+                    job = single(ps);
+                }
+                if (job.isEmpty()) {
+                    return Optional.empty();
+                }
+                Optional<ClaimPlaces> places = ClaimPlaces.free(job.get(), running(connection), maxPerUser, maxPerTeam);
+                if (places.isEmpty()) {
+                    return Optional.empty();
+                }
+                try {
+                    Optional<DocumentJob> claimed = claim(connection, job.get(), instanceId, now, places.get());
+                    if (claimed.isPresent()) {
+                        return claimed;
+                    }
+                } catch (SQLException e) {
+                    if (!UNIQUE_VIOLATION.equals(e.getSQLState())) {
+                        throw e;
+                    }
+                }
+                // Another claim took the place, or the job changed: look again.
+            }
+            return Optional.empty();
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not claim a document job", e);
+        }
+    }
+
+    /** What the running jobs of every node take. */
+    private static List<ClaimPlaces.Running> running(Connection connection) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT acting_user_id, owner_scope, owner_key, user_place, team_place FROM document_jobs WHERE state = 'RUNNING'");
+                ResultSet rs = ps.executeQuery()) {
+            List<ClaimPlaces.Running> running = new ArrayList<>();
+            while (rs.next()) {
+                running.add(new ClaimPlaces.Running(rs.getString(1), rs.getString(2), rs.getString(3),
+                        new ClaimPlaces(rs.getString(4), rs.getString(5))));
+            }
+            return running;
+        }
+    }
+
+    /** The claimed job; empty when it is no longer what was read. */
+    private static Optional<DocumentJob> claim(Connection connection, DocumentJob job, String instanceId, Instant now, ClaimPlaces places)
+            throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement("UPDATE document_jobs SET state = 'RUNNING', claimed_by = ?, heartbeat_at = ?, "
+                + "updated_at = ?, reason = NULL, attempts = attempts + 1, claims = claims + 1, user_place = ?, team_place = ? "
+                + "WHERE id = ? AND state = 'QUEUED' AND acting_user_id IS NOT DISTINCT FROM ? AND owner_key = ? RETURNING " + COLUMNS)) {
             ps.setString(1, instanceId);
             ps.setObject(2, timestamp(now));
             ps.setObject(3, timestamp(now));
-            ps.setString(4, jobId);
+            ps.setString(4, places.user());
+            ps.setString(5, places.team());
+            ps.setString(6, job.id());
+            ps.setString(7, job.actingAs().userId());
+            ps.setString(8, job.ownerKey());
             return single(ps);
-        } catch (SQLException e) {
-            throw new DocumentJobStoreException("Could not claim a document job", e);
         }
     }
 
@@ -267,14 +381,16 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         }
         Progress p = progress == null ? Progress.NONE : progress;
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = ?, windows_done = ?, failed_windows = ?, pages_done = ?, pages_total = ?, cost_usd = ?, "
-                + "reason = ?, updated_at = ? WHERE " + CLAIM_HELD;
+        String sql = "UPDATE document_jobs SET " + NO_PLACES
+                + "state = ?, windows_done = ?, failed_windows = ?, pages_done = ?, pages_total = ?, cost_usd = ?, "
+                + "reason = ?, updated_at = ? WHERE " + CLAIM_HELD_OR_FAILED_STALE;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, terminal.name());
             int i = bindProgress(connection, ps, p, 2);
             ps.setString(i++, reason);
             ps.setObject(i++, timestamp(Instant.now()));
             bindClaim(ps, i, jobId, instanceId, claim);
+            ps.setString(i + 3, DocumentJob.REASON_ATTEMPTS_EXHAUSTED);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new DocumentJobStoreException("Could not finish a document job", e);
@@ -283,20 +399,46 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public boolean cancel(String jobId, String reason) {
-        return update("UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE id = ? AND " + ACTIVE, reason, now(),
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE id = ? AND " + ACTIVE, reason,
+                now(),
                 jobId) > 0;
     }
 
     @Override
+    public boolean cancelQueued(String jobId, Instant updatedAt, String reason) {
+        return update(
+                "UPDATE document_jobs SET " + NO_PLACES
+                        + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE id = ? AND state = 'QUEUED' AND date_trunc('milliseconds', updated_at) = ?",
+                reason, now(), jobId, timestamp(updatedAt)) > 0;
+    }
+
+    @Override
+    public boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
+        ensureSchema();
+        String sql = "UPDATE document_jobs SET " + NO_PLACES + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + CLAIM_HELD;
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, reason);
+            ps.setObject(2, now());
+            bindClaim(ps, 3, jobId, instanceId, claim);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not cancel a document job", e);
+        }
+    }
+
+    @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
-        return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, updated_at = ? "
-                + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts < ?", now(), timestamp(staleBefore), maxAttempts);
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'QUEUED', claimed_by = NULL, reason = ?, updated_at = ? "
+                + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts < ?", DocumentJob.REASON_INTERRUPTED, now(),
+                timestamp(staleBefore),
+                maxAttempts);
     }
 
     @Override
     public int failStale(Instant staleBefore, int maxAttempts) {
-        return update("UPDATE document_jobs SET state = 'FAILED', reason = ?, updated_at = ? "
-                + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts >= ?", DocumentJob.REASON_ATTEMPTS_EXHAUSTED, now(),
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'FAILED', reason = ?, updated_at = ? "
+                + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts >= ?", DocumentJob.REASON_ATTEMPTS_EXHAUSTED,
+                now(),
                 timestamp(staleBefore), maxAttempts);
     }
 
@@ -305,14 +447,15 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         if (limit <= 0) {
             return List.of();
         }
-        List<DocumentJob> oldestFirst = query("SELECT " + COLUMNS + " FROM document_jobs WHERE state = 'QUEUED' ORDER BY created_at, id LIMIT ?",
+        List<DocumentJob> oldestFirst = queryReadable(
+                "SELECT " + COLUMNS + " FROM document_jobs WHERE state = 'QUEUED' AND " + KNOWN_SCOPE + " ORDER BY created_at, id LIMIT ?",
                 QUEUE_SCAN);
         return IDocumentJobStore.roundRobin(oldestFirst, limit);
     }
 
     @Override
     public int cancelByRoot(String rootRef) {
-        return update("UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE root_ref = ? AND " + ACTIVE,
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE root_ref = ? AND " + ACTIVE,
                 DocumentJob.REASON_ROOT_DELETED, now(), rootRef);
     }
 
@@ -322,11 +465,16 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public long deleteReadableByRoot(String rootRef) {
+        return update("DELETE FROM document_jobs WHERE root_ref = ? AND " + KNOWN_SCOPE + " AND " + KNOWN_STATE, rootRef);
+    }
+
+    @Override
     public int cancelByUser(String userId) {
         if (userId == null) {
             return 0;
         }
-        return update("UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + OF_USER + " AND " + ACTIVE,
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + OF_USER + " AND " + ACTIVE,
                 DocumentJob.REASON_USER_ERASED, now(), userId, userId);
     }
 
@@ -335,7 +483,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         if (userId == null) {
             return 0L;
         }
-        return update("DELETE FROM document_jobs WHERE " + OF_USER, userId, userId);
+        return update("DELETE FROM document_jobs WHERE " + OF_USER, userId, userId)
+                + (long) update("DELETE FROM document_job_pages WHERE user_id = ?", userId);
     }
 
     @Override
@@ -356,26 +505,10 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             }
             int moved = 0;
             for (Map.Entry<String, String> entry : observed.entrySet()) {
-                String id = entry.getKey();
                 // Only move the job if it still has the owner this read saw: a concurrent owner
                 // change must not be undone.
-                try (PreparedStatement ps = connection.prepareStatement(
-                        "UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ? WHERE id = ? AND owner_key = ?")) {
-                    ps.setString(1, newOwnerKey);
-                    ps.setString(2, scope.name());
-                    ps.setObject(3, now());
-                    ps.setString(4, id);
-                    ps.setString(5, entry.getValue());
-                    moved += ps.executeUpdate();
-                } catch (SQLException e) {
-                    if (!UNIQUE_VIOLATION.equals(e.getSQLState())) {
-                        throw e;
-                    }
-                    // The new owner already has this work queued or done: that job covers it.
-                    try (PreparedStatement delete = connection.prepareStatement("DELETE FROM document_jobs WHERE id = ?")) {
-                        delete.setString(1, id);
-                        delete.executeUpdate();
-                    }
+                if (rekeyJob(connection, entry.getKey(), entry.getValue(), newOwnerKey, scope)) {
+                    moved++;
                 }
             }
             return moved;
@@ -385,11 +518,90 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope) {
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection()) {
+            return rekeyJob(connection, jobId, expectedOwnerKey, newOwnerKey, newScope);
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not move a document job to its root's owner", e);
+        }
+    }
+
+    private static boolean rekeyJob(Connection connection, String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope)
+            throws SQLException {
+        // The place in a team is the earlier owner's.
+        try (PreparedStatement ps = connection.prepareStatement(
+                "UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ?, team_place = NULL WHERE id = ? AND owner_key = ?")) {
+            ps.setString(1, newOwnerKey);
+            ps.setString(2, newScope.name());
+            ps.setObject(3, now());
+            ps.setString(4, jobId);
+            ps.setString(5, expectedOwnerKey);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            if (!UNIQUE_VIOLATION.equals(e.getSQLState())) {
+                throw e;
+            }
+        }
+        // The new owner already has this work queued or done: that job covers it.
+        try (PreparedStatement delete = connection.prepareStatement("DELETE FROM document_jobs WHERE id = ? AND owner_key = ?")) {
+            delete.setString(1, jobId);
+            delete.setString(2, expectedOwnerKey);
+            delete.executeUpdate();
+            return false;
+        }
+    }
+
+    @Override
+    public JobPage page(String afterJobIdOrNull, int limit) {
+        if (limit <= 0) {
+            return new JobPage(List.of(), null);
+        }
+        ensureSchema();
+        List<DocumentJob> found = new ArrayList<>();
+        int rows = 0;
+        String last = null;
+        String after = afterJobIdOrNull == null ? "" : " WHERE id > ?";
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = connection
+                        .prepareStatement("SELECT " + COLUMNS + " FROM document_jobs" + after + " ORDER BY id LIMIT ?")) {
+            if (afterJobIdOrNull == null) {
+                bind(ps, limit);
+            } else {
+                bind(ps, afterJobIdOrNull, limit);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows++;
+                    last = rs.getString("id");
+                    addReadable(found, rs);
+                }
+            }
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not read document jobs", e);
+        }
+        return new JobPage(found, rows < limit ? null : last);
+    }
+
+    @Override
     public List<DocumentJob> findByRoot(String rootRef, int max) {
         if (max <= 0) {
             return List.of();
         }
-        return query("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ? ORDER BY created_at DESC, id DESC LIMIT ?", rootRef, max);
+        return queryReadable("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ? ORDER BY created_at DESC, id DESC LIMIT ?", rootRef, max);
+    }
+
+    @Override
+    public List<DocumentJob> findByRootWithout(String rootRef, Set<Stage> excluded, int max) {
+        if (max <= 0) {
+            return List.of();
+        }
+        // The stages are stored as their names joined; no name is part of another, and
+        // a
+        // name is an enum constant, never input.
+        String without = excluded.stream().map(stage -> " AND stages NOT LIKE '%" + stage.name() + "%'").collect(Collectors.joining());
+        return queryReadable("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ?" + without + " ORDER BY created_at DESC, id DESC LIMIT ?",
+                rootRef, max);
     }
 
     @Override
@@ -417,11 +629,108 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public long countWaitingPlaces(String userId, String exceptRoot) {
+        if (userId == null) {
+            return 0L;
+        }
+        String summary = "stages LIKE '%" + Stage.SUMMARY.name() + "%'";
+        return count("SELECT COUNT(*) FILTER (WHERE " + summary + ") + COUNT(DISTINCT root_ref) FILTER (WHERE NOT (" + summary
+                + ") AND root_ref IS DISTINCT FROM CAST(? AS TEXT)) FROM document_jobs WHERE acting_user_id = ? AND state = 'QUEUED'", exceptRoot,
+                userId);
+    }
+
+    @Override
     public long countForTeam(String teamOwnerKey, State state) {
         return teamOwnerKey == null
                 ? 0L
                 : count("SELECT COUNT(*) FROM document_jobs WHERE owner_key = ? AND owner_scope = 'TEAM' AND state = ?", teamOwnerKey,
                         state.name());
+    }
+
+    // --- WP-4.3b ---
+
+    @Override
+    public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt,
+                            String reason) {
+        Progress p = progress == null ? Progress.NONE : progress;
+        ensureSchema();
+        String sql = "UPDATE document_jobs SET " + NO_PLACES
+                + "state = 'QUEUED', claimed_by = NULL, windows_done = ?, failed_windows = ?, pages_done = ?, "
+                + "pages_total = ?, cost_usd = ?, reason = ?, updated_at = ?" + (countsAsAttempt ? "" : ", attempts = GREATEST(attempts - 1, 0)")
+                + " WHERE " + CLAIM_HELD_OR_FAILED_STALE;
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+            int i = bindProgress(connection, ps, p, 1);
+            ps.setString(i++, reason);
+            ps.setObject(i++, now());
+            bindClaim(ps, i, jobId, instanceId, claim);
+            ps.setString(i + 3, DocumentJob.REASON_ATTEMPTS_EXHAUSTED);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not put a document job back in the queue", e);
+        }
+    }
+
+    @Override
+    public boolean chargePages(String userId, LocalDate day, int pages, long limit) {
+        if (userId == null || day == null || pages <= 0) {
+            return true;
+        }
+        ensureSchema();
+        String sql = "INSERT INTO document_job_pages (user_id, day, pages) VALUES (?, ?, ?) ON CONFLICT (user_id, day) "
+                + "DO UPDATE SET pages = document_job_pages.pages + EXCLUDED.pages WHERE document_job_pages.pages < ?";
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            ps.setObject(2, day);
+            ps.setLong(3, pages);
+            ps.setLong(4, limit);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not count a user's document pages", e);
+        }
+    }
+
+    @Override
+    public void refundPages(String userId, LocalDate day, int pages) {
+        if (userId == null || day == null || pages <= 0) {
+            return;
+        }
+        // Plain UPDATE, never an insert: a row an erasure deleted stays deleted.
+        update("UPDATE document_job_pages SET pages = pages - ? WHERE user_id = ? AND day = ?", (long) pages, userId, day);
+        update("DELETE FROM document_job_pages WHERE user_id = ? AND day = ? AND pages <= 0", userId, day);
+    }
+
+    @Override
+    public long pagesCharged(String userId, LocalDate day) {
+        if (userId == null || day == null) {
+            return 0L;
+        }
+        return count("SELECT COALESCE(SUM(pages), 0) FROM document_job_pages WHERE user_id = ? AND day = ?", userId, day);
+    }
+
+    @Override
+    public long prunePageCounts(LocalDate before) {
+        return before == null ? 0L : update("DELETE FROM document_job_pages WHERE day < ?", before);
+    }
+
+    @Override
+    public Map<LocalDate, Long> pageCountsOfUser(String userId) {
+        if (userId == null) {
+            return Map.of();
+        }
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = connection.prepareStatement("SELECT day, pages FROM document_job_pages WHERE user_id = ? ORDER BY day")) {
+            ps.setString(1, userId);
+            Map<LocalDate, Long> counts = new LinkedHashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    counts.put(rs.getObject(1, LocalDate.class), rs.getLong(2));
+                }
+            }
+            return counts;
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not read a user's document page counts", e);
+        }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -469,14 +778,37 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         return found.isEmpty() ? Optional.empty() : Optional.of(found.get(0));
     }
 
+    /** Takes one row into the result. */
+    private interface RowReader {
+        void add(List<DocumentJob> jobs, ResultSet rs) throws SQLException;
+    }
+
+    /** Adds the job, or passes over one this release cannot read. */
+    private static void addReadable(List<DocumentJob> jobs, ResultSet rs) throws SQLException {
+        try {
+            jobs.add(fromRow(rs));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Document job %s is left out: this release cannot read it (%s)", rs.getString("id"), e.getClass().getSimpleName());
+        }
+    }
+
+    /** As {@link #query}, without the jobs this release cannot read. */
+    private List<DocumentJob> queryReadable(String sql, Object... params) {
+        return query(PostgresDocumentJobStore::addReadable, sql, params);
+    }
+
     private List<DocumentJob> query(String sql, Object... params) {
+        return query((found, rs) -> found.add(fromRow(rs)), sql, params);
+    }
+
+    private List<DocumentJob> query(RowReader reader, String sql, Object... params) {
         ensureSchema();
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             bind(ps, params);
             List<DocumentJob> found = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    found.add(fromRow(rs));
+                    reader.add(found, rs);
                 }
             }
             return found;
@@ -512,7 +844,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 State.valueOf(rs.getString("state")),
                 new ActingAs(rs.getString("acting_user_id"), strings(rs.getArray("acting_teams")), rs.getString("acting_tenant_id")),
                 rs.getString("requested_by"), rs.getString("claimed_by"), instant(rs, "heartbeat_at"), rs.getInt("attempts"), rs.getInt("claims"),
-                progress,
+                rs.getInt("reopens"), progress,
                 rs.getString("reason"), instant(rs, "created_at"), instant(rs, "updated_at"));
     }
 
@@ -542,7 +874,12 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     private static OffsetDateTime timestamp(Instant instant) {
-        return instant == null ? null : OffsetDateTime.ofInstant(instant, ZoneOffset.UTC);
+        // DocumentJob keeps its times at millisecond precision (as MongoDB stores
+        // them),
+        // so every time written here is truncated the same way: what the column holds
+        // then equals what a read returns, and an exact compare such as cancelQueued's
+        // matches the updatedAt the caller read.
+        return instant == null ? null : OffsetDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MILLIS), ZoneOffset.UTC);
     }
 
     private static OffsetDateTime now() {

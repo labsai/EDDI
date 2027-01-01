@@ -4,12 +4,14 @@
  */
 package ai.labs.eddi.configs.parser.rest;
 
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.parser.model.ParserConfiguration;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.datastore.IResourceStore;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ForbiddenException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -146,5 +148,76 @@ class RestParserStoreTest {
 
         assertThrows(ForbiddenException.class, () -> sut.createParser(config));
         verify(parserStore, never()).create(any());
+    }
+
+    // ─── Plaintext credentials ───
+
+    private static final String LITERAL = "sk-fixturefixturefixturefixture";
+
+    private static ParserConfiguration parserWithEmbeddingKey(String apiKey) {
+        var config = new ParserConfiguration();
+        config.setConfig(new HashMap<>(Map.of("semanticFallback", new HashMap<>(Map.of("embeddingProvider", "openai", "minScore", 0.8,
+                "embeddingParameters", new HashMap<>(Map.of("apiKey", apiKey, "model", "text-embedding-3-small")))))));
+        return config;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object embeddingKeyOf(ParserConfiguration config) {
+        var fallback = (Map<String, Object>) config.getConfig().get("semanticFallback");
+        return ((Map<String, Object>) fallback.get("embeddingParameters")).get("apiKey");
+    }
+
+    private RestParserStore storeFor(boolean admin) {
+        var guard = mock(ResourceAccessGuard.class);
+        when(guard.isAdmin()).thenReturn(admin);
+        return new RestParserStore(parserStore, mock(IDocumentDescriptorStore.class), guard);
+    }
+
+    @Test
+    @DisplayName("a caller who is not an administrator reads a literal credential as the marker; the stored document is untouched")
+    void editorReadIsRedacted() throws Exception {
+        var stored = parserWithEmbeddingKey(LITERAL);
+        when(parserStore.read("p-1", 1)).thenReturn(stored);
+
+        assertEquals(ConfigSecretRedactor.REDACTED, embeddingKeyOf(storeFor(false).readParser("p-1", 1)));
+        assertEquals(LITERAL, embeddingKeyOf(stored));
+        assertEquals(LITERAL, embeddingKeyOf(storeFor(true).readParser("p-1", 1)), "an administrator reads it as stored");
+    }
+
+    @Test
+    @DisplayName("a vault reference stays readable for everyone")
+    void referenceIsNotRedacted() throws Exception {
+        when(parserStore.read("p-1", 1)).thenReturn(parserWithEmbeddingKey("${vault:embeddings}"));
+
+        assertEquals("${vault:embeddings}", embeddingKeyOf(storeFor(false).readParser("p-1", 1)));
+    }
+
+    @Test
+    @DisplayName("a document carrying the marker is refused on create, update and duplicate")
+    void markerIsNeverStored() throws Exception {
+        var redacted = parserWithEmbeddingKey(ConfigSecretRedactor.REDACTED);
+        when(parserStore.read("p-1", 1)).thenReturn(redacted);
+        for (boolean admin : new boolean[]{false, true}) {
+            var sut = storeFor(admin);
+            assertThrows(BadRequestException.class, () -> sut.createParser(redacted));
+            assertThrows(BadRequestException.class, () -> sut.updateParser("p-1", 1, redacted));
+            assertThrows(BadRequestException.class, () -> sut.duplicateParser("p-1", 1));
+        }
+        verify(parserStore, never()).create(any());
+        verify(parserStore, never()).update(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("a duplicate made by an editor keeps the real credential")
+    void duplicateKeepsTheCredential() throws Exception {
+        when(parserStore.read("p-1", 1)).thenReturn(parserWithEmbeddingKey(LITERAL));
+        var resourceId = mock(IResourceStore.IResourceId.class);
+        when(resourceId.getId()).thenReturn("dup-id");
+        when(resourceId.getVersion()).thenReturn(1);
+        when(parserStore.create(any())).thenReturn(resourceId);
+
+        storeFor(false).duplicateParser("p-1", 1);
+
+        verify(parserStore).create(argThat(copy -> LITERAL.equals(embeddingKeyOf(copy))));
     }
 }

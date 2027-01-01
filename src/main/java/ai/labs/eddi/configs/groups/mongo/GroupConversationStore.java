@@ -73,8 +73,20 @@ public class GroupConversationStore implements IGroupConversationStore {
 
     @Override
     public GroupConversation read(String id) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return read(id, false);
+    }
+
+    @Override
+    public GroupConversation readFromPrimary(String id) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return read(id, true);
+    }
+
+    private GroupConversation read(String id, boolean fromPrimary)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         try {
-            IResourceStorage.IResource<GroupConversation> resource = storage.read(id, SINGLE_VERSION);
+            IResourceStorage.IResource<GroupConversation> resource = fromPrimary
+                    ? storage.readFromPrimary(id, SINGLE_VERSION)
+                    : storage.read(id, SINGLE_VERSION);
             if (resource == null) {
                 throw new IResourceStore.ResourceNotFoundException("Group conversation not found.");
             }
@@ -130,7 +142,7 @@ public class GroupConversationStore implements IGroupConversationStore {
             // filter value into an unanchored regex, so a raw groupId would
             // substring-match other groups.
             var filterList = new ArrayList<IResourceFilter.QueryFilter>();
-            filterList.add(new IResourceFilter.QueryFilter("groupId", "^" + groupId + "$"));
+            filterList.add(IResourceFilter.QueryFilter.exact("groupId", groupId));
             if (ownerUserId != null) {
                 // Escaped and anchored like the erasure sweep, and re-checked exactly
                 // below: the regex only narrows the query, equality decides.
@@ -530,10 +542,9 @@ public class GroupConversationStore implements IGroupConversationStore {
                 LOGGER.warnf("findByState called with non-id groupId — returning empty");
                 return new ArrayList<>();
             }
-            // Anchored exact match (see SAFE_ID): a raw groupId would leak
-            // conversations from other groups whose id contains it as a substring.
-            filterList.add(new IResourceFilter.QueryFilter(
-                    "groupId", "^" + groupId + "$"));
+            // Equality: a raw groupId is a pattern and would leak conversations from
+            // other groups whose id contains it as a substring.
+            filterList.add(IResourceFilter.QueryFilter.exact("groupId", groupId));
         }
         var filters = new IResourceFilter.QueryFilters[]{
                 new IResourceFilter.QueryFilters(filterList)};

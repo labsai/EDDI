@@ -4,7 +4,7 @@ import { Wallet } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { useIsAdminOrUnknown } from "../../hooks/use-auth";
 import { useTeamBudget, useTeamBudgetHistory } from "../../hooks/use-team-budget";
-import { spentFraction, type TeamBudgetSnapshot } from "../../lib/api/team-budget";
+import { hasBudgetCap, spentFraction, type TeamBudgetSnapshot } from "../../lib/api/team-budget";
 import { cn, formatUsd } from "../../lib/utils";
 import { AdjustBudgetDialog } from "../quotas/team-budget-dialogs";
 
@@ -41,7 +41,7 @@ export function TeamBudgetCard({ groupId }: { groupId: string }) {
   if (isError) {
     return null;
   }
-  if (!budget || budget.capUsd === null) {
+  if (!budget || !hasBudgetCap(budget)) {
     return null;
   }
 

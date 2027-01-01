@@ -34,7 +34,7 @@ import { cn } from "@eddi/app-kit/lib/utils";
 import { Button } from "@eddi/ui";
 import { useSetupAgent, useCreateApiAgent } from "@eddi/app-kit/hooks/use-agent-setup";
 import { useDeployWithGrants, isGrantFailure, type DeployWithGrantsOutcome } from "@eddi/app-kit/hooks/use-deploy-with-grants";
-import { deployFailureMessage, reportDeployOutcome } from "@eddi/app-kit/lib/deploy-outcome";
+import { deployFailureMessage, reportDeployOutcome, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { type DeploymentFailure } from "@eddi/app-kit/lib/api/agents";
 import {
@@ -47,6 +47,7 @@ import {
 import {
   MODEL_SUGGESTIONS,
   acceptsOptionalApiKey,
+  AZURE_EXAMPLE_BASE_URL,
   acceptsOptionalToken,
   isBaseUrlRequired,
   isProvisionableBySetup,
@@ -375,6 +376,7 @@ export function AgentWizardPage() {
       return { ...res, deployed: false, deploymentStatus: getErrorMessage(err) };
     }
     if (outcome.kind === "deployed") {
+      showDeployWarning(outcome);
       return { ...res, deployed: true, deploymentStatus: outcome.result.status };
     }
     if (outcome.kind === "cancelled") {
@@ -579,7 +581,7 @@ export function AgentWizardPage() {
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-linear-to-br from-primary to-primary/60 text-primary-foreground shadow-lg">
             <Wand2 className="h-5 w-5" />
           </div>
-          {t("setupWizard.title", "Agent Setup Wizard")}
+          {t("setupWizard.title", "New agent")}
         </h1>
         <p className="text-muted-foreground">
           {t("setupWizard.subtitle", "Create a fully configured agent in minutes")}
@@ -1189,6 +1191,8 @@ function LlmStep({
                   ? "http://localhost:11434"
                   : selfHosted
                     ? SELF_HOSTED_EXAMPLES.baseUrl
+                    : provider === "azure-openai"
+                    ? AZURE_EXAMPLE_BASE_URL
                     : (defaultBaseUrl ?? t("setupWizard.baseUrlPlaceholder", "Custom endpoint URL"))
               }
               className="w-full rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-shadow"
@@ -1209,6 +1213,10 @@ function LlmStep({
                     "setupWizard.baseUrlHintSelfHosted",
                     "Required — your server's OpenAI API URL, usually ending in /v1. http:// is fine inside your network."
                   )
+                : provider === "azure-openai"
+                ? t("llmProviders.baseUrl.hintAzure", "Your Azure OpenAI resource endpoint, e.g. {{example}}.", {
+                    example: AZURE_EXAMPLE_BASE_URL,
+                  })
                 : baseUrlRequired
                 ? t(
                     "setupWizard.baseUrlHintLocal",

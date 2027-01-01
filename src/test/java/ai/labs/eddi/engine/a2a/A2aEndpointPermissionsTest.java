@@ -264,6 +264,25 @@ class A2aEndpointPermissionsTest {
     // ==================== Code and configuration must agree ====================
 
     /**
+     * The bare host. With the root also named in the catch-all, both entries
+     * applied to it and both had to pass, so an auth-on deployment answered GET /
+     * with an empty 401 instead of the page that redirects to /welcome. The page is
+     * the branded redirect and nothing else; writes to / stay refused.
+     */
+    @Test
+    @DisplayName("GET / is the public redirect page; other methods on / are refused")
+    void rootIsTheRedirectPage() {
+        assertPolicies("/", "GET", PERMIT);
+        assertPolicies("/", "HEAD", PERMIT);
+        assertPolicies("/index.html", "GET", PERMIT);
+        assertEquals(List.of(DENIED_BY_METHOD), policiesFor("/", "POST"));
+        assertEquals(List.of(DENIED_BY_METHOD), policiesFor("/", "DELETE"));
+        // Everything below the root still needs a token.
+        assertPolicies("/agentstore/agents", "GET", AUTHENTICATED);
+        assertPolicies("/x", "POST", AUTHENTICATED);
+    }
+
+    /**
      * The generic guard. Every annotated endpoint on {@link RestA2AEndpoint} is
      * resolved through the same matcher, so adding an endpoint with
      * {@code @PermitAll} and forgetting the permit entry — the original bug — fails

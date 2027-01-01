@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +40,128 @@ class OpenApiArgumentSchemasTest {
 
     private static Schema<?> ref(String name) {
         return new Schema<>().$ref("#/components/schemas/" + name);
+    }
+
+    /**
+     * o25-1: a component referenced from several places was expanded again at every
+     * place, so a chain of components each referring to the next one four times
+     * grew as 4^depth — about four million nodes for the 11 levels MAX_DEPTH
+     * allows, from a spec of a few KB. One conversion is now bounded by MAX_NODES.
+     */
+    @Test
+    void sharedReferencesAreBoundedInTotalNotOnlyInDepth() {
+        Map<String, Schema> components = new HashMap<>();
+        int levels = 11;
+        for (int level = 0; level < levels; level++) {
+            ObjectSchema node = new ObjectSchema();
+            if (level + 1 < levels) {
+                for (int fan = 0; fan < 4; fan++) {
+                    node.addProperty("p" + fan, ref("L" + (level + 1)));
+                }
+            } else {
+                node.addProperty("leaf", new StringSchema());
+            }
+            components.put("L" + level, node);
+        }
+
+        long start = System.nanoTime();
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(ref("L0"), withComponents(components));
+        long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+
+        assertEquals("object", converted.get("type"), "the top of the body keeps its shape");
+        assertTrue(countNodes(converted) <= OpenApiArgumentSchemas.MAX_NODES + 1, "bounded: " + countNodes(converted));
+        // generous: only the exponential case (minutes to hours) must fail, not a
+        // loaded CI runner
+        assertTrue(elapsedMillis < 30_000, "and quick: " + elapsedMillis + " ms");
+    }
+
+    /**
+     * o25~2-1: one spec's conversions share a budget, so the operation count no
+     * longer multiplies MAX_NODES; once it is spent, the next schema is untyped and
+     * the budget says so, for the builder's warning.
+     */
+    @Test
+    void oneSpecBudgetIsSharedAcrossConversions() {
+        Map<String, Schema> components = new HashMap<>();
+        int levels = 11;
+        for (int level = 0; level < levels; level++) {
+            ObjectSchema node = new ObjectSchema();
+            if (level + 1 < levels) {
+                for (int fan = 0; fan < 4; fan++) {
+                    node.addProperty("p" + fan, ref("L" + (level + 1)));
+                }
+            } else {
+                node.addProperty("leaf", new StringSchema());
+            }
+            components.put("L" + level, node);
+        }
+        OpenAPI api = withComponents(components);
+        var specBudget = new OpenApiArgumentSchemas.SpecBudget();
+
+        int total = 0;
+        int conversions = OpenApiArgumentSchemas.MAX_SPEC_NODES / OpenApiArgumentSchemas.MAX_NODES + 2;
+        for (int i = 0; i < conversions; i++) {
+            total += countNodes(OpenApiArgumentSchemas.bodySchema(ref("L0"), api, specBudget));
+        }
+
+        assertTrue(total <= OpenApiArgumentSchemas.MAX_SPEC_NODES, "bounded per spec: " + total);
+        assertTrue(specBudget.exhausted());
+        assertEquals(Map.of("type", "string"), OpenApiArgumentSchemas.parameterSchema(new IntegerSchema(), api, specBudget),
+                "a parameter past the budget falls back to a string");
+        assertFalse(new OpenApiArgumentSchemas.SpecBudget().exhausted());
+    }
+
+    /**
+     * A-d5: past the budget an object still stored one empty node per remaining
+     * property, so one very wide component grew with its width, not with the
+     * budget. It now stops adding properties and accepts the rest with any value.
+     */
+    @Test
+    void aWideObjectStopsAtTheBudgetAndAcceptsTheRest() {
+        ObjectSchema wide = new ObjectSchema();
+        for (int i = 0; i < 3 * OpenApiArgumentSchemas.MAX_NODES; i++) {
+            wide.addProperty("p" + i, new Schema<>());
+        }
+        wide.setRequired(List.of("p0", "p" + (3 * OpenApiArgumentSchemas.MAX_NODES - 1)));
+
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(ref("Wide"), withComponents(Map.of("Wide", wide)));
+
+        Map<?, ?> properties = (Map<?, ?>) converted.get("properties");
+        assertTrue(properties.size() <= OpenApiArgumentSchemas.MAX_NODES, "bounded by the budget: " + properties.size());
+        assertEquals(true, converted.get("additionalProperties"), "the properties left out are accepted with any value");
+        assertEquals(List.of("p0"), converted.get("required"), "and one left out is no longer required");
+    }
+
+    /** A-d5: a description is copied wherever its component is expanded. */
+    @Test
+    void repeatedDescriptionsShareTheSpecsTextBudget() {
+        Schema<?> big = new StringSchema().description("d".repeat(100_000));
+        OpenAPI api = withComponents(Map.of("Big", big));
+        var specBudget = new OpenApiArgumentSchemas.SpecBudget();
+
+        long copied = 0;
+        for (int i = 0; i < 40; i++) {
+            Object description = OpenApiArgumentSchemas.bodySchema(ref("Big"), api, specBudget).get("description");
+            copied += description == null ? 0 : description.toString().length();
+        }
+
+        assertTrue(copied <= OpenApiArgumentSchemas.MAX_SPEC_TEXT_CHARS, "bounded: " + copied);
+        assertTrue(copied > 0, "the first ones are kept");
+        assertTrue(specBudget.exhausted());
+    }
+
+    private static int countNodes(Object node) {
+        if (!(node instanceof Map<?, ?> map)) {
+            return 0;
+        }
+        int count = 1;
+        if (map.get("properties") instanceof Map<?, ?> properties) {
+            for (Object child : properties.values()) {
+                count += countNodes(child);
+            }
+        }
+        count += countNodes(map.get("items"));
+        return count;
     }
 
     @Test
@@ -591,5 +714,126 @@ class OpenApiArgumentSchemasTest {
         List<?> required = (List<?>) converted.get("required");
         assertEquals(names.size(), required.size(), "each name once");
         assertEquals(new HashSet<>(names), new HashSet<>(required));
+    }
+
+    private static Schema<?> forbiddenProperty() {
+        return new Schema<>().not(new Schema<>());
+    }
+
+    /** A component of 50 string properties: 51 nodes wherever it is expanded. */
+    private static ObjectSchema heavy() {
+        ObjectSchema heavy = new ObjectSchema();
+        for (int i = 0; i < 50; i++) {
+            heavy.addProperty("h" + i, new StringSchema());
+        }
+        return heavy;
+    }
+
+    /**
+     * A forbidden property closes the contract, and every required key the object
+     * does not declare is then declared under the additionalProperties schema. Each
+     * of those conversions drew on a budget of its own, so a required list
+     * multiplied the component past MAX_NODES: 1000 names of 51 nodes each.
+     */
+    @Test
+    void aClosedObjectsSynthesizedRequiredKeysDrawOnTheSameBudget() {
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            names.add("k" + i);
+        }
+        ObjectSchema closed = new ObjectSchema();
+        // before the property: the setter drops names that are not among the properties
+        closed.setRequired(names);
+        closed.addProperty("legacy", forbiddenProperty());
+        closed.setAdditionalProperties(ref("Heavy"));
+        var specBudget = new OpenApiArgumentSchemas.SpecBudget();
+
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(ref("S"), withComponents(Map.of("S", closed, "Heavy", heavy())),
+                specBudget);
+
+        assertTrue(countNodes(converted) <= OpenApiArgumentSchemas.MAX_NODES + 1, "bounded: " + countNodes(converted));
+        assertEquals(Boolean.FALSE, converted.get("additionalProperties"), "still closed");
+        Map<?, ?> properties = (Map<?, ?>) converted.get("properties");
+        assertEquals(51, countNodes(properties.get("k0")), "the keys the budget covers are declared in full");
+        assertEquals(properties.size(), ((List<?>) converted.get("required")).size(), "and only those are required");
+    }
+
+    /**
+     * The same for keys that no additionalProperties schema governs: one node each.
+     */
+    @Test
+    void aClosedObjectsUntypedRequiredKeysDrawOnTheBudgetToo() {
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < 3 * OpenApiArgumentSchemas.MAX_NODES; i++) {
+            names.add("k" + i);
+        }
+        ObjectSchema closed = new ObjectSchema();
+        closed.setRequired(names);
+        closed.addProperty("legacy", forbiddenProperty());
+
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(ref("S"), withComponents(Map.of("S", closed)));
+
+        Map<?, ?> properties = (Map<?, ?>) converted.get("properties");
+        assertTrue(properties.size() <= OpenApiArgumentSchemas.MAX_NODES, "bounded by the budget: " + properties.size());
+        assertTrue(properties.containsKey("k0"));
+        assertEquals(Boolean.FALSE, converted.get("additionalProperties"));
+    }
+
+    /**
+     * The allOf form: one part forbids a property, another requires keys it does
+     * not declare. Whether the governing schema is converted per key (the requiring
+     * part's own additionalProperties) or converted once and placed under every key
+     * (another part's), the merged object stays within the budget.
+     */
+    @Test
+    void anAllOfsSynthesizedRequiredKeysDrawOnTheSameBudget() {
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            names.add("k" + i);
+        }
+        ObjectSchema forbidding = new ObjectSchema();
+        forbidding.addProperty("legacy", forbiddenProperty());
+        ObjectSchema requiringTyped = new ObjectSchema();
+        requiringTyped.setRequired(names);
+        requiringTyped.setAdditionalProperties(ref("Heavy"));
+        ObjectSchema requiringUntyped = new ObjectSchema();
+        requiringUntyped.setRequired(names);
+        ObjectSchema typedOnly = new ObjectSchema();
+        typedOnly.setAdditionalProperties(ref("Heavy"));
+        OpenAPI api = withComponents(Map.of("Heavy", heavy()));
+
+        Map<String, Object> perKey = OpenApiArgumentSchemas.bodySchema(new Schema<>().allOf(List.of(forbidding, requiringTyped)), api);
+        Map<String, Object> shared = OpenApiArgumentSchemas.bodySchema(new Schema<>().allOf(List.of(forbidding, requiringUntyped, typedOnly)),
+                api);
+
+        for (Map<String, Object> converted : List.of(perKey, shared)) {
+            assertTrue(countNodes(converted) <= OpenApiArgumentSchemas.MAX_NODES + 1, "bounded: " + countNodes(converted));
+            assertEquals(Boolean.FALSE, converted.get("additionalProperties"), "still closed");
+            Map<?, ?> properties = (Map<?, ?>) converted.get("properties");
+            assertFalse(properties.isEmpty(), "the keys the budget covers are declared");
+            assertEquals(51, countNodes(properties.values().iterator().next()), "in full");
+            assertEquals(properties.size(), ((List<?>) converted.get("required")).size(), "and only those are required");
+        }
+    }
+
+    /**
+     * An object cut short by the budget accepts the rest with any value, unless it
+     * forbids a property: then it stays closed, wherever in the object that
+     * property stands.
+     */
+    @Test
+    void aWideObjectThatForbidsAPropertyStaysClosedPastTheBudget() {
+        ObjectSchema wide = new ObjectSchema();
+        for (int i = 0; i < 3 * OpenApiArgumentSchemas.MAX_NODES; i++) {
+            wide.addProperty("p" + i, new Schema<>());
+        }
+        wide.addProperty("legacy", forbiddenProperty());
+
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(ref("Wide"), withComponents(Map.of("Wide", wide)));
+
+        Map<?, ?> properties = (Map<?, ?>) converted.get("properties");
+        assertTrue(properties.size() <= OpenApiArgumentSchemas.MAX_NODES, "bounded by the budget: " + properties.size());
+        assertFalse(properties.containsKey("legacy"));
+        assertEquals(Boolean.FALSE, converted.get("additionalProperties"), "a forbidden property closes the contract, cut short or not");
     }
 }

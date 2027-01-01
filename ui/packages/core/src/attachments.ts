@@ -8,7 +8,10 @@
    Derived from the Chat UI's `api/attachments-api.ts`.
    ────────────────────────────────────────────── */
 
+import { currentAttachmentLimits, DEFAULT_ATTACHMENT_LIMITS } from "./attachment-limits";
+import type { DocumentStatus } from "./document-processing";
 import { defaultHttp, encodeSegment, type HttpClient } from "./http";
+import { xhrUpload } from "./xhr-transport";
 import type { ContextMap } from "./types";
 
 export interface AttachmentResult {
@@ -41,6 +44,13 @@ export interface AttachmentResult {
    * so several individually-forwardable files can still push the last one out.
    */
   forwardableInline?: boolean;
+  /**
+   * Where the background reading of a large document stood when it was stored
+   * (`DocumentProcessing.Phase`). Only a large upload carries it.
+   */
+  processingState?: string;
+  /** The same in one English sentence. */
+  processingMessage?: string;
 }
 
 /**
@@ -48,15 +58,10 @@ export interface AttachmentResult {
  * DEFAULT_MAX_ATTACHMENTS_PER_TURN. Extra attachments are dropped server-side,
  * so a UI must not pretend they were sent.
  *
- * `eddi.attachments.max-per-turn` is a @ConfigProperty, so this is a default
- * rather than a contract. It is kept client-side anyway because the failure
- * mode differs — a deployment that RAISES the cap merely leaves slots unused,
- * whereas a stale size limit would refuse uploads the server would have
- * accepted. A deployment that LOWERS it still gets a correct outcome, just
- * reported by the server rather than pre-empted. There is no endpoint
- * exposing the effective value.
+ * `eddi.attachments.max-per-turn` is a @ConfigProperty, so this is only the
+ * default: `currentAttachmentLimits().maxPerTurn` is the server's own value.
  */
-export const MAX_ATTACHMENTS_PER_TURN = 5;
+export const MAX_ATTACHMENTS_PER_TURN = DEFAULT_ATTACHMENT_LIMITS.maxPerTurn;
 
 /** Context key prefix the extractor scans for. */
 const ATTACHMENT_PREFIX = "attachment_";
@@ -77,13 +82,31 @@ export function buildAttachmentContext(
   attachments: readonly Pick<AttachmentResult, "storageRef" | "fileName">[],
 ): ContextMap {
   const context: ContextMap = {};
-  attachments.slice(0, MAX_ATTACHMENTS_PER_TURN).forEach((a, index) => {
+  attachments.slice(0, currentAttachmentLimits().maxPerTurn).forEach((a, index) => {
     context[`${ATTACHMENT_PREFIX}${index}`] = {
       type: "object",
       value: a.fileName ? { storageRef: a.storageRef, fileName: a.fileName } : { storageRef: a.storageRef },
     };
   });
   return context;
+}
+
+/**
+ * From this size up a file reports its upload progress. A smaller one is up
+ * before a bar could say anything.
+ */
+export const PROGRESS_MIN_BYTES = 256 * 1024;
+
+export interface UploadOptions {
+  /** Bytes sent, 0 to 1, for a file of at least {@link PROGRESS_MIN_BYTES}. */
+  onProgress?: (fraction: number) => void;
+  /**
+   * Cancels the upload. A file whose bytes have all arrived is stored anyway and
+   * the promise resolves: check the signal and delete it (see `xhrUpload`). So
+   * does a small file, whose request is left to finish: `fetch` cannot say
+   * whether the server has it already.
+   */
+  signal?: AbortSignal;
 }
 
 /** The attachment endpoints over one {@link HttpClient}. */
@@ -95,16 +118,56 @@ export function createAttachmentApi(http: HttpClient) {
    * Throws on rejection so the caller can surface the server's reason
    * (ATTACHMENT_TOO_LARGE, ATTACHMENT_REJECTED, or a bare 400).
    */
-  async function uploadAttachment(conversationId: string, file: Blob): Promise<AttachmentResult> {
+  async function uploadAttachment(
+    conversationId: string,
+    file: Blob,
+    { onProgress, signal }: UploadOptions = {},
+  ): Promise<AttachmentResult> {
     const formData = new FormData();
     formData.append("file", file);
-
-    const result = await http.requestJson<AttachmentResult>(
-      `/conversations/${encodeSegment(conversationId)}/attachments`,
-      { method: "POST", body: formData },
-      "Attachment upload failed",
-    );
+    const path = `/conversations/${encodeSegment(conversationId)}/attachments`;
+    const init: RequestInit = { method: "POST", body: formData };
+    const context = "Attachment upload failed";
+    if (onProgress && file.size >= PROGRESS_MIN_BYTES && typeof XMLHttpRequest !== "undefined") {
+      const response = await http.request(path, { ...init, signal }, context, xhrUpload(onProgress));
+      return (await response.json()) as AttachmentResult;
+    }
+    signal?.throwIfAborted();
+    const result = await http.requestJson<AttachmentResult>(path, init, context);
     if (!result) throw new Error("uploadAttachment: empty response body");
+    return result;
+  }
+
+  /**
+   * Have the SERVER fetch a file from a link and store it; the browser never
+   * opens the link. POST /conversations/{conversationId}/attachments/from-url
+   *
+   * There is no way to stop the server once it has begun, so there is no signal:
+   * a caller that no longer wants the file deletes it when this resolves.
+   */
+  async function uploadAttachmentFromUrl(conversationId: string, url: string): Promise<AttachmentResult> {
+    const result = await http.requestJson<AttachmentResult>(
+      `/conversations/${encodeSegment(conversationId)}/attachments/from-url`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) },
+      "Attaching a file by link failed",
+    );
+    if (!result) throw new Error("uploadAttachmentFromUrl: empty response body");
+    return result;
+  }
+
+  /** The server's effective limits, raw: `loadAttachmentLimits(fetchAttachmentLimits)`. */
+  function fetchAttachmentLimits(): Promise<unknown> {
+    return http.requestJson<unknown>("/conversations/attachment-limits", undefined, "Failed to read the attachment limits");
+  }
+
+  /** Where the background reading of a stored document stands. */
+  async function getDocumentStatus(conversationId: string, storageRef: string): Promise<DocumentStatus> {
+    const result = await http.requestJson<DocumentStatus>(
+      `/conversations/${encodeSegment(conversationId)}/attachments/${encodeSegment(storageRef)}/structure`,
+      undefined,
+      "Failed to read the document's state",
+    );
+    if (!result) throw new Error("getDocumentStatus: empty response body");
     return result;
   }
 
@@ -117,10 +180,11 @@ export function createAttachmentApi(http: HttpClient) {
     );
   }
 
-  return { uploadAttachment, deleteAttachment };
+  return { uploadAttachment, uploadAttachmentFromUrl, fetchAttachmentLimits, getDocumentStatus, deleteAttachment };
 }
 
 export type AttachmentApi = ReturnType<typeof createAttachmentApi>;
 
 /** The attachment API over {@link defaultHttp}. */
-export const { uploadAttachment, deleteAttachment } = createAttachmentApi(defaultHttp);
+export const { uploadAttachment, uploadAttachmentFromUrl, fetchAttachmentLimits, getDocumentStatus, deleteAttachment } =
+  createAttachmentApi(defaultHttp);

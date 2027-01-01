@@ -160,8 +160,11 @@ export function SessionsDialog({
   const identity = JSON.stringify([filter?.outcome, filter?.evidence, query.period, query.version, [...(query.origins ?? [])].sort()]);
   return (
     <AccessibleDialog open={open} onClose={onClose} title={title} maxWidth="max-w-3xl" testId="health-sessions-dialog">
-      {filter && !canEdit && <DrillDownDenied reason="FORBIDDEN" />}
-      {filter && canEdit && <SessionsBody key={identity} agentId={agentId} query={query} filter={filter} onClose={onClose} />}
+      {/* The dialog body has no padding of its own: without this the content ran flush to the edges. */}
+      <div className="p-5">
+        {filter && !canEdit && <DrillDownDenied reason="FORBIDDEN" />}
+        {filter && canEdit && <SessionsBody key={identity} agentId={agentId} query={query} filter={filter} onClose={onClose} />}
+      </div>
     </AccessibleDialog>
   );
 }

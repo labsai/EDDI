@@ -86,6 +86,66 @@ class HiddenContentExtractionTest {
             assertTrue(text.contains("Before") && text.contains("after."), text);
         }
 
+        private byte[] styled(String body) {
+            return OfficeFixtures.zip(Map.of("word/document.xml", """
+                    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                      <w:body>%s</w:body>
+                    </w:document>
+                    """.formatted(body), "word/styles.xml", """
+                    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                    <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                      <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="22"/></w:rPr></w:style>
+                      <w:style w:type="character" w:styleId="HiddenChar"><w:rPr><w:vanish/></w:rPr></w:style>
+                      <w:style w:type="character" w:styleId="Child"><w:basedOn w:val="HiddenChar"/></w:style>
+                      <w:style w:type="character" w:styleId="ShownChild"><w:basedOn w:val="HiddenChar"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:style>
+                      <w:style w:type="character" w:styleId="Loop"><w:basedOn w:val="Loop"/></w:style>
+                      <w:style w:type="paragraph" w:styleId="HiddenPara"><w:basedOn w:val="Normal"/><w:rPr><w:vanish/></w:rPr></w:style>
+                      <w:style w:type="paragraph" w:styleId="TinyPara"><w:rPr><w:sz w:val="2"/></w:rPr></w:style>
+                      <w:style w:type="table" w:styleId="Grid"><w:tblStylePr w:type="firstRow"><w:rPr><w:vanish/></w:rPr></w:tblStylePr></w:style>
+                    </w:styles>
+                    """));
+        }
+
+        private String run(String properties, String text) {
+            return "<w:r><w:rPr>" + properties + "</w:rPr><w:t>" + text + "</w:t></w:r>";
+        }
+
+        private String paragraph(String style, String runs) {
+            return "<w:p><w:pPr><w:pStyle w:val=\"" + style + "\"/></w:pPr>" + runs + "</w:p>";
+        }
+
+        @Test
+        @DisplayName("text a character or paragraph style hides, or sets at one point, is left out")
+        void hiddenByAStyle() {
+            byte[] file = styled(
+                    paragraph("Normal", run("<w:rStyle w:val=\"HiddenChar\"/>", "GONE-CHAR") + run("<w:rStyle w:val=\"Child\"/>", "GONE-CHILD"))
+                            + paragraph("HiddenPara", run("", "GONE-PARA")) + paragraph("TinyPara", run("", "GONE-TINY"))
+                            + "<w:p><w:r><w:t>Visible tail.</w:t></w:r></w:p>");
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertFalse(text.contains("GONE"), text);
+            assertTrue(text.contains("Visible tail."), text);
+            assertTrue(extractor.extract(file, EVERYTHING).contains("GONE-CHAR"));
+        }
+
+        @Test
+        @DisplayName("text a style leaves visible stays: a run's own formatting wins, hidden toggles, other styles say nothing")
+        void notHiddenByAStyle() {
+            byte[] file = styled(paragraph("HiddenPara", run("<w:vanish w:val=\"0\"/>", "KEPT-1") + run("<w:rStyle w:val=\"HiddenChar\"/>", "KEPT-2"))
+                    + paragraph("TinyPara", run("<w:sz w:val=\"24\"/>", "KEPT-3"))
+                    + paragraph("Normal", run("<w:rStyle w:val=\"ShownChild\"/>", "KEPT-4") + run("<w:rStyle w:val=\"Loop\"/>", "KEPT-5")
+                            + run("<w:rStyle w:val=\"Unknown\"/>", "KEPT-6"))
+                    + paragraph("Grid", run("", "KEPT-7")));
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            for (int i = 1; i <= 7; i++) {
+                assertTrue(text.contains("KEPT-" + i), text);
+            }
+        }
+
         @Test
         @DisplayName("vanish switched off, and a hidden paragraph mark, do not hide text")
         void togglesThatHideNothing() {
@@ -700,6 +760,20 @@ class HiddenContentExtractionTest {
         }
 
         @Test
+        @DisplayName("a run at one point is left out; the runs around it are kept")
+        void onePointRuns() {
+            byte[] file = OfficeFixtures.zip(Map.of("ppt/slides/slide1.xml", slide("", "<p:sp><p:txBody><a:p>"
+                    + "<a:r><a:rPr sz=\"100\"/><a:t>TINY</a:t></a:r><a:r><a:t>Kept one</a:t></a:r><a:r><a:rPr sz=\"800\"/><a:t>Kept two</a:t></a:r>"
+                    + "</a:p></p:txBody></p:sp>")));
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertFalse(text.contains("TINY"), text);
+            assertTrue(text.contains("Kept one") && text.contains("Kept two"), text);
+            assertTrue(extractor.extract(file, EVERYTHING).contains("TINY"));
+        }
+
+        @Test
         @DisplayName("a hidden connector (a shape kind the reader does not name) does not swallow the next shape's text")
         void aHiddenConnectorDoesNotSwallowTheNextShape() {
             String connector = "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"9\" name=\"c\" hidden=\"1\"/></p:nvCxnSpPr></p:cxnSp>";
@@ -766,6 +840,18 @@ class HiddenContentExtractionTest {
             assertFalse(text.contains("HTML-HIDDEN"), text);
             assertFalse(text.contains("HIDDEN-ATTRIBUTE-TEXT"), text);
             assertFalse(text.contains("ZERO-OPACITY-TEXT"), text);
+        }
+
+        @Test
+        @DisplayName("what an uploaded page shows only when it cannot play a video is left out")
+        void fallbackContent() {
+            byte[] file = "<html><body><main><p>Shown.</p><video src=\"a.mp4\"><p>FALLBACK</p></video></main></body></html>"
+                    .getBytes(StandardCharsets.UTF_8);
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertTrue(text.contains("Shown."), text);
+            assertFalse(text.contains("FALLBACK"), text);
         }
 
         @Test

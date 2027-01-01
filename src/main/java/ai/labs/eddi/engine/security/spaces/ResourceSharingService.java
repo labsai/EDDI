@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
 import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
+import ai.labs.eddi.datastore.IResourceStore.ResourceModifiedException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -60,6 +62,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class ResourceSharingService {
 
     private static final Logger LOGGER = Logger.getLogger(ResourceSharingService.class);
+
+    /** How often a change follows a descriptor that moves on under it. */
+    private static final int WRITE_ATTEMPTS = 5;
 
     private static final String RESOURCE_TYPE = "resource";
 
@@ -291,8 +296,7 @@ public class ResourceSharingService {
     public ShareResult share(String resourceId, String subject, AccessLevel level, boolean cascade, boolean dryRun) {
         // Re-sharing changes who can reach the resource, which is an owner's decision
         // — EDIT deliberately does not carry it. See AccessLevel.
-        requireShareable(resourceId);
-        accessGuard.requireAccess(resourceId, AccessLevel.OWN, RESOURCE_TYPE);
+        requireMayShare(resourceId);
 
         String grantedBy = accessGuard.currentPrincipal();
         List<ShareTarget> updated = new ArrayList<>();
@@ -316,7 +320,7 @@ public class ResourceSharingService {
     /** As {@link #revoke(String, String, boolean)}; a dry run writes nothing. */
     public ShareResult revoke(String resourceId, String subject, boolean cascade, boolean dryRun) {
         requireShareable(resourceId);
-        accessGuard.requireAccess(resourceId, AccessLevel.OWN, RESOURCE_TYPE);
+        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
 
         List<ShareTarget> updated = new ArrayList<>();
         List<ShareTarget> skipped = new ArrayList<>();
@@ -344,7 +348,7 @@ public class ResourceSharingService {
      */
     public ShareResult setVisibility(String resourceId, ResourceVisibility visibility, boolean cascade, boolean dryRun) {
         requireShareable(resourceId);
-        accessGuard.requireAccess(resourceId, AccessLevel.OWN, RESOURCE_TYPE);
+        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
 
         List<ShareTarget> updated = new ArrayList<>();
         List<ShareTarget> skipped = new ArrayList<>();
@@ -375,7 +379,7 @@ public class ResourceSharingService {
      */
     public ShareResult moveToSpace(String resourceId, String spaceId, boolean cascade, boolean dryRun) {
         requireShareable(resourceId);
-        accessGuard.requireAccess(resourceId, AccessLevel.OWN, RESOURCE_TYPE);
+        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
         if (spaceId == null || spaceId.isBlank()) {
             throw new IllegalArgumentException("A target space is required");
         }
@@ -403,6 +407,33 @@ public class ResourceSharingService {
     }
 
     /**
+     * Refuses a caller who may not change who can reach {@code resourceId}. What
+     * {@link #share} checks first, on its own, for a caller that has work to do
+     * before it: turning what was typed into a subject can name other accounts, and
+     * that is said only to somebody who may share this resource.
+     *
+     * @throws NotFoundException
+     *             when the id is not a shareable resource
+     * @throws ForbiddenException
+     *             when the caller may not manage its sharing
+     */
+    public void requireMayShare(String resourceId) {
+        requireShareable(resourceId);
+        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
+    }
+
+    /**
+     * Refuses a caller who may not transfer the ownership of {@code resourceId}; as
+     * {@link #requireMayShare}, for {@link #transferOwnership}.
+     */
+    public void requireMayTransferOwnership(String resourceId) {
+        if (!accessGuard.isAdmin()) {
+            throw new ForbiddenException("Only an administrator may transfer ownership");
+        }
+        requireShareable(resourceId);
+    }
+
+    /**
      * Transfers ownership. Administrators only — the point of this operation is to
      * recover a resource whose owner has left, which by definition cannot require
      * that owner's cooperation.
@@ -416,10 +447,7 @@ public class ResourceSharingService {
      * writes nothing.
      */
     public ShareResult transferOwnership(String resourceId, String newOwnerId, String newSpaceId, boolean cascade, boolean dryRun) {
-        if (!accessGuard.isAdmin()) {
-            throw new ForbiddenException("Only an administrator may transfer ownership");
-        }
-        requireShareable(resourceId);
+        requireMayTransferOwnership(resourceId);
         // Validated here rather than only at the REST edge, because this is a public
         // bean any in-process caller can reach. A blank owner combined with cascade
         // would make the agent and its entire config graph unowned — which under the
@@ -444,13 +472,13 @@ public class ResourceSharingService {
                     skipped.add(new ShareTarget(id, null));
                     continue;
                 }
-                DocumentDescriptor descriptor = loaded.descriptor();
-                descriptor.setOwnerId(owner);
-                descriptor.setSpaceId(newSpaceId == null || newSpaceId.isBlank() ? Subjects.personalSpace(owner) : newSpaceId.trim());
                 if (!dryRun) {
-                    writeBack(id, descriptor, loaded.version());
+                    writeBack(id, configTypes::isConfigDescriptor, descriptor -> {
+                        descriptor.setOwnerId(owner);
+                        descriptor.setSpaceId(newSpaceId == null || newSpaceId.isBlank() ? Subjects.personalSpace(owner) : newSpaceId.trim());
+                    });
                 }
-                updated.add(new ShareTarget(id, descriptor.getName()));
+                updated.add(new ShareTarget(id, loaded.descriptor().getName()));
             } catch (Exception e) {
                 LOGGER.warnf("Could not transfer ownership of %s: %s", sanitize(id), e.getMessage());
                 skipped.add(new ShareTarget(id, null));
@@ -563,14 +591,16 @@ public class ResourceSharingService {
         DocumentDescriptor descriptor = loaded.descriptor();
         // You cannot pass on access you were only lent. A referenced resource the
         // caller can read but does not own is left exactly as it was, and reported.
-        if (!accessGuard.canAccess(descriptor, AccessLevel.OWN)) {
+        // Structural, not canAccess(OWN): while workspaces are not enforced canAccess
+        // answers OWN for everyone, and a cascade would re-share every resource beneath
+        // the root, whoever owns it (ResourceAccessGuard.mayManageSharing).
+        if (!accessGuard.mayManageSharing(descriptor)) {
             // The name only for a resource the caller may see: a cascade can reach ids
             // the caller cannot read, and the response must not be a way to learn
             // their names.
             skipped.add(new ShareTarget(id, accessGuard.canAccess(descriptor, AccessLevel.VIEW) ? descriptor.getName() : null));
             return;
         }
-        change.accept(descriptor);
         if (dryRun) {
             // Everything up to the write — including the ownership check that decides
             // updated versus skipped — runs for a preview, so a preview and the real
@@ -579,7 +609,7 @@ public class ResourceSharingService {
             return;
         }
         try {
-            writeBack(id, descriptor, loaded.version());
+            writeBack(id, stored -> configTypes.isConfigDescriptor(stored) && accessGuard.mayManageSharing(stored), change);
             updated.add(new ShareTarget(id, descriptor.getName()));
         } catch (Exception e) {
             LOGGER.warnf("Could not write sharing change to %s: %s", sanitize(id), e.getMessage());
@@ -588,45 +618,51 @@ public class ResourceSharingService {
     }
 
     /**
-     * Writes the descriptor back at the version it was read from.
+     * Applies {@code change} to the descriptor as it is stored now.
      * <p>
-     * <b>Not</b> at whatever the current version happens to be at write time. The
-     * descriptor object in hand was read at version N; if a {@code PUT} on the
-     * resource lands in between, {@code DocumentDescriptorFilter} creates version
-     * N+1 with {@code resource} re-pointed at it — and writing our stale object
-     * over N+1 would leave the descriptor naming the wrong version of its own
-     * resource.
+     * The write lands only while the row is still the one {@code change} was
+     * applied to ({@link IDocumentDescriptorStore#modifyDescriptor}), so of two
+     * people sharing one resource in the same instant neither undoes the other.
+     * When a {@code PUT} on the resource moves the descriptor on in between, the
+     * change is applied to the new current version instead; after
+     * {@value #WRITE_ATTEMPTS} such moves the target is reported as skipped and the
+     * caller can retry.
      * <p>
-     * {@code setDescriptor} writes in place rather than creating a version, because
-     * sharing is metadata about the resource rather than a new revision of it;
-     * versioning it would make every share look like a config change in the
-     * resource's history.
-     * <p>
-     * Concurrent shares of the same resource still race — the store offers no
-     * compare-and-set on this path — so the last write wins on the grant list. Two
-     * people re-sharing one resource in the same instant is not a case worth a
-     * lock; two people sharing <em>different</em> resources, which is the common
-     * one, does not interact at all.
-     * <p>
-     * What is checked is that version N was still current once the write landed.
-     * When a {@code PUT} moved the descriptor on in between, the change went into
-     * the history row of N and the live descriptor never carried it — a share that
-     * was reported as applied and did nothing. That is now a failure, so the target
-     * is reported as skipped and the caller can retry.
+     * In place rather than as a new version, because sharing is metadata about the
+     * resource rather than a new revision of it; versioning it would make every
+     * share look like a config change in the resource's history.
+     *
+     * @param permitted
+     *            decided again on every row a change is applied to: ownership may
+     *            have moved since the caller's own check
      */
-    private void writeBack(String id, DocumentDescriptor descriptor, int version) throws ResourceStoreException, ResourceNotFoundException {
-        accessGuard.stampModification(descriptor);
-        documentDescriptorStore.setDescriptor(id, version, descriptor, ChangeKind.SHARING);
-        var current = documentDescriptorStore.getCurrentResourceId(id);
-        if (current != null && current.getVersion() != null && current.getVersion() != version) {
-            throw new ResourceStoreException("The descriptor of '" + id + "' moved from version " + version + " to "
-                    + current.getVersion() + " while it was being shared; the change did not reach the current version");
+    private void writeBack(String id, Predicate<DocumentDescriptor> permitted, Consumer<DocumentDescriptor> change)
+            throws ResourceStoreException, ResourceNotFoundException, ResourceModifiedException {
+        for (int attempt = 1;; attempt++) {
+            int version = documentDescriptorStore.getCurrentResourceId(id).getVersion();
+            try {
+                DocumentDescriptor written = documentDescriptorStore.modifyDescriptor(id, version, descriptor -> {
+                    if (!permitted.test(descriptor)) {
+                        return null;
+                    }
+                    change.accept(descriptor);
+                    accessGuard.stampModification(descriptor);
+                    return descriptor;
+                }, ChangeKind.SHARING);
+                if (written == null) {
+                    throw new ResourceStoreException("The caller may no longer change the sharing of '" + id + "'");
+                }
+                return;
+            } catch (ResourceModifiedException e) {
+                if (attempt >= WRITE_ATTEMPTS) {
+                    throw e;
+                }
+            }
         }
     }
 
     /**
-     * A descriptor and the version it was read at, so a write can go back to
-     * exactly that version rather than to whatever is current by then.
+     * A descriptor and the version it was read at.
      */
     private record VersionedDescriptor(DocumentDescriptor descriptor, int version) {
     }

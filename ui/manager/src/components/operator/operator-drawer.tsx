@@ -6,7 +6,7 @@ import { Button } from "@eddi/ui";
 import { OperatorChat } from "@/components/operator/operator-chat";
 import { useOperatorConfig, useOperatorTrust, useOperatorUpgradeAssessment } from "@/hooks/use-operator";
 import { OperatorUntrusted } from "@/components/operator/operator-untrusted";
-import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade";
+import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade-hint";
 import { useOperatorChat } from "@/hooks/use-operator-chat";
 import { useOperatorDrawerStore } from "@/hooks/use-operator-drawer";
 import { useCurrentScreenContext, toContextPayload } from "@/hooks/use-current-screen-context";
@@ -61,7 +61,8 @@ export function OperatorDrawer() {
     authMethod === "none" || roles.includes("eddi-admin") || roles.includes("eddi-editor");
   const { data: config, isLoading: configLoading, isError: configError } = useOperatorConfig(canReadOperatorConfig);
   const chat = useOperatorChat(config);
-  // `platform.operator` is editor-writable, so the agent it names is only talked
+  // `platform.operator` may name an agent nobody provisioned as an operator (see
+  // operator-trust.ts), so that agent is only talked
   // to once the Manager has confirmed it carries the operator marker and a
   // verified approval gate. Deferred until the drawer is opened: this component
   // is mounted on every page and the gate check reads every agent version.

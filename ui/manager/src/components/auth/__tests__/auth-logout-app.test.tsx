@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@eddi/app-kit/components/auth/auth-provider";
 import { useAuth } from "@eddi/app-kit/hooks/use-auth";
 import { api } from "@eddi/app-kit/lib/api-client";
+import { writePersonal } from "@eddi/app-kit/lib/personal-storage";
 import { onSignOut } from "@eddi/app-kit/lib/session-events";
 import { clearWorkforceThreads, principalOf, threadsStorageKey } from "@eddi/app-kit/lib/workforce-threads-storage";
 
@@ -87,6 +88,26 @@ describe("AuthProvider — sign-out is the app's own", () => {
     expect(localStorage.getItem(threadsStorageKey("sub-2"))).toBe("[]");
     expect(localStorage.getItem("workforce-threads")).toBeNull();
     expect(localStorage.getItem("eddi-theme")).toBe("dark");
+  });
+
+  it.each(["manager", "workforce"] as const)("signing out of %s removes the traces of use and keeps the person's own work", async (app) => {
+    render(
+      <AuthProvider configOverride={config} app={app}>
+        <SignOut />
+      </AuthProvider>,
+    );
+    const button = await screen.findByRole("button", { name: "sign out" });
+    // Signed in: entries are kept under the token's subject.
+    writePersonal("eddi-recent-pages", "[]");
+    writePersonal("workforce-recent-agents", "{}");
+    writePersonal("workforce-templates", "[1]");
+    sessionStorage.setItem("eddi.operator.conversationId", "c1");
+    expect(localStorage.getItem("workforce-templates:sub-1")).toBe("[1]");
+    await userEvent.click(button);
+    expect(localStorage.getItem("eddi-recent-pages:sub-1")).toBeNull();
+    expect(localStorage.getItem("workforce-recent-agents:sub-1")).toBeNull();
+    expect(sessionStorage.getItem("eddi.operator.conversationId")).toBeNull();
+    expect(localStorage.getItem("workforce-templates:sub-1")).toBe("[1]");
   });
 
   it("tells the page's in-memory per-person state to go when the user signs out", async () => {

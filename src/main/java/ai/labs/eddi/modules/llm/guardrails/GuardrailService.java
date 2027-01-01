@@ -1105,7 +1105,8 @@ public class GuardrailService {
      * it as a finding that blocks) or open (record a warning, let the text pass).
      * The {@code failMode} parameter decides; without it a {@code block} or
      * {@code reprompt} guardrail fails closed (it exists to keep something out, and
-     * "could not check" must not let it through, Pillar 4) and a {@code redact} or
+     * "could not check" must not let it through, Pillar 4), a
+     * {@code require_approval} one asks the human, and a {@code redact} or
      * {@code warn} guardrail fails open.
      */
     static boolean failsClosed(GuardrailConfig config, GuardrailAction action) {
@@ -1118,7 +1119,7 @@ public class GuardrailService {
                 return true;
             }
         }
-        return action == GuardrailAction.BLOCK || action == GuardrailAction.REPROMPT;
+        return action == GuardrailAction.BLOCK || action == GuardrailAction.REPROMPT || action == GuardrailAction.REQUIRE_APPROVAL;
     }
 
     /** The configured block message, or a default naming the guardrail type. */

@@ -128,14 +128,14 @@ class OpenAiResponsesApiRoutingTest {
 
         @ParameterizedTest(name = "{0} goes to the Responses API")
         @ValueSource(strings = {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "o1-pro", "o3-pro",
-                "gpt-6-astra-2026-05-01", "GPT-6.1-Sol", " gpt-6-astra "})
+                "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-astra-2026-05-01", "GPT-6.1-Sol", " gpt-6-astra "})
         void responsesOnlyToolModels(String model) {
             assertEquals(Api.RESPONSES, OpenAILanguageModelBuilder.resolveApi(null, model, null));
             assertEquals(Api.RESPONSES, OpenAILanguageModelBuilder.resolveApi("auto", model, "https://api.openai.com/v1"));
         }
 
         @ParameterizedTest(name = "{0} stays on Chat Completions")
-        @ValueSource(strings = {"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6", "gpt-6.1", "gpt-5.5", "gpt-4o", "o3", "o3-pro-max",
+        @ValueSource(strings = {"gpt-6", "gpt-6.1", "gpt-6.2", "gpt-6.2-sol-mini", "gpt-5.5", "gpt-4o", "o3", "o3-pro-max",
                 "gpt-6-astra-mini", "my-gpt-6-astra"})
         void everythingElseStays(String model) {
             assertEquals(Api.CHAT_COMPLETIONS, OpenAILanguageModelBuilder.resolveApi(null, model, null));
@@ -150,7 +150,7 @@ class OpenAiResponsesApiRoutingTest {
 
         @ParameterizedTest(name = "api={0} on {1}")
         @CsvSource({"chat-completions,gpt-6-astra,CHAT_COMPLETIONS", "CHAT-COMPLETIONS,gpt-6.1-sol,CHAT_COMPLETIONS",
-                "responses,gpt-6.2-astra,RESPONSES", "responses,gpt-4o,RESPONSES", "' responses ',gpt-4o,RESPONSES",
+                "chat-completions,gpt-6.2-sol,CHAT_COMPLETIONS", "responses,gpt-4o,RESPONSES", "' responses ',gpt-4o,RESPONSES",
                 "bogus,gpt-6-astra,RESPONSES", "bogus,gpt-4o,CHAT_COMPLETIONS", "'',gpt-6-astra,RESPONSES"})
         void explicitChoiceWins(String api, String model, Api expected) {
             assertEquals(expected, OpenAILanguageModelBuilder.resolveApi(api, model, null));
@@ -190,7 +190,7 @@ class OpenAiResponsesApiRoutingTest {
         @Test
         void otherModelsKeepTheChatCompletionsClients() {
             var builder = new OpenAILanguageModelBuilder();
-            Map<String, String> p = params("apiKey", "sk-test", "modelName", "gpt-6.2-astra");
+            Map<String, String> p = params("apiKey", "sk-test", "modelName", "gpt-5.5");
             assertInstanceOf(OpenAiChatModel.class, builder.build(p, Map.of(), new RecordingHttpClient()));
             assertInstanceOf(OpenAiStreamingChatModel.class, builder.buildStreaming(p, Map.of(), new RecordingHttpClient()));
         }
@@ -361,7 +361,7 @@ class OpenAiResponsesApiRoutingTest {
         @Test
         @DisplayName("a model left on Chat Completions still goes to /chat/completions")
         void chatCompletionsUnchanged() throws Exception {
-            Map<String, String> p = params("apiKey", "sk-test", "modelName", "gpt-6.2-astra");
+            Map<String, String> p = params("apiKey", "sk-test", "modelName", "gpt-5.5");
             RecordingHttpClient sync = sendSync(p);
             assertEquals("https://api.openai.com/v1/chat/completions", sync.request().url());
             assertEquals("function", sync.body().path("tools").path(0).path("type").asText());

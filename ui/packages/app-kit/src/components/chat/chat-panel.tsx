@@ -1,7 +1,7 @@
 import { copyToClipboard } from "../../lib/copy-to-clipboard";
 import { ReviewNotice } from "./review-notice";
 import { useAgentReviewProfile } from "../../hooks/use-agent-review-profile";
-import { Fragment, useEffect, useId, useRef, useState, useCallback, useMemo, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, useCallback, useMemo, type ComponentProps, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { Environment } from "../../lib/constants";
@@ -29,9 +29,12 @@ import {
   filesFromClipboard,
   useAttachmentStaging,
   useFileDrop,
+  toSentAttachment,
+  type AttachmentStaging,
   type PendingAttachment,
-  type ReadyAttachment,
 } from "../../hooks/use-attachment-staging";
+import { AttachByLink } from "./attach-by-link";
+import { WRAPPING_COMPOSER_ROW, composerRowClasses } from "../../lib/composer-row";
 import { FileDropOverlay, PendingAttachmentChip } from "./attachment-chip";
 import { ChatMessage } from "./chat-message";
 import { ChatRatingCard } from "./chat-rating";
@@ -74,6 +77,7 @@ import { useSmartAutoScroll } from "../../hooks/use-smart-auto-scroll";
 import { cn } from "../../lib/utils";
 import { isImeComposing } from "../../lib/ime";
 import { isSafePathSegment } from "../../lib/api/path-segment";
+import { safeAccentColor } from "../../lib/api/catalog";
 import { InputHint } from "./input-hint";
 import { PauseNotice } from "../hitl/pause-notice";
 import { SecretInputField } from "./secret-input-field";
@@ -152,6 +156,11 @@ export interface ChatPanelProps {
    * transcript no longer shows that step (it was undone).
    */
   transcriptMarkers?: readonly ChatTranscriptMarker[];
+  /**
+   * A control under each attachment the person sent — Workforce's "Save to
+   * library". Keep it stable across renders, or every bubble re-renders.
+   */
+  renderAttachmentAction?: ComponentProps<typeof ChatMessage>["renderAttachmentAction"];
 }
 
 
@@ -179,6 +188,7 @@ export function ChatPanel({
   renderTurnNotice,
   mention,
   transcriptMarkers,
+  renderAttachmentAction,
 }: ChatPanelProps = {}) {
   const { t, i18n } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -275,7 +285,13 @@ export function ChatPanel({
     pending: reviewPending,
     rating: agentRatingProfile,
     controls,
+    appearance,
   } = useAgentReviewProfile(selectedAgentId, chatEnvironment);
+  // The agent's own presentation (B4): the name the chat shows and its colour.
+  // The store keeps the internal name (hand-offs record it, and the details
+  // panel resolves it); only what is shown takes the display name.
+  const agentDisplayName = appearance?.displayName?.trim() || selectedAgentName;
+  const agentAccent = safeAccentColor(appearance?.accentColor);
   // The agent's conversationControls (B4): a control it switched off is not
   // offered here either, so a designer sees what the agent's users see.
   const ratingProfile = controls.rating ? agentRatingProfile : null;
@@ -531,6 +547,7 @@ export function ChatPanel({
 
   // ── Attachment upload (shared staging hook — also used by the operator) ──
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const staging = useAttachmentStaging(conversationId);
   const {
     pendingAttachments,
     isUploading,
@@ -541,7 +558,7 @@ export function ChatPanel({
     discardAll,
     retryAttachment,
     takeForSend,
-  } = useAttachmentStaging(conversationId);
+  } = staging;
 
   // Secret mode and attachments are mutually exclusive — a masked turn must not
   // carry a file. Discard anything staged the moment secret mode switches on.
@@ -573,14 +590,7 @@ export function ChatPanel({
       if (!message.trim() && !hasReadyAttachment) return false;
 
       // Forward only successfully-uploaded attachments as context this turn.
-      const sent: SentAttachment[] = takeForSend().map((a: ReadyAttachment) => ({
-        storageRef: a.result.storageRef,
-        fileName: a.result.fileName || a.file.name,
-        mimeType: a.result.mimeType || a.file.type || "application/octet-stream",
-        sizeBytes: a.result.sizeBytes ?? a.file.size,
-        forwardableInline: a.result.forwardableInline,
-        previewUrl: a.previewUrl,
-      }));
+      const sent: SentAttachment[] = takeForSend().map(toSentAttachment);
 
       sendMessage.mutate({
         message,
@@ -658,9 +668,9 @@ export function ChatPanel({
   const speaker = useCallback(
     () =>
       t("conversation.speaker.agent", "{{name}} said:", {
-        name: selectedAgentName?.trim() || t("conversation.speaker.agentDefault", "Assistant"),
+        name: agentDisplayName?.trim() || t("conversation.speaker.agentDefault", "Assistant"),
       }),
-    [t, selectedAgentName],
+    [t, agentDisplayName],
   );
 
   // ── Edit the last message, regenerate the last reply (T1.6) ──
@@ -809,17 +819,20 @@ export function ChatPanel({
       {/* Main chat area — also the file drop zone */}
       <div className="relative flex flex-1 flex-col min-w-0 min-h-0" {...dropHandlers}>
         {isDragOver && <FileDropOverlay />}
-        {/* Top bar */}
+        {/* Top bar. Its own query container, so it wraps by the panel's width (a
+            details column narrows it on a desktop too), stacked above the
+            transcript for the agent selector's dropdown. */}
+        <div className="@container relative z-20">
         <div className={cn(
           "flex items-center border-b border-border",
-          embedded ? "gap-1 px-2 py-1.5" : "gap-2 px-4 py-2.5"
+          embedded ? "gap-1 px-2 py-1.5" : "gap-2 px-4 py-2.5 @max-md:flex-wrap"
         )}>
           {/* History toggle — hidden in embedded mode */}
           {!embedded && (
             <button
               onClick={() => setHistoryOpen((p) => !p)}
               className={cn(
-                "flex h-9 w-9 items-center justify-center rounded-lg transition-colors",
+                "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors",
                 historyOpen
                   ? "bg-primary/10 text-primary"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -832,7 +845,9 @@ export function ChatPanel({
           )}
 
           {/* Agent selector */}
-          <div ref={agentSelectorRef} className="relative flex-1">
+          {/* In a narrow panel the selector takes the first line: between the buttons it
+              was left too narrow to show which agent this is. */}
+          <div ref={agentSelectorRef} className={cn("relative min-w-0 flex-1", !embedded && "@max-md:order-first @max-md:basis-full")}>
             <button
               ref={agentTriggerRef}
               onClick={() =>
@@ -850,18 +865,25 @@ export function ChatPanel({
               aria-expanded={agentSelectorOpen}
               aria-controls={agentSelectorOpen ? agentListboxId : undefined}
             >
-              <Bot className="h-4 w-4 text-muted-foreground" />
+              <Bot
+                className={cn("h-4 w-4 shrink-0", !agentAccent && "text-muted-foreground")}
+                style={agentAccent ? { color: agentAccent } : undefined}
+                data-testid="agent-selector-icon"
+              />
               <span
                 className={cn(
                   "flex-1 text-start truncate",
-                  !selectedAgentName && "text-muted-foreground"
+                  !agentDisplayName && "text-muted-foreground"
                 )}
+                // The internal name stays one hover away for whoever picks agents by it.
+                title={agentDisplayName && agentDisplayName !== selectedAgentName ? (selectedAgentName ?? undefined) : undefined}
+                data-testid="agent-selector-name"
               >
-                {selectedAgentName ?? t("chat.selectAgent")}
+                {agentDisplayName ?? t("chat.selectAgent")}
               </span>
               <ChevronDown
                 className={cn(
-                  "h-4 w-4 text-muted-foreground transition-transform",
+                  "h-4 w-4 shrink-0 text-muted-foreground transition-transform",
                   agentSelectorOpen && "rotate-180"
                 )}
               />
@@ -980,7 +1002,7 @@ export function ChatPanel({
             <button
               onClick={toggleShowActivity}
               className={cn(
-                "flex h-9 w-9 items-center justify-center rounded-lg transition-colors",
+                "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors",
                 showActivity
                   ? "bg-primary/10 text-primary"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -998,7 +1020,7 @@ export function ChatPanel({
               {ratings.profile?.conversationRating && (
                 <button
                   onClick={ratings.openCard}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   title={t("chat.rating.card", "Rate this conversation")}
                   aria-label={t("chat.rating.card", "Rate this conversation")}
                   data-testid="chat-rate-conversation"
@@ -1008,7 +1030,7 @@ export function ChatPanel({
               )}
               <button
                 onClick={handleNewConversation}
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 title={t("chat.newConversation")}
                 data-testid="new-conversation"
               >
@@ -1028,7 +1050,7 @@ export function ChatPanel({
                       ),
                   })
                 }
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-destructive/70 transition-colors hover:bg-destructive/10 hover:text-destructive"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-destructive/70 transition-colors hover:bg-destructive/10 hover:text-destructive"
                 title={t("chat.endConversation")}
                 data-testid="end-conversation"
               >
@@ -1036,6 +1058,7 @@ export function ChatPanel({
               </button>
             </>
           )}
+        </div>
         </div>
 
         {/* Conversation context header */}
@@ -1130,7 +1153,10 @@ export function ChatPanel({
                       ? // An opened conversation that turned out to hold no
                         // turns — say so, so it doesn't read as a failed load.
                         t("chat.emptyConversation", "This conversation has no messages yet.")
-                      : t("chat.empty")}
+                      : selectedAgentId
+                        ? // Already chosen: the button below is all there is to do.
+                          null
+                        : t("chat.empty")}
                 </p>
                 {/* A deep link (?agentId=) only preselects the agent and never starts
                     a conversation by itself, so offer the explicit start here —
@@ -1185,6 +1211,7 @@ export function ChatPanel({
                     ratingProfile={ratings.profile}
                     onRateStep={ratings.rateReply}
                     enableRawHtml={controls.rawHtml}
+                    renderAttachmentAction={renderAttachmentAction}
                     actions={
                       action ? (
                         <span className="inline-flex items-center gap-1.5">
@@ -1394,6 +1421,7 @@ export function ChatPanel({
             pendingAttachments={pendingAttachments}
             onRemoveAttachment={removeAttachment}
             onRetryAttachment={retryAttachment}
+            attachByLink={staging}
             hasReadyAttachment={hasReadyAttachment}
             // Disabled while either move (or a rerun) is pending: the flags
             // only change after the re-read, so a double click would otherwise
@@ -1444,6 +1472,7 @@ function ChatInputWithSecretToggle({
   pendingAttachments = [],
   onRemoveAttachment,
   onRetryAttachment,
+  attachByLink,
   hasReadyAttachment = false,
   onUndo,
   onRedo,
@@ -1470,6 +1499,8 @@ function ChatInputWithSecretToggle({
   pendingAttachments?: PendingAttachment[];
   onRemoveAttachment?: (id: string) => void;
   onRetryAttachment?: (id: string) => void;
+  /** Lets the server fetch a file from a link, where it offers that. */
+  attachByLink?: Pick<AttachmentStaging, "canAddByLink" | "stageUrl">;
   hasReadyAttachment?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
@@ -1484,6 +1515,13 @@ function ChatInputWithSecretToggle({
   mention?: ChatMentionConfig;
 }) {
   const { t } = useTranslation();
+  // The full chat panel gives the message field its own line on a narrow row with
+  // or without the link button: beside the other buttons alone it was squeezed
+  // just as hard. An embedded panel (the Studio's side column, narrow on a
+  // desktop too) wraps only for the link button, as before.
+  const rowClasses = embedded
+    ? composerRowClasses({ canAddByLink: allowAttachments && !!attachByLink?.canAddByLink })
+    : WRAPPING_COMPOSER_ROW;
   /** The text draft. It survives a trip into secret mode and back. */
   const [value, setValue] = useState("");
   /**
@@ -1526,7 +1564,7 @@ function ChatInputWithSecretToggle({
       setMentionIndex(0);
       setPickedStatus(
         option.kind === "team"
-          ? t("chat.mention.handOffToTeam", "Hand over to the team {{name}}", { name: option.name })
+          ? t("chat.mention.handOffToTeam", "Hand over to the agent team {{name}}", { name: option.name })
           : t("chat.mention.handOffToAgent", "Hand over to {{name}}", { name: option.name }),
       );
       const at = Math.min(mentionQuery.start, next.length);
@@ -1636,7 +1674,7 @@ ${unsent}` : draft.text));
       !isUploading;
 
   return (
-    <div className="border-t border-border bg-background p-4 min-w-0" data-tour="chat-input-area">
+    <div className="@container border-t border-border bg-background p-4 min-w-0" data-tour="chat-input-area">
       {/* Hidden file input for attachments */}
       {allowAttachments && (
       <input
@@ -1669,7 +1707,7 @@ ${unsent}` : draft.text));
           {mentionStatus}
         </span>
       )}
-      <div className="relative flex items-end gap-2 min-w-0">
+      <div className={cn("relative flex items-end gap-2 min-w-0", rowClasses.row)}>
         {mentionOpen && (
           <MentionListbox
             id={mentionListId}
@@ -1704,6 +1742,13 @@ ${unsent}` : draft.text));
             <Paperclip className="h-4 w-4" />
           )}
         </button>
+        )}
+        {allowAttachments && attachByLink && (
+          <AttachByLink
+            staging={attachByLink}
+            disabled={disabled || !hasConversation || isUploading || isSecretMode}
+            className="h-11 w-11"
+          />
         )}
         {/* 🔒 Secret mode toggle */}
         <button
@@ -1756,7 +1801,7 @@ ${unsent}` : draft.text));
 
         {isSecretMode ? (
           /* Secret mode: password input with eye toggle */
-          <div className="relative flex-1">
+          <div className={cn("relative flex-1", rowClasses.field)}>
             <input
               type={secretVisible ? "text" : "password"}
               value={secretValue}
@@ -1877,17 +1922,19 @@ ${unsent}` : draft.text));
               mentionTarget
                 ? t("chat.mention.placeholder", "Your question for {{name}}…", { name: mentionTarget.name })
                 : mention
-                  ? t("chat.mention.hint", "Message — type @ to hand over to another agent or team")
+                  ? t("chat.mention.hint", "Message — type @ to hand over to another agent or agent team")
                   : t("chat.placeholder")
             }
             disabled={disabled}
             rows={1}
             className={cn(
               "flex-1 min-w-0 resize-none rounded-xl border border-input bg-card px-4 py-3 text-sm",
-              "placeholder:text-muted-foreground",
+              // One line, ending in an ellipsis: a long hint was cut off mid-letter.
+              "text-ellipsis placeholder:truncate placeholder:text-muted-foreground",
               "focus:outline-none focus:ring-2 focus:ring-ring",
               "disabled:cursor-not-allowed disabled:opacity-50",
-              "max-h-40 min-h-[44px]"
+              "max-h-40 min-h-[44px]",
+              rowClasses.field,
             )}
           />
         )}
@@ -1897,7 +1944,10 @@ ${unsent}` : draft.text));
           <button
             type="button"
             onClick={onStop}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-foreground transition-colors hover:bg-muted"
+            className={cn(
+              "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-foreground transition-colors hover:bg-muted",
+              rowClasses.send,
+            )}
             title={t("chat.stopWithKey", "Stop (Esc)")}
             aria-label={t("chat.stop", "Stop")}
             data-testid="chat-stop"
@@ -1912,7 +1962,8 @@ ${unsent}` : draft.text));
             "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-colors",
             canSend
               ? "bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
-              : "bg-muted text-muted-foreground cursor-not-allowed"
+              : "bg-muted text-muted-foreground cursor-not-allowed",
+            rowClasses.send,
           )}
           aria-label={t("chat.send")}
           data-testid="chat-send"

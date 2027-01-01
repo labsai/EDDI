@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { applyChangedFields, changedAgentFields, isAgentDraftDirty } from "@/lib/agent-draft";
+import { applyChangedFields, changedAgentFields, isAgentDraftDirty, rebaseAgentDraft, withHitlField } from "@/lib/agent-draft";
 import type { Agent } from "@eddi/app-kit/lib/api/agents";
 
 describe("agent draft", () => {
@@ -48,5 +48,57 @@ describe("agent draft", () => {
       description: "edited elsewhere",
       hitlConfig: { timeoutPolicy: "ABORT" },
     });
+  });
+});
+
+describe("rebaseAgentDraft", () => {
+  const agent = (hitlConfig?: Record<string, unknown>, rest: Record<string, unknown> = {}) =>
+    ({ workflows: [], ...rest, ...(hitlConfig && { hitlConfig }) }) as Agent;
+
+  it("takes each hitlConfig field from whoever changed it, reading null as absent", () => {
+    const base = agent({ approvalTimeout: "PT1M", review: { a: 1 } });
+    const mine = agent({ approvalTimeout: "PT1M", review: { a: 2 }, pauseReason: null });
+    const theirs = agent({ review: { a: 1 }, toolApprovals: { requireApproval: ["*"] } });
+    const result = rebaseAgentDraft(theirs, base, mine);
+    expect(result.conflicts).toEqual([]);
+    expect(result.draft.hitlConfig).toEqual({ review: { a: 2 }, toolApprovals: { requireApproval: ["*"] } });
+  });
+
+  it("does not count a nested null as a change", () => {
+    const base = agent({ review: { a: 1 } });
+    const result = rebaseAgentDraft(agent({ review: { a: 2 } }), base, agent({ review: { a: 1, approvalCategory: null } }));
+    expect(result.conflicts).toEqual([]);
+    expect(result.draft.hitlConfig).toEqual({ review: { a: 2 } });
+  });
+
+  it("reports a field both changed differently, not one both changed alike", () => {
+    const base = agent({ onRejection: "SKIP", pauseReason: "a" });
+    const mine = agent({ onRejection: "REVISE", pauseReason: "mine" });
+    const theirs = agent({ onRejection: "REVISE", pauseReason: "theirs" });
+    expect(rebaseAgentDraft(theirs, base, mine).conflicts).toEqual([{ field: "pauseReason", mine: "mine", theirs: "theirs" }]);
+  });
+
+  it("does not drop a block somebody else added while this one added its own", () => {
+    const result = rebaseAgentDraft(agent({ toolApprovals: {} }), agent(), agent({ review: {} }));
+    expect(result.draft.hitlConfig).toEqual({ toolApprovals: {}, review: {} });
+    expect(result.conflicts).toEqual([]);
+  });
+
+  it("asks before removing a field somebody else changed, and removes the emptied block", () => {
+    const base = agent({ review: { a: 1 } });
+    expect(rebaseAgentDraft(agent({ review: { a: 2 } }), base, agent()).conflicts).toEqual([
+      { field: "review", mine: undefined, theirs: { a: 2 } },
+    ]);
+    expect(rebaseAgentDraft(agent({ review: { a: 1 } }), base, agent()).draft).not.toHaveProperty("hitlConfig");
+  });
+
+  it("takes the newer block when the draft's is another reference to the same content", () => {
+    const result = rebaseAgentDraft(agent({ review: { a: 9 } }), agent({ review: {} }), agent({ review: {} }, { description: "d" }));
+    expect(result.draft).toEqual({ workflows: [], description: "d", hitlConfig: { review: { a: 9 } } });
+  });
+
+  it("sets and removes one field", () => {
+    expect(withHitlField(agent({ a: 1 }), "b", 2).hitlConfig).toEqual({ a: 1, b: 2 });
+    expect(withHitlField(agent({ a: 1 }), "a", undefined)).not.toHaveProperty("hitlConfig");
   });
 });

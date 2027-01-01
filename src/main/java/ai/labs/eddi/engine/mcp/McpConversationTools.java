@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.api.IRestAgentAdministration;
 import ai.labs.eddi.engine.api.IRestAgentEngine;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.audit.rest.IRestAuditStore;
+import ai.labs.eddi.engine.lifecycle.exceptions.AgentConfigurationRefusal;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
@@ -37,6 +38,7 @@ import ai.labs.eddi.engine.runtime.BoundedLogStore;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
 import ai.labs.eddi.engine.runtime.client.factory.RestInterfaceFactory;
 import ai.labs.eddi.engine.security.ClientContextGuard;
+import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.modules.llm.impl.ToolBudgetEnforcement;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -239,7 +241,7 @@ public class McpConversationTools {
                     result.conversationUri().toString(), "agentId", agentId, "environment", env.name()));
         } catch (Exception e) {
             LOGGER.error("MCP create_conversation failed for Agent " + agentId, e);
-            return toolFailure(LOGGER, "create_conversation", "Failed to create conversation", e);
+            return conversationFailure("create_conversation", "Failed to create conversation", e);
         }
     }
 
@@ -382,7 +384,7 @@ public class McpConversationTools {
             return skippedResultJson(convId, e.state());
         } catch (Exception e) {
             LOGGER.error("MCP chat_with_agent failed for Agent " + agentId, e);
-            return toolFailure(LOGGER, "chat_with_agent", "Failed to chat with agent", e);
+            return conversationFailure("chat_with_agent", "Failed to chat with agent", e);
         }
     }
 
@@ -426,7 +428,8 @@ public class McpConversationTools {
                 sections.add(SECTION_CONVERSATION_OUTPUTS);
             }
 
-            var snapshot = conversationService.readConversation(conversationId, detailed, stepOnly, List.copyOf(sections));
+            var snapshot = ConfigurationDetailAudience.of(identity, resourceAccessGuard)
+                    .render(conversationService.readConversation(conversationId, detailed, stepOnly, List.copyOf(sections)));
 
             // Field-level filtering on conversationOutputs, on filtered copies so the
             // original snapshot is not mutated. An explicitly requested
@@ -583,7 +586,15 @@ public class McpConversationTools {
             result.put("toolBudgetEnforcedByDefault", ToolBudgetEnforcement.isEnforcedByDefault());
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
-            LOGGER.error("MCP get_agent failed for Agent " + agentId, e);
+            // An unknown id (or version) is the caller's mistake, not a server failure.
+            // The store's ResourceNotFoundException arrives wrapped by the REST proxy
+            // (ArcUndeclaredThrowableException), so toolFailure's instanceof checks
+            // did not see it and answered INTERNAL with an ERROR stack trace.
+            if (McpToolUtils.isNotFound(e)) {
+                LOGGER.debugf("MCP get_agent: no agent %s", LogSanitizer.sanitize(agentId));
+                return errorJson("Agent not found: " + agentId + (version != null && version > 0 ? " version " + version : ""), "NOT_FOUND",
+                        null);
+            }
             return toolFailure(LOGGER, "get_agent", "Failed to get agent", e);
         }
     }
@@ -883,8 +894,24 @@ public class McpConversationTools {
             return errorJson("Agent for intent '" + intent + "' is not ready yet; retry shortly", "UNAVAILABLE", null);
         } catch (Exception e) {
             LOGGER.errorv("MCP chat_managed failed for intent={0}, userId={1}: {2}", intent, userId, e.getMessage());
-            return toolFailure(LOGGER, "chat_managed", "Failed to chat via managed agent", e);
+            return conversationFailure("chat_managed", "Failed to chat via managed agent", e);
         }
+    }
+
+    /**
+     * {@link McpToolUtils#toolFailure} for the tools that start a conversation or
+     * run a turn. An {@link AgentConfigurationRefusal} that arrives unwrapped is an
+     * {@code IllegalArgumentException} of EDDI's own, which toolFailure would echo:
+     * it names vault references, and a caller who may only talk to the agent must
+     * not read them. The server log has the reason.
+     */
+    private static String conversationFailure(String tool, String what, Exception e) {
+        if (e instanceof AgentConfigurationRefusal) {
+            LOGGER.warnf("%s refused by the agent's configuration: %s", tool, LogSanitizer.sanitize(e.getMessage()));
+            return errorJson(what + ": this agent's configuration cannot run. An administrator can see the reason in the server log.",
+                    "AGENT_MISCONFIGURED", null);
+        }
+        return toolFailure(LOGGER, tool, what, e);
     }
 
     /**
@@ -1177,7 +1204,8 @@ public class McpConversationTools {
                 });
 
         try {
-            return responseFuture.get(CONVERSATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return ConfigurationDetailAudience.of(identity, resourceAccessGuard)
+                    .render(responseFuture.get(CONVERSATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
         } catch (ExecutionException e) {
             // Unwrap the skip signal so callers can catch it directly.
             if (e.getCause() instanceof ConversationSkippedException cse) {

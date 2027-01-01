@@ -11,6 +11,7 @@ import { resetBrandingMockState, resetConversationPatches, resetSecretsMockState
 import { resetRatingStore } from "./mocks/rating-handlers";
 import { resetAlertStore } from "./mocks/alert-handlers";
 import { drainToasts } from "./drain-toasts";
+import { resetAttachmentLimits } from "@eddi/core";
 
 // Increase default waitFor timeout to handle parallel test load. The suite is
 // large (~3.7k tests) and page tests do async data loading; under full-parallel
@@ -94,6 +95,8 @@ afterEach(async () => {
   resetConversationPatches();
   resetRatingStore();
   resetAlertStore();
+  // What one test's server allowed must not reach the next.
+  resetAttachmentLimits();
 });
 
 // Clean up after all tests

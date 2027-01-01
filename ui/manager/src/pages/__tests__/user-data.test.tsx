@@ -35,7 +35,7 @@ describe("UserDataPage", () => {
 
   it("renders the page title", () => {
     renderPage();
-    expect(screen.getByText("User Data")).toBeInTheDocument();
+    expect(screen.getByText("User data")).toBeInTheDocument();
   });
 
   it("renders all three tabs", () => {
@@ -58,7 +58,7 @@ describe("UserDataPage", () => {
     const headings = screen.getAllByRole("heading", { level: 1 });
     // Should only have the parent User Data heading, not a User Memory h1
     expect(headings).toHaveLength(1);
-    expect(headings[0]!.textContent).toContain("User Data");
+    expect(headings[0]!.textContent).toContain("User data");
   });
 
   it("switches to Properties tab on click", async () => {
@@ -78,7 +78,7 @@ describe("UserDataPage", () => {
     // Only one h1 should exist: the parent User Data heading
     const headings = screen.getAllByRole("heading", { level: 1 });
     expect(headings).toHaveLength(1);
-    expect(headings[0]!.textContent).toContain("User Data");
+    expect(headings[0]!.textContent).toContain("User data");
   });
 
   it("switches to Conversations tab on click", async () => {

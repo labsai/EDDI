@@ -150,7 +150,11 @@ class ConversationListingTest {
         var store = mock(IAttachmentStore.class);
         when(store.listAccessible(SOURCE)).thenThrow(new IllegalStateException("db down"));
 
-        assertTrue(ConversationListing.of(SOURCE, store, Set.of(), List.of()).isEmpty());
+        var listing = ConversationListing.of(SOURCE, store, Set.of(), List.of());
+        assertTrue(listing.isEmpty());
+        assertTrue(listing.incomplete(), "not the same as a conversation without files");
+        assertFalse(ConversationListing.of(SOURCE, mock(IAttachmentStore.class), Set.of(), List.of()).incomplete());
+        assertFalse(ConversationListing.empty().incomplete());
     }
 
     @Test

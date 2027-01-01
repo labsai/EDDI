@@ -4,26 +4,44 @@
    ────────────────────────────────────────────── */
 
 import {
+  lazy,
+  Suspense,
   useState,
   useRef,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
-import { Eye, EyeOff, LoaderCircle, Lock, LockOpen, Paperclip, SendHorizontal, X } from "lucide-react";
+import { Eye, EyeOff, Link2, LoaderCircle, Lock, LockOpen, Paperclip, SendHorizontal, X } from "lucide-react";
 import { isImeComposing } from "./ime";
 import type { Translate } from "../i18n/text";
 import { useConversationContext } from "../react/context";
 import { useConversationText } from "../react/hooks";
 import {
-  uploadAttachment,
+  attachmentSizeProblem,
+  currentAttachmentLimits,
   deleteAttachment,
-  MAX_ATTACHMENTS_PER_TURN,
+  fetchAttachmentLimits,
+  fileNameOfUrl,
+  largeTypeNames,
+  loadAttachmentLimits,
+  readingDocument,
+  subscribeAttachmentLimits,
+  uploadAttachment,
+  uploadAttachmentFromUrl,
   type AttachmentResult,
 } from "@eddi/core";
 import { ApiError, errorPayload } from "@eddi/core";
+import { describeAttachmentFailure, describeSizeProblem } from "./attachment-text";
+
+// Only where the server takes large files: not in the widget's first load.
+const AttachLinkRow = lazy(() => import("./AttachLinkRow").then((m) => ({ default: m.AttachLinkRow })));
+const DocumentReadingNote = lazy(() =>
+  import("./DocumentReadingNote").then((m) => ({ default: m.DocumentReadingNote })),
+);
 
 /** Delay before the one retry of a failed background attachment delete. */
 export const DISCARD_RETRY_MS = 2_000;
@@ -61,24 +79,31 @@ export function discardAttachment(conversationId: string, storageRef: string): v
 /** Turn an upload failure into copy that names the actual reason. */
 function describeUploadFailure(err: unknown, fileName: string, t: Translate): string {
   if (err instanceof ApiError) {
-    const { code, message } = errorPayload(err);
-    // Quarkus enforces its own request-body cap before the attachment layer
-    // runs, so an oversize upload can arrive as a bare 413 with no envelope.
-    if (err.status === 413 || code === "ATTACHMENT_TOO_LARGE") {
-      return t("conversation.attach.tooLarge", { file: fileName });
-    }
-    if (err.status === 401 || err.status === 403) {
-      return t("conversation.attach.notAllowed");
-    }
-    // ATTACHMENT_REJECTED is a catch-all: a declared-vs-detected MIME mismatch
-    // (there is no type allowlist), the per-conversation file-count and byte
-    // quotas, empty files — and on Postgres any wrapped SQLException, so an
-    // outage arrives dressed as a rejection too. Only the server's own text
-    // separates them, so prefer it to a guess.
-    if (message) return t("conversation.attach.rejectedWhy", { file: fileName, message });
-    if (code) return t("conversation.attach.rejected", { file: fileName });
+    return describeAttachmentFailure({ status: err.status, ...errorPayload(err) }, fileName, t);
   }
+  // What `fetch` and the progress upload reject with when no answer arrived.
+  if (err instanceof TypeError) return describeAttachmentFailure({ status: 0 }, fileName, t);
   return t("conversation.attach.failed", { file: fileName });
+}
+
+/** A file to send, and how. */
+interface UploadItem {
+  name: string;
+  file?: File;
+  byLink?: boolean;
+  send: (to: string, options: { onProgress: (p: number) => void; signal: AbortSignal }) => Promise<AttachmentResult>;
+}
+
+type Reserved = UploadItem & { id: number; controller: AbortController };
+
+/** A file on its way to the server. */
+interface UploadInFlight {
+  id: number;
+  name: string;
+  /** The server fetches it from a link: no bytes to count here. */
+  byLink?: boolean;
+  /** How much has gone up, 0 to 1, once the browser reports it. */
+  progress?: number;
 }
 
 export interface ComposerProps {
@@ -134,7 +159,7 @@ export function Composer({
    *
    * Declared up here because sending is blocked while it is non-empty.
    */
-  const [uploading, setUploading] = useState<{ id: number; name: string }[]>([]);
+  const [uploading, setUploading] = useState<UploadInFlight[]>([]);
   const isUploading = uploading.length > 0;
   const [secretVisible, setSecretVisible] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -289,8 +314,53 @@ export function Composer({
   useLayoutEffect(() => {
     currentConversationRef.current = conversationId;
   }, [conversationId, currentConversationRef]);
-  const atCapacity =
-    pendingAttachments.length + uploading.length >= MAX_ATTACHMENTS_PER_TURN;
+  /**
+   * Cancels an upload by its id; `conversationId` is where the file is going.
+   * `waiting` until a picked file has been checked against the server's limits.
+   */
+  const uploadsRef = useRef(
+    new Map<number, { conversationId: string; controller: AbortController; waiting?: boolean }>(),
+  );
+  /** Staged files, for a pick that resumes after a wait: its closure is stale by then. */
+  const stagedRef = useRef(pendingAttachments.length);
+  useLayoutEffect(() => {
+    stagedRef.current = pendingAttachments.length;
+  }, [pendingAttachments]);
+  // A new conversation: nobody will send what is still going up to the old one.
+  useLayoutEffect(() => {
+    for (const [id, upload] of uploadsRef.current) {
+      if (upload.conversationId === conversationId) continue;
+      upload.controller.abort();
+      // A file still waiting for the limits has no request whose end would drop its chip.
+      if (upload.waiting) {
+        uploadsRef.current.delete(id);
+        setUploading((prev) => prev.filter((u) => u.id !== id));
+      }
+    }
+  }, [conversationId]);
+
+  /** What this server takes: its own answer, or the backend's defaults until it has one. */
+  const limits = useSyncExternalStore(subscribeAttachmentLimits, currentAttachmentLimits, currentAttachmentLimits);
+  const maxFiles = limits.maxPerTurn;
+  // `limits` too: they are forgotten, and asked for again, when the API server changes.
+  useEffect(() => {
+    if (attachments && conversationId) void loadAttachmentLimits(fetchAttachmentLimits);
+  }, [attachments, conversationId, limits]);
+  const atCapacity = pendingAttachments.length + uploading.length >= maxFiles;
+  const cannotAttach = !conversationId || atCapacity || isProcessing || !!disabled;
+
+  /** The upload just cancelled: its button goes with the chip. */
+  const cancelledRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (cancelledRef.current === null || uploading.some((u) => u.id === cancelledRef.current)) return;
+    cancelledRef.current = null;
+    // After the commit: the attach button may only now be enabled, or still be at the cap.
+    [attachBtnRef.current, textareaRef.current].find((el) => el && !el.disabled)?.focus();
+  }, [uploading]);
+
+  const linkBtnRef = useRef<HTMLButtonElement>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const linkShown = linkOpen && attachments && limits.urlUploads && !isSecretMode;
 
   /**
    * Assistive-tech announcements.
@@ -356,54 +426,40 @@ export function Composer({
     else attachBtnRef.current?.focus();
   }, [pendingAttachments]);
 
-  const handleAttach = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const picked = Array.from(e.target.files ?? []);
-      // Reset immediately so re-picking the same file still fires a change.
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      if (!picked.length || !conversationId) return;
+  /**
+   * One placeholder chip per file, at once: from here on Send waits for them,
+   * they count against the cap, and each can be cancelled.
+   */
+  const reserve = useCallback((to: string, items: UploadItem[], waiting = false): Reserved[] => {
+    const reserved = items.map((item) => ({ ...item, id: (uploadSeq.current += 1), controller: new AbortController() }));
+    reserved.forEach(({ id, controller }) => uploadsRef.current.set(id, { conversationId: to, controller, waiting }));
+    setUploading((prev) => [...prev, ...reserved.map(({ id, name, byLink }) => ({ id, name, byLink }))]);
+    return reserved;
+  }, []);
 
-      // Room is computed once for the whole batch. Checking one file at a time
-      // would let a multi-file pick sail past the cap, and the backend drops
-      // the excess server-side — so the UI must not pretend it was sent.
-      const room =
-        MAX_ATTACHMENTS_PER_TURN - pendingAttachments.length - uploading.length;
-      if (room <= 0) {
-        notify(t("conversation.attach.maxFiles", { max: MAX_ATTACHMENTS_PER_TURN }));
-        return;
-      }
-      const accepted = picked.slice(0, room);
-      if (accepted.length < picked.length) {
-        // Name the casualties: slice() keeps FileList order, which is
-        // OS-determined, so "2 not attached" leaves the user guessing which.
-        notify(
-          `${t("conversation.attach.maxFiles", { max: MAX_ATTACHMENTS_PER_TURN })} ` +
-            t("conversation.attach.notAttached", {
-              files: picked
-                .slice(room)
-                .map((f) => f.name)
-                .join(", "),
-            }),
-        );
-      }
+  /** Give up a reservation: the file is refused, cancelled, or done. */
+  const release = useCallback((id: number) => {
+    uploadsRef.current.delete(id);
+    setUploading((prev) => prev.filter((u) => u.id !== id));
+  }, []);
 
-      const staged = accepted.map((file) => ({
-        file,
-        id: (uploadSeq.current += 1),
-      }));
-      setUploading((prev) => [
-        ...prev,
-        ...staged.map(({ id, file }) => ({ id, name: file.name })),
-      ]);
+  /** Upload what is reserved into the open conversation and stage what arrives. */
+  const startUploads = useCallback(
+    async (started: Reserved[]) => {
+      if (!conversationId) return;
       await Promise.all(
-        staged.map(async ({ file, id }) => {
+        started.map(async ({ id, name, send, controller: { signal } }) => {
           try {
-            const result = await uploadAttachment(conversationId, file);
-            // New conversation while the upload was in flight: the file now
-            // belongs to the abandoned one. Staging it would attach another
-            // conversation's blob to the next message. Drop it and free the
-            // quota it took.
-            if (currentConversationRef.current !== conversationId) {
+            const result = await send(conversationId, {
+              signal,
+              onProgress: (progress) =>
+                setUploading((prev) => prev.map((u) => (u.id === id ? { ...u, progress } : u))),
+            });
+            // Cancelled, or a new conversation, while the upload was in flight:
+            // the file is stored but nobody will send it. Staging it would
+            // attach another conversation's blob to the next message. Drop it
+            // and free the quota it took.
+            if (signal.aborted || currentConversationRef.current !== conversationId) {
               discardAttachment(conversationId, result.storageRef);
               return;
             }
@@ -411,29 +467,124 @@ export function Composer({
             // entry when the next message is sent — embedding it in the message
             // text was silently ignored by the backend.
             dispatch({ type: "ADD_ATTACHMENT", attachment: result });
+            // Counted here too, for a pick that resumes before the next commit.
+            stagedRef.current += 1;
             announce(
-              result.forwardableInline === false
-                ? t("conversation.attach.doneLarge", { file: file.name })
-                : t("conversation.attach.done", { file: file.name }),
+              // A document that is read in the background reaches the agent that way.
+              result.forwardableInline === false && !result.processingState
+                ? t("conversation.attach.doneLarge", { file: name })
+                : t("conversation.attach.done", { file: name }),
             );
           } catch (err) {
-            notify(describeUploadFailure(err, file.name, t));
+            if (!signal.aborted) notify(describeUploadFailure(err, name, t));
           } finally {
-            setUploading((prev) => prev.filter((u) => u.id !== id));
+            release(id);
           }
         }),
       );
     },
-    [
-      t,
-      conversationId,
-      currentConversationRef,
-      dispatch,
-      notify,
-      announce,
-      pendingAttachments.length,
-      uploading.length,
-    ],
+    [t, conversationId, currentConversationRef, dispatch, notify, announce, release],
+  );
+
+  const handleAttach = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const picked = Array.from(e.target.files ?? []);
+      // Reset immediately so re-picking the same file still fires a change.
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      if (!picked.length || !conversationId) return;
+
+      // Reserved first, so that nothing can be sent without these files while
+      // limits that are unknown or old are asked for. Fresh ones answer at once.
+      const reserved = reserve(
+        conversationId,
+        picked.map((file) => ({ name: file.name, file, send: (to, options) => uploadAttachment(to, file, options) })),
+        true,
+      );
+      await loadAttachmentLimits(fetchAttachmentLimits);
+      // Cancelled meanwhile, or another conversation is open.
+      const live = reserved.filter(({ id, controller }) => {
+        const keep = !controller.signal.aborted && currentConversationRef.current === conversationId;
+        if (!keep) release(id);
+        return keep;
+      });
+      if (!live.length) return;
+      const maxFiles = currentAttachmentLimits().maxPerTurn;
+      const fitting = live.filter(({ id, file }) => {
+        const problem = attachmentSizeProblem(file!);
+        if (problem) {
+          notify(describeSizeProblem(problem, file!.name, t));
+          release(id);
+        }
+        return !problem;
+      });
+      if (!fitting.length) return;
+
+      // Room is computed once for the whole batch. Checking one file at a time
+      // would let a multi-file pick sail past the cap, and the backend drops
+      // the excess server-side — so the UI must not pretend it was sent.
+      // Other picks count once they upload, or if they came before this one.
+      const others = [...uploadsRef.current].filter(
+        ([id, u]) => !u.controller.signal.aborted && (id < reserved[0]!.id || (!u.waiting && id > reserved[reserved.length - 1]!.id)),
+      ).length;
+      const room = Math.max(0, maxFiles - stagedRef.current - others);
+      fitting.slice(room).forEach(({ id }) => release(id));
+      if (!room) {
+        notify(t("conversation.attach.maxFiles", { max: maxFiles }));
+        return;
+      }
+      const accepted = fitting.slice(0, room);
+      accepted.forEach(({ id }) => (uploadsRef.current.get(id)!.waiting = false));
+      if (accepted.length < fitting.length) {
+        // Name the casualties: slice() keeps FileList order, which is
+        // OS-determined, so "2 not attached" leaves the user guessing which.
+        notify(
+          `${t("conversation.attach.maxFiles", { max: maxFiles })} ` +
+            t("conversation.attach.notAttached", {
+              files: fitting
+                .slice(room)
+                .map((f) => f.name)
+                .join(", "),
+            }),
+        );
+      }
+      await startUploads(accepted);
+    },
+    [t, conversationId, currentConversationRef, notify, reserve, release, startUploads],
+  );
+
+  const closeLink = useCallback(() => {
+    setLinkOpen(false);
+    linkBtnRef.current?.focus();
+  }, []);
+
+  // A turn under way or a disabled composer closes the field: nothing may be attached then.
+  useEffect(() => {
+    if (disabled || isProcessing) setLinkOpen(false);
+  }, [disabled, isProcessing]);
+
+  const handleAddLink = useCallback(
+    (url: string) => {
+      // Files picked while the field was open may have taken the last slot.
+      if (atCapacity) {
+        notify(t("conversation.attach.maxFiles", { max: maxFiles }));
+        return;
+      }
+      if (cannotAttach) return;
+      closeLink();
+      const link: UploadItem = { name: fileNameOfUrl(url), byLink: true, send: (to) => uploadAttachmentFromUrl(to, url) };
+      void startUploads(reserve(conversationId!, [link]));
+    },
+    [atCapacity, cannotAttach, closeLink, conversationId, maxFiles, notify, reserve, startUploads, t],
+  );
+
+  const cancelUpload = useCallback(
+    (upload: UploadInFlight) => {
+      uploadsRef.current.get(upload.id)?.controller.abort();
+      setUploading((prev) => prev.filter((u) => u.id !== upload.id));
+      announce(t("conversation.attach.cancelled", { file: upload.name }));
+      cancelledRef.current = upload.id;
+    },
+    [announce, t],
   );
 
   /** File names staged more than once, so their remove buttons can disambiguate. */
@@ -478,11 +629,14 @@ export function Composer({
 
       {(pendingAttachments.length > 0 || isUploading) && (
         <div className="chat-attachments" data-testid="attachment-chips" ref={chipsRef}>
-          {pendingAttachments.map((a, i) => (
+          {pendingAttachments.map((a, i) => {
+            const reading = readingDocument(a);
+            const tooLarge = a.forwardableInline === false && !reading;
+            return (
             <span
               key={a.storageRef}
               className={
-                a.forwardableInline === false
+                tooLarge
                   ? "chat-attachments__chip chat-attachments__chip--warn"
                   : "chat-attachments__chip"
               }
@@ -506,15 +660,18 @@ export function Composer({
                       })
                     : t("conversation.attach.remove", { file: a.fileName })
                 }
-                aria-describedby={
-                  a.forwardableInline === false ? `warn-${a.storageRef}` : undefined
-                }
+                aria-describedby={tooLarge ? `warn-${a.storageRef}` : undefined}
                 data-testid="attachment-remove"
               >
                 <X size="1em" />
               </button>
               {/* Last, so it takes its own row below the name — see the CSS. */}
-              {a.forwardableInline === false && (
+              {reading && (
+                <Suspense fallback={null}>
+                  <DocumentReadingNote document={reading} className="chat-attachments__reading" />
+                </Suspense>
+              )}
+              {tooLarge && (
                 <span
                   id={`warn-${a.storageRef}`}
                   className="chat-attachments__warn"
@@ -524,8 +681,11 @@ export function Composer({
                 </span>
               )}
             </span>
-          ))}
-          {uploading.map((u) => (
+            );
+          })}
+          {uploading.map((u) => {
+            const percent = u.progress === undefined ? null : Math.round(u.progress * 100);
+            return (
             <span
               key={`uploading-${u.id}`}
               className="chat-attachments__chip chat-attachments__chip--uploading"
@@ -535,13 +695,52 @@ export function Composer({
               <span className="chat-attachments__name">
                 <LoaderCircle className="chat-attachments__icon chat-icon-spin" size="1em" /> {u.name}
               </span>
-              {/* The spinner is the only visual difference from a staged chip. */}
-              <span className="chat-sr-only">{t("conversation.attach.uploading")}</span>
+              <button
+                type="button"
+                className="chat-attachments__remove"
+                onClick={() => cancelUpload(u)}
+                title={t("conversation.attach.linkCancel")}
+                aria-label={t("conversation.attach.cancel", { file: u.name })}
+                data-testid="attachment-cancel"
+              >
+                <X size="1em" />
+              </button>
+              {u.byLink || percent !== null ? (
+                <span className="chat-attachments__reading" data-testid="attachment-status">
+                  {u.byLink
+                    ? t("conversation.attach.fetching")
+                    : percent === 100
+                      ? t("conversation.attach.storing")
+                      : t("conversation.attach.percent", { percent: percent ?? 0 })}
+                </span>
+              ) : (
+                // A small file is up before a number could say anything.
+                <span className="chat-sr-only">{t("conversation.attach.uploading")}</span>
+              )}
+              {percent !== null && (
+                <span
+                  className="chat-attachments__progress"
+                  role="progressbar"
+                  aria-label={t("conversation.attach.progress", { file: u.name })}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={percent}
+                  data-testid="attachment-progress"
+                >
+                  <span style={{ width: `${percent}%` }} />
+                </span>
+              )}
             </span>
-          ))}
+            );
+          })}
         </div>
       )}
-    <div className="chat-input">
+      {linkShown && (
+        <Suspense fallback={null}>
+          <AttachLinkRow onAdd={handleAddLink} onClose={closeLink} />
+        </Suspense>
+      )}
+    <div className={attachments && limits.urlUploads ? "chat-input chat-input--link" : "chat-input"}>
       {attachments && (
       <>
       {/* Hidden file input for attachments */}
@@ -561,10 +760,10 @@ export function Composer({
         onClick={() => fileInputRef.current?.click()}
         // Gate on the cap, not on "an upload is running" — blocking the whole
         // button while one large file uploads defeats the parallel batch.
-        disabled={!conversationId || atCapacity || isProcessing || disabled}
+        disabled={cannotAttach}
         title={
           atCapacity
-            ? t("conversation.input.attachLimit", { max: MAX_ATTACHMENTS_PER_TURN })
+            ? t("conversation.input.attachLimit", { max: maxFiles })
             : t("conversation.input.attach")
         }
         data-testid="chat-attach-btn"
@@ -576,6 +775,21 @@ export function Composer({
           <Paperclip size="1em" />
         )}
       </button>
+      {limits.urlUploads && (
+        <button
+          ref={linkBtnRef}
+          type="button"
+          className="chat-input__attach"
+          onClick={() => setLinkOpen((v) => !v)}
+          disabled={cannotAttach || isSecretMode}
+          aria-expanded={linkShown}
+          title={t("conversation.attach.byLink", { types: largeTypeNames(limits) || "PDF" })}
+          aria-label={t("conversation.attach.byLink", { types: largeTypeNames(limits) || "PDF" })}
+          data-testid="attach-link-btn"
+        >
+          <Link2 size="1em" />
+        </button>
+      )}
       </>
       )}
       {/* Secret mode toggle */}

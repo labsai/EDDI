@@ -41,7 +41,7 @@ function makeAuditPage(label: string, count: number, skip: number): AuditEntry[]
 describe("AuditPage", () => {
   it("renders the page title and description", () => {
     renderAudit();
-    expect(screen.getByText("Audit Trail")).toBeInTheDocument();
+    expect(screen.getByText("Audit trail")).toBeInTheDocument();
     expect(
       screen.getByText(
         "Browse the immutable audit ledger for compliance and debugging."

@@ -1,0 +1,1 @@
+Knows the discord channel type for channel integrations and its docs page.

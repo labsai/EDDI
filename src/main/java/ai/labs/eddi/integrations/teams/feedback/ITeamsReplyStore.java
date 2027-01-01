@@ -19,7 +19,7 @@ import java.util.Optional;
  * the store holds at most one row per rated reply per window. Each row names
  * the conversation's owner and is erased with that user's data.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 public interface ITeamsReplyStore {
 

@@ -27,10 +27,16 @@ const PATTERN_MAX_LENGTH = 256;
 // `http.post:/agentstore/agents/{id}`.
 const LEGAL_PATTERN_CHARS = /^[A-Za-z0-9_.:*/{}-]+$/;
 
-/** The only source whose tools carry an endpoint, hence the only one qualifiable by method. */
+/** The only source whose tools carry an endpoint path, hence the only one qualifiable by method. */
 const HTTP_SOURCE = "http";
 /** HTTP methods that may qualify the http source, as `http.post:…`. */
 const KNOWN_METHODS: readonly string[] = ["get", "post", "put", "patch", "delete", "head", "options"];
+
+/**
+ * The one qualifier the mcp source takes: `mcp.readonly:<tool>` is the address of
+ * a tool its server marked read-only, for a server with `trustToolHints`.
+ */
+const MCP_READ_ONLY = "mcp.readonly";
 
 /** Whether a prefix is `http.<method>`, e.g. `http.post`. Mirrors the Java check. */
 function isMethodQualifiedSource(prefix: string): boolean {
@@ -96,8 +102,8 @@ export function validateToolPattern(pattern: string): string | null {
     const prefix = pattern.substring(0, colon);
     const target = pattern.substring(colon + 1);
     const methodQualified = isMethodQualifiedSource(prefix);
-    if (!prefix.includes("*") && !KNOWN_TOOL_SOURCES.includes(prefix) && !methodQualified) {
-      return `unknown tool source prefix '${prefix}:' in pattern '${pattern}'${suggestionFor(prefix)} — known sources: ${KNOWN_TOOL_SOURCES.join(", ")}; only the http source may be qualified by method, e.g. 'http.post:'`;
+    if (!prefix.includes("*") && !KNOWN_TOOL_SOURCES.includes(prefix) && !methodQualified && prefix !== MCP_READ_ONLY) {
+      return `unknown tool source prefix '${prefix}:' in pattern '${pattern}'${suggestionFor(prefix)} — known sources: ${KNOWN_TOOL_SOURCES.join(", ")}; only http may be qualified by method, e.g. 'http.post:', and only mcp by 'mcp.readonly:'`;
     }
     // The remaining shapes save and match nothing, which for a require-pattern is
     // an ungated call. An endpoint path always begins with a slash.

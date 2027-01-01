@@ -7,10 +7,14 @@ package ai.labs.eddi.engine.runtime.internal;
 import org.mockito.stubbing.Answer;
 import java.util.Map;
 import java.util.HashMap;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -198,6 +202,34 @@ class SchedulePollerServiceTest {
         verify(scheduleStore).tryClaim(eq("sched-1"), eq("test-instance"), any(), any(), any());
         verify(fireExecutor).fire(eq(schedule), eq("test-instance"), eq(1));
         verify(scheduleStore).markCompleted(eq("sched-1"), any(), any()); // nextFire recomputed
+    }
+
+    @Test
+    void poll_aBackgroundFireRunsBoundOnItsWorkerThread() throws Exception {
+        var schedule = makeCronSchedule("sched-1", "0 9 * * *", "Hello");
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(eq("sched-1"), eq("test-instance"), any(), any(), any())).thenAnswer(claimedAsRead());
+        var boundAtFire = new AtomicReference<Optional<OrgId>>();
+        when(fireExecutor.fire(any(), any(), anyInt())).thenAnswer(inv -> {
+            boundAtFire.set(OrgContext.current());
+            return makeFireLog("sched-1", FireStatus.COMPLETED.name());
+        });
+
+        poller.pollAndAwait();
+
+        assertEquals(Optional.of(OrgId.DEFAULT), boundAtFire.get(), "a fire binds as a background job (plan §7.4)");
+    }
+
+    @Test
+    void runWithinDeadline_aManualFireKeepsTheRequestersOrg() throws Exception {
+        var bound = new AtomicReference<Optional<OrgId>>();
+
+        OrgContext.callAs(OrgId.DEFAULT, () -> SchedulePollerService.runWithinDeadline(() -> {
+            bound.set(OrgContext.current());
+            return makeFireLog("manual", FireStatus.COMPLETED.name());
+        }, Duration.ofSeconds(5)));
+
+        assertEquals(Optional.of(OrgId.DEFAULT), bound.get());
     }
 
     /**
@@ -712,6 +744,32 @@ class SchedulePollerServiceTest {
         verify(scheduleStore, never()).markCompleted(any(), any(), any());
     }
 
+    /**
+     * A checkpoint run that ignored the watchdog interrupt never reports, and its
+     * claim lapses. For an ordinary schedule each lapse counts toward the dead
+     * letter; the checkpoint heartbeat must instead be re-armed every time, or it
+     * stops for good with entries going uncovered.
+     */
+    @Test
+    void poll_staleClaimOfTheAuditCheckpointHeartbeat_atTheRetryLimit_isReArmed_neverDeadLettered() throws Exception {
+        var schedule = makeCronSchedule("checkpoint-1", "0 9 * * *", null);
+        schedule.setName(AuditCheckpointSchedules.SCHEDULE_NAME);
+        schedule.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
+        schedule.setAgentId(null);
+        schedule.setMetadata(AuditCheckpointSchedules.checkpointMetadata());
+        schedule.setFireStatus(FireStatus.CLAIMED);
+        schedule.setFailCount(4); // would dead-letter an ordinary schedule
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(eq("checkpoint-1"), eq("test-instance"), any(), any(), any())).thenAnswer(claimedAsRead());
+
+        poller.pollAndAwait();
+
+        verifyNoInteractions(fireExecutor);
+        verify(scheduleStore).markSkipped(eq("checkpoint-1"), any(), any());
+        verify(scheduleStore, never()).markDeadLettered(any(), any());
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
+    }
+
     @Test
     void poll_healthRollupFailed_isReArmedAtItsCadence_neverDeadLettered() throws Exception {
         // A failed rollup pass (health store briefly down) must not climb the retry
@@ -733,6 +791,27 @@ class SchedulePollerServiceTest {
         var retryAt = ArgumentCaptor.forClass(Instant.class);
         verify(scheduleStore).markSkipped(eq("health-1"), any(), retryAt.capture());
         assertTrue(!retryAt.getValue().isBefore(before.plusSeconds(300)), "re-armed at the next heartbeat");
+        verify(scheduleStore, never()).markDeadLettered(any(), any());
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
+    }
+
+    @Test
+    void poll_libraryReaperFailed_isReArmed_neverDeadLettered() throws Exception {
+        // One undeletable library document fails every pass; dead-lettering the reaper
+        // would stop retention for every other document.
+        var schedule = makeCronSchedule("library-1", null, null);
+        schedule.setCronExpression(null);
+        schedule.setTriggerType(ScheduleConfiguration.TriggerType.HEARTBEAT);
+        schedule.setHeartbeatIntervalSeconds(3600L);
+        schedule.setMetadata(DocumentLibrarySchedules.reaperMetadata());
+        schedule.setFailCount(4); // would dead-letter an ordinary schedule
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("library-1", FireStatus.FAILED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore).markSkipped(eq("library-1"), any(), any());
         verify(scheduleStore, never()).markDeadLettered(any(), any());
         verify(scheduleStore, never()).markFailed(any(), any(), any());
     }

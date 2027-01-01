@@ -45,13 +45,13 @@ User Input → Parser → Behavior Rules → [LLM Task] → Output Generation
 
 The LLM task integrates with multiple LLM providers via the langchain4j library:
 
-- **OpenAI** (ChatGPT, GPT-4, GPT-4o)
+- **OpenAI** (GPT-5 and GPT-6 families)
 - **OpenAI-compatible providers** with their own type: `xai`, `deepseek`, `moonshot`, `qwen`, `zhipu`, `minimax`, `openrouter`, `groq` ([details](#openai-compatible-providers))
 - **Self-hosted OpenAI-compatible servers** — vLLM, llama.cpp's `llama-server`, TGI, KServe, LiteLLM and the like — with type `openai-compatible` and per-endpoint capability flags ([details](#self-hosted-openai-compatible-servers))
 - **Anthropic** (Claude)
 - **Google Gemini** (`gemini` - AI Studio API, `gemini-vertex` - Vertex AI)
-- **Mistral AI** (Mistral Large, Codestral, Pixtral)
-- **Azure OpenAI** (GPT-4o via Azure-hosted endpoints)
+- **Mistral AI** (Mistral Large and others)
+- **Azure OpenAI** (GPT models via Azure-hosted endpoints)
 - **Amazon Bedrock** (Claude, Llama, Titan via AWS credential chain)
 - **Oracle GenAI** (Cohere Command A, Meta Llama and others via OCI authentication)
 - **Ollama** (Local models)
@@ -94,7 +94,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
       "description": "Simple chat interaction",
       "parameters": {
         "apiKey": "your-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant",
         "prompt": "",
         "logSizeLimit": "-1",
@@ -112,7 +112,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | -------------------------- | ------- | ----------------------------------------------------- | ----------------- |
 | **Core Parameters**        |         |                                                       |                   |
 | `apiKey`                   | string  | API key for providers that authenticate with one: `openai`, `anthropic`, `gemini`, `mistral`, `azure-openai` and the OpenAI-compatible types. Prefer a `${vault:...}` reference over a plaintext key. Other providers authenticate differently and take no `apiKey`: `ollama` needs none, `bedrock` uses the AWS credential chain, `gemini-vertex` uses Google application default credentials, `oracle-genai` an OCI config profile (`configProfile`), `huggingface` an `accessToken` and `jlama` an optional `authToken` | Provider-specific |
-| `modelName`                | string  | Model identifier (e.g., "gpt-4o", "Claude")           | Provider-specific |
+| `modelName`                | string  | Model identifier (e.g., "gpt-6.2-sol", "Claude")           | Provider-specific |
 | `systemMessage`            | string  | System message for LLM context                        | ""                |
 | `prompt`                   | string  | Override user input (if not set, uses actual input). It takes the place of this turn's input in the request when that input is the last message. When the turn already has output before this task runs (an earlier LLM task or an output step), or has no input at all, the prompt is added as the next user message and nothing is removed | ""                |
 | **Context Control**        |         |                                                       |                   |
@@ -209,7 +209,7 @@ Both stored shapes therefore keep working: a config that sets only `streamingTim
   "streamingTimeoutSeconds": 300,
   "parameters": {
     "apiKey": "your-openai-api-key",
-    "modelName": "gpt-4o",
+    "modelName": "gpt-6.2-sol",
     "timeout": "300000"
   }
 }
@@ -285,7 +285,7 @@ What is stored in each case:
 
 Deployment settings: `eddi.llm.streaming.require-finish-reason` and `eddi.llm.streaming.idle-timeout-seconds` ([configuration reference](configuration-reference.md)). Metrics: `eddi.llm.stream.incomplete{path}`, `eddi.llm.stream.no_finish_reason_accepted{path}`, `eddi.llm.stream.idle_timeouts{path}`, `eddi.llm.stream.timeouts{path}` and `eddi.llm.cancelled{scope="stream"}` ([metrics](metrics.md)). Every `text/event-stream` response carries `Cache-Control: no-cache` and `X-Accel-Buffering: no`, so a buffering proxy passes tokens through as they come.
 
-**The transport.** The agent turn stream, its resume and the group discussion streams share one transport. An open stream holds no thread of its own: writes never wait for the client, and the keep-alive, the silence backstop and disconnect detection run on one scheduler thread for the whole node, which never waits on a stream either. A client that stops reading is disconnected once `eddi.streaming.max-pending-events` events or `eddi.streaming.max-pending-bytes` are waiting for it (reason `backpressure`; the endpoint's disconnect policy then applies) instead of being buffered for — also on a silent stream, where the keep-alive frames fill the bound and the tick closes it; all streams of a node together are held to `eddi.streaming.max-pending-bytes-total`, a soft budget: the write that finds it spent is still admitted, and the shed stream's bytes come back only as its writes already in flight settle, so the total can briefly exceed it. When that budget is spent, the stream holding the most unsent data is closed (reason `backpressure`) and the write that hit the limit goes through; a budget kick never cancels a turn, which finishes and is stored. "Bytes" in these settings are bytes on the wire: an event counts its UTF-8 size plus its SSE framing, and a keep-alive comment counts the same way against the same per-stream limit. `/v1` and A2A streams count against the stream cap but write through a blocking response body — a thread each while they run — and are outside the per-stream and node-wide buffer bounds. A client of one of them that stops reading holds its write, that thread and its stream slot until the HTTP server's idle timeout (`quarkus.http.idle-timeout`, 30 minutes by default) closes the connection; a `/v1` stream also holds one of `eddi.openai-compat.max-concurrent-requests` while it writes, and a node holds at most `eddi.a2a.max-concurrent-requests` A2A streams open, so at most that many of either can be stalled at once. A node accepts `eddi.streaming.max-concurrent-streams` open streams — agent, resume, group, `/v1/chat/completions` with `stream: true` and A2A `message/stream` together; the user-event and admin streams are outside the cap — and refuses the next with `503` and a `Retry-After` of 3 to 8 seconds, before the turn's access check reads the store. A disconnect that cancels raises the turn's cancel flag at once, on the thread that noticed it, so the turn stops spending immediately; the store part of the cancel runs on at most `eddi.streaming.disconnect-concurrency` threads, so a proxy restart that drops thousands of streams queues that work instead of hitting the store with all of it; at most `eddi.streaming.disconnect-queue-capacity` cancels wait, and one past that is dropped and counted (`eddi.streaming.disconnect_dropped`) since its turn already stopped. The store part is bound to the turn the stream followed and does nothing once that turn no longer runs, so it can never reach a later turn or pause of the conversation. Whichever path claims a stream's terminal event (completion, error, the silence backstop, shutdown) writes it and closes the stream; the others leave it alone. The agent's disconnect policy arrives with the turn, so a disconnect reads nothing. A client that leaves after the turn finished generating does not cancel it. Every `error` event of the agent stream carries a stable `code` and `retryable`; the group stream's `group_error` carries only a `message`, except the shutdown one, which adds `code: server_shutdown` and `retryable: false` (the stream is the request that started the discussion, which may have progressed and is stored round by round: read the group conversation instead of sending it again). A group discussion stream gets the same keep-alive but no silence backstop — a member turn may run far longer than the agent timeout — and a client that leaves it does not cancel the discussion, which persists round by round. Meters: `eddi.streaming.active`, `eddi.streaming.closed{reason}`, `eddi.streaming.refused`, `eddi.streaming.first_token` ([metrics](metrics.md)).
+**The transport.** The agent turn stream, its resume and the group discussion streams share one transport. The request thread writes the response head of an accepted stream, with no body, before any other thread may write, because two threads writing the response head at once could lose the whole reply. An open stream holds no thread of its own: writes never wait for the client, and the keep-alive, the silence backstop and disconnect detection run on one scheduler thread for the whole node, which never waits on a stream either. A client that stops reading is disconnected once `eddi.streaming.max-pending-events` events or `eddi.streaming.max-pending-bytes` are waiting for it (reason `backpressure`; the endpoint's disconnect policy then applies) instead of being buffered for — also on a silent stream, where the keep-alive frames fill the bound and the tick closes it; all streams of a node together are held to `eddi.streaming.max-pending-bytes-total`, a soft budget: the write that finds it spent is still admitted, and the shed stream's bytes come back only as its writes already in flight settle, so the total can briefly exceed it. When that budget is spent, the stream holding the most unsent data is closed (reason `backpressure`) and the write that hit the limit goes through; a budget kick never cancels a turn, which finishes and is stored. "Bytes" in these settings are bytes on the wire: an event counts its UTF-8 size plus its SSE framing, and a keep-alive comment counts the same way against the same per-stream limit. `/v1` and A2A streams count against the stream cap but write through a blocking response body — a thread each while they run — and are outside the per-stream and node-wide buffer bounds. A client of one of them that stops reading holds its write, that thread and its stream slot until the HTTP server's idle timeout (`quarkus.http.idle-timeout`, 30 minutes by default) closes the connection; a `/v1` stream also holds one of `eddi.openai-compat.max-concurrent-requests` while it writes, and a node holds at most `eddi.a2a.max-concurrent-requests` A2A streams open, so at most that many of either can be stalled at once. A node accepts `eddi.streaming.max-concurrent-streams` open streams — agent, resume, group, `/v1/chat/completions` with `stream: true` and A2A `message/stream` together; the user-event and admin streams are outside the cap — and refuses the next with `503` and a `Retry-After` of 3 to 8 seconds, before the turn's access check reads the store. A disconnect that cancels raises the turn's cancel flag at once, on the thread that noticed it, so the turn stops spending immediately; the store part of the cancel runs on at most `eddi.streaming.disconnect-concurrency` threads, so a proxy restart that drops thousands of streams queues that work instead of hitting the store with all of it; at most `eddi.streaming.disconnect-queue-capacity` cancels wait, and one past that is dropped and counted (`eddi.streaming.disconnect_dropped`) since its turn already stopped. The store part is bound to the turn the stream followed and does nothing once that turn no longer runs, so it can never reach a later turn or pause of the conversation. Whichever path claims a stream's terminal event (completion, error, the silence backstop, shutdown) writes it and closes the stream; the others leave it alone. The agent's disconnect policy arrives with the turn, so a disconnect reads nothing. A client that leaves after the turn finished generating does not cancel it. Every `error` event of the agent stream carries a stable `code` and `retryable`; the group stream's `group_error` carries only a `message`, except the shutdown one, which adds `code: server_shutdown` and `retryable: false` (the stream is the request that started the discussion, which may have progressed and is stored round by round: read the group conversation instead of sending it again). A group discussion stream gets the same keep-alive but no silence backstop — a member turn may run far longer than the agent timeout — and a client that leaves it does not cancel the discussion, which persists round by round. Meters: `eddi.streaming.active`, `eddi.streaming.closed{reason}`, `eddi.streaming.refused`, `eddi.streaming.first_token` ([metrics](metrics.md)).
 
 ### Provider-Specific Examples
 
@@ -298,11 +298,10 @@ Deployment settings: `eddi.llm.streaming.require-finish-reason` and `eddi.llm.st
       "actions": ["send_message"],
       "id": "openaiChat",
       "type": "openai",
-      "description": "OpenAI GPT-4o chat",
+      "description": "OpenAI chat",
       "parameters": {
         "apiKey": "your-openai-api-key",
-        "modelName": "gpt-4o",
-        "temperature": "0.7",
+        "modelName": "gpt-6.2-sol",
         "timeout": "15000",
         "logRequests": "true",
         "logResponses": "true",
@@ -318,23 +317,21 @@ Deployment settings: `eddi.llm.streaming.require-finish-reason` and `eddi.llm.st
 
 OpenAI serves two chat APIs, and some models call tools only through the newer one. OpenAI's
 [function-calling guide](https://developers.openai.com/api/docs/guides/function-calling) and model pages say so for
-`gpt-6-astra`, `gpt-6.1-sol` and `gpt-6.1-terra`. `gpt-6-luna` calls tools on Chat Completions only with
-`reasoningEffort` `none`, and `o1-pro` and `o3-pro` are not served on Chat Completions at all. The `api` parameter
+`gpt-6-astra`, `gpt-6.1-sol` and `gpt-6.1-terra`, and its changelog for `gpt-6.2-astra` and `gpt-6.2-sol`.
+`gpt-6-sol` and `gpt-6-luna` call tools on Chat Completions only with `reasoningEffort` `none`, and `o1-pro` and `o3-pro` are not served on Chat Completions at all. The `api` parameter
 chooses the API:
 
 | `api` | Endpoint |
 | --- | --- |
-| `auto` (default) | `/v1/responses` for the six models above (dated snapshots such as `gpt-6-astra-2026-05-01` included), `/v1/chat/completions` for every other model |
+| `auto` (default) | `/v1/responses` for the models above and `gpt-6.3-astra` (dated snapshots such as `gpt-6-astra-2026-05-01` included), `/v1/chat/completions` for every other model |
 | `chat-completions` | always `/v1/chat/completions` |
 | `responses` | always `/v1/responses` |
 
 - **`auto` routes only on OpenAI's own endpoint**, with no `baseUrl` set or one on `api.openai.com`. An
   OpenAI-compatible provider (xAI, OpenRouter, Groq, a self-hosted server and so on) stays on Chat Completions
   unless you set `"api": "responses"`, because not every compatible server has `/responses`.
-- **`gpt-6.2-astra` and `gpt-6.2-sol` stay on Chat Completions.** Their model pages list both APIs and function
-  calling, and nothing on them limits function tools to Responses. The `gpt-6.2-sol` page does point to the
-  Responses API for its built-in tools such as web search. Whether their function tools work on Chat Completions
-  is not confirmed either way, so if a tool call is rejected there, set `"api": "responses"`.
+- **`gpt-6.3-astra` goes to Responses as a precaution.** OpenAI does not say whether its function tools work on Chat
+  Completions. To use Chat Completions anyway, set `"api": "chat-completions"`.
 - **Reasoning survives tool rounds.** Responses are not stored at OpenAI unless `store` is `true` (EDDI sends `store: false` explicitly when it is unset, because the Responses API would otherwise store). The tool loop never continues a stored response (it resends the history), so for the
   reasoning families (`o*`, `gpt-5*`, `gpt-6*`), stored or not, EDDI asks for `include: ["reasoning.encrypted_content"]`, and the
   encrypted reasoning item goes back with the next request of the tool loop.
@@ -374,8 +371,7 @@ chooses the API:
       "description": "Anthropic Claude chat",
       "parameters": {
         "apiKey": "your-anthropic-api-key",
-        "modelName": "claude-sonnet-4-20250514",
-        "temperature": "0.7",
+        "modelName": "claude-sonnet-5-5",
         "maxTokens": "16384",
         "timeout": "60000",
         "systemMessage": "You are a helpful assistant",
@@ -467,7 +463,7 @@ Both are exposed as parameters:
 > to configure. Fixing it needs an upstream langchain4j change plus a
 > `google-cloud-vertexai` bump. `gemini-vertex` remains correct for Gemini 2.x, and
 > for Gemini 3.x **without** tools. Configuring a Gemini 3.x model id here logs a
-> warning at model-build time naming the alternative.
+> warning at model-build time naming the alternative. The example below runs without tools.
 
 ```json
 {
@@ -480,7 +476,7 @@ Both are exposed as parameters:
       "parameters": {
         "projectId": "your-project-id",
         "location": "us-central1",
-        "modelId": "gemini-2.5-flash",
+        "modelId": "gemini-3.5-flash",
         "temperature": "0.7",
         "timeout": "15000",
         "systemMessage": "You are a helpful assistant",
@@ -558,7 +554,7 @@ Both are exposed as parameters:
       "description": "Hugging Face model chat",
       "parameters": {
         "accessToken": "your-huggingface-access-token",
-        "modelId": "llama3",
+        "modelId": "meta-llama/Llama-3.1-8B-Instruct",
         "temperature": "0.7",
         "timeout": "15000",
         "systemMessage": "You are a helpful assistant",
@@ -734,9 +730,8 @@ the builder does read; `threadCount` is deliberately absent from it — see
       "description": "Azure OpenAI chat",
       "parameters": {
         "apiKey": "your-azure-api-key",
-        "deploymentName": "gpt-4o",
+        "deploymentName": "gpt-5.5",
         "endpoint": "https://your-instance.openai.azure.com",
-        "temperature": "0.7",
         "timeout": "15000",
         "systemMessage": "You are a helpful assistant",
         "addToOutput": "true"
@@ -818,7 +813,7 @@ Manager mirrors for its provider picker.
 | `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | | `openrouter/auto` |
 | `groq` | Groq | `https://api.groq.com/openai/v1` | | `openai/gpt-oss-120b` |
 
-Model ids and endpoints were checked against the vendors' documentation on 2026-09-29. Vendors
+Model ids and endpoints were checked against the vendors' documentation on 2026-12-22. Vendors
 retire models often, so treat the defaults as a starting point and set `modelName` explicitly
 in production. Alibaba is moving the Singapore and Beijing regions to workspace-specific hosts;
 the shared hosts above still work (they enter maintenance mode on 2026-09-30, which means no
@@ -826,8 +821,8 @@ new features rather than shutdown), and a workspace host
 (`https://{WorkspaceId}.<region>.maas.aliyuncs.com/compatible-mode/v1`) goes in `baseUrl`.
 xAI's `us` region is its US data-residency host: it serves `grok-4.7` and `grok-4.6` only, at
 roughly a 10% premium. DeepSeek's V4.1 Flash (released 2026-09-10) is multimodal and is the
-model DeepSeek recommends; whether `deepseek-v4-pro` is still a distinct model is unconfirmed.
-Moonshot fixes `temperature` on `kimi-k2.7-code` and `kimi-k2.6`, so do not set it there.
+model DeepSeek recommends.
+Moonshot retires every Kimi K2 model by the end of December 2026: move those agents to `kimi-k3`.
 
 **Precedence.**
 - Endpoint: an explicit `baseUrl`, then the `region` parameter (a region id from the table), then
@@ -860,10 +855,10 @@ request-body field `reasoning_split`; that is fixed by the preset. A parameter l
 **Capabilities.** `jsonResponseFormat: auto` sends a JSON response format to `xai`, `deepseek`,
 `moonshot`, `qwen`, `zhipu` and `groq` when the request carries no tools (never with tools), and
 never to `minimax` or `openrouter`. Image input is enabled by model id: `grok-4*`,
-`deepseek-flash`/`deepseek-v4-flash`, `kimi-k3`, `kimi-k2.6`, `kimi-k2.7-code`, the Qwen
+`deepseek-flash`/`deepseek-v4-flash`, `kimi-k3`, the Qwen
 `qwen3.8*`, `qwen3.7-plus`, `qwen3.7-flash`, `qwen3.6-plus`, `qwen3.6-flash` and
-`qwen3-vl`/`qwen-vl`/`qvq` families (not the text-only `qwen3.7-max`), `glm-5.3-flash`,
-`glm-4.6v`/`glm-4.5v` (`glm-5.3` itself is text-only), `minimax-m3`, `openrouter/auto` and
+`qwen3-vl`/`qwen-vl`/`qvq` families (not the text-only `qwen3.7-max`), `glm-5.4`, `glm-5.3-flash`,
+`glm-4.6v`/`glm-4.5v` (`glm-5.3` itself is text-only), `minimax-m4`, `minimax-m3`, `openrouter/auto` and
 Groq's `qwen3.8-27b`. Override either per task or per deployment as usual.
 
 ```json
@@ -1021,7 +1016,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
       "description": "AI agent with calculator and web search",
       "parameters": {
         "apiKey": "your-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant with access to tools."
       },
       "enableBuiltInTools": true,
@@ -1082,7 +1077,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
 | `ragDefaults`              | object   | `maxResults` / `minScore` applied under `enableWorkflowRag`; falls back to each KB's own defaults | (KB defaults) |
 | `httpCallRag`              | string   | Name of an httpCall to execute as a search, injecting its response as `## Search Results:`. Needs no vector store and no workflow step, but calls an **external** search API — it cannot query an EDDI knowledge base | (none) |
 | `maxRagContextChars`       | int      | Ceiling on the assembled RAG context, in characters, per retrieval block (vector-store RAG and `httpCallRag` are capped independently). `-1` or `0` disables it and restores the older unbounded behaviour | 20000 |
-| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context <id> — source '…' …]` … `[end of retrieved context <id>]` envelope that marks it as data, not instructions, before it joins the system prompt. `<id>` is 12 random hex characters drawn afresh for every block, and the header tells the model that only the closing line with that id ends it, so a retrieved document cannot close the envelope by spelling the closing line some other way. Only what the model sees changes: the stored `rag:context:*` value and what a guardrail is given stay unwrapped. The envelope adds about 300 characters on top of `maxRagContextChars` | true |
+| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context <id> — source '…' …]` … `[end of retrieved context <id>]` envelope that marks it as data, not instructions, before it joins the system prompt. `<id>` is 12 hex characters of a keyed hash of the block's source and text, under a key drawn at random once per process and never exposed: a retrieved document cannot know it, and the same block gets the same id on every turn of that process, which keeps a provider's prompt cache warm. The header tells the model that only the closing line with that id ends it, so a retrieved document cannot close the envelope by spelling the closing line some other way. Only what the model sees changes: the stored `rag:context:*` value and what a guardrail is given stay unwrapped. The envelope adds about 300 characters on top of `maxRagContextChars` | true |
 | **Prompt & History Limits** |         |                                                  |                        |
 | `maxSystemPromptChars`     | int      | Hard ceiling on the whole assembled system prompt, applied after RAG context, counterweight, identity masking and response-format blocks are appended. `-1` leaves it untouched | -1 |
 | `conversationSummary`      | object   | Rolling conversation summary — see [Rolling Conversation Summary](#rolling-conversation-summary) | (none) |
@@ -1112,7 +1107,7 @@ Counterweights append behavioral safety instructions to the system prompt. Three
     {
       "actions": ["send_message"],
       "type": "openai",
-      "parameters": { "apiKey": "...", "modelName": "gpt-4o" },
+      "parameters": { "apiKey": "...", "modelName": "gpt-6.2-sol" },
       "counterweight": {
         "enabled": true,
         "level": "cautious",
@@ -1146,7 +1141,7 @@ Identity masking prepends identity concealment rules to the system prompt. This 
     {
       "actions": ["send_message"],
       "type": "openai",
-      "parameters": { "apiKey": "...", "modelName": "gpt-4o" },
+      "parameters": { "apiKey": "...", "modelName": "gpt-6.2-sol" },
       "identityMasking": {
         "enabled": true,
         "rules": [
@@ -1223,8 +1218,9 @@ These tools are assembled from the conversation or the group rather than from th
 | `team_handoff` | `handoff_to_team` | The task's `teamHandoff` (or the group's handoff policy) names at least one target; see [Cross-Team Handoff](team-handoff.md) |
 | `team_scorecard`, `propose_team_budget`, `schedule_followup` | Agent-operations tools | Only when the whitelist names them — an omitted whitelist does not include them; see [Agent-ops tools](agent-ops-tools.md) |
 | `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted. `converse_with_agent` takes an `attachments` argument when [`documents.sharing.delegation`](#handing-files-to-a-delegated-agent) is on |
+| `delegate_to_group` | `delegateToGroup` — start another group's discussion and wait for its answer | Only under a governing group policy whose `dynamicAgents.enabled` and `allowDelegation` are on and whose `dynamicAgents.allowedGroupTargets` names at least one group, and only while one more nesting level fits `eddi.groups.max-depth`; takes an `attachments` argument under the same rule as `converse_with_agent`. See [Group Conversations](group-conversations.md#delegating-to-a-group-delegate_to_group) |
 
-An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md). Neither are `describeDocument`, `readDocumentUnit` and `extractDocumentImages`, which exist only with `documents.structure: ON_DEMAND` or `AUTO_EXPAND` and a stored PDF in the conversation (`extractDocumentImages` also needs `documents.images.mode`); see [Document Handover](document-handover.md).
+An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md). Neither are `describeDocument`, `readDocumentUnit` and `extractDocumentImages`, which exist only with `documents.structure: ON_DEMAND` or `AUTO_EXPAND` and a stored PDF in the conversation (`extractDocumentImages` also needs `documents.images.mode`, or `images.pageRender` or `tables.image` other than `NEVER`); see [Document Handover](document-handover.md).
 
 ### Tool response limits
 
@@ -1271,7 +1267,9 @@ marked required. They used to be described by their own names and all marked req
 download) reports the failure to the model as `Error: …` and the result is not cached. Any other
 unexpected exception inside a tool reaches the model only as
 `Error: tool '<name>' failed with an internal error (reference <id>)`; the full exception is in
-the server log under that reference, never in the transcript.
+the server log under that reference, never in the transcript. An MCP server's own error result
+(`isError: true`) is not such an exception: its text reaches the model, screened and wrapped like any
+tool result (see [MCP Client → What is governed](mcp-client.md#what-is-governed)).
 
 ### Tool Configuration (Server-Side)
 
@@ -1459,7 +1457,7 @@ Exposure is controlled by `enableHttpCallTools` (default `true`). Every `eddi://
       "type": "openai",
       "parameters": {
         "apiKey": "...",
-        "modelName": "gpt-4o"
+        "modelName": "gpt-6.2-sol"
       },
       "enableBuiltInTools": true,
       "enableHttpCallTools": true
@@ -1506,7 +1504,7 @@ The LLM task supports advanced pre-request and post-response processing for fine
       },
       "parameters": {
         "apiKey": "your-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant",
         "addToOutput": "false"
       },
@@ -1580,10 +1578,10 @@ A value substituted into `quickReplyExpressions` is data: `(`, `)` and `,` are r
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), and the personal library's `library.enabled`, `library.promote` and `library.scopes` (`self`, `global`) ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), the page-render keys `images.pageRender`, `images.renderDpi` and `tables.image` ([Document Handover](document-handover.md)), the table keys `tables.format` and `tables.maxInlineRows` ([Tables](document-handover.md#tables)), the personal library's `library.enabled`, `library.promote`, `library.scopes` (`self`, `global`) and `library.retentionDays` ([The personal library](document-handover.md#the-personal-library)), the `large.*` keys listed below, and `index.rag`, the document index that makes `searchDocument` semantic ([Semantic search](#semantic-search-indexrag)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
-langchain.task[0].documents.sharing.handoff is not available in this version
+langchain.task[0].documents.embeddedFiles.mimeTypes is not available in this version
 ```
 
 An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and change nothing. An agent that configures nothing behaves exactly as before, including for large PDFs.
@@ -1591,7 +1589,7 @@ An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and c
 How values resolve, once keys become available:
 
 - **Every key is optional.** Unset means the deployment default, `eddi.documents.defaults.<path>` (for example `eddi.documents.defaults.split.maxUnitTokens=8000`), and without one the built-in default.
-- **Operator bounds.** Some numbers (counts, bytes, depth, dollars) have an operator bound. A value above it is refused when the configuration is saved, with the bound named. A stored value above it (a bound tightened after the save) is clamped with a warning when the agent is deployed: a bound never un-deploys an agent.
+- **Operator bounds.** Some numbers (counts, bytes, depth, dollars) have an operator bound. A value above it is refused when the configuration is saved, with the bound named. A stored value above it (a bound tightened after the save) is clamped with a warning when the agent is deployed — the WARN names the LLM configuration (its id and version) and the task: a bound never un-deploys an agent.
 - **Stored keys that are not available do not stop a deploy.** Every save path — the REST API, JSON patch, ZIP import, agent setup and upgrade — refuses them, so they reach a stored configuration only by being written directly to the database or saved by a newer EDDI. At deploy such a key is ignored, and the deploy log names it at WARN.
 
 The full shape, with every key at its default — except `images.mode`, which is shown set: absent, the default, no image is taken from a document:
@@ -1619,23 +1617,46 @@ The full shape, with every key at its default — except `images.mode`, which is
 
 | Key | Available since |
 |---|---|
-| `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
-| `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
-| `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
-| `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
+| `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.8.0 |
+| `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.8.0 |
+| `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.8.0 |
+| `structure` (`AUTO_EXPAND`), `unitForm` | 6.8.0 |
+| `images.pageRender`, `images.renderDpi`, `tables.image` | 6.8.0 |
+| `tables.format`, `tables.maxInlineRows` | 6.8.0 |
 | `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
+| `library.retentionDays` | 6.8.0 |
+| `large.thresholdPages`, `large.thresholdBytes`, `large.processOnUpload`, `large.onReady` (`NONE`, `NOTE`) | 6.8.0 |
+| `audio.extract`, `audio.maxFiles`, `audio.maxPerUnit`, `audio.maxDurationSeconds` | 6.8.0 |
+| `bridge` (`images`, `audio`, `maxCostPerTurn`) | 6.8.0 |
+| `index.rag` | 6.8.0 |
+| `large.summary.llm`, `large.summary.leafOutputTokens`, `large.summary.reduceFanIn`, `large.summary.maxLevels`, `large.summary.maxParallelUnits`, `large.summary.maxCostPerDocument`, `large.summary.images` (`CAPTIONS`) | 6.8.0 |
+| `sharing.handoff` — files with `handoff_to_team`, through the receiving team's library ([Cross-Team Handoff](team-handoff.md#files-with-a-handoff)) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
-With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). With `images.mode` set as well, a third, `extractDocumentImages(file, unitOrPages)`, records a unit's figures as files of the conversation, to hand on by name; the model does not see them in the same turn. The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
+With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). With `images.mode` set as well, or `images.pageRender` or `tables.image` other than `NEVER`, a third, `extractDocumentImages(file, unitOrPages)`, records a unit's figures as files of the conversation, to hand on by name; the model does not see them in the same turn. `exportTable(file, table, format)` stores one table (`t12.1`, or the table of page `p12`) as a CSV, JSON or Markdown file of the conversation ([Tables](document-handover.md#tables)). The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
 
 ### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
 
-A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, or `audio.extract` on, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. With `audio.extract: true`, the audio files a PDF embeds join that form too: an audio part after its announcement (`[Audio 'x.mp3', 0:05]`) for a model that hears audio, the announcement alone (`…, not transcribed`) otherwise; only files that are audio by their own bytes are ever stored ([Embedded audio files](document-handover.md#embedded-audio-files)). With `bridge` naming a vision or transcription model, a model that cannot take the medium reads a description or a transcript in its place instead, cached on the file and charged to its owner ([The modality bridge](document-handover.md#the-modality-bridge)). A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+
+### Semantic search (`index.rag`)
+
+`index.rag` names a RAG configuration flagged `documentIndex` (an id, or `eddi://ai.labs.rag/ragstore/rags/<id>?version=<n>`); saving a task that names anything else is refused. Unset, the deployment's `eddi.documents.index.default-rag` applies; with neither, `searchDocument` is lexical. With an index, the first search of a PDF asks for a background index job and answers lexically meanwhile; once the job is ready, searches of that PDF are semantic. Every answer's first line says which. See [RAG → Indexing and semantic search](rag.md#indexing-and-semantic-search).
+
+```json
+"documents": { "structure": "ON_DEMAND", "index": { "rag": "65f0aa11bb22cc33dd44ee77" } }
+```
+
+### Large documents (`large.*`)
+
+A whole stored PDF that is too large to send reaches the model as a **card** — its name, size, pages, the state of its background reading, its outline and the document tools — and is never loaded: for every agent when the file is above `eddi.attachments.max-size-bytes` (an agent without the document tools gets a fixed note that names no tool), and for an agent with `structure` not `OFF` when it is over `large.thresholdPages` or `large.thresholdBytes` (80 pages, 10 MB; a designer may only lower them). `large.processOnUpload: true` starts the background reading on the first turn; otherwise the document tools start it on first use. `large.onReady: NOTE` (default) tells the next turn in one line when it is done; `NONE` does not; `CONTINUE` is refused at save. An agent that configured nothing sends an ordinary PDF as before. See [Document Handover → Large documents](document-handover.md#large-documents-cards-and-status).
+
+With `large.summary.llm` naming an LLM configuration, the agent also gets `summarizeDocument(file, instruction?, units?)`: a map-reduce summary made by a background job with that configuration's model, cached on the document, never started when its estimate is above `large.summary.maxCostPerDocument` ($5.00 at most, `eddi.documents.summary.max-cost-per-document.max`), and charged to the document's owner under the [daily document spend ceilings](#daily-document-spend-ceilings). `leafOutputTokens` (300), `reduceFanIn` (12), `maxLevels` (4) and `maxParallelUnits` (4) shape the calls; each is bounded by an operator property: `eddi.documents.summary.leaf-output-tokens`, `.reduce-fan-in`, `.max-levels` and `.max-parallel-units`. See [Document Handover → summarizeDocument](document-handover.md#summarizedocumentfile-instruction-units).
 
 ### The personal library (`library.enabled`)
 
-With `library.enabled: true`, the agent gets `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` and — unless `library.promote` is `NEVER` — `saveToLibrary`, in every conversation of a **verified** user (never for a self-asserted user id). A saved document outlives its conversation and is opened again, without re-extraction, in a later one; removal only hides it. Like the document tools, they are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover → The personal library](document-handover.md#the-personal-library).
+With `library.enabled: true`, the agent gets `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` and — unless `library.promote` is `NEVER` — `saveToLibrary`, in every conversation of a **verified** user (never for a self-asserted user id). The tools that read files come with them, so a document is read on the turn it is opened. A saved document outlives its conversation and is opened again, without re-extraction, in a later one; removal only hides it. Like the document tools, they are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover → The personal library](document-handover.md#the-personal-library).
 
 ### Handing files to a delegated agent
 
@@ -1651,15 +1672,17 @@ With `sharing.delegation: true`, `converse_with_agent` gains a fourth, optional 
 |---|---|---|
 | `sharing.delegation` | `false` | Whether `converse_with_agent` may hand files on. Off: the tool keeps its three arguments |
 | `sharing.maxFilesPerShare` | `5` | Most files one call shares; never more than `eddi.attachments.max-per-turn`, since the delegate's turn takes no more |
-| `sharing.maxSharesPerTurn` | `10` | Most files the conversation shares in one turn, across every call and every LLM task of the turn |
+| `sharing.maxSharesPerTurn` | `10` | Most files the conversation shares in one turn, across every call and every LLM task of the turn. Every grant counts. One exception: when a [conversation is not continued](group-conversations.md#discussions-other-people-take-part-in) after files were already granted to it, the same call may grant those files once more, to the new conversation, past this limit |
 | `sharing.maxDepth` | `3` | How many hops a file may travel: with 3, A→B→C→D works and D cannot pass the file on. A delegate applies the stricter of its own value and the one the file arrived with, so A's 1 stops B even when B sets 3 |
 
 The three counts have operator bounds (`eddi.documents.sharing.*`, see the [configuration reference](configuration-reference.md#documents)); a higher value is refused at save. `sharing.delegation` is an extra switch on top of the delegation policy: delegation itself (`allowDelegation`, the allowed targets, depth and per-task limits) is unchanged, and refuses before anything is shared.
 
+In a group discussion, the same switch and limits also govern `shareWithGroup`, which a member is offered only when its group sets [`attachmentConfig.allowMemberSharing`](group-conversations.md#members-sharing-files-attachmentconfig) as well; its shares count against the same per-turn total.
+
 The rules the tool follows:
 
 - **The argument appears only when it can be used.** The four-argument tool is assembled when `sharing.delegation` is on, delegation is allowed, and the conversation's memory shows a stored file on this or an earlier turn; otherwise the tool and its specification are exactly the three-argument one. A turn without files never reads the attachment store.
-- **The model names files, never references.** Names resolve against the conversation's own files (owned or granted, minus files of a turn an input guardrail refused — including the current turn, when an earlier LLM task of it blocked the input or did not screen it; a redaction alone does not withhold the current turn's files), by exact name — a 1-based number is accepted as well, but `listAttachments` does not number its files, so use one only where a refusal for an ambiguous name offers it, with each candidate's type and size — as described in [Sharing between agents — the rule](attachments-guide.md#sharing-between-agents--the-rule). A name that matches nothing is `not found`, whether the file exists elsewhere or not.
+- **The model names files, never references.** Names resolve against the conversation's own files (owned or granted, minus files of a turn an input guardrail refused — including the current turn, when an earlier LLM task of it blocked the input or did not screen it; a redaction alone does not withhold the current turn's files), by exact name — a 1-based number is accepted as well — the number `listAttachments` shows, which tells two files of the same name apart (a text that is one file's name and another file's number is refused: with a file named `2` beside a different file number 2, `2` picks neither); a refusal for an ambiguous name offers the numbers, with each candidate's type and size, or, when every candidate's number is itself the exact name of a file, asks to rename one — as described in [Sharing between agents — the rule](attachments-guide.md#sharing-between-agents--the-rule). A name that matches nothing is `not found`, whether the file exists elsewhere or not.
 - **Only to a conversation this one started.** Files go to the conversation the call starts, or to one this conversation started earlier with `converse_with_agent` (recorded on its own steps under `delegation:started` while `sharing.delegation` is on). Continuing any other conversation — even one of the same user — delivers the message but no file, and the result says why.
 - **The result says what happened**: which files were shared, which were refused and why, then the delegate's answer.
 - **Depth travels with the files** in the reserved context key `attachmentShareDepth`, and the hop limit with it in `attachmentShareDepthMax` (the sharing agent's effective `maxDepth`; the receiver takes the stricter of it and its own, and the strictest a conversation ever received), which clients cannot set ([reserved context keys](passing-context-information.md#reserved-context-keys)). An operator who lists it in `eddi.conversation.client-context.permitted-reserved-keys` lets clients reset it — the warning on that property applies.
@@ -1701,6 +1724,8 @@ A **caption** is the nearest line within half an inch below or above the image, 
 
 The operator sets defaults for these keys like any other (`eddi.documents.defaults.images.mode=EMBEDDED` turns images on for every agent that leaves the key unset) and caps images per document with `eddi.documents.images.max-per-document` ([configuration reference](configuration-reference.md#documents)).
 
+**Rendered pages, figures and tables.** `images.pageRender` (`NEVER` | `SCANNED` | `VECTOR` | `ALWAYS`), `images.renderDpi` (110, at most `eddi.documents.render.max-dpi`) and `tables.image` (`NEVER` | `LOW_CONFIDENCE` | `ALWAYS`) draw scanned pages, vector charts and ruled tables as images, at their reading position, for a model with vision. They work with or without `images.mode`. See [document-handover.md → Rendered pages, figures and tables](document-handover.md#rendered-pages-figures-and-tables).
+
 ## Conversation Window Management
 
 EDDI provides two modes for controlling how much conversation history is sent to the LLM:
@@ -1741,7 +1766,7 @@ For production workloads where token costs matter, EDDI supports **token-budget 
       "type": "openai",
       "parameters": {
         "apiKey": "your-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a project planner."
       },
       "enableBuiltInTools": true,
@@ -1779,7 +1804,8 @@ When `maxContextTokens` is -1 (default), the existing `conversationHistoryLimit`
 > reference.
 
 `retry` on an LLM task bounds how the engine re-attempts a failed model call. Only errors the
-engine classifies as retriable are retried — transport faults, rate limits and 5xx responses —
+engine classifies as retriable are retried — transport faults (including a connection
+closed before the response was complete), rate limits and 5xx responses —
 never a malformed request, an authentication failure or a spent quota.
 
 **An LLM task with no `retry` block still retries**: the defaults below apply, so a transient
@@ -1896,7 +1922,8 @@ is never seen. A **turn deadline** makes every layer spend from one budget inste
 }
 ```
 
-Both are **agent-level** settings (on the agent configuration, not on an LLM task). Unset
+Both are **agent-level** settings (on the agent configuration, not on an LLM task; in the Manager under **Response time and
+disconnects** on the agent's page, in seconds). Unset
 `turnDeadlineMs` — the default — means no deadline: every layer applies only its own timeouts,
 exactly as before.
 
@@ -1967,7 +1994,7 @@ back into the full text through the `conversationRecall` built-in tool.
 | `llmProvider`                  | string  | Provider for the summarization call. Inherits the parent task's provider when unset. When it names a different provider, the task's credentials, endpoint and account settings, model keys, `customHeaders`, `customQueryParams` and `customParameters` are not inherited; only vendor-neutral tuning (temperature, maxTokens, timeout, ...) carries over | (inherit) |
 | `llmModel`                     | string  | Model for the summarization call. Inherits the parent task's model when unset                    | (inherit) |
 | `maxSummaryTokens`             | int     | Token ceiling on the generated summary                                                           | 800     |
-| `excludePropertiesFromSummary` | boolean | Tell the summarizer to skip facts already captured as persistent properties                      | true    |
+| `excludePropertiesFromSummary` | boolean | Tell the summarizer to skip facts already captured as persistent properties. They are sent as input data next to the turns, never as instructions: screened by the task's `inputGuardrails`, at most 100 facts of 200 characters (4,000 in all), and left out when they would leave the turns less than half of `maxCharsPerUpdate`. Not sent with a custom `summarizationPrompt` | true    |
 | `recentWindowSteps`            | int     | Conversation steps kept verbatim alongside the summary. Everything older is covered by it. In step-count windowing a `conversationHistoryLimit` (or `logSizeLimit`) at or below this value is raised to `recentWindowSteps + 1` while a summary is active, so the step window never cuts into the verbatim window | 5       |
 | `maxRecallTurns`               | int     | Maximum verbatim turns returned per `conversationRecall` invocation                              | 20      |
 | `maxTurnsPerUpdate`            | int     | Most turns folded into the summary by one update. A backlog (summary enabled late, or a summarizer outage) is caught up over several turns instead of one request that outgrows the summarizer's context | 20      |
@@ -2114,8 +2141,9 @@ turn 5 · 2026-11-24T20:05Z · get_api_parents_parentId_items {"search":"Onboard
 [end of retrieved context 3f9c2a7d41e0]
 ```
 
-The id (`3f9c2a7d41e0` here) is 12 random hex characters drawn afresh every time the block is built, as for any
-retrieved context; everything else in the block is the same on every build from the same stored traces.
+The id (`3f9c2a7d41e0` here) is a keyed hash of the block under a per-process secret key, as for any
+retrieved context, so the id is the same on every build from the same stored traces within one process (the block
+itself also carries the current turn number, so it is identical only while that number and the traces are unchanged); a restart draws a new key and so new ids.
 
 **Shape: off by absence.** Without `toolContext` the block is absent and nothing it adds changes the prompt, byte for byte (the one other prompt change in this release is the recall-advert fix below: a task with a rolling summary that is not offered `conversationRecall` no longer carries the advert line, with or without `toolContext`). A present object is
 on unless `"enabled": false`, and every field in it is a default: `"toolContext": {}` turns it on with
@@ -2249,7 +2277,7 @@ set `toolResponseLimits`, or raise `maxToolContextTokens`.
 ```json
 {
   "type": "openai",
-  "parameters": { "modelName": "gpt-4o" },
+  "parameters": { "modelName": "gpt-6.2-sol" },
   "enableBuiltInTools": true,
   "builtInToolsWhitelist": ["websearch", "webscraper"],
   "maxToolIterations": 10,
@@ -2495,7 +2523,11 @@ cache hit, a rate-limited call, a call refused by the conversation budget or the
 call a human rejected, and a call that never ran are **never counted**. If the execution then fails, the
 reservation is **given back**: an exception, a tool-reported error, and for an HTTP tool a non-2xx
 status or a transport failure. A call that **times out** keeps its count: the abandoned worker cannot be
-stopped and may still complete the tool's side effect. The reservation is an atomic
+stopped and may still complete the tool's side effect. An **A2A** call keeps its count once its request
+was sent, and an **MCP** call once the server answered it, whatever the answer says: a failed task, an
+HTTP 500 from the peer, an MCP error result or a reply worded like a refusal does not give the slot back.
+An A2A call that sent nothing (a refused credential or target, a connection that could not be made) does.
+The reservation is an atomic
 increment-if-below-limit in the datastore (MongoDB and PostgreSQL), so with three calls left a batch of
 five parallel calls runs exactly three, from one node or from several.
 
@@ -2692,7 +2724,7 @@ Negative `toolPricing` values are clamped to 0.0.
 LLM tokens at `inputPricePer1M` / `outputPricePer1M` (or cascade step prices) plus
 tracked tool cost — to the tenant's `maxMonthlyCostUsd`. Once that budget is spent,
 every LLM task serves its fallback answer (`responseValidation.fallbackMessage`, or
-the default sentence) instead of calling its model, and records
+the [usage limit sentence](#default-sentences)) instead of calling its model, and records
 `llm:spend_refused:<taskId>` on the step. An unpriced model meters $0 in token cost,
 but once the tenant budget is spent (by priced tools or other priced models) its
 calls are refused too. See [Tenant Quotas](tenant-quotas.md#the-monthly-cost-budget).
@@ -2715,9 +2747,11 @@ tool cost. It is checked
 
 - **before each LLM task calls its model** (plain, streaming, tool loop or cascade): once the
   conversation has spent the ceiling, the model is not called; the task serves its fallback answer
-  (`responseValidation.fallbackMessage`, or the default sentence) whatever its `onError`, the step
+  (`responseValidation.fallbackMessage`, or the [usage limit sentence](#default-sentences)) whatever its `onError`, the step
   records `llm:spend_refused:<taskId>` with `reason: conversation_ceiling`, and
-  `eddi_llm_spend_refused_total{reason="conversation_ceiling"}` counts it;
+  `eddi_llm_spend_refused_total{reason="conversation_ceiling"}` counts it. The reason is
+  `delegation_accounting_unavailable` when what
+  [earlier delegations](group-conversations.md#cost-ceilings-across-delegations) may still cost cannot be read;
 - **between the rounds of a tool loop**: the loop adds what it has spent so far (its tokens at the
   prices of the model it runs on — a cascade step's own prices, else the cascade's defaults, when a
   cascade runs it — and its tool cost) and, once that reaches the ceiling, stops issuing model calls
@@ -2751,7 +2785,8 @@ tool cost. It is checked
   | `classifier` or `judge` call | Not made; the guardrail could not decide, with the audit reason `spend_refused`, and its `failMode` applies |
 
   Each refusal is also counted by `eddi_llm_spend_refused_total{reason}` with the same reasons as the
-  primary call (`conversation_ceiling`, `tenant_budget`, `tenant_accounting_unavailable`): the
+  primary call (`conversation_ceiling`, `tenant_budget`, `tenant_accounting_unavailable`,
+  `delegation_accounting_unavailable`): the
   tenant's monthly budget is checked before these calls too.
 - **before a rolling-summary call and a tool result's `summarize` truncation**: both are paid model
   calls. A refused summary is skipped (the turns past it keep reaching the model verbatim, up to the step limit, and the next turn
@@ -2806,9 +2841,10 @@ reset what a conversation has spent.
 
 #### Daily document spend ceilings
 
-Document work that runs **outside a conversation turn** — the background summary of a large
-document, and later the modality bridge — is not covered by the per-conversation ceiling above,
-because no turn pays for it. It is charged to the document's owner instead, and two operator
+Document work charged to a document's owner rather than to a conversation — the background
+summary of a large document, and the [modality bridge](document-handover.md#the-modality-bridge)
+(figure descriptions and audio transcripts for a model that cannot take the medium) — is not
+covered by the per-conversation ceiling above, because no conversation pays for it. It is charged to the document's owner instead, and two operator
 properties bound it per UTC day:
 
 | Property | Bounds |
@@ -2831,9 +2867,8 @@ the hold back once the work is charged. Every charge also reaches the tenant's m
 budget and the spend sinks as a `DOCUMENT` event ([model-pricing.md](model-pricing.md)).
 
 The day buckets are kept for `eddi.documents.spend.retention-days` (35) and erased with the user
-([GDPR](gdpr-compliance.md)); team buckets hold no user id. **Nothing charges these counters
-yet**: the summary job that does lands with large-document summaries, so in this version the
-properties can be set but have no effect.
+([GDPR](gdpr-compliance.md)); team buckets hold no user id. In this version the modality bridge
+is what charges these counters; the summary job lands with large-document summaries.
 
 #### Tool cache scoping
 
@@ -2847,7 +2882,9 @@ nobody had added: under the default `user` scope, conversation B of the same use
 answered with conversation A's files for five minutes.) **A failed call is never
 cached either** — a built-in that cannot reach its upstream reports a failure, not a
 result, so the next call runs again instead of replaying the error for the tool's
-TTL (up to an hour for the web scraper). **HTTP-call, MCP and
+TTL (up to an hour for the web scraper). The same holds for an HTTP call that failed or was
+answered with a status other than 2xx, for a `forEach` call with failed items (its `httpCode` is
+`207`), and for an A2A call that failed or whose task has no final answer yet. **HTTP-call, MCP and
 A2A tools are not cached unless the task names the tool in `toolCacheScopes`.**
 Those tools reach systems EDDI does not control and can have side effects — a POST,
 an MCP write, a request to another agent — and a cache hit does not execute the
@@ -2881,12 +2918,44 @@ resolved per tool call as `toolCacheScopes[<dispatch name>]` →
 
 Choose `global` **only** for tools whose result depends purely on their
 arguments and never on who is asking (pure computation, public reference data).
-It is the one setting that permits cross-user reuse.
+It is the one setting that permits cross-user reuse, and it does not lift the rules
+for HTTP calls below.
 
 When `user` scope applies but there is no user id, the entry falls back to the
 narrower conversation partition. When neither identity is available the cache is
 bypassed entirely for that call — nothing is read and nothing is stored, and the
 `eddi.tool.cache.bypassed` counter is incremented.
+
+**An HTTP call that carries, or may carry, one person's credential is never cached**, also
+when `toolCacheScopes` names it:
+
+- a `${caller:…}` value or a `${context:…}` secret anywhere in the request, or a
+  [connection](connections.md) that is not a `SERVICE` one. A `${vars:…}` value and a vault
+  secret are judged by what they hold; when that cannot be told, the call is not cached.
+- a property of the conversation that holds a secret EDDI vaulted for its user, anywhere in
+  the request.
+
+**An HTTP call that reads the conversation is never cached either.** That is any part of the
+request (server address, path, query parameters, headers, body) whose template reads
+`{properties.…}`, `{context.…}`, `{memory.…}`, `{userInfo.…}`, or any other name that is not a
+declared parameter of the call, and a call repeated by `forEach` or `batchRequests` when the
+array, or something its filter reads, is not a declared parameter's. The cache key holds the
+parameters, not what the conversation held at the time, so after a property changed an earlier
+answer would be the answer to another request. A parameter counts as the conversation's while
+the turn has a context entry of the same name, which a template reads when the model leaves the
+parameter out.
+
+Every other HTTP call is cached as named: the parameters the model fills in are part of the
+cache key, and `{vars.…}`, a plain vault secret and a `SERVICE` connection belong to the
+deployment. To have a call cached that takes a value from the conversation, make the value a
+declared parameter or a global variable. MCP and A2A tools follow the first rule for a
+caller's or a personal credential.
+
+**In a group discussion that people other than its starter read**, `user` and
+`conversation` entries are additionally kept per discussion: the tool is not answered
+from the starter's private chats, nor from what was cached before somebody joined, and
+those chats are not answered from the discussion. The `global` scope is unaffected. See
+[Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in).
 
 An unrecognized token never fails the agent load, and it never widens a tool's
 audience either. A `toolCacheScopes` entry whose value does not parse
@@ -2921,7 +2990,7 @@ bound.
       "toolPricing": { "websearch": 0.005 },
       "maxBudgetPerConversation": 5.0,
       "enforceBudget": true,
-      "parameters": { "apiKey": "...", "modelName": "gpt-4o" }
+      "parameters": { "apiKey": "...", "modelName": "gpt-6.2-sol" }
     }
   ]
 }
@@ -2970,9 +3039,8 @@ See the [Metrics Documentation](metrics.md) for details on configuring Prometheu
       "description": "Universal AI assistant with multiple capabilities",
       "parameters": {
         "apiKey": "your-openai-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful AI assistant with access to calculator, web search, and weather tools.",
-        "temperature": "0.7",
         "timeout": "30000"
       },
       "enableBuiltInTools": true,
@@ -3143,7 +3211,7 @@ request, where native JSON mode is not available (see the matrix above).
 |---|---|---|
 | `answerMode` | `text` — the model writes the JSON as its reply (every existing config); `tool` — it calls the reply tool | `text` |
 | `answerToolName` | The reply tool's name, `[A-Za-z0-9_-]{1,64}` | `reply` |
-| `answerToolChoice` | `required` — the request forces a tool call (OpenAI/Azure `tool_choice: required`, Anthropic `any`, Gemini function-calling mode `ANY`, Mistral `any`); `auto` — the model chooses | `required` |
+| `answerToolChoice` | `required` — the request forces a tool call (OpenAI/Azure `tool_choice: required`, Anthropic `any`, Gemini function-calling mode `ANY`, Mistral `any`); `auto` — the model chooses. Claude Fable and Mythos 5.1 and later, and Opus and Sonnet 5.5 and later, refuse a forced call, so EDDI sends them `auto` | `required` |
 | `toolChoiceGrammarBudget` | Gemini only: the largest tool surface (characters of function names, property names at every depth and enum values) sent with a forced call; above it the request is sent with `auto`. `0` or negative disables this proactive downgrade only; the refusal fallback below still applies | `5000` |
 
 **Gemini and large tool surfaces.** In function-calling mode `ANY` Gemini compiles every declared
@@ -3190,9 +3258,9 @@ with a WARN.
   answer once the other calls ran.
 - `reply` twice in one response: the first is the answer (a WARN once per conversation).
 - The model answers in plain text instead (possible with `answerToolChoice: "auto"` or a provider
-  without a forced mode): the text goes through the **same** invalid-JSON handling as in `text`
+  or model without a forced mode): the text goes through the **same** invalid-JSON handling as in `text`
   mode — local repair, then `onInvalidJson` (including `wrap`, which turns the text into `{"<wrapField>": "<text>"}`). So `tool` never loses an answer `text` would have kept.
-- With `required` the model cannot answer in text at all; `maxToolIterations` still bounds the loop,
+- With a forced call the model cannot answer in text at all; `maxToolIterations` still bounds the loop,
   and a loop that spends it without a reply ends with the budget message, which then goes through
   `onInvalidJson` like any text reply.
 
@@ -3389,6 +3457,13 @@ Two things can leave a turn without a model answer: a `responseValidation` polic
 | `responseValidation.fallbackField` | Under `convertToObject`, the fallback is stored under `responseObjectName` as the object `{"<fallbackField>": "<message>"}`, so a `postResponse` output template such as `{properties.aiOutputObject.htmlResponseText}` renders it unchanged. Unset, the fallback stays a plain string | (none) |
 | `responseValidation.fallbackQuickReplies` | Quick replies (`value`, `expressions`, both templates) added to the step next to the fallback, exactly as an output set adds them | (none) |
 
+<a id="default-sentences"></a>
+When a call is **refused because a budget is used up** (`conversation_ceiling` or `tenant_budget`), trying again cannot
+help, so the default sentence is a different one: `I'm sorry, I can't answer this because a usage limit has been reached.`
+It names no amount and no setting. A configured `fallbackMessage` is served instead, also on such a refusal, so avoid
+"try again" in it if the agent runs under a budget. The other refusals (the quota store or the delegation accounting
+could not be read, an unpriced model) keep the general default sentence.
+
 `onError` works without a `responseValidation` block (the defaults above apply), and the fallback fields work without `onError` (they shape the validation `fallback` action).
 
 **What is recorded.** The step gets `llm:fallback:<taskId>` = `true` for any fallback, and, for an absorbed failure, `llm:error:<taskId>` = `{class, message}`: the simple class name of the root cause and its message, with secrets redacted, URLs replaced by `[url]` and the text cut at 200 characters (never a request body or stack trace). Data the failed phase had already written to the step is marked uncommitted (see [Memory Policy](memory-policy.md)), and the audit ledger's model-response field is left empty rather than recording the fallback as something the model said. The Micrometer counter `eddi.llm.recovery` counts each one (`action=fallback`, `outcome=served`, `trigger=onError|validation`).
@@ -3581,7 +3656,7 @@ not a provider requirement.
 ### Model Misconfiguration
 
 - **Problem**: "Model not found" errors
-- **Solution**: Verify model names match those supported by the provider (e.g., "gpt-4o" for OpenAI, not "gpt4")
+- **Solution**: Verify model names match those supported by the provider (e.g., "gpt-6.2-sol" for OpenAI, not "gpt4")
 
 ### Timeout Issues
 
@@ -3620,7 +3695,7 @@ not a provider requirement.
 - **Solution**:
   - Verify `enableBuiltInTools: true` is set
   - Check `builtInToolsWhitelist` includes the desired tool
-  - Ensure the model supports tool calling (e.g., gpt-4o, not gpt-3.5-turbo)
+  - Ensure the model supports tool calling (e.g., gpt-6.2-sol, not gpt-3.5-turbo)
 
 ### Response Not Added to Output
 

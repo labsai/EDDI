@@ -85,7 +85,7 @@ export function isCascadeRequest(preview: ResolvedRequestPreview | null | undefi
  * for a redeploy, and a preview that showed none would understate the write.
  * Fractional numbers and other strings are refused by the backend (400).
  */
-function isTrue(value: unknown): boolean {
+export function isTrue(value: unknown): boolean {
   if (value === true) return true;
   if (typeof value === "string") return ["true", "True", "TRUE"].includes(value.trim());
   return typeof value === "number" && Number.isInteger(value) && value !== 0;

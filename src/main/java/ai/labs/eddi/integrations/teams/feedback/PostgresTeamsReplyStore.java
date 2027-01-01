@@ -29,7 +29,7 @@ import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.setUtc;
  * (app_id, conversation_id, message_id). Expiry is compared on this JVM's
  * clock, which wrote it; {@link #deleteExpired} is the retention sweep.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 @DefaultBean

@@ -63,7 +63,11 @@ public final class TurnToolCeiling {
      * hop, only the origin taint does). Under any ceiling they are refused, even
      * when the role names them. Matched like {@link EscalationGuard}, also behind a
      * namespace prefix. In-process delegation ({@code converseWithAgent}) and a
-     * follow-up ({@code scheduleFollowup}) are not listed: they carry the ceiling.
+     * follow-up ({@code schedule_followup}) are not listed: they carry the ceiling.
+     * <p>
+     * Every tool of EDDI's MCP server that runs a turn of an agent or a group
+     * belongs here: one that is missing lets a role that names it hand the mail's
+     * request to an agent with its full tool set.
      */
     public static final Set<String> SPAWNING_TOOLS = Set.of(
             // in-process LLM tools
@@ -71,9 +75,9 @@ public final class TurnToolCeiling {
             // EDDI's MCP server, reached through an MCP client connection
             "discuss_with_group", "start_group_discussion", "add_team_task", "create_schedule", "fire_schedule_now",
             "retry_failed_schedule", "create_team_cadence", "schedule_lesson_consolidation", "chat_with_agent", "talk_to_agent",
-            "create_conversation", "accept_team_handoff",
-            // they run group members, who use their own tools
-            "followup_with_member", "continue_group_discussion");
+            "chat_managed", "create_conversation", "accept_team_handoff",
+            // they run group members, who use their own tools, or an agent under test
+            "followup_with_member", "continue_group_discussion", "run_agent_tests");
 
     /**
      * EDDI endpoints that start or run another conversation (or a group

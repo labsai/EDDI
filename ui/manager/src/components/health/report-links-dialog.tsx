@@ -184,7 +184,10 @@ export function ReportLinksDialog({
   const { t } = useTranslation();
   return (
     <AccessibleDialog open={open} onClose={onClose} title={t("health.reports.title", "Owner report links")} maxWidth="max-w-2xl" testId="health-reports-dialog">
-      <ReportsBody agentId={agentId} canReadQuality={canReadQuality} />
+      {/* The dialog body has no padding of its own: without this the content ran flush to the edges. */}
+      <div className="p-5">
+        <ReportsBody agentId={agentId} canReadQuality={canReadQuality} />
+      </div>
     </AccessibleDialog>
   );
 }

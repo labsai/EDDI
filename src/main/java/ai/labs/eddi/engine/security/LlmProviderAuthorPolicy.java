@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.security;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.modules.llm.impl.CascadeCredentialPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.JlamaModelDirectory;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -71,7 +72,9 @@ import java.util.stream.Collectors;
  * passes: an editor may change the prompt of an administrator's Bedrock agent,
  * but not point it at another model, region or profile, and not add one. For a
  * restricted provider "exactly" means the provider together with every
- * parameter that selects the model, its location or its credentials.
+ * parameter that selects the model, its location or its credentials, as a
+ * redacted read shows them: one plaintext credential may take the place of
+ * another.
  * <p>
  * <b>A text scan of the document tree</b>, deliberately, like
  * {@link CallerTokenAuthorPolicy}: a provider is named in an LLM task, a
@@ -126,11 +129,15 @@ public class LlmProviderAuthorPolicy {
      * {@code publisher} is Vertex's legacy spelling of {@code location};
      * {@code servingType} switches OCI between on-demand models and a dedicated
      * endpoint; Azure OpenAI's {@code deploymentName} selects the deployment, and
-     * with it the model, behind the endpoint.
+     * with it the model, behind the endpoint. {@code organizationId} selects the
+     * account billed. Custom headers and query parameters carry credentials and can
+     * name a billing project; custom parameters are merged into the request body,
+     * where they can replace the model.
      */
     private static final List<String> POINTING_HINTS = List.of("model", "region", "profile", "compartment", "project", "location",
-            "endpoint", "url", "credential", "path", "directory", "authtoken", "apikey", "accesskey", "secretkey", "servingmode",
-            "servingtype", "publisher", "deployment");
+            "endpoint", "url", "credential", "path", "directory", "authtoken", "accesstoken", "apikey", "accesskey", "secretkey",
+            "servingmode", "servingtype", "publisher", "deployment", "organization", "customheaders", "customqueryparams",
+            "customparameters");
 
     private static final ObjectMapper TREE_MAPPER = new ObjectMapper();
 
@@ -214,6 +221,10 @@ public class LlmProviderAuthorPolicy {
      * non-administrator may not author and {@code stored} — the version it
      * replaces, or null for a new resource — did not already carry exactly that
      * setting.
+     * <p>
+     * Both are judged as a redacted read shows them: a plaintext credential counts
+     * as one whatever its value, so the answer depends only on what the caller can
+     * read. A changed reference is still a change.
      *
      * @param kind
      *            what is being stored, for the message
@@ -224,11 +235,11 @@ public class LlmProviderAuthorPolicy {
         if (!authorizationEnabled || candidate == null || callerIsAdmin()) {
             return;
         }
-        Facts wanted = facts(candidate);
+        Facts wanted = facts(candidate, true);
         if (wanted.isEmpty()) {
             return;
         }
-        Facts allowed = stored == null ? new Facts() : facts(stored);
+        Facts allowed = stored == null ? new Facts() : facts(stored, true);
         if (wanted.ambiguous || allowed.ambiguous) {
             // An element id that occurs twice no longer names one element: nothing is
             // carried over by it, so a privileged setting needs an administrator.
@@ -277,17 +288,54 @@ public class LlmProviderAuthorPolicy {
         private final Set<String> privileged = new TreeSet<>();
         /** Whether some array carries the same element id twice. */
         private boolean ambiguous;
+        /** The restricted chat providers, with the parameters that point them. */
+        private final List<ProviderPointing> chatPointing = new ArrayList<>();
+
+        void provider(String provider, Map<String, String> pointing, String path, boolean chat) {
+            privileged.add("provider|" + provider + "|" + encode(pointing) + AT + path);
+            if (chat) {
+                chatPointing.add(new ProviderPointing(provider, pointing));
+            }
+        }
 
         boolean isEmpty() {
             return privileged.isEmpty();
         }
     }
 
+    /**
+     * What every refusal of a restricted provider pointed by an editor's variable
+     * says. A wrapper that quotes only the message (a cascade listing its failed
+     * steps) is recognised by it, so the text is told by audience there too.
+     */
+    public static final String STEERED = "is read from a global variable that is not reserved for administrators";
+
+    /**
+     * A restricted chat provider somewhere in a document, and the parameters that
+     * point it, as written.
+     */
+    public record ProviderPointing(String provider, Map<String, String> parameters) {
+    }
+
+    /**
+     * Every restricted chat provider {@code document} names, found by the scan the
+     * authoring check uses: a cascade step counts with the parameters it merges,
+     * and the models that inherit a restricted task's provider count too. Asks
+     * nobody's permission; for the startup check.
+     */
+    public List<ProviderPointing> restrictedChatPointing(Object document) {
+        return List.copyOf(facts(document).chatPointing);
+    }
+
     Facts facts(Object document) {
+        return facts(document, false);
+    }
+
+    private Facts facts(Object document, boolean redacted) {
         JsonNode tree;
         try {
             String json = document instanceof String text ? text : jsonSerialization.serialize(document);
-            tree = TREE_MAPPER.readTree(json);
+            tree = TREE_MAPPER.readTree(redacted ? ConfigSecretRedactor.redactJson(json, Set.of()) : json);
         } catch (Exception e) {
             // Not inspectable means not provably harmless.
             Facts unknown = new Facts();
@@ -449,7 +497,7 @@ public class LlmProviderAuthorPolicy {
             if (!restrictedProviders.contains(provider)) {
                 continue;
             }
-            facts.privileged.add("provider|" + provider + "|" + encode(pointing(effective)) + AT + stepPath);
+            facts.provider(provider, pointing(effective), stepPath, true);
         }
     }
 
@@ -473,8 +521,7 @@ public class LlmProviderAuthorPolicy {
         JsonNode summarizerModel = limits != null && limits.isObject() ? limits.get("summarizerModel") : null;
         if (summarizerModel != null && summarizerModel.isValueNode() && !summarizerModel.isNull()
                 && !summarizerModel.asText().isBlank()) {
-            facts.privileged.add("provider|" + provider + "|" + encode(Map.of("summarizerModel", summarizerModel.asText())) + AT + path
-                    + "/toolResponseLimits");
+            facts.provider(provider, Map.of("summarizerModel", summarizerModel.asText()), path + "/toolResponseLimits", true);
         }
         JsonNode summary = task.get("conversationSummary");
         if (summary != null && summary.isObject()) {
@@ -482,7 +529,7 @@ public class LlmProviderAuthorPolicy {
             boolean inherits = own == null || own.isNull() || (own.isValueNode() && own.asText().isBlank());
             Map<String, String> pointing = pointing(settingsOf(summary));
             if (inherits && !pointing.isEmpty()) {
-                facts.privileged.add("provider|" + provider + "|" + encode(pointing) + AT + path + "/conversationSummary");
+                facts.provider(provider, pointing, path + "/conversationSummary", true);
             }
         }
     }
@@ -502,11 +549,19 @@ public class LlmProviderAuthorPolicy {
         return object.toString();
     }
 
+    /**
+     * Whether a parameter of this name points a provider somewhere: its model,
+     * region, endpoint, profile, deployment or credential.
+     */
+    public static boolean isPointing(String parameter) {
+        String lower = parameter.toLowerCase(Locale.ROOT);
+        return POINTING_HINTS.stream().anyMatch(lower::contains);
+    }
+
     private static Map<String, String> pointing(Map<String, String> settings) {
         Map<String, String> pointing = new TreeMap<>();
         settings.forEach((key, value) -> {
-            String lower = key.toLowerCase(Locale.ROOT);
-            if (POINTING_HINTS.stream().anyMatch(lower::contains)) {
+            if (isPointing(key)) {
                 pointing.put(key, value);
             }
         });
@@ -559,7 +614,7 @@ public class LlmProviderAuthorPolicy {
             jlamaPaths(settings, path, facts);
         }
         if (isRestricted(node, provider)) {
-            facts.privileged.add("provider|" + provider + "|" + encode(pointing(settings)) + AT + path);
+            facts.provider(provider, pointing(settings), path, !isEmbedding(node, provider));
         }
     }
 
@@ -593,11 +648,13 @@ public class LlmProviderAuthorPolicy {
     }
 
     private boolean isRestricted(JsonNode node, String provider) {
+        return (isEmbedding(node, provider) ? restrictedEmbeddingProviders : restrictedProviders).contains(provider);
+    }
+
+    /** Whether {@code provider} is what this object embeds with. */
+    private static boolean isEmbedding(JsonNode node, String provider) {
         JsonNode embedding = node.get(EMBEDDING_PROVIDER_FIELD);
-        if (embedding != null && embedding.isTextual() && provider.equals(embedding.asText().trim().toLowerCase(Locale.ROOT))) {
-            return restrictedEmbeddingProviders.contains(provider);
-        }
-        return restrictedProviders.contains(provider);
+        return embedding != null && embedding.isTextual() && provider.equals(embedding.asText().trim().toLowerCase(Locale.ROOT));
     }
 
     /** The restricted or Jlama provider this object names, lower-cased, or null. */

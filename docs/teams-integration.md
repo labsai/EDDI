@@ -1,6 +1,6 @@
 # Microsoft Teams Integration
 
-> **Since**: v6.7.0
+> **Since**: v6.8.0
 
 A **Teams integration** connects an EDDI agent to Microsoft Teams through an Azure Bot. People chat with the bot in
 personal chats, group chats and channel threads, and every message they send starts one agent turn; the answer is
@@ -118,11 +118,14 @@ most three digits each, without leading zeros.
 
 1. **Authentication.** Every request carries a Bot Connector JWT, and it is validated as the Bot Connector
    authentication documentation requires: `RS256` only (`none` and `HS256` are refused before any key is looked up),
-   a signature by a key from `https://login.botframework.com/v1/.well-known/openidconfiguration` (refreshed every
-   24 hours and once, rate-limited, for an unknown key id), `iss` `https://api.botframework.com`, `aud` the app id of a
+   a signature by a key from `https://login.botframework.com/v1/.well-known/openidconfiguration` (renewed in the
+   background after 12 hours; past 24 hours the first message waits up to 5 seconds for the renewal; an unknown key id
+   causes a fetch at most every five minutes, or every minute while the last fetch failed), `iss` `https://api.botframework.com`, `aud` the app id of a
    configured integration, `exp` / `nbf` with five minutes of skew, a `serviceurl` claim equal to the activity's
    `serviceUrl`, and the signing key endorsed for the activity's channel (`msteams`). There is no setting to switch
-   any check off. A refused request gets 401 (403 for a missing endorsement).
+   any check off. A refused request gets 401 (403 for a missing endorsement). When the key is not known and the last
+   fetch of the keys failed or is still running, the answer is 503 (`eddi_teams_requests_refused_total{reason="keys_unavailable"}`):
+   the message was not judged, and whether Microsoft sends it again is up to Microsoft.
 2. **Acknowledgement.** A verified activity is de-duplicated by app id, conversation and activity id (shared across
    nodes in cluster mode, cache `teams-activity-dedup`), answered 200 at once, and processed in the background. Two
    outcomes matter for whether Teams sends it again:
@@ -147,7 +150,11 @@ most three digits each, without leading zeros.
    chat (24 hours from its last message), so a trigger keyword chooses it only on the first message. A target removed
    from the integration stops answering at once: the conversation is routed afresh.
 5. **The turn.** Each (conversation, user, agent) has one EDDI conversation, replaced by a fresh one if it has ended.
-   The user is `teams:<tenantId>:<aadObjectId>`: the user's Entra object id, stable across chats. This is a channel
+   The user is `teams:<appId>:<tenantId>:<aadObjectId>`: the bot's application id, the tenant, and the user's Entra
+   object id, stable across chats. The bot is part of the id because it is the one part Microsoft vouches for (the
+   request's token is issued for that bot); the tenant and the object id are what the activity says. So one person
+   who talks to two bots is two EDDI users, each with their own memories, and a bot can never be given another
+   bot's users. An approver list that names Teams users uses this form. This is a channel
    identity, not an authenticated EDDI login, so a `PER_USER` connection is never resolved for it. Messages without an
    Entra object id (other bots, and any sender Teams delivers without one) are ignored.
 6. **The answer** is posted in the same conversation if it arrives within `eddi.teams.request-timeout-seconds`. After
@@ -157,14 +164,16 @@ most three digits each, without leading zeros.
    whose text renders empty is replaced by a short "finished without a text reply" notice, so the user is not left
    waiting.
    Text longer than 20,000 characters is split, so each message stays under the 80 KB Teams guarantees to deliver. Sends are paced to Teams' per-conversation limits (7 a second, 8 in 2 seconds, 60 in
-   30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff. The token comes from the connection
+   30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff, as is a connection that could not be made.
+   A connection lost after the request may have left is not retried, because Teams may have posted the message already;
+   the user is told to ask again if the answer is not there. The token comes from the connection
    on every send, with the activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where
    it may go.
 
 ## AI label and feedback buttons
 
 An agent's answer is posted with Teams' **AI generated** label (the `AIGeneratedContent` message entity), unless the
-integration sets `aiLabel` to `false`. EDDI's own notices (help, errors, "waiting for approval") carry no label.
+integration sets `aiLabel` to `false`. An answer posted after an approval has the label but no feedback buttons. EDDI's own notices (help, errors, "waiting for approval") carry no label.
 
 **Feedback buttons** (thumbs up and down) appear under an answer when the agent version that gave it takes reply
 ratings, `ratingConfig.messageRating.enabled` — see [Conversation Ratings](conversation-ratings.md). The agent designer
@@ -195,11 +204,19 @@ Citations (Teams' numbered sources under an answer) are not sent yet: the knowle
 recorded in a form a channel can read.
 
 A paused conversation (HITL) answers with a notice; approval cards in Teams are not available yet, so a reviewer
-decides in the Manager, over REST or MCP. Group-discussion targets are not supported in Teams yet. Being added to a
-conversation posts a short welcome.
+decides in the Manager, over REST or MCP. The outcome is then posted in the same chat or channel thread, followed by the
+agent's answer when it was approved. It is sent only while the bot is still in the conversation, an integration still
+serves the app and accepts the tenants of the user and of the conversation, and its connection is the app's own;
+otherwise the reason is logged and the answer stays in the conversation's history. The delivery is best effort: a send
+that still fails after its retries, or whose outcome is unknown, is logged and not repeated later, so the chat can show
+nothing, or only the first part of a long answer. When the agent is no longer a target
+of the integration, the outcome is posted without the answer. When the resumed turn stops for another approval, nothing
+is posted: the user sees the waiting notice again with their next message.
+
+Group-discussion targets are not supported in Teams yet. Being added to a conversation posts a short welcome.
 
 The last verified `serviceUrl` and ids of each conversation are stored (`teams_conversation_references`), for messages
-sent later. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.
+sent later, such as the outcome of an approval. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.
 
 ## Settings
 

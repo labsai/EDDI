@@ -53,10 +53,10 @@ import static com.mongodb.client.model.Updates.set;
  * <p>
  * <b>Every collection is read from the primary with majority read concern and
  * written with majority write concern</b>, whatever the client defaults are.
- * The client is built with {@code ReadPreference.nearest()}
- * ({@code PersistenceModule}): a lagging secondary would answer "no tombstone"
- * for one the erasure has already committed, and the guarantee would rest on
- * replication lag.
+ * The client default is primary too ({@code PersistenceModule}), but this
+ * guarantee does not rest on a default: a lagging secondary would answer "no
+ * tombstone" for one the erasure has already committed, and the guarantee would
+ * rest on replication lag.
  * <p>
  * <b>The point reads the guard decides on — a tombstone by {@code _id}, a meta
  * value by {@code _id} — use linearizable read concern</b> on a replica set or

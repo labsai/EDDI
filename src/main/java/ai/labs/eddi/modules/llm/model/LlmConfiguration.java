@@ -165,7 +165,7 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * Context-bound keys: "usermemory", "conversationRecall", "artifacts",
          * "group_tasks" and the dynamic-agent tools "create_sub_agent",
          * "converse_with_agent", "find_agents_by_capability", "recruit_agent",
-         * "teardown_agent". See docs/langchain.md.
+         * "teardown_agent", "delegate_to_group". See docs/langchain.md.
          */
         private List<String> builtInToolsWhitelist;
 
@@ -2107,6 +2107,13 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * what the {@code "fallback"} action always substituted.
          */
         public static final String DEFAULT_FALLBACK_MESSAGE = "I'm sorry, I wasn't able to generate a complete response. Please try again.";
+
+        /**
+         * The default when the model call was refused because a budget is used up
+         * (conversation cost ceiling or tenant budget): trying again cannot help. It
+         * names no amount and no setting.
+         */
+        public static final String DEFAULT_USAGE_LIMIT_MESSAGE = "I'm sorry, I can't answer this because a usage limit has been reached.";
 
         /**
          * The text served when a {@code "fallback"} action fires or the task's

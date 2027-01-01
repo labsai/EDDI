@@ -107,9 +107,63 @@ public interface DelegationBudget {
 
         /**
          * The caller stopped waiting while the delegated turn may still run: hold
-         * {@code usd} for the rest of this turn instead of the whole allowance.
+         * {@code usd} for the rest of this turn instead of the whole allowance. The
+         * difference is what the caller has charged.
          */
         void keep(double usd);
+
+        /**
+         * As {@link #release}, for a turn that is over with {@code chargedUsd} charged
+         * in all, which may follow {@link #keep}. What the callee's own delegations may
+         * still cost stays held.
+         */
+        default void finish(double chargedUsd) {
+            release();
+        }
+
+        /**
+         * The caller is being cut off and may not get to store a charge: nothing is
+         * charged, and the stored allowance alone accounts for the delegation.
+         *
+         * @return false when there is no stored allowance; settle as usual then
+         */
+        default boolean abandon() {
+            return false;
+        }
+
+        /** Marks the turns of this delegation in the context handed to the callee. */
+        default void mark(Map<String, Context> context) {
+        }
+
+        /**
+         * The delegation runs in {@code conversationId}.
+         *
+         * @return false when that could not be stored with the allowance: a message not
+         *         yet sent must then not be sent
+         */
+        default boolean started(String conversationId) {
+            return true;
+        }
+
+        /**
+         * Charges {@code usd} of this delegation to {@code budget}. A stored allowance
+         * notes it in the same write, so no snapshot holds one without the other.
+         */
+        default void charge(DelegationBudget budget, double usd) {
+            budget.charge(usd);
+        }
+
+        /** The delegated message is about to be sent; until then only a start ran. */
+        default void messageSent() {
+        }
+
+        /**
+         * Whether the delegation is refused (allowance {@code 0}) because the allowance
+         * store failed, not because nothing is left.
+         */
+        default boolean storeUnavailable() {
+            return false;
+        }
     }
 
     /**
@@ -167,11 +221,13 @@ public interface DelegationBudget {
      * still spent: charging only from {@code costBefore} would charge nothing and
      * free the hold while the callee had already spent it. A read that succeeds is
      * charged as it stands.
+     *
+     * @return what was charged
      */
-    static void settleUnfinished(DelegationBudget budget, Hold hold, IConversationService conversationService, String conversationId,
-                                 double costBefore, double knownCost, OptionalDouble allowance, boolean stillRunning) {
+    static double settleUnfinished(DelegationBudget budget, Hold hold, IConversationService conversationService, String conversationId,
+                                   double costBefore, double knownCost, OptionalDouble allowance, boolean stillRunning) {
         if (budget == null) {
-            return;
+            return 0.0;
         }
         double observed = 0.0;
         if (conversationId != null) {
@@ -180,18 +236,23 @@ public interface DelegationBudget {
                 now = Double.isFinite(knownCost) && knownCost > costBefore ? knownCost : costBefore;
             }
             observed = Double.isFinite(now - costBefore) && now - costBefore > 0.0 ? now - costBefore : 0.0;
-            budget.charge(observed);
+            if (hold != null) {
+                hold.charge(budget, observed);
+            } else {
+                budget.charge(observed);
+            }
         }
         double rest = allowance != null && allowance.isPresent() ? Math.max(0.0, allowance.getAsDouble() - observed) : 0.0;
         if (hold != null) {
             if (stillRunning && conversationId != null && rest > 0.0) {
                 hold.keep(rest);
             } else {
-                hold.release();
+                hold.finish(observed);
             }
         } else if (stillRunning && conversationId != null && rest > 0.0) {
             budget.reserve(rest);
         }
+        return observed;
     }
 
     /**
@@ -295,17 +356,20 @@ public interface DelegationBudget {
      */
     static void settlePaused(DelegationBudget budget, Hold hold, double spent, OptionalDouble allowance) {
         double charged = Double.isFinite(spent) && spent > 0.0 ? spent : 0.0;
-        if (budget != null) {
-            budget.charge(charged);
-        }
         if (hold == null) {
+            if (budget != null) {
+                budget.charge(charged);
+            }
             return;
+        }
+        if (budget != null) {
+            hold.charge(budget, charged);
         }
         double rest = allowance != null && allowance.isPresent() ? Math.max(0.0, allowance.getAsDouble() - charged) : 0.0;
         if (rest > 0.0) {
             hold.keep(rest);
         } else {
-            hold.release();
+            hold.finish(charged);
         }
     }
 

@@ -36,7 +36,8 @@ public class OAuthConfig {
 
     /**
      * JOSE header carrying the base64url SHA-256 thumbprint of the client
-     * certificate (RFC 7515 §4.1.8). What Microsoft Entra asks for today.
+     * certificate (RFC 7515 §4.1.8). The header Microsoft Entra's
+     * certificate-credentials page documents.
      */
     public static final String THUMBPRINT_X5T_S256 = "x5t#S256";
 
@@ -146,6 +147,18 @@ public class OAuthConfig {
      * SHA-1 thumbprint in {@code x5t#S256} is refused at save time.
      */
     private String certificateThumbprintHeader = THUMBPRINT_X5T_S256;
+
+    /**
+     * The JWS {@code alg} a {@link #CLIENT_AUTH_PRIVATE_KEY_JWT} client assertion
+     * is signed with, as its {@link ClientAssertionAlgorithm#jwsName()}:
+     * {@code RS256} (default) or {@code PS256}. Both need an RSA key of at least
+     * 2048 bits. A string rather than the enum, so a value this build does not know
+     * is refused with a message rather than failing to deserialize. Null or absent
+     * means RS256, so a stored connection keeps signing as it did. Any other flow
+     * tolerates only the default: an {@code OAUTH2_JWT_BEARER} grant assertion is
+     * always RS256, which is what Google accepts.
+     */
+    private String clientAssertionAlgorithm = ClientAssertionAlgorithm.DEFAULT.jwsName();
 
     /**
      * How a {@link Binding#MAILBOX} grant's provider account is proven to be the
@@ -274,6 +287,14 @@ public class OAuthConfig {
 
     public void setCertificateThumbprintHeader(String certificateThumbprintHeader) {
         this.certificateThumbprintHeader = certificateThumbprintHeader;
+    }
+
+    public String getClientAssertionAlgorithm() {
+        return clientAssertionAlgorithm;
+    }
+
+    public void setClientAssertionAlgorithm(String clientAssertionAlgorithm) {
+        this.clientAssertionAlgorithm = clientAssertionAlgorithm;
     }
 
     /**

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IResourceSource.AgentSourceData;
 import ai.labs.eddi.backup.IResourceSource.ExtensionSourceData;
@@ -450,6 +451,22 @@ class UpgradeExecutorSyncTest {
         verify(agentStore).updateAgent(eq(AGENT), eq(5), agent.capture(), eq(false));
         assertTrue(agent.getValue().getSecurity().isSignInterAgentMessages());
         assertTrue(result.warnings().isEmpty(), result.warnings().toString());
+    }
+
+    @Test
+    @DisplayName("a sync that turns a signing target's signing off writes it into the ledger's administrative actions")
+    void turningSigningOffIsRecorded() throws Exception {
+        var targetSecurity = new AgentConfiguration.SecurityConfig();
+        targetSecurity.setSignInterAgentMessages(true);
+        targetAgent.setSecurity(targetSecurity);
+        when(agentStore.signingKeyProblem(AGENT)).thenReturn("Signing key v1 is Ed25519, weaker than ML-DSA-65.");
+        var recorder = mock(AdminActionRecorder.class);
+        executor.useSigningAudit(recorder);
+
+        syncAgentThatSigns();
+
+        verify(recorder).record("SIGNING_OFF", "/agentstore/agents/" + AGENT, Map.of(), "UpgradeExecutor#sync", 200,
+                IRestAgentStore.resourceURI + AGENT + "?version=6", null);
     }
 
     private UpgradeResult syncAgentThatSigns() throws Exception {

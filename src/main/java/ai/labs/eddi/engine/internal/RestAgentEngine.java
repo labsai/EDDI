@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.runtime.ConversationQueueRefusedException;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
+import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.agents.AgentConfigurationCache;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -35,7 +38,10 @@ import ai.labs.eddi.engine.memory.ConversationLogGenerator;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
+import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
@@ -49,6 +55,7 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.ClientContextGuard;
+import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
@@ -83,6 +90,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static ai.labs.eddi.engine.internal.RestAgentManagement.KEY_LANG;
 import static ai.labs.eddi.engine.model.Context.ContextType.string;
@@ -237,7 +245,11 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
             Throwable refusal = AgentConfigurationRefusal.find(e);
             if (refusal != null) {
-                return configurationRefused(agentId, refusal);
+                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail(agentId));
+            }
+            Response secretRefusal = startSecretRefusal(agentId, e, () -> callerSeesConfigurationDetail(agentId));
+            if (secretRefusal != null) {
+                return secretRefusal;
             }
             if (AgentStartFailure.find(e) != null) {
                 return startTurnFailed(agentId, e);
@@ -255,7 +267,11 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
             Throwable refusal = AgentConfigurationRefusal.find(e);
             if (refusal != null) {
-                return configurationRefused(agentId, refusal);
+                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail(agentId));
+            }
+            Response secretRefusal = startSecretRefusal(agentId, e, () -> callerSeesConfigurationDetail(agentId));
+            if (secretRefusal != null) {
+                return secretRefusal;
             }
             throw e;
         }
@@ -290,19 +306,152 @@ public class RestAgentEngine implements IRestAgentEngine {
      * already answers its 503 with, so a client reads the code and shows the
      * sentence. The message is the refusal's own — written to name the call and the
      * reference, never a value — redacted again and bounded, with no stack trace. A
-     * say turn already reports the same sentence in its {@code taskErrors}.
+     * say turn reports the same sentence in its {@code taskErrors}, to the same
+     * audience ({@link ConfigurationDetailAudience}).
      */
     static Response configurationRefused(String agentId, Throwable refusal) {
-        String message = SecretRedactionFilter.redact(String.valueOf(refusal.getMessage()));
-        if (message.length() > MAX_REFUSAL_MESSAGE_CHARS) {
-            message = message.substring(0, MAX_REFUSAL_MESSAGE_CHARS) + "...";
-        }
+        return configurationRefused(agentId, refusal, true);
+    }
+
+    /**
+     * {@link #configurationRefused(String, Throwable)}, telling the reason only to
+     * a caller who may see how the agent is configured.
+     *
+     * @param detailed
+     *            whether the caller is an administrator, or an editor who may view
+     *            this agent's configuration. Anyone else may start a conversation
+     *            (an {@code eddi-user}, or an editor who holds only USE on the
+     *            agent) but must not be shown the agent's vault reference names,
+     *            its id or the administrator call that fixes it: they get the code
+     *            and a generic sentence, and the full reason goes to the server log
+     *            as before.
+     */
+    static Response configurationRefused(String agentId, Throwable refusal, boolean detailed) {
+        String message = boundedRefusalMessage(refusal);
         LOGGER.warnf("Conversation start of agent %s refused by its configuration: %s", sanitize(agentId), sanitize(message));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", AGENT_MISCONFIGURED);
-        body.put("message", message);
+        body.put("message", detailed ? message : GENERIC_MISCONFIGURED_MESSAGE);
         body.put("retryable", false);
         return Response.status(UNPROCESSABLE_CONTENT).type(MediaType.APPLICATION_JSON).entity(body).build();
+    }
+
+    static final String GENERIC_MISCONFIGURED_MESSAGE = "This agent's configuration cannot run, so no conversation was created. "
+            + "An administrator can see the reason in the server log.";
+    static final String GENERIC_NOT_GRANTED_MESSAGE = "This agent is not allowed to use a secret it needs, so no conversation was created. "
+            + "Ask an administrator to check the agent's secret grants.";
+    static final String GENERIC_CHANGING_MESSAGE = "A secret this agent needs is being changed. Retry shortly.";
+
+    /**
+     * Whether the caller may read why a conversation start was refused by the
+     * agent's configuration: an administrator (or anyone, with authorization off),
+     * or an editor who may also VIEW this agent. The role alone is not enough:
+     * starting a conversation takes only USE, so an editor of another workspace can
+     * reach this answer for a configuration they may not read. See
+     * {@link #configurationRefused(String, Throwable, boolean)}.
+     */
+    private boolean callerSeesConfigurationDetail(String agentId) {
+        if (resourceAccessGuard.isAdmin()) {
+            return true;
+        }
+        if (identity == null || !identity.hasRole("eddi-editor")) {
+            return false;
+        }
+        try {
+            return resourceAccessGuard.hasAccess(agentId, AccessLevel.VIEW);
+        } catch (RuntimeException e) {
+            // The refusal is still answered; only its detail is withheld.
+            LOGGER.warnf("Could not check view access to agent %s for a refused start: %s", sanitize(agentId), sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    /**
+     * Who the caller is for the detail of a refused turn.
+     * {@link #startConversation} asks on the request thread
+     * ({@link #callerSeesConfigurationDetail}); a turn's answer is written on the
+     * pipeline's.
+     */
+    private ConfigurationDetailAudience detailAudience() {
+        return ConfigurationDetailAudience.of(identity, resourceAccessGuard);
+    }
+
+    private static String boundedRefusalMessage(Throwable refusal) {
+        String message = SecretRedactionFilter.redact(String.valueOf(refusal.getMessage()));
+        return message.length() > MAX_REFUSAL_MESSAGE_CHARS ? message.substring(0, MAX_REFUSAL_MESSAGE_CHARS) + "..." : message;
+    }
+
+    /**
+     * The {@code error} code of a conversation start refused because a vault secret
+     * its start turn resolves is not granted to the agent ({@code 403}).
+     */
+    static final String SECRET_NOT_GRANTED = "secret_not_granted";
+
+    /**
+     * The {@code error} code of a conversation start whose start turn met a secret
+     * that was being changed, or whose grant could not be read, while it was
+     * resolved ({@code 503}).
+     */
+    static final String SECRET_CHANGING = "secret_changing";
+
+    /**
+     * The typed answer for a start turn that a vault grant check refused, or
+     * {@code null} when {@code failure}'s cause chain carries no such refusal.
+     * <p>
+     * The grant is checked whenever a secret is resolved, so a refusal on the
+     * {@code CONVERSATION_START} turn reaches this endpoint wrapped in a
+     * {@link ResourceStoreException}, which bypassed
+     * {@code SecretNotGrantedExceptionMapper}: the caller got a bare 500 for what
+     * is a configuration fact. Each kind answers in this endpoint's flat envelope:
+     * <ul>
+     * <li>a secret that does not exist (an LLM task's vault key that was deleted)
+     * &mdash; {@code 422 agent_misconfigured}, like every other configuration
+     * refusal of the start turn: no grant change fixes it;</li>
+     * <li>a secret whose grant leaves the agent out &mdash; {@code 403
+     * secret_not_granted}, the status every grant refusal that escapes a REST
+     * endpoint answers; the message names the grant call that fixes it;</li>
+     * <li>a secret that was being changed, or whose grant could not be read &mdash;
+     * {@code 503 secret_changing}, retryable.</li>
+     * </ul>
+     * The message is the refusal's own &mdash; built from the reference and the
+     * agent, never a value &mdash; redacted again and bounded, for an administrator
+     * or an editor who may view the agent; anyone else gets a generic sentence (see
+     * {@link #configurationRefused(String, Throwable, boolean)}).
+     */
+    static Response startSecretRefusal(String agentId, Throwable failure, BooleanSupplier detailAllowed) {
+        SecretResolver.SecretNotGrantedException refused = null;
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < AgentConfigurationRefusal.MAX_CAUSE_DEPTH; depth++) {
+            if (current instanceof SecretResolver.SecretNotGrantedException secretRefusal) {
+                refused = secretRefusal;
+                break;
+            }
+            Throwable cause = current.getCause();
+            current = cause == current ? null : cause;
+        }
+        if (refused == null) {
+            return null;
+        }
+        // Asked only once there is a refusal to describe: it reads the descriptor.
+        boolean detailed = detailAllowed.getAsBoolean();
+        if (refused instanceof SecretResolver.SecretMissingException) {
+            return configurationRefused(agentId, refused, detailed);
+        }
+        String message = boundedRefusalMessage(refused);
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (refused instanceof SecretResolver.SecretChangingException) {
+            LOGGER.warnf("Conversation start of agent %s deferred: %s", sanitize(agentId), sanitize(message));
+            body.put("error", SECRET_CHANGING);
+            body.put("message", detailed ? message : GENERIC_CHANGING_MESSAGE);
+            body.put("retryable", true);
+            return Response.status(Response.Status.SERVICE_UNAVAILABLE).type(MediaType.APPLICATION_JSON).header("Retry-After", "5")
+                    .entity(body).build();
+        }
+        LOGGER.warnf("Conversation start of agent %s refused by a vault grant: %s", sanitize(agentId), sanitize(message));
+        body.put("error", SECRET_NOT_GRANTED);
+        body.put("message", detailed ? message : GENERIC_NOT_GRANTED_MESSAGE);
+        body.put("retryable", false);
+        return Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON).entity(body).build();
     }
 
     /** The {@code error} code of a conversation start whose start turn failed. */
@@ -399,7 +548,7 @@ public class RestAgentEngine implements IRestAgentEngine {
             if (snapshot != null) {
                 snapshot.setAgentName(agentDisplayNameResolver.resolve(snapshot.getAgentId(), snapshot.getAgentVersion()));
             }
-            return snapshot;
+            return detailAudience().render(snapshot);
         } catch (ResourceStoreException e) {
             LOGGER.error(e.getLocalizedMessage(), e);
             throw new InternalServerErrorException("Failed to read conversation");
@@ -559,21 +708,24 @@ public class RestAgentEngine implements IRestAgentEngine {
             return Response.status(Response.Status.GONE).entity("Conversation has ended").build();
         }
         String reason;
-        if (state == ConversationState.AWAITING_HUMAN) {
+        if (snapshot.getError() != null && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code())) {
+            // Says itself why nothing ran and what comes next; repeating it cannot help.
+            reason = snapshot.getError().message();
+        } else if (state == ConversationState.AWAITING_HUMAN) {
             reason = resume
-                    ? "Conversation is awaiting human approval — your decision was not applied;"
-                            + " decide again via POST /agents/" + conversationId + "/resume (or cancel)"
+                    ? "Conversation is awaiting human approval — your decision was not applied, or only in part"
+                            + " (a call that already ran is not run again); decide again via POST /agents/" + conversationId + "/resume (or cancel)"
                     : "Conversation is awaiting human approval — your message was not processed;"
                             + " a reviewer must resolve it via POST /agents/" + conversationId + "/resume (or cancel)";
         } else if (state == ConversationState.IN_PROGRESS) {
-            reason = "Conversation is processing another turn — your " + (resume ? "decision was not applied" : "message was not processed")
+            reason = "Conversation is processing another turn — your " + (resume ? "decision was not fully applied" : "message was not processed")
                     + "; retry shortly";
         } else {
             // Idle, yet skipped: the conversation changed while the message was
             // queued (a superseded rerun, or a turn that could not be rebuilt over
             // the current conversation). Retrying blindly is not necessarily right.
             reason = "The conversation changed while your " + (resume ? "decision" : "message") + " was queued — it was not "
-                    + (resume ? "applied" : "processed") + "; reload the conversation before sending it again";
+                    + (resume ? "fully applied" : "processed") + "; reload the conversation before sending it again";
         }
         var conflict = Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity(reason);
         if (state == ConversationState.IN_PROGRESS) {
@@ -605,6 +757,9 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
         }
 
+        // Captured here: the answer is written on the pipeline's thread.
+        var audience = detailAudience();
+
         // onSkipped: the queued turn was dropped without consuming the input
         // (pause/busy committed after the request was accepted) — answer honestly
         // with 409 instead of letting the request run into the timeout handler.
@@ -620,6 +775,7 @@ public class RestAgentEngine implements IRestAgentEngine {
                     response.resume(notStoredResponse(error));
                     return;
                 }
+                snapshot = audience.render(snapshot);
                 Long retryAfterSeconds = error != null ? error.retryAfterSeconds() : null;
                 if (retryAfterSeconds != null) {
                     response.resume(Response.ok(snapshot).header("Retry-After", retryAfterSeconds).build());
@@ -645,7 +801,7 @@ public class RestAgentEngine implements IRestAgentEngine {
         try {
             conversationService.say(conversationId, returnDetailed, returnCurrentStepOnly, returningFields, inputData, rerunOnly, responseHandler);
         } catch (AgentMismatchException e) {
-            LOGGER.warn("Agent mismatch for conversation " + conversationId + ": " + e.getMessage());
+            LOGGER.warn("Agent mismatch for conversation " + sanitize(conversationId) + ": " + sanitize(e.getMessage()));
             response.resume(Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity("Agent version mismatch").build());
         } catch (AgentDeploymentFailedException e) {
             // Before its superclass: a deployment that failed on the server is a server
@@ -654,7 +810,7 @@ public class RestAgentEngine implements IRestAgentEngine {
             response.resume(Response.status(Response.Status.SERVICE_UNAVAILABLE).type(MediaType.APPLICATION_JSON)
                     .entity(Map.of("error", AGENT_DEPLOYMENT_FAILED, "message", "The agent's deployment failed on the server")).build());
         } catch (AgentNotReadyException e) {
-            LOGGER.warn("Agent not ready for conversation " + conversationId + ": " + e.getMessage());
+            LOGGER.warn("Agent not ready for conversation " + sanitize(conversationId) + ": " + sanitize(e.getMessage()));
             response.resume(new NotFoundException("Agent is not deployed or not ready"));
         } catch (InputTooLargeException e) {
             // Resumed through the AsyncResponse, so InputTooLargeExceptionMapper never
@@ -736,7 +892,12 @@ public class RestAgentEngine implements IRestAgentEngine {
             // status/body/Retry-After mirror the mapper verbatim. Without this,
             // POST /agents/{agentId}/conversations answered a draining node with 503
             // while say()/rerun answered 500, and clients keyed on 503 never failed over.
-            LOGGER.warnf("Turn rejected for conversation %s: %s", sanitize(conversationId), e.getMessage());
+            if (e instanceof ConversationQueueRefusedException) {
+                // The coordinator logged this one at WARN already.
+                LOGGER.debugf("Turn rejected for conversation %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
+            } else {
+                LOGGER.warnf("Turn rejected for conversation %s: %s", sanitize(conversationId), e.getMessage());
+            }
             response.resume(Response.status(Response.Status.SERVICE_UNAVAILABLE)
                     .entity(Map.of("error", "capacity_exceeded",
                             "message", e.getMessage() != null ? e.getMessage() : "Service temporarily unavailable"))
@@ -967,10 +1128,12 @@ public class RestAgentEngine implements IRestAgentEngine {
                 || (returningFields != null && !returningFields.isEmpty());
         ConversationResponseHandler handler = null;
         if (wantsReply) {
+            var audience = detailAudience();
             handler = new ConversationResponseHandler() {
                 @Override
                 public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                     TurnError error = snapshot.getError();
+                    snapshot = audience.render(snapshot);
                     Long retryAfterSeconds = error != null ? error.retryAfterSeconds() : null;
                     if (retryAfterSeconds != null) {
                         response.resume(Response.ok(snapshot).header("Retry-After", retryAfterSeconds).build());
@@ -1174,11 +1337,12 @@ public class RestAgentEngine implements IRestAgentEngine {
                 // pause stored before a filter improvement stops leaking.
                 // See ConversationMemoryUtilities#sanitizePendingToolCallsForApprover.
                 var sanitized = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(snapshot);
-                // The compiled system prompt is the agent's configuration: an owner or
-                // approver without VIEW on the agent gets the snapshot without it, as on
-                // the raw conversation read.
-                if (resourceAccessGuard != null
-                        && (snapshot.getAgentId() == null || !resourceAccessGuard.hasAccess(snapshot.getAgentId(), AccessLevel.VIEW))) {
+                // Why a configuration was refused (vault references, a steered provider) and
+                // the compiled system prompt are for the configuration's audience only, as
+                // on the raw read. The errors before stripAuditData, which removes the
+                // record strip() judges entries by.
+                if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
+                    RestrictedTaskErrors.strip(sanitized);
                     ConversationMemoryUtilities.stripAuditData(sanitized);
                 }
                 return Response.ok(sanitized).build();
@@ -1209,7 +1373,11 @@ public class RestAgentEngine implements IRestAgentEngine {
             summary.put("planHash", planHash != null ? planHash : "");
             summary.put("pauseReason", paused && snapshot.getHitlPauseReason() != null ? snapshot.getHitlPauseReason() : "");
             summary.put("timeoutPolicy", paused && snapshot.getHitlTimeoutPolicy() != null ? snapshot.getHitlTimeoutPolicy().name() : "");
-            summary.put("approvalTimeout", paused && snapshot.getHitlApprovalTimeout() != null ? snapshot.getHitlApprovalTimeout() : "");
+            // Only under a finite policy: a deadline that never fires is not one to render.
+            String reportedTimeout = paused && snapshot.getHitlTimeoutPolicy() != null
+                    ? HitlTimeoutPolicy.reportedTimeout(snapshot.getHitlTimeoutPolicy().name(), snapshot.getHitlApprovalTimeout())
+                    : null;
+            summary.put("approvalTimeout", reportedTimeout != null ? reportedTimeout : "");
             // Structured pauseDetails (Task 11) — computed at read time, never
             // persisted. Absent entirely once the conversation is no longer
             // paused, same suppression rule as the bookmark fields above.
@@ -1263,14 +1431,16 @@ public class RestAgentEngine implements IRestAgentEngine {
             callView.put("toolName", call.getToolName());
             callView.put("source", call.getSource());
             // ONLY the redacted, capped value is ever surfaced here — never
-            // call.getArgumentsRaw(). Re-redacted through the CURRENT filter at
+            // call.getArgumentsRaw() itself. Redacted through the CURRENT filter at
             // serve time: argumentsRedacted was computed once, at pause time, so a
             // pause stored before a filter improvement (e.g. the underscored
             // sk-ant fix) would otherwise keep serving its old, leaky redaction.
-            callView.put("arguments", SecretRedactionFilter.redact(call.getArgumentsRedacted()));
+            HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
+            callView.put("arguments", shown.text());
             // A pause written before argsTruncated covered the shown copy is judged again
             // here, so its approver is told the call will not run (as the resume does).
-            callView.put("argsTruncated", HitlToolCallPreview.argsTruncated(call));
+            callView.put("argsTruncated", shown.truncated());
+            callView.put("argsNotShownReason", shown.reason());
             callView.put("gateReason", call.getGateReason());
             // A call a mandatory, argument-aware rule gated: why it is asked and whose
             // decision it needs. Server-built text only; absent for every other call.
@@ -1328,10 +1498,10 @@ public class RestAgentEngine implements IRestAgentEngine {
         // the preview was redacted once, at gate time, with the filter of that
         // day. The method stays literal — a fixed verb, never user data.
         view.put("method", preview.getMethod());
-        view.put("uri", SecretRedactionFilter.redact(preview.getUri()));
+        view.put("uri", UriRedactor.redactUri(preview.getUri()));
         view.put("queryParams", redactValues(preview.getQueryParams()));
         view.put("headers", redactValues(preview.getHeaders()));
-        view.put("body", SecretRedactionFilter.redact(preview.getBody()));
+        view.put("body", JsonArgumentRedactor.redactBody(preview.getBody()));
         view.put("bodyTruncated", preview.isBodyTruncated());
         return view;
     }

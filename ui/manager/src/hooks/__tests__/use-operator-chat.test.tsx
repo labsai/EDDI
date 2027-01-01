@@ -1468,6 +1468,21 @@ describe("attachments on a turn", () => {
     expect(userMessage?.attachments?.[0]?.previewUrl).toBe("blob:preview");
   });
 
+  it("keeps how far a large document is read on the sent bubble", async () => {
+    h.frames = [{ type: "done", data: JSON.stringify({ conversationState: "READY" }) }];
+    const reading = { conversationId: "conv-1", storageRef: "ref-big", state: "queued" };
+
+    const { result } = renderHook(() => useOperatorChat(config()));
+    await act(async () => {
+      await result.current.send("read it", undefined, [
+        { storageRef: "ref-big", fileName: "big.pdf", mimeType: "application/pdf", forwardableInline: false, reading },
+      ]);
+    });
+
+    const userMessage = result.current.messages.find((m) => m.role === "user");
+    expect(userMessage?.attachments?.[0]).toMatchObject({ storageRef: "ref-big", reading });
+  });
+
   it("allows an attachment-only turn (no text)", async () => {
     h.frames = [{ type: "done", data: JSON.stringify({ conversationState: "READY" }) }];
 
@@ -1823,5 +1838,57 @@ describe("resolveApproval — every decision leaves a trace", () => {
     const codes = result.current.messages.filter((m) => m.role === "system").map((m) => m.code);
     expect(codes).toEqual(["approved"]);
     expect(result.current.messages.some((m) => m.content === "Created it.")).toBe(true);
+  });
+});
+
+describe("a stream that ends without done or error", () => {
+  const LOST = "Connection lost — the response may be incomplete.";
+
+  it("shows an error and drops the blank bubble", async () => {
+    h.frames = [];
+
+    const { result } = renderHook(() => useOperatorChat(config()));
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    expect(result.current.error).toBe(LOST);
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.messages.map((m) => m.role)).toEqual(["user"]);
+  });
+
+  it("keeps a partial reply and says it may be incomplete", async () => {
+    h.frames = [{ type: "token", data: "Half of an ans" }];
+
+    const { result } = renderHook(() => useOperatorChat(config()));
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    expect(result.current.error).toBe(LOST);
+    expect(result.current.messages.find((m) => m.role === "agent")?.content).toBe("Half of an ans");
+  });
+
+  it("keeps the reason of an error event", async () => {
+    h.frames = [{ type: "error", data: JSON.stringify({ message: "Quota exceeded" }) }];
+
+    const { result } = renderHook(() => useOperatorChat(config()));
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    expect(result.current.error).toBe("Quota exceeded");
+  });
+
+  it("is not reported for a turn the user stopped", async () => {
+    h.frames = [{ type: "token", data: "Half" }];
+    h.duringStream = () => useOperatorChatStore.getState().stop();
+
+    const { result } = renderHook(() => useOperatorChat(config()));
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    expect(result.current.error).toBeNull();
   });
 });

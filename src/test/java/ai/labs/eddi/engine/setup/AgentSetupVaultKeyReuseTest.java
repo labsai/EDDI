@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.setup;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.engine.api.IRestAgentAdministration;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.crypto.VaultChecksum;
@@ -37,6 +38,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -532,6 +534,41 @@ class AgentSetupVaultKeyReuseTest {
             verify(secretProvider).storeIfAbsent(ref.capture(), eq(KEY), anyString(), any(), any());
             assertEquals("acme", ref.getValue().tenantId());
             assertEquals("openai-prod", ref.getValue().keyName());
+        }
+
+        @Test
+        @DisplayName("a named key whose grant awaits confirmation is refused with the way to confirm it, not as an internal failure")
+        void aKeyAwaitingConfirmationSaysSo() throws Exception {
+            service.resourceAccessGuard = mock(ResourceAccessGuard.class);
+            when(service.resourceAccessGuard.isAdmin()).thenReturn(true);
+            when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.GrantIntegrityException("Confirm it: POST …/grant/accept"));
+
+            var e = assertThrows(AgentSetupService.AgentSetupException.class, () -> vaultApiKey(KEY, "openai-prod"));
+
+            assertFalse(e instanceof AgentSetupService.AgentSetupInternalException, String.valueOf(e));
+            assertTrue(e.getMessage().contains("openai-prod") && e.getMessage().contains("/grant/accept"), e.getMessage());
+
+            // A reference pasted as it is stays accepted, with the reason as a warning.
+            assertEquals("${vault:openai-prod}", vaultApiKey("${vault:openai-prod}", null));
+            assertTrue(String.valueOf(createdResources.get(AgentSetupService.VAULT_WARNING)).contains("/grant/accept"));
+        }
+
+        @Test
+        @DisplayName("a caller who is no administrator is told whom to ask, and nothing of the vault's state")
+        void aKeyAwaitingConfirmationForOthers() throws Exception {
+            when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.GrantIntegrityException("Confirm it: POST …/grant/accept"));
+            for (ResourceAccessGuard guard : new ResourceAccessGuard[]{null, mock(ResourceAccessGuard.class)}) {
+                service.resourceAccessGuard = guard;
+                createdResources.clear();
+
+                var e = assertThrows(AgentSetupService.AgentSetupException.class, () -> vaultApiKey(KEY, "openai-prod"));
+                assertEquals("${vault:openai-prod}", vaultApiKey("${vault:openai-prod}", null));
+
+                for (String said : List.of(e.getMessage(), String.valueOf(createdResources.get(AgentSetupService.VAULT_WARNING)))) {
+                    assertTrue(said.contains("Ask an administrator to confirm this key"), said);
+                    assertFalse(said.contains("/grant/accept"), said);
+                }
+            }
         }
 
         /**

@@ -169,7 +169,7 @@ class ConversationServiceDeepBranchTest {
         void setsStateToEnded() {
             conversationService.endConversation(CONVERSATION_ID);
 
-            verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            verify(conversationMemoryStore).swapConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(conversationStateCache).put(CONVERSATION_ID, ConversationState.ENDED);
         }
     }
@@ -555,6 +555,15 @@ class ConversationServiceDeepBranchTest {
             var handler = conversationService.createPropertiesHandler("email-anon:0123abcd",
                     new AgentConfiguration.UserMemoryConfig(), true);
             assertNull(handler.getUserMemoryStore(), "no long-term memory read or written");
+            assertFalse(handler.isMemoryToolsEnabled(), "no UserMemoryTool");
+        }
+
+        @Test
+        @DisplayName("an agent an email turn consults (email-consult:) gets no memory store and no memory tools")
+        void consultedAgentHasNoMemory() {
+            var handler = conversationService.createPropertiesHandler("email-consult:int1:0123abcd",
+                    new AgentConfiguration.UserMemoryConfig(), true);
+            assertNull(handler.getUserMemoryStore(), "the sender's memory is neither read nor written");
             assertFalse(handler.isMemoryToolsEnabled(), "no UserMemoryTool");
         }
 

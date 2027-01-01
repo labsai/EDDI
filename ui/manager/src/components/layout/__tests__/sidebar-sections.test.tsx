@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { screen, fireEvent } from "@testing-library/react";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { Sidebar } from "@/components/layout/sidebar";
@@ -15,9 +15,9 @@ describe("Sidebar — collapsible sections", () => {
 
     // Section headers should be buttons with aria-expanded
     const sectionButtons = screen.getAllByRole("button", { expanded: true });
-    // At least Core, Build, Monitor, Admin = 4 section toggles
+    // Home, Build, Connect, Monitor, Access & data are open; System starts closed
     // (sidebar-toggle + sidebar-help are also buttons, but not expanded)
-    expect(sectionButtons.length).toBeGreaterThanOrEqual(4);
+    expect(sectionButtons.length).toBeGreaterThanOrEqual(5);
   });
 
   it("does not render section toggle buttons when sidebar collapsed", () => {
@@ -31,112 +31,133 @@ describe("Sidebar — collapsible sections", () => {
     expect(sectionButtons.length).toBe(0);
   });
 
-  it("shows all items by default (no sections collapsed)", () => {
-    renderWithProviders(
-      <Sidebar collapsed={false} onToggle={() => {}} />,
-    );
+  /** The header button of the section `id`. */
+  const header = (id: string) => screen.getByTestId(`sidebar-section-${id}-toggle`);
+  const render = () => renderWithProviders(<Sidebar collapsed={false} onToggle={() => {}} />);
+  const stored = () => JSON.parse(localStorage.getItem("eddi-sidebar-sections")!);
 
-    // Should see items from all sections
-    expect(screen.getByText("Dashboard")).toBeInTheDocument();
-    expect(screen.getByText("Resources")).toBeInTheDocument();
-    expect(screen.getByText("Logs")).toBeInTheDocument();
-    expect(screen.getByText("Secrets")).toBeInTheDocument();
+  it("starts with System collapsed and every other section open", () => {
+    render();
+
+    expect(screen.getByTestId("nav-dashboard")).toBeInTheDocument();
+    expect(screen.getByText("Building blocks")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-secrets")).toBeInTheDocument();
+    expect(header("system")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("nav-logs")).not.toBeInTheDocument();
   });
 
-  it("hides section items when section header is clicked", async () => {
-    renderWithProviders(
-      <Sidebar collapsed={false} onToggle={() => {}} />,
-    );
+  it("hides section items when the header is clicked", () => {
+    render();
 
-    // Admin section has "Secrets" — find the Admin section toggle
-    // Sections are: Core (0), Build (1), Monitor (2), Admin (3)
-    // Click on the Admin section header
-    const adminButton = screen.getAllByRole("button", { expanded: true })
-      .find(btn => btn.textContent?.toLowerCase().includes("admin"));
-    expect(adminButton).toBeDefined();
+    fireEvent.click(header("access"));
 
-    fireEvent.click(adminButton!);
-
-    // Admin items should be hidden now
-    expect(screen.queryByText("Secrets")).not.toBeInTheDocument();
-    // But items from other sections should still be visible
-    expect(screen.getByText("Dashboard")).toBeInTheDocument();
-    expect(screen.getByText("Logs")).toBeInTheDocument();
+    expect(screen.queryByTestId("nav-secrets")).not.toBeInTheDocument();
+    expect(screen.getByTestId("nav-dashboard")).toBeInTheDocument();
   });
 
-  it("persists collapsed state in localStorage", () => {
-    renderWithProviders(
-      <Sidebar collapsed={false} onToggle={() => {}} />,
-    );
+  it("remembers that the user expanded System", () => {
+    const { unmount } = render();
+    fireEvent.click(header("system"));
+    expect(stored()).toEqual({ v: 2, collapsed: [] });
+    unmount();
 
-    // Click Admin section
-    const adminButton = screen.getAllByRole("button", { expanded: true })
-      .find(btn => btn.textContent?.toLowerCase().includes("admin"));
-    fireEvent.click(adminButton!);
-
-    // Check localStorage was updated
-    const stored = localStorage.getItem("eddi-sidebar-sections");
-    expect(stored).toBeTruthy();
-    const parsed = JSON.parse(stored!);
-    // Keyed by the section's stable id, not its position.
-    expect(parsed).toContain("admin");
+    render();
+    expect(screen.getByTestId("nav-logs")).toBeInTheDocument();
   });
 
-  it("restores collapsed state from localStorage", () => {
-    // Pre-set collapsed state: Admin (index 3) collapsed
-    localStorage.setItem("eddi-sidebar-sections", JSON.stringify(["admin"]));
+  it("persists collapsed state in localStorage by section id", () => {
+    render();
 
-    renderWithProviders(
-      <Sidebar collapsed={false} onToggle={() => {}} />,
-    );
+    fireEvent.click(header("access"));
 
-    // Admin items should be hidden on load
-    expect(screen.queryByText("Secrets")).not.toBeInTheDocument();
-    // Core items should still be visible
-    expect(screen.getByText("Dashboard")).toBeInTheDocument();
+    expect(stored().v).toBe(2);
+    expect(stored().collapsed).toEqual(expect.arrayContaining(["access", "system"]));
   });
 
-  it("still understands collapse state saved by position before ids existed", () => {
-    // Older saves held section INDEXES; 3 was Admin.
-    localStorage.setItem("eddi-sidebar-sections", JSON.stringify([3]));
+  it.each([
+    ["the old admin id", ["admin"]],
+    ["a position", [3]],
+    ["a section label key", ["nav.sectionAdmin"]],
+  ])("maps collapse state saved as %s onto Access & data and System", (_name, legacy) => {
+    localStorage.setItem("eddi-sidebar-sections", JSON.stringify(legacy));
 
-    renderWithProviders(<Sidebar collapsed={false} onToggle={() => {}} />);
+    render();
 
-    expect(screen.queryByText("Secrets")).not.toBeInTheDocument();
-    expect(screen.getByText("Dashboard")).toBeInTheDocument();
+    expect(screen.queryByTestId("nav-secrets")).not.toBeInTheDocument();
+    expect(header("system")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("nav-dashboard")).toBeInTheDocument();
   });
 
-  it("still understands collapse state saved by section label key", () => {
-    // Builds between the role filter and the route registry stored label keys.
-    localStorage.setItem("eddi-sidebar-sections", JSON.stringify(["nav.sectionAdmin"]));
+  it("collapses System once for a user whose old state said nothing about it", () => {
+    localStorage.setItem("eddi-sidebar-sections", JSON.stringify(["core"]));
 
-    renderWithProviders(<Sidebar collapsed={false} onToggle={() => {}} />);
+    render();
 
-    expect(screen.queryByText("Secrets")).not.toBeInTheDocument();
-    expect(screen.getByText("Dashboard")).toBeInTheDocument();
+    expect(header("home")).toHaveAttribute("aria-expanded", "false");
+    expect(header("system")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps the current page's entry visible inside a collapsed section", () => {
+    renderWithProviders(<Sidebar collapsed={false} onToggle={() => {}} />, {
+      initialRoute: "/manage/logs",
+    });
+
+    expect(header("system")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("nav-logs")).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByText("Audit trail")).not.toBeInTheDocument();
+    expect(localStorage.getItem("eddi-sidebar-sections")).toBeNull();
   });
 
   it("shows all items in icon mode even when sections are collapsed", () => {
-    // Pre-set collapsed state
-    localStorage.setItem("eddi-sidebar-sections", JSON.stringify(["admin"]));
+    renderWithProviders(<Sidebar collapsed={true} onToggle={() => {}} />);
 
-    renderWithProviders(
-      <Sidebar collapsed={true} onToggle={() => {}} />,
-    );
-
-    // In collapsed mode, items are shown as icons with aria-label
-    // All items should still be accessible
-    expect(screen.getByLabelText("Secrets")).toBeInTheDocument();
-    expect(screen.getByLabelText("Dashboard")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-logs")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-secrets")).toBeInTheDocument();
+    expect(screen.getByTestId("nav-dashboard")).toBeInTheDocument();
   });
 
-  it("renders User Data nav item instead of separate Memories/Properties/UserConversations", () => {
-    renderWithProviders(
-      <Sidebar collapsed={false} onToggle={() => {}} />,
-    );
+  it("has one User data & privacy entry instead of the separate user pages", () => {
+    render();
 
-    expect(screen.getByText("User Data")).toBeInTheDocument();
+    expect(screen.getByText("User data & privacy")).toBeInTheDocument();
     expect(screen.queryByText("Memories")).not.toBeInTheDocument();
     expect(screen.queryByText("User Conversations")).not.toBeInTheDocument();
+  });
+
+  describe("bringing an opened section into view", () => {
+    // jsdom has no scrollIntoView, so it is added for these cases only.
+    const scrollIntoView = vi.fn();
+    const matchMedia = window.matchMedia;
+    beforeEach(() => {
+      scrollIntoView.mockClear();
+      Element.prototype.scrollIntoView = scrollIntoView;
+    });
+    afterEach(() => {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+      window.matchMedia = matchMedia;
+    });
+
+    it("scrolls the section the click opened, and nothing on load or close", () => {
+      render();
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      fireEvent.click(header("system"));
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", behavior: "smooth" });
+      expect(scrollIntoView.mock.contexts[0]).toBe(header("system").parentElement);
+
+      fireEvent.click(header("system"));
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not animate for someone who asked for reduced motion", () => {
+      window.matchMedia = (query: string) =>
+        ({ ...matchMedia(query), matches: query === "(prefers-reduced-motion: reduce)" }) as MediaQueryList;
+      render();
+
+      fireEvent.click(header("system"));
+
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", behavior: "auto" });
+    });
   });
 });

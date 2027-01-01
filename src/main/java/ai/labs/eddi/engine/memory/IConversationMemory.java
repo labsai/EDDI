@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
@@ -27,6 +28,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.locks.ReentrantLock;
@@ -108,6 +110,38 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
+     * The group discussion whose engine started the turn now running, or
+     * {@code null} for any other turn, a rerun or a message somebody sends into a
+     * member's conversation included. Unlike the {@code groupConversationId}
+     * context value it does not come from the turn's data. Transient, set per turn,
+     * never persisted.
+     *
+     * @since 6.8.0
+     */
+    default String getDiscussionTurnOf() {
+        return null;
+    }
+
+    /**
+     * Whether the engine started this turn for a standing team's scheduled run.
+     * Kept from the start of the turn, so it still holds for a turn that outlives
+     * its run. Transient like {@link #getDiscussionTurnOf()}.
+     *
+     * @since 6.8.0
+     */
+    default boolean isCadenceTurn() {
+        return false;
+    }
+
+    /**
+     * Sets (or, with {@code null} and {@code false}, clears)
+     * {@link #getDiscussionTurnOf()} and {@link #isCadenceTurn()}.
+     */
+    default void setDiscussionTurn(String groupConversationId, boolean cadenceTurn) {
+        // no-op by default
+    }
+
+    /**
      * The wall-clock deadline of the turn now running, or {@code null} when none
      * applies (the default — today's behaviour). Transient: it describes this
      * request, is set by the engine before each turn and is never persisted.
@@ -122,6 +156,23 @@ public interface IConversationMemory extends Serializable {
      * Set (or clear, with {@code null}) the deadline of the turn about to run.
      */
     default void setTurnDeadline(TurnDeadline turnDeadline) {
+        // no-op by default
+    }
+
+    /**
+     * When the engine gives up on the turn now running, in epoch milliseconds: the
+     * watchdog of {@code systemRuntime.agentTimeoutInSeconds}, or the moment its
+     * caller stops waiting if that is earlier. Empty when it is not known.
+     * Transient, set before each turn. Unlike {@link #getTurnDeadline()} it is not
+     * asked for by the agent or the caller: it always applies, and a turn that
+     * passes it is lost, so optional work must end well before it.
+     */
+    default OptionalLong getTurnAbandonedAtEpochMs() {
+        return OptionalLong.empty();
+    }
+
+    /** Sets {@link #getTurnAbandonedAtEpochMs()}; 0 or less clears it. */
+    default void setTurnAbandonedAtEpochMs(long epochMs) {
         // no-op by default
     }
 
@@ -189,6 +240,38 @@ public interface IConversationMemory extends Serializable {
      */
     default PendingContinuation getPendingContinuation() {
         return null;
+    }
+
+    /**
+     * The continuations withdrawn from this conversation as the turn loaded them
+     * (see {@link ContinuationWithdrawal}); {@code null} when none ever was. A
+     * decision of this turn carries its epoch, so a cancel the turn cannot see
+     * (from another node) still outdates it.
+     */
+    default ContinuationWithdrawal getContinuationWithdrawal() {
+        return null;
+    }
+
+    /**
+     * Set by the load of the stored conversation, and once more when a queued turn
+     * starts ({@link ConversationMemoryUtilities#refreshContinuationWithdrawal}) —
+     * never while a turn runs: a cancel landing then has to outdate its decision.
+     */
+    default void setContinuationWithdrawal(ContinuationWithdrawal continuationWithdrawal) {
+        // no-op by default
+    }
+
+    /**
+     * For a continuation turn: whether its continuation was withdrawn, asked of the
+     * store when the turn is about to start. {@code false} for every other turn.
+     */
+    default boolean isContinuationWithdrawn() {
+        return false;
+    }
+
+    /** Set (or clear) the {@link #isContinuationWithdrawn} check of this turn. */
+    default void setContinuationWithdrawnCheck(BooleanSupplier continuationWithdrawnCheck) {
+        // no-op by default
     }
 
     /** Set (or clear, with {@code null}) the pending continuation. */
@@ -589,6 +672,25 @@ public interface IConversationMemory extends Serializable {
      * {@code toolCeiling}; {@code null} changes nothing.
      */
     default void setToolCeiling(Set<String> toolCeiling) {
+    }
+
+    /**
+     * Whether an A2A peer started or continued this conversation
+     * ({@code A2AConversations}): set by the first A2A turn and never cleared, so a
+     * later turn on another surface — the same principal continuing it over REST —
+     * still knows. A peer conversation gets no document library: its files never
+     * reach one, and the library's tools and cards are not offered in it.
+     * Persisted, like {@link #getOrigin()}.
+     */
+    default boolean isA2aPeer() {
+        return false;
+    }
+
+    /**
+     * Marks the conversation as a peer conversation. Sticky: {@code false} never
+     * clears it.
+     */
+    default void setA2aPeer(boolean a2aPeer) {
     }
 
     /**

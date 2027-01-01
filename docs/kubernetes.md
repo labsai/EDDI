@@ -313,7 +313,7 @@ kubectl apply -k k8s/examples/postgres-ha/
                │
     ┌──────────▼──────────┐    ┌─────────────┐
     │  EDDI Deployment     │───▶│  MongoDB    │
-    │  (labsai/eddi:6.6.0) │    │ StatefulSet │
+    │  (labsai/eddi:6.7.1) │    │ StatefulSet │
     │                      │    └─────────────┘
     │  replicas: 1         │    ┌─────────────┐
     │  (N with NATS)       │───▶│ PostgreSQL  │
@@ -570,6 +570,40 @@ altogether. The shipped defaults cover
 
 `eddi.updateCheck.enabled` (default `true`) becomes `EDDI_UPDATE_CHECK_ENABLED`. The check — one anonymous request a day to `api.github.com`, and a notification for the administrators when a newer release exists — is on unless you set it to `false`, which stops it entirely, even the first check after the first start, and locks the switch on the Manager's Updates page. See [Docker → Update check](docker.md#update-check).
 
+### Large uploads (Helm)
+
+PDFs above the ordinary 20 MB limit ([Large uploads](attachments-guide.md#large-uploads)) are off by default, and the chart then renders nothing for them. To accept PDFs up to 512 MiB:
+
+```yaml
+eddi:
+  attachments:
+    large:
+      maxSizeBytes: 536870912
+      maxTotalBytesPerUser: 4294967296
+      workDir:
+        volume: { emptyDir: { sizeLimit: 6Gi } }
+  resources:
+    requests: { ephemeral-storage: 4Gi }
+    limits: { ephemeral-storage: 8Gi }
+```
+
+| Value | What it does |
+| --- | --- |
+| `eddi.attachments.large.maxSizeBytes` | The switch, in bytes: `EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES`. Above 59 MiB it also raises `QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE` to this plus 1 MiB; EDDI's 60M stands otherwise. With `ingress.className: nginx` and `ingress.nginxDefaults` the Ingress gets EDDI's body limit as `proxy-body-size` (ingress-nginx's own is 1 MB), unless you set that annotation yourself. Any other proxy or gateway in front needs the same limit. Both limits are for the whole server: EDDI itself still holds every other request that declares its length to the ordinary limit before it reads the body, except uploads to a [knowledge base](rag.md). Those, and an HTTP/2 request without a declared length, may then be this large while they are received |
+| `eddi.attachments.large.maxTotalBytesPerUser` | The per-user byte quota (1 GiB when empty), which large files count against |
+| `eddi.attachments.large.workDir.maxBytes` | The most one pod's work directory may hold (4 GiB when empty). At least `maxSizeBytes` plus 64 MiB: reading a PDF needs that besides the copy. With less, a file at the limit is stored, but its reading fails |
+| `eddi.attachments.large.workDir.volume` | A Kubernetes volume source for the work directory, mounted at `/opt/eddi/documents`. Empty: the directory is in the pod's `/tmp` |
+| `eddi.resources.requests` / `.limits` → `ephemeral-storage` | The pod's node disk. Unset by default |
+
+**Size the disk for two things.** Both use the node's disk unless you give the first a volume of its own.
+
+- **The work directory**, where EDDI copies a file while it reads it in the background or fetches it by URL: up to `workDir.maxBytes`. An `emptyDir` with a `sizeLimit` caps it but is still node disk; keep the `sizeLimit` above `workDir.maxBytes`, because Kubernetes evicts a pod that passes it. A generic ephemeral volume (`volume.ephemeral.volumeClaimTemplate`) gives every pod a disk of its own and deletes it with the pod. A shared `persistentVolumeClaim` works, but a pod only empties its own subdirectory, named after the pod, so what a killed pod left behind stays until you delete it.
+- **The upload spool.** The HTTP layer writes every multipart body to `quarkus.http.body.uploads-directory` before EDDI sees it. In the chart that is the pod's `/tmp`, always, so allow `maxSizeBytes` × the uploads you expect at once.
+
+Kubernetes counts `emptyDir` volumes, container logs and written container files as ephemeral storage, and **evicts a pod that passes its limit**. So the chart sets no limit by itself; when you set one, leave room for both items above. A request makes the scheduler pick a node with enough disk.
+
+Large uploads need EDDI 6.8.0 or newer; an older image ignores the settings. Upgrade every replica before you switch them on.
+
 ### White-labeling (Helm)
 
 `eddi.branding.*` in `values.yaml` seeds the deployment's brand: product name, tagline, colours, the Powered-by and update-check toggles, `locked` (the values become the whole brand and the Manager's Branding page turns read-only) and `assets.configMap`, an existing ConfigMap of images mounted read-only as `eddi.branding.assets-dir`. Everything is empty by default and an empty value is not rendered. The chart does not mount a login theme into its in-cluster Keycloak; the theme ZIP the Branding page offers has to reach Keycloak the way you manage it. See [White-Labeling → Helm](white-labeling.md#helm).
@@ -708,7 +742,7 @@ conversation turns a node runs at once. Each in-flight turn holds its conversati
 | Memory limit | 3 GiB (Helm, base), 4 GiB (production overlay) | The heap is **75 %** of it (`JAVA_MAX_MEM_RATIO` in the image); the rest covers metaspace, thread stacks and direct buffers. Raise it for more turns per node |
 | Memory request | equal to the limit | Guaranteed QoS: the pod is not the first evicted under node pressure |
 | CPU | request 1 (2 in the production overlay), limit 4 | The JVM sizes its GC, virtual-thread carrier and Jlama threads from the **limit**; without one it sees every core on the node |
-| GC | G1 (`GC_CONTAINER_OPTIONS`) | Short pauses with hundreds of turns in flight. For heaps of 8 GB and more, `-XX:+UseZGC` |
+| GC | G1 with G1's own sizing ratios (`GC_CONTAINER_OPTIONS`, `GC_TIME_RATIO`, `GC_MIN_HEAP_FREE_RATIO`, `GC_MAX_HEAP_FREE_RATIO`) | Short pauses with hundreds of turns in flight; see [Garbage collector](#garbage-collector) for the alternatives |
 | Out of memory | the JVM exits (`-XX:+ExitOnOutOfMemoryError`) | The orchestrator restarts it instead of a half-working JVM holding its turns |
 
 Guidelines:
@@ -724,6 +758,83 @@ Guidelines:
 - **In-process Jlama models** are memory-mapped outside the heap: lower
   `JAVA_MAX_MEM_RATIO` and add the model size to the memory limit, see
   [LLM configuration](langchain.md).
+
+### Garbage collector
+
+The image's entrypoint (`run-java.sh` from the Red Hat base image) builds the JVM flags
+from environment variables. EDDI's image sets:
+
+| Variable | Value | Becomes |
+|---|---|---|
+| `GC_CONTAINER_OPTIONS` | `-XX:+UseG1GC` | the collector (the base image's own default is ParallelGC) |
+| `GC_TIME_RATIO` | `12` | `-XX:GCTimeRatio=12`, G1's default (the base image passes `4`) |
+| `GC_MIN_HEAP_FREE_RATIO` | `40` | `-XX:MinHeapFreeRatio=40`, the JVM default (the base image passes `10`) |
+| `GC_MAX_HEAP_FREE_RATIO` | `70` | `-XX:MaxHeapFreeRatio=70`, the JVM default (the base image passes `20`) |
+
+The base image passes the three ratios to **every** collector, with values tuned for
+ParallelGC; G1 honours them, and `GCTimeRatio=4` lets it spend up to a fifth of the time
+collecting so that it can keep the heap small. The image therefore puts G1's own values
+back. To choose a different collector, set these variables. Two options, neither measured
+against the image's setting:
+
+- **ParallelGC tuned for throughput:** `GC_CONTAINER_OPTIONS=-XX:+UseParallelGC`,
+  `GC_TIME_RATIO=19` (keep the two free ratios). Its full collections stop every thread.
+- **Generational ZGC** (near-zero pauses, uses much more memory):
+  `GC_CONTAINER_OPTIONS=-XX:+UseZGC`; the ratio flags are ignored.
+
+> **Do not put `-XX:+Use…GC` in `JAVA_OPTS_APPEND`.** The image already selects G1 through
+> `GC_CONTAINER_OPTIONS`, so a second collector flag makes the JVM stop at startup with
+> "Multiple garbage collectors selected". And setting `JAVA_OPTS` replaces *everything*
+> the entrypoint generates — the collector, these ratios and the 75 % heap
+> (`JAVA_MAX_MEM_RATIO`) — leaving the JVM's own defaults (G1 only on 2 or more CPUs and
+> at least 1792 MB, the serial collector below that, and a heap of 25 % of memory).
+
+> **Set the two heap-free ratios as a pair.** The JVM refuses to start when the minimum is
+> above the maximum: `MinHeapFreeRatio (40) must be less than or equal to MaxHeapFreeRatio (30)`,
+> then `Error: Could not create the Java Virtual Machine.` The image now sets
+> `GC_MIN_HEAP_FREE_RATIO=40` and `GC_MAX_HEAP_FREE_RATIO=70`, so a deployment that
+> overrides only one of them can now fail where it started before: `GC_MAX_HEAP_FREE_RATIO`
+> alone below 40 (it used to be paired with 10). `GC_MIN_HEAP_FREE_RATIO` alone above 70
+> fails too, as one above 20 did before. Set both, with the minimum not above the maximum.
+> `GC_TIME_RATIO` alone is safe.
+
+**Measured locally, on one workload.** The product image built from this repository's
+Dockerfile, a three-member MongoDB replica set and a mock LLM that answers instantly,
+90 s warm-up and 90 s measured; G1 with the base image's ratios (4 / 10 / 20) against G1's
+own (12 / 40 / 70). Median, with the range over the rounds in parentheses:
+
+| Setup | Time in GC pauses | Collections per second | Longest pause | Container memory peak |
+|---|---|---|---|---|
+| 4 CPUs / 3 GB, 24 users, 10-turn conversations, 4 rounds | 3.56 % (2.79–3.95) → 1.21 % (1.04–1.28) | 5.1 → 1.5 | 94 ms (87–105) → 141 ms (114–184) | 683 MB (677–688) → 763 MB (749–843) |
+| 4 CPUs / 3 GB, 8 users, 100-turn conversations, 3 rounds | 1.84 % (1.53–6.83) → 1.00 % (0.97–1.13) | 3.1 → 1.3 | 131 ms (89–134) → 103 ms (77–117) | 772 MB (670–775) → 799 MB (794–849) |
+| 1 CPU / 1 GB, 6 users, 10-turn conversations, 3 rounds | 7.64 % (5.99–8.83) → 1.38 % (1.18–1.84) | 3.0 → 0.9 | 385 ms (209–681) → 267 ms (264–328) | 466 MB (422–501) → 502 MB (495–524) |
+| 1 CPU / 512 MB, 3 users, 10-turn conversations, 1 round | 9.25 % → 3.11 % | 5.7 → 1.5 | 208 ms → 205 ms | 420 MB → 435 MB |
+
+What this establishes and what it does not:
+
+- **What the numbers show.** Every round was measured on a host that other jobs loaded,
+  so these are observations from a contended host, not clean figures; a GC worker thread
+  that is descheduled during a pause makes that pause longer, so the pause share and the
+  longest pause are affected by the contention too. Two things still read reasonably well:
+  the number of collections per second, which follows the allocation rate and the heap
+  sizing far more than scheduling, fell in every setup, to between about a quarter and under half; and the
+  direction of the pause-share difference was the same in every round, every round with
+  G1's own ratios below every round with the base image's. Container memory was 15–80 MB
+  higher at the median (80 MB on the busiest setup). The small containers were not
+  worse: no errors and no out-of-memory exit, also at 512 MB. On the busiest setup the
+  longest single pause was longer (141 ms against 94 ms median).
+- **Not established:** CPU per turn and throughput. The same variant swung by up to 2x
+  between rounds; the medians favour G1's ratios, but the difference is within that noise.
+- The mock LLM answers at once, so the allocation rate per second is far above what a
+  deployment that waits on real models sees; the share of time in GC pauses will be lower
+  in production with either setting. Confirm on a production-like setup before relying
+  on this default.
+- `MaxHeapFreeRatio=70` makes the JVM give memory back to the operating system less
+  eagerly, so a pod's working set stays nearer its peak. Keep the memory request equal to
+  the limit (the default above). The live data after a collection was 40–90 MB in these
+  runs; how the heap grows towards the limit with a much larger live set was not measured.
+- With 1 CPU, G1 runs with a single worker thread; it ran without errors at 1 GB and at
+  512 MB above.
 
 ### Upgrades replace the pod (no surge)
 
@@ -810,7 +921,7 @@ helm install eddi ./helm/eddi \
 | `autoscaling.extraMetrics` / `autoscaling.behavior` | `[]` / `{}` | Further `autoscaling/v2` metrics and scaling behavior, as given. CPU is a weak signal for a node that mostly waits on LLMs; scale on in-flight turns instead — see [Clustering → Autoscaling](clustering.md#autoscaling). A target set to `null` drops that metric |
 | `eddi.updateStrategy` | `""` | Empty picks `RollingUpdate` (maxSurge 1, maxUnavailable 0); in-memory picks `Recreate`. A string, or the Deployment's own strategy object (`{type: RollingUpdate, rollingUpdate: {...}}`) |
 | `networkPolicy.natsEgressTo` | `[]` | With `networkPolicy.enabled` and `nats.externalUrl` the chart opens egress to the URL's port; this narrows the destination (NetworkPolicyPeers) |
-| `eddi.terminationGracePeriodSeconds` | `""` | 75 s; the chart refuses a grace that does not exceed the `preStop` sleep plus the drain plus 3 s |
+| `eddi.terminationGracePeriodSeconds` | `""` | 80 s (35 s outside cluster mode); the chart refuses a grace that does not exceed the `preStop` sleep plus the drain plus 4 s (3 s readiness grace, 1 s for open responses). Leave a few seconds more for the final audit flush |
 | `eddi.preStopSleepSeconds` | `5` | A `preStop` sleep before SIGTERM, in every mode: Kubernetes removes the pod from the Service endpoints while it runs, and requests that still arrive are served. After SIGTERM EDDI still admits turns for its 3 s readiness grace. `0` renders no hook |
 | `eddi.cluster.degradedTurns` | `""` | `EDDI_CLUSTER_DEGRADED_TURNS` when set. **`reject` is recommended for production**: while NATS is unreachable a turn is answered 409 + `Retry-After` instead of running unfenced (the application default, `local`) |
 | `eddi.shutdownDrainTimeoutSeconds` | `""` | 65 s: a terminating pod lets its running turns finish |
@@ -828,7 +939,8 @@ helm install eddi ./helm/eddi \
 | `nats.goMemLimit` | `460MiB` | `GOMEMLIMIT` for the NATS server, ~90 % of its memory limit |
 | `nats.storage.maxFileStore` | `""` | JetStream's `max_file_store`; empty is 80 % of `nats.storage.size`, so JetStream refuses data before the volume is full |
 | `nats.metrics.*` | off | A `prometheus-nats-exporter` sidecar (`-varz -jsz=all`, port 7777), and a ServiceMonitor with `serviceMonitor.enabled`; the `eddi-cluster-nats` alerts read it |
-| `ingress.nginxDefaults` / `ingress.readTimeoutSeconds` | `true` / `300` | With `ingress.className: nginx`: no response buffering and a 300 s read timeout (SSE), and in cluster mode an `<release>-mcp` Ingress that hashes `/mcp` on the client address. Your own `ingress.annotations` win. Other controllers need the equivalent by hand |
+| `ingress.nginxDefaults` / `ingress.readTimeoutSeconds` | `true` / `300` | With `ingress.className: nginx`: a request body limit (`ingress.proxyBodySize`, next row), no response buffering and a 300 s read timeout (SSE), and in cluster mode an `<release>-mcp` Ingress that hashes `/mcp` on the client address. Your own `ingress.annotations` win, whatever their value, and one set to `null` is not rendered, except `upstream-hash-by` on the `-mcp` Ingress, which stays on the client address. Other controllers need the equivalent by hand |
+| `ingress.proxyBodySize` | `62914560` | With `ingress.nginxDefaults` and `className: nginx`, the `proxy-body-size` annotation: bytes, or an nginx size such as `513m`; `0` is no limit. The default is EDDI's own `quarkus.http.limits.max-body-size` (60 MB), because the controller's 1 MB refuses ordinary uploads. When `eddi.attachments.large.maxSizeBytes` needs more than a number set here, the larger one is rendered; an empty value or an nginx size stays as it is. **If you raised `proxy-body-size` in the controller's ConfigMap above 60 MB**, this annotation beats it and lowers the limit for EDDI, and a limit you set there below 60 MB on purpose is raised to 60 MB: in both cases set the value to `""` (no annotation; the controller's limit applies) or to your limit |
 | `prometheusRule.enabled` | off | In cluster mode the PrometheusRule also carries the cluster alerts ([`eddi-cluster-alerts.yml`](monitoring/eddi-cluster-alerts.yml)) |
 
 The first switch of an existing release from in-memory to `nats` should roll out with

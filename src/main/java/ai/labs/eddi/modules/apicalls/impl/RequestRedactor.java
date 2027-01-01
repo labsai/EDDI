@@ -8,6 +8,8 @@ import ai.labs.eddi.engine.httpclient.IRequest;
 import ai.labs.eddi.engine.httpclient.IResponse;
 import ai.labs.eddi.engine.memory.SecretEncodings;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -120,7 +122,9 @@ public class RequestRedactor {
      * continue to agree.
      */
     public String redactHeaderValue(String headerName, Object headerValue) {
-        if (isSensitiveHeaderName(headerName)) {
+        // The config-read and export rule as well ("…Key", Cookie): a literal
+        // Ocp-Apim-Subscription-Key used to be stored in conversation memory in full.
+        if (isSensitiveHeaderName(headerName) || ConfigSecretRedactor.isRuntimeCredentialHeaderName(headerName)) {
             return REDACTED;
         }
         if (headerValue instanceof String value) {
@@ -191,12 +195,13 @@ public class RequestRedactor {
      * effective scheme for the same class of data.
      * <p>
      * Static, unlike the header methods, because it needs no injected state — and
-     * so that {@link ResolvedRequest#of} can reach it without an executor. That
-     * matters for the class invariant above: this stays the <em>one</em> definition
-     * of "redacted body" across both consumers.
+     * so that code without an executor can reach it. This is the copy that is
+     * written to conversation memory; the preview an approver decides on
+     * ({@link ResolvedRequest#of}) also shows a value whose name is clearly about
+     * something else, see {@link JsonArgumentRedactor}.
      */
     public static String redactBody(String body) {
-        return SecretRedactionFilter.redact(body);
+        return JsonArgumentRedactor.redactBodyForRecord(body);
     }
 
     /**

@@ -32,14 +32,22 @@ public class OrgRequest {
      * an in-process call into an {@link OrgBound} bean from code that bound its org
      * itself: a background job processing one org's item (plan §7.4), deployment, a
      * nested resource call. Resolving again there would fail on a thread without a
-     * request, or name a different org than the one already bound. Inside
-     * {@link OrgScope#platform} the request's org is resolved and bound, as
-     * platform-to-org is allowed.
+     * request, or name a different org than the one already bound.
+     * <p>
+     * Inside {@link OrgScope#platform} this refuses. Platform code is a job or an
+     * admin view working across orgs, and binds each item's org itself with
+     * {@link OrgContext#runAs} before it touches org data. Resolving from the
+     * request there would bind whatever org the resolver makes of a thread with no
+     * request, instead of failing closed.
+     *
+     * @throws OrgBindingException
+     *             inside {@link OrgScope#platform} without a per-item binding
      */
     public <T> T callBound(Callable<T> work) throws Exception {
         if (OrgContext.current().isPresent()) {
             return work.call();
         }
+        refuseInsidePlatformScope();
         return OrgContext.callAs(resolution.resolve(), work);
     }
 
@@ -52,6 +60,13 @@ public class OrgRequest {
             work.run();
             return;
         }
+        refuseInsidePlatformScope();
         OrgContext.runAs(resolution.resolve(), work);
+    }
+
+    private static void refuseInsidePlatformScope() {
+        if (OrgContext.isPlatform()) {
+            throw new OrgBindingException("org-plane code was called inside OrgScope.platform without a per-item OrgContext.runAs");
+        }
     }
 }

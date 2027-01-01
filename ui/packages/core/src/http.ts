@@ -114,15 +114,18 @@ export async function apiErrorOf(response: Response, context: string): Promise<A
 export function errorPayload(err: unknown): {
   code: string | null;
   message: string | null;
+  /** The quota an attachment ran into: "conversation" or "user". */
+  quota?: string;
 } {
   if (!(err instanceof ApiError) || !err.body.trim()) {
     return { code: null, message: null };
   }
   try {
-    const parsed = JSON.parse(err.body) as { error?: unknown; code?: unknown };
+    const parsed = JSON.parse(err.body) as { error?: unknown; code?: unknown; quota?: unknown };
     return {
       code: typeof parsed.code === "string" ? parsed.code : null,
       message: typeof parsed.error === "string" ? parsed.error : null,
+      ...(typeof parsed.quota === "string" ? { quota: parsed.quota } : {}),
     };
   } catch {
     return { code: null, message: null };
@@ -202,8 +205,8 @@ export class HttpClient {
     return `${this.baseUrl}${path}`;
   }
 
-  private send(path: string, init: RequestInit | undefined, token: string | null): Promise<Response> {
-    const transport = this.fetchImpl ?? ((url: string, i?: RequestInit) => globalThis.fetch(url, i));
+  private send(path: string, init: RequestInit | undefined, token: string | null, via?: FetchLike): Promise<Response> {
+    const transport = via ?? this.fetchImpl ?? ((url: string, i?: RequestInit) => globalThis.fetch(url, i));
     return transport(this.buildUrl(path), withAuth(init, token));
   }
 
@@ -220,16 +223,17 @@ export class HttpClient {
   /**
    * Fetch that throws on a non-2xx status — an {@link ApiError} unless the
    * client was given its own `createError` — reading the body first so the
-   * error carries it.
+   * error carries it. `transport` sends this one request another way (an upload
+   * that reports progress), with the same token and 401 handling.
    */
-  async request(path: string, init: RequestInit | undefined, context: string): Promise<Response> {
+  async request(path: string, init: RequestInit | undefined, context: string, transport?: FetchLike): Promise<Response> {
     const pending = this.token();
     const sentToken = pending instanceof Promise ? await pending : pending;
-    let res = await this.send(path, init, sentToken);
+    let res = await this.send(path, init, sentToken, transport);
     if (res.status === 401 && this.auth?.onUnauthorized) {
       // One retry at most: a second 401 with a fresh token is a real refusal.
       if (await this.auth.onUnauthorized(sentToken)) {
-        res = await this.send(path, init, await this.token());
+        res = await this.send(path, init, await this.token(), transport);
       }
     }
     if (!res.ok) throw await this.createError(res, context);

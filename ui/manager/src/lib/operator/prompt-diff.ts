@@ -3,8 +3,8 @@
  * stored in its configuration, for the review shown before an upgrade or a
  * reconfigure installs the stored text on a new agent.
  *
- * The stored text lives in `platform.operator`, which an editor can write. The
- * admin who clicks Upgrade is the one who approves it, so they get to see what
+ * The stored text lives in `platform.operator`, where another admin, or a release
+ * that did not yet reserve `platform.*` for admins, may have put it. The admin who clicks Upgrade is the one who approves it, so they get to see what
  * differs rather than a bare "keep the current text" radio button.
  *
  * Plain longest-common-subsequence over lines: instruction bodies are a few

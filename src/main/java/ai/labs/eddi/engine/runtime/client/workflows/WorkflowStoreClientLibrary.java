@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.runtime.client.workflows;
 import ai.labs.eddi.configs.propertysetter.model.PropertySetterConfiguration;
 import ai.labs.eddi.modules.properties.IPropertySetter;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.lifecycle.IComponentCache;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
 import ai.labs.eddi.engine.lifecycle.ILifecycleTask;
@@ -44,6 +46,11 @@ public class WorkflowStoreClientLibrary implements IWorkflowStoreClientLibrary {
     private final IWorkflowStoreService workflowStoreService;
     private final Map<String, Provider<ILifecycleTask>> lifecycleExtensionsProvider;
     private static final String URI_SCHEME_ID = "eddi";
+    /**
+     * The deployment's documents settings, read when a workflow is built — as a
+     * save validates against them — for the memory-card recall of its LLM tasks.
+     */
+    private static final DocumentSettings DOCUMENT_SETTINGS = new DocumentSettings();
     private final IComponentCache componentCache;
 
     /**
@@ -84,6 +91,7 @@ public class WorkflowStoreClientLibrary implements IWorkflowStoreClientLibrary {
         final var lifecycleManager = new LifecycleManager(componentCache, workflowId);
         lifecycleManager.useResolvedCredentials(resolvedCredentials);
         boolean secretInstructions = false;
+        int cardsRecalled = 0;
 
         try {
             List<WorkflowConfiguration.WorkflowStep> workflowSteps = workflowConfiguration.getWorkflowSteps();
@@ -123,6 +131,7 @@ public class WorkflowStoreClientLibrary implements IWorkflowStoreClientLibrary {
                 if (hasSecretInstructions(component)) {
                     secretInstructions = true;
                 }
+                cardsRecalled = Math.max(cardsRecalled, DocumentCardWriter.cardsRecalled(component, DOCUMENT_SETTINGS));
                 if (component != null) {
                     if (lifecycleTask.getId() == null) {
                         throw new WorkflowInitializationException(
@@ -138,6 +147,7 @@ public class WorkflowStoreClientLibrary implements IWorkflowStoreClientLibrary {
         }
 
         final boolean hasSecretInstructions = secretInstructions;
+        final int documentCardsRecalled = cardsRecalled;
         return new IExecutableWorkflow() {
             @Override
             public String getName() {
@@ -162,6 +172,11 @@ public class WorkflowStoreClientLibrary implements IWorkflowStoreClientLibrary {
             @Override
             public boolean hasSecretPropertyInstructions() {
                 return hasSecretInstructions;
+            }
+
+            @Override
+            public int documentCardsRecalled() {
+                return documentCardsRecalled;
             }
         };
     }

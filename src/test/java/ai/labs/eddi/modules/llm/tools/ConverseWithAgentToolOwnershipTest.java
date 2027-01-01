@@ -57,6 +57,7 @@ class ConverseWithAgentToolOwnershipTest {
     private static ConversationMemorySnapshot snapshotOwnedBy(String userId) {
         var snapshot = new ConversationMemorySnapshot();
         snapshot.setUserId(userId);
+        snapshot.setAgentId("agent-2");
         return snapshot;
     }
 

@@ -75,7 +75,14 @@ export function CommandPalette() {
   const mayOpen = useMayOpenScreen();
   const pages = useMemo(
     () =>
-      ALL_PAGES.filter((entry) => mayOpen(entry.path)).map((entry) => ({ ...entry, label: pageLabel(t, entry) })),
+      ALL_PAGES.filter((entry) => mayOpen(entry.path)).map((entry) => ({
+        ...entry,
+        label: pageLabel(t, entry),
+        search: [
+          ...(entry.keywords ?? []),
+          ...(entry.formerName ? [t(entry.formerName[0], { defaultValue: entry.formerName[1] })] : []),
+        ],
+      })),
     [t, mayOpen],
   );
   // Recents are stored per browser, not per role: one opened under an admin
@@ -202,15 +209,18 @@ export function CommandPalette() {
             {recentOpenPages.map((page) => {
               const nav = pages.find((p) => p.path === page.path);
               const Icon = nav?.icon ?? Clock;
+              // The stored label may predate a rename; a page has its current one.
+              const label = nav?.label ?? page.label;
               return (
                 <Command.Item
                   key={`recent-${page.path}`}
-                  value={`recent ${page.label} ${page.path}`}
-                  onSelect={() => handleSelect(page.path, page.label)}
+                  value={`recent ${label} ${page.path}`}
+                  keywords={nav?.search}
+                  onSelect={() => handleSelect(page.path, label)}
                   className={itemClass}
                 >
                   <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span>{page.label}</span>
+                  <span>{label}</span>
                 </Command.Item>
               );
             })}
@@ -229,7 +239,9 @@ export function CommandPalette() {
           {pages.map((page) => (
             <Command.Item
               key={page.path}
+              data-testid={`palette-page-${page.path}`}
               value={`navigate ${page.label} ${page.path}`}
+              keywords={page.search}
               onSelect={() => handleSelect(page.path, page.label)}
               className={itemClass}
             >
@@ -295,6 +307,8 @@ export function CommandPalette() {
             {mayOpen("/manage/agents") && (
               <Command.Item
                 value="action new agent create"
+                keywords={[t("commandPalette.createAgent", "Create New Agent")]}
+                data-testid="palette-action-create-agent"
                 onSelect={() =>
                   handleSelect(mayOpen("/manage/agents/wizard") ? "/manage/agents/wizard" : "/manage/agents", t("commandPalette.createAgent", "Create New Agent"))
                 }
@@ -307,11 +321,13 @@ export function CommandPalette() {
             {mayOpen("/manage/chat") && (
               <Command.Item
                 value="action open chat start conversation"
-                onSelect={() => handleSelect("/manage/chat", t("commandPalette.openChat", "Open Chat"))}
+                keywords={[t("commandPalette.openChat", "Open test chat")]}
+                data-testid="palette-action-open-chat"
+                onSelect={() => handleSelect("/manage/chat", t("commandPalette.openChat", "Open test chat"))}
                 className={itemClass}
               >
                 <MessageCircle className="h-4 w-4 shrink-0 text-blue-500" aria-hidden="true" />
-                <span>{t("commandPalette.openChat", "Open Chat")}</span>
+                <span>{t("commandPalette.openChat", "Open test chat")}</span>
               </Command.Item>
             )}
           </Command.Group>

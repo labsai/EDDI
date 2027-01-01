@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.email.ledger;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Base64;
@@ -136,9 +137,18 @@ public interface IEmailMessageLedger {
      *            when it was written
      * @param expiresAt
      *            when retention removes it (the row's own)
+     * @param pendingBounce
+     *            the status code of a report that this address failed for good,
+     *            while nothing proves who wrote it and nobody has decided about it;
+     *            else null
      */
     record ReplyRecipient(String rowId, String integrationId, String conversationId, String address, RecipientRole role, Instant createdAt,
-            Instant expiresAt) {
+            Instant expiresAt, String pendingBounce) {
+        public ReplyRecipient(String rowId, String integrationId, String conversationId, String address, RecipientRole role, Instant createdAt,
+                Instant expiresAt) {
+            this(rowId, integrationId, conversationId, address, role, createdAt, expiresAt, null);
+        }
+
         public ReplyRecipient {
             Objects.requireNonNull(rowId, "rowId");
             Objects.requireNonNull(integrationId, "integrationId");
@@ -175,7 +185,28 @@ public interface IEmailMessageLedger {
          * test is open and {@code DONE} once the mail came back, with the result in
          * {@code lastError} (see {@code EmailSelfTestResult}).
          */
-        SELF_TEST
+        SELF_TEST,
+        /**
+         * A mail a send-out agent sent to a third party (email plan v3 §10), with the
+         * requester who asked for it; its own approval, never a reply.
+         */
+        SENDOUT,
+        /**
+         * Read only: a kind this version does not know, written by a newer one. No
+         * worker picks such a row up and nothing is decided from it. It is never
+         * written.
+         */
+        UNKNOWN;
+
+        /** The stored kind {@code name}, {@link #UNKNOWN} when there is none. */
+        static Kind of(String name) {
+            for (Kind kind : values()) {
+                if (kind.name().equals(name)) {
+                    return kind;
+                }
+            }
+            return UNKNOWN;
+        }
     }
 
     /** Where a message is in its life. */
@@ -310,14 +341,89 @@ public interface IEmailMessageLedger {
      *            joined by {@code +} — or null. Its own field, so deferrals and the
      *            approval gate, which rewrite {@code lastError}, never lose it;
      *            changed only by {@link #transitionReview}
+     * @param requester
+     *            {@link Kind#SENDOUT} only: the normalised address of the
+     *            authenticated sender who asked for the send — found by
+     *            {@link #findByRecipient} and erased by {@link #deleteByRecipient}
+     *            like the recipient; null on every other row
      * @param heldAt
      *            inbound rows held for review: when the mail was held (the daily
      *            caps count by it), or null
+     * @param submittedAt
+     *            inbound rows: when the mail's turn was last submitted (the daily
+     *            turn limits count by it), or null when it never was, or was before
+     *            this field existed
+     * @param claimedMessageId
+     *            inbound rows whose {@code messageId} is not the mail's own
+     *            Message-ID but a key EDDI made: the Message-ID the mail names.
+     *            Anyone can write it, so nothing is decided by it alone; the mail
+     *            log shows it, and the mailbox is searched by it. Null otherwise
+     * @param notice
+     *            inbound rows: something the mail log says about a mail besides its
+     *            outcome, {@code <category>:<detail>}, kept when the mail is done;
+     *            or null
      */
     record LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId, String sourceRef,
             String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken, String providerId,
             String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey, String approvalState, String contentHash,
-            Boolean signed, String authVerdict, String review, Instant heldAt) {
+            Boolean signed, String authVerdict, String review, Instant heldAt, String requester, Instant submittedAt, String claimedMessageId,
+            String notice) {
+
+        /**
+         * A row whose Message-ID is its key, that has not reached a turn and carries no
+         * notice.
+         */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey,
+                String approvalState, String contentHash, Boolean signed, String authVerdict, String review, Instant heldAt, String requester) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, approvalState, contentHash, signed, authVerdict,
+                    review, heldAt, requester, (Instant) null, (String) null, (String) null);
+        }
+
+        /** A row with no requester (every row but a send-out). */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey,
+                String approvalState, String contentHash, Boolean signed, String authVerdict, String review, Instant heldAt) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, approvalState, contentHash, signed, authVerdict,
+                    review, heldAt, (String) null);
+        }
+
+        /** The kind to store; refuses {@link Kind#UNKNOWN}. */
+        String storedKind() {
+            if (kind == Kind.UNKNOWN) {
+                throw new IllegalArgumentException("A row of an unknown kind is never written");
+            }
+            return kind.name();
+        }
+
+        /** This row with {@code requester} ({@link Kind#SENDOUT}). */
+        public LedgerEntry withRequester(String requester) {
+            return new LedgerEntry(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state,
+                    attempts, nextAttemptAt, claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, approvalState,
+                    contentHash, signed, authVerdict, review, heldAt, requester, submittedAt, claimedMessageId, notice);
+        }
+
+        /**
+         * This row for a mail that names {@code claimedMessageId} as its Message-ID and
+         * whose raw bytes hash to {@code contentHash}.
+         */
+        public LedgerEntry ofMail(String claimedMessageId, String contentHash) {
+            return new LedgerEntry(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state,
+                    attempts, nextAttemptAt, claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, approvalState,
+                    contentHash, signed, authVerdict, review, heldAt, requester, submittedAt, claimedMessageId, notice);
+        }
+
+        /**
+         * The Message-ID the mail itself carries: {@link #messageId()}, unless the row
+         * is keyed otherwise because nothing proved that the id is the mail's own.
+         */
+        public String wireMessageId() {
+            return claimedMessageId != null ? claimedMessageId : messageId;
+        }
 
         /** A row whose review, if any, records no hold time, and of no thread. */
         public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
@@ -407,14 +513,17 @@ public interface IEmailMessageLedger {
         }
 
         /**
-         * This row with the approval hold, the content hash and the review of
-         * {@code other} — every field the row-rewriting copies must carry over.
+         * This row with the approval hold, the content hash, the review, the submission
+         * time, the claimed Message-ID and the notice of {@code other} — every field
+         * the row-rewriting copies must carry over.
          */
         public LedgerEntry withApprovalOf(LedgerEntry other) {
             return new LedgerEntry(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state,
                     attempts, nextAttemptAt, claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey,
                     other == null ? null : other.approvalState(), other == null ? null : other.contentHash(), signed,
-                    other == null ? null : other.authVerdict(), other == null ? null : other.review(), other == null ? null : other.heldAt());
+                    other == null ? null : other.authVerdict(), other == null ? null : other.review(), other == null ? null : other.heldAt(),
+                    requester, other == null ? null : other.submittedAt(), other == null ? null : other.claimedMessageId(),
+                    other == null ? null : other.notice());
         }
 
         public LedgerEntry {
@@ -474,6 +583,18 @@ public interface IEmailMessageLedger {
     boolean complete(String id, String claimToken, State terminal, String providerId, String lastError, Boolean signed, Instant now);
 
     /**
+     * Called right before a claimed row is handed to the mail server: checks that
+     * {@code claimToken} still holds the claim, moves its lease to
+     * {@code leaseUntil} and stores {@code note} as {@code lastError}, in one
+     * conditional update. The note says what is known should nothing be recorded
+     * afterwards; every later {@link #complete}, {@link #reschedule} and
+     * {@link #hold} replaces it.
+     *
+     * @return whether the claim still held the row; when not, nothing may be sent
+     */
+    boolean beginSend(String id, String claimToken, Instant leaseUntil, String note, Instant now);
+
+    /**
      * Releases a claimed {@code PENDING} row to wait until {@code nextAttemptAt}
      * without spending an attempt: the claim's increment is given back. For mail
      * held for a reason a retry cannot fix by itself — an S/MIME certificate that
@@ -513,6 +634,42 @@ public interface IEmailMessageLedger {
     Optional<LedgerEntry> findByMessage(String integrationId, Direction direction, String messageId);
 
     /**
+     * Up to {@code limit} inbound rows of {@code integrationId} whose
+     * {@link LedgerEntry#claimedMessageId()} is {@code messageId}, newest first.
+     */
+    List<LedgerEntry> findByClaimedMessageId(String integrationId, String messageId, int limit);
+
+    /**
+     * The {@code lastError} of an accepted mail that EDDI was not asked into.
+     */
+    String REASON_NOT_ADDRESSED = "not_addressed";
+
+    /**
+     * Whether a mail that names {@code messageId} as its own was accepted: it ran,
+     * or was left alone as {@link #REASON_NOT_ADDRESSED}. However many refused
+     * mails name the same id.
+     */
+    boolean hasAcceptedMail(String integrationId, String messageId);
+
+    /**
+     * Keys an inbound row on {@code messageId}, once the mail is proven to carry it
+     * itself. Only a {@link State#RECEIVED} row that nobody reviewed or approved is
+     * changed, and only while no other row holds that Message-ID.
+     *
+     * @return whether the row was changed
+     */
+    boolean rekeyMessage(String id, String messageId, Instant now);
+
+    /**
+     * The most of {@link LedgerEntry#notice()} a store keeps (the PostgreSQL column
+     * width).
+     */
+    int MAX_NOTICE = 128;
+
+    /** Sets a row's {@link LedgerEntry#notice()}, whatever its state. */
+    void setNotice(String id, String notice, Instant now);
+
+    /**
      * Any outbound row, of any integration (the system mailer included), whose
      * Message-ID is {@code messageId} — how a mail referring to something EDDI sent
      * is recognised (loop guard).
@@ -524,6 +681,8 @@ public interface IEmailMessageLedger {
      * {@code from} — the inbound claim. Sets {@code nextAttemptAt} and
      * {@code lastError} as given (null clears them), {@code conversationId} only
      * when not null, and adds one to {@code attempts} when {@code countAttempt}.
+     * Entering {@link State#TURN_SUBMITTED} from another state sets
+     * {@link LedgerEntry#submittedAt()} to {@code now}.
      *
      * @return whether the row was changed (false: someone else moved it first)
      */
@@ -550,6 +709,34 @@ public interface IEmailMessageLedger {
      * them.
      */
     List<LedgerEntry> findDueResubmissions(String integrationId, Instant now, int limit);
+
+    /** The first delay after a search for a mail that ended at a limit. */
+    Duration MIN_SEARCH_DELAY = Duration.ofMinutes(2);
+
+    /** The longest one. */
+    Duration MAX_SEARCH_DELAY = Duration.ofHours(1);
+
+    /**
+     * When a row of {@link #findDueResubmissions} whose mail could not be searched
+     * for to the end is due again: after twice the time it waited last, within the
+     * two bounds. Its last change is when that wait began, so no count is stored.
+     */
+    static Instant nextSearch(LedgerEntry row, Instant now) {
+        Duration waited = Duration.between(row.updatedAt(), row.nextAttemptAt()).multipliedBy(2);
+        Duration delay = waited.compareTo(MIN_SEARCH_DELAY) < 0
+                ? MIN_SEARCH_DELAY
+                : waited.compareTo(MAX_SEARCH_DELAY) > 0 ? MAX_SEARCH_DELAY : waited;
+        return now.plus(delay);
+    }
+
+    /**
+     * Makes {@code row} due again at {@link #nextSearch}, so that rows after it get
+     * their turn: only if it is still {@link State#RECEIVED} and due when it was
+     * read. Neither an attempt nor an error is recorded.
+     *
+     * @return whether the row was changed
+     */
+    boolean postponeSearch(LedgerEntry row, Instant now);
 
     /**
      * The most of {@link LedgerEntry#review()} a store keeps (the PostgreSQL column
@@ -635,9 +822,11 @@ public interface IEmailMessageLedger {
 
     /**
      * How many {@link Kind#TRIGGER} rows of {@code integrationId} from
-     * {@code sender} created at or after {@code since} reached a turn
-     * ({@link State#TURN_SUBMITTED} or {@link State#DONE}) — the per-sender daily
-     * budget.
+     * {@code sender} ({@code null}: from anyone) had their turn
+     * ({@link State#TURN_SUBMITTED} or {@link State#DONE}) submitted at or after
+     * {@code since} — the daily turn limits. A mail that waited overnight counts on
+     * the day it runs. A row without {@link LedgerEntry#submittedAt()} counts by
+     * {@code createdAt}.
      */
     long countInboundTurns(String integrationId, String sender, Instant since);
 
@@ -740,9 +929,44 @@ public interface IEmailMessageLedger {
     long markReplyRecipientBounced(String rowId, String address);
 
     /**
+     * The most of {@link ReplyRecipient#pendingBounce()} a store keeps (the
+     * PostgreSQL column width).
+     */
+    int MAX_PENDING_BOUNCE = 16;
+
+    /**
+     * Notes on the entry of {@code address} on {@code rowId} that a report nothing
+     * proves calls it undeliverable. One note per recipient: a second report leaves
+     * the first one's status.
+     *
+     * @return whether this call noted it; false when it was noted before or the row
+     *         has no such recipient
+     */
+    boolean notePendingBounce(String rowId, String address, String status);
+
+    /**
+     * Removes that note.
+     *
+     * @return whether there was one
+     */
+    boolean clearPendingBounce(String rowId, String address);
+
+    /**
+     * The recipients of {@code rowIds} that carry such a note, in written order.
+     */
+    List<ReplyRecipient> findPendingBounces(Collection<String> rowIds);
+
+    /**
      * Every reply recipient entry of {@code address} (normalised), for GDPR export.
      */
     List<ReplyRecipient> findReplyRecipientsByAddress(String address);
+
+    /**
+     * Whether a {@link Kind#SENDOUT} row of {@code integrationId} to
+     * {@code recipient} (normalised) reached {@link State#SENT} — whether an
+     * internal address is new to send-out ({@code approveInternal: new}).
+     */
+    boolean hasSentOut(String integrationId, String recipient);
 
     /**
      * How many {@code kind} rows of {@code conversationId} were created at or after
@@ -760,13 +984,103 @@ public interface IEmailMessageLedger {
      */
     long countByThreadSince(String integrationId, String threadKey, Kind kind, Instant since);
 
-    /** Rows addressed to {@code recipient} (normalised), for GDPR export. */
+    /**
+     * Rows addressed to {@code recipient} (normalised), or naming it as the
+     * requester of a send-out, for GDPR export.
+     */
     List<LedgerEntry> findByRecipient(String recipient);
+
+    /**
+     * The claim token {@link #deleteByRecipient} leaves on a send-out row it
+     * stripped: if the send was still in flight, the sender records the outcome
+     * under it, with no provider reply and no error text.
+     */
+    String ERASED_CLAIM = "erased";
+
+    /**
+     * The idempotency key of a stripped send-out row starts with this, followed by
+     * the digest of its call, {@code :} and the row id.
+     */
+    String ERASED_SENDOUT_KEY = "sendout-erased:";
+
+    /**
+     * A send-out row's idempotency key. {@code callDigest} names the call and
+     * {@code mailDigest} what it sends; only the first survives an erasure, so it
+     * must not be derived from the recipient or the content.
+     */
+    static String sendOutKey(String callDigest, String mailDigest) {
+        return "sendout:" + callDigest + ":" + mailDigest;
+    }
+
+    /**
+     * The key {@link #deleteByRecipient} leaves on the stripped row {@code rowId}.
+     */
+    static String erasedSendOutKey(String idempotencyKey, String rowId) {
+        String[] parts = idempotencyKey.split(":", -1);
+        return ERASED_SENDOUT_KEY + (parts.length > 1 ? parts[1] : "") + ":" + rowId;
+    }
+
+    /**
+     * Whether an erasure stripped a send-out row of {@code integrationId} for the
+     * call {@code callDigest}: that call was handled and is not sent again.
+     */
+    boolean hasErasedSendOut(String integrationId, String callDigest);
+
+    /**
+     * The {@code sourceRef} of a send-out row: the agent and, when known, the
+     * inbound mail's row and the run of that mail that sent. Ids only, so an
+     * erasure keeps it. The agent stays first: readers of older rows stop at the
+     * colon after it.
+     */
+    static String sendOutSource(String agentId, String mailRowId, String run) {
+        return "sendout:" + agentId + (mailRowId == null || run == null ? "" : sendOutMail(mailRowId) + run);
+    }
+
+    /** The part of {@link #sendOutSource} that names the inbound mail. */
+    static String sendOutMail(String mailRowId) {
+        return ":" + mailRowId + ":";
+    }
+
+    /**
+     * The runs of the inbound mail {@code mailRowId} other than {@code run} that
+     * attempted a send-out to {@code recipient} (normalised). A mail is run again
+     * when its node died before the turn was stored; the second run has new
+     * tool-call ids, so {@link #sendOutKey} does not recognise what the first one
+     * sent. A row whose recipient was erased counts for every recipient, and a
+     * failed one counts too, because a connection can break after the server took
+     * the mail. Only {@link State#SUPPRESSED} rows, which were never submitted, do
+     * not. Rows an older release wrote name no run and are not found.
+     */
+    Set<String> sendOutRunsOtherThan(String integrationId, String mailRowId, String run, String recipient);
+
+    /** The run a send-out row's {@code sourceRef} names. */
+    static String sendOutRunOf(String sourceRef) {
+        return sourceRef.substring(sourceRef.lastIndexOf(':') + 1);
+    }
+
+    /**
+     * Notes on the {@link Kind#SENDOUT} row {@code id} that its outcome was never
+     * recorded: still {@link State#PENDING}, with {@code note} and no next attempt,
+     * so it is not due again. The claim stays, so a slow sender can still record
+     * its outcome.
+     *
+     * @return whether this call did it; of several nodes only one gets true
+     */
+    boolean noteSendOutUnconfirmed(String id, String note, Instant now);
 
     /**
      * Removes rows addressed to {@code recipient} (normalised), with their reply
      * recipients, and every reply recipient entry of that address on other rows —
-     * for GDPR erasure.
+     * and rows naming it as the requester of a send-out — for GDPR erasure.
+     * <p>
+     * {@link Kind#SENDOUT} rows are stripped instead of removed: they carry the
+     * daily cap and the at-most-once record of their call, and the mail of a
+     * {@link State#PENDING} one may be on its way. Recipient, requester and
+     * provider reply are cleared, the error cut to its category, the key replaced
+     * by {@link #erasedSendOutKey} and the claim by {@link #ERASED_CLAIM}.
+     * Retention removes them. The erasure does not wait for a send.
+     *
+     * @return rows removed plus rows stripped
      */
     long deleteByRecipient(String recipient);
 
@@ -776,6 +1090,23 @@ public interface IEmailMessageLedger {
      * leaves these out unless asked, and the outcome counts never include them.
      */
     String MARKER_REASON = "signature_seen";
+
+    /**
+     * The {@code sourceRef} of a self-test slot row ({@link Kind#SELF_TEST}): one
+     * of the hourly self-test limit's slots, claimed by a unique key. Bookkeeping,
+     * not a mail — the mail log leaves these out like the signature markers (a real
+     * self-test mail's row holds a token hash there and is listed).
+     */
+    String SELF_TEST_SLOT_SOURCE = "slot";
+
+    /**
+     * Whether {@code row} is bookkeeping rather than a mail: a signature marker or
+     * a self-test slot. The mail log and the Message-ID lookup leave these out.
+     */
+    static boolean isBookkeeping(LedgerEntry row) {
+        return row != null && (MARKER_REASON.equals(row.lastError())
+                || row.kind() == Kind.SELF_TEST && SELF_TEST_SLOT_SOURCE.equals(row.sourceRef()));
+    }
 
     /** The most rows one {@link #findByIntegration} page returns. */
     int MAX_PAGE = 200;
@@ -875,7 +1206,9 @@ public interface IEmailMessageLedger {
      * @param after
      *            continue after this row
      * @param includeMarkers
-     *            also list signature marker rows ({@link #MARKER_REASON})
+     *            also list bookkeeping rows: signature markers
+     *            ({@link #MARKER_REASON}) and self-test slots
+     *            ({@link #SELF_TEST_SLOT_SOURCE})
      */
     record LedgerQuery(Direction direction, Kind kind, State state, String reasonCategory, Instant since, Instant until, int limit, Cursor after,
             boolean includeMarkers) {
@@ -901,13 +1234,22 @@ public interface IEmailMessageLedger {
             return lastError != null && (lastError.equals(category) || lastError.startsWith(category + ":"));
         }
 
+        /**
+         * Whether the row is in {@code category} by its reason, or by its
+         * {@link LedgerEntry#notice()}: a reply that failed for its {@code To} can
+         * still wait for a decision about a copy.
+         */
+        private static boolean inCategory(LedgerEntry row, String category) {
+            return inCategory(row.lastError(), category) || category.equals(row.notice());
+        }
+
         /** Whether {@code row} passes this filter (cursor and integration aside). */
         public boolean matches(LedgerEntry row) {
             return (direction == null || row.direction() == direction) && (kind == null || row.kind() == kind)
                     && (state == null || row.state() == state)
-                    && (reasonCategory == null || inCategory(row.lastError(), reasonCategory))
+                    && (reasonCategory == null || inCategory(row, reasonCategory))
                     && (since == null || !row.createdAt().isBefore(since)) && (until == null || row.createdAt().isBefore(until))
-                    && (includeMarkers || !MARKER_REASON.equals(row.lastError()));
+                    && (includeMarkers || !isBookkeeping(row));
         }
     }
 

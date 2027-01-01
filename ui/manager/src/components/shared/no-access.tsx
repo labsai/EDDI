@@ -15,7 +15,7 @@ import {
   homePathForRoles,
   type Capability,
 } from "@eddi/app-kit/lib/roles";
-import { NAV_SECTIONS, pageLabel } from "@/lib/route-registry";
+import { ALL_PAGES, pageLabel } from "@/lib/route-registry";
 
 const ROLE_KEYS: Record<string, [key: string, fallback: string]> = {
   [ROLE_ADMIN]: ["access.role.admin", "administrator"],
@@ -70,7 +70,7 @@ export function NoAccess({ needed, capability }: NoAccessProps) {
   // sent to the cluster console and an approver to approvals, not to whatever the
   // first open entry of the sidebar happens to be.
   const homePath = homePathForRoles(roles);
-  const home = NAV_SECTIONS.flatMap((s) => s.items).find((item) => item.path === homePath && mayOpen(item.path));
+  const home = ALL_PAGES.find((page) => page.path === homePath && page.path !== "/workforce" && mayOpen(page.path));
   const mayUseWorkforce = canAuthor || roles.includes(ROLE_USER);
   const homeLabel = home ? pageLabel(t, home) : "";
   // Quick Create is the way forward from the guided setup only for a role that

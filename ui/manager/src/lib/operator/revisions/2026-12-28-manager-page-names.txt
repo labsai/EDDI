@@ -1,0 +1,2 @@
+Sends people to the Manager's pages under their current names: Backlog & schedule
+for a team, the tabs of an agent's page, and System → Branding.

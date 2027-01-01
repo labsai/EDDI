@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import java.util.concurrent.atomic.AtomicInteger;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -21,11 +22,14 @@ import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.TestCase;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.Turn;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.agenttests.ScriptedEngine.Step;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun.AttemptResult;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.model.Context;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -38,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -160,6 +165,17 @@ class AgentTestRunnerTest {
 
         verify(runStore).update(run);
         verify(runStore).pruneOlderRuns(AGENT_ID, 50);
+    }
+
+    @Test
+    @DisplayName("each case runs in the run's org on its own thread (plan §6.3)")
+    void casesRunInTheRunsOrg() throws Exception {
+        var engine = engine();
+
+        OrgContext.callAs(OrgId.DEFAULT, () -> runner(engine, 4).run(started(false), suite(null, null, happyPath(), happyPath())));
+
+        assertEquals(2, engine.boundAtStart.size());
+        assertTrue(engine.boundAtStart.stream().allMatch(Optional.of(OrgId.DEFAULT)::equals), engine.boundAtStart::toString);
     }
 
     @Test
@@ -484,6 +500,80 @@ class AgentTestRunnerTest {
         verify(runStore, never()).update(any());
     }
 
+    /** A store with the real compare-and-swap on the heartbeat. */
+    private AtomicReference<AgentTestRun> casRunStore(AgentTestRun first) throws Exception {
+        var stored = new AtomicReference<>(first);
+        doAnswer(inv -> {
+            AgentTestRun current = stored.get();
+            if (!inv.getArgument(1).equals(current.heartbeatAt()) || !stored.compareAndSet(current, inv.getArgument(0))) {
+                throw new IResourceStore.ResourceModifiedException("changed");
+            }
+            return null;
+        }).when(runStore).updateIfHeartbeat(any(AgentTestRun.class), anyLong());
+        when(runStore.read(anyString())).thenAnswer(inv -> stored.get());
+        return stored;
+    }
+
+    @Test
+    @DisplayName("who cancels a run is recorded before the run stops, so an erasure in between keeps the name out")
+    void erasedWhileTheCancellationIsPending() throws Exception {
+        var engine = engine();
+        engine.neverAnswer = true;
+        var stored = casRunStore(startedWithHeartbeat(5L));
+        var runner = new AgentTestRunner(engine.service, runStore, conversationStore, auditLedger, new SimpleMeterRegistry(), 4, 50, 20);
+        // Every heartbeat and the final record come after the erasure.
+        var erased = new AtomicBoolean();
+        var cas = new AtomicInteger();
+        doAnswer(inv -> {
+            AgentTestRun next = inv.getArgument(0);
+            AgentTestRun current = stored.get();
+            if (!inv.getArgument(1).equals(current.heartbeatAt())) {
+                throw new IResourceStore.ResourceModifiedException("changed");
+            }
+            stored.set(next);
+            cas.incrementAndGet();
+            if (AgentTestRun.cancelledText("bob").equals(next.error()) && erased.compareAndSet(false, true)) {
+                stored.set(next.withoutPerson("bob", "pseudonym"));
+            }
+            return null;
+        }).when(runStore).updateIfHeartbeat(any(AgentTestRun.class), anyLong());
+        var result = CompletableFuture.supplyAsync(() -> runner.run(startedWithHeartbeat(5L), suite(null, null, happyPath())));
+        verify(engine.service, timeout(5_000)).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+
+        assertTrue(runner.cancel(RUN_ID, "bob"));
+        assertTrue(erased.get(), "the record names who cancelled before cancel() returns");
+        AgentTestRun run = result.get(10, TimeUnit.SECONDS);
+
+        assertEquals(AgentTestRun.Status.CANCELLED, stored.get().status());
+        assertEquals(AgentTestRun.cancelledText("pseudonym"), stored.get().error());
+        assertEquals("pseudonym", stored.get().cancelledBy());
+        assertEquals(stored.get(), run);
+    }
+
+    @Test
+    @DisplayName("a cancellation the store cannot record still stops the run, and names nobody")
+    void cancellationThatCannotBeRecorded() throws Exception {
+        var engine = engine();
+        engine.neverAnswer = true;
+        var stored = casRunStore(startedWithHeartbeat(5L));
+        var runner = new AgentTestRunner(engine.service, runStore, conversationStore, auditLedger, new SimpleMeterRegistry(), 4, 50, 60_000);
+        var result = CompletableFuture.supplyAsync(() -> runner.run(startedWithHeartbeat(5L), suite(null, null, happyPath())));
+        verify(engine.service, timeout(5_000)).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+        doThrow(new IResourceStore.ResourceStoreException("down")).doAnswer(inv -> {
+            stored.set(inv.getArgument(0));
+            return null;
+        }).when(runStore).updateIfHeartbeat(any(AgentTestRun.class), anyLong());
+
+        assertTrue(runner.cancel(RUN_ID, "bob"));
+        result.get(10, TimeUnit.SECONDS);
+
+        assertEquals(AgentTestRun.Status.CANCELLED, stored.get().status());
+        assertFalse(stored.get().error().contains("bob"), stored.get().error());
+        assertNull(stored.get().cancelledBy());
+    }
+
     /**
      * Another node saw the heartbeat stop and closed the run as ABORTED. The
      * owner's next beat fails its compare-and-swap: it must stop the run, not write
@@ -528,6 +618,40 @@ class AgentTestRunnerTest {
         engine.unanswered.getFirst().onComplete(null);
 
         verify(conversationStore, timeout(15_000).times(2)).purgeAgentTestConversation(conversationId, RUN_ID);
+    }
+
+    @Test
+    @DisplayName("a test conversation that could not be deleted is noted on the record, and the result stays")
+    void failedDeleteIsNotedOnTheRecord() throws Exception {
+        var stored = storeBackedRunStore();
+        doThrow(new IllegalStateException("db down")).when(conversationStore).purgeAgentTestConversation(anyString(), anyString());
+
+        runner(engine(), 4).run(started(false), suite(null, null, happyPath()));
+
+        assertEquals(AgentTestRun.CLEANUP_PENDING, stored.get().conversationCleanup());
+        assertEquals(AgentTestRun.Status.PASSED, stored.get().status());
+        assertNull(stored.get().error());
+    }
+
+    @Test
+    @DisplayName("a delete that fails after the record was stored is noted on it as well")
+    void failedLateDeleteIsNotedOnTheRecord() throws Exception {
+        var stored = storeBackedRunStore();
+        doNothing().doThrow(new IllegalStateException("db down")).when(conversationStore).purgeAgentTestConversation(anyString(), anyString());
+        var engine = engine();
+        engine.neverAnswer = true;
+        var testCase = new TestCase("slow", null, null, null, List.of(new Turn("hello", null, null)));
+
+        AgentTestRun run = runner(engine, 4).run(started(false), suite(new Defaults(null, null, null, null, 1), null, testCase));
+        assertNull(stored.get().conversationCleanup());
+        long heartbeat = stored.get().heartbeatAt();
+        engine.unanswered.getFirst().onComplete(null);
+
+        verify(runStore, timeout(15_000)).updateIfHeartbeat(argThat(r -> AgentTestRun.CLEANUP_PENDING.equals(r.conversationCleanup())),
+                eq(heartbeat));
+        assertEquals(run.status(), stored.get().status());
+        assertEquals(run.cases(), stored.get().cases());
+        assertEquals(heartbeat + 1, stored.get().heartbeatAt());
     }
 
     @Test
@@ -639,6 +763,18 @@ class AgentTestRunnerTest {
         assertTrue(next.models().isEmpty());
         ledger.giveBack(next);
         assertEquals(0.25, ledger.takeIfStored(cost, models).costUsd(), 1e-9, "a failed write is offered again");
+    }
+
+    @Test
+    @DisplayName("a gated call too large to be shown is recorded with its values masked by name")
+    void largeGatedCallIsMasked() {
+        var call = new PendingToolCallBatch.PendingToolCall();
+        call.setArgumentsRaw("{\"tokenAddress\":\"0xfixture-address-1\",\"pad\":\"" + "x".repeat(40_000) + "\"}");
+
+        var recorded = AgentTestRunner.gatedCalls(List.of(call), null, text -> text).getFirst();
+
+        assertTrue(recorded.arguments().startsWith("{\"tokenAddress\":\"<REDACTED>\""), recorded.arguments().substring(0, 60));
+        assertEquals(Boolean.TRUE, recorded.argumentsTruncated());
     }
 
     /** A run store that keeps the last record written, for read-modify-write. */

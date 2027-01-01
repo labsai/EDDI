@@ -28,7 +28,11 @@ public class ConnectionException extends RuntimeException {
         NOT_FOUND,
         /** The connection exists but its document cannot be honoured. */
         INVALID_CONFIGURATION,
-        /** {@code PER_USER} with no verified principal — see the class comment. */
+        /**
+         * {@code PER_USER} with no verified principal — see the class comment. Also a
+         * person's own credential ({@code PER_USER} or {@code CALLER_SUPPLIED}) in a
+         * group discussion other people take part in.
+         */
         NO_VERIFIED_PRINCIPAL,
         /** {@code PER_USER} and this user has not connected yet. */
         NOT_CONNECTED,
@@ -57,7 +61,14 @@ public class ConnectionException extends RuntimeException {
          * A vault secret behind the connection's credential was being changed and did
          * not settle while its grant was checked; retrying is reasonable.
          */
-        SECRET_CHANGING
+        SECRET_CHANGING,
+        /**
+         * The connection carries a person's own account ({@code PER_USER} or
+         * {@code CALLER_SUPPLIED}) and the agent asking for it has not been approved to
+         * act with such accounts: its agent or workflow version was not saved by an
+         * author role, or the turn runs with the caller's credentials withheld.
+         */
+        NOT_PERMITTED
     }
 
     private final Reason reason;

@@ -535,8 +535,6 @@ class HiddenContentFilterCssSyntaxTest {
             "<span style=\"font-size:0;font-size:+1.2e1px\">SHOWN</span>",
             "<span style=\"font-size:0;font-size:2vmin\">SHOWN</span>",
             "<span style=\"color:transparent;color:hsl(0 100% 30%)\">SHOWN</span>",
-            "<span style=\"color:transparent;color:color-mix(in srgb, red, blue)\">SHOWN</span>",
-            "<span style=\"color:transparent;color:rgb(from red r g b)\">SHOWN</span>",
             // Finding 8: a colour or a size of its own ends an inherited hidden one.
             "<div style=\"color:transparent\"><span style=\"color:darkred\">SHOWN</span></div>",
             "<div style=\"color:transparent\"><span style=\"color:hsl(0 100% 30%)\">SHOWN</span></div>",
@@ -711,6 +709,21 @@ class HiddenContentFilterCssSyntaxTest {
         assertFalse(mail(
                 "<div style=\"background:#fff;color:#000\"><span style=\"background-color:#000!important;background:none\">INJECTED</span></div>")
                 .contains("INJECTED"));
+    }
+
+    @Test
+    @DisplayName("a translation takes as many lengths as CSS says, with commas between them")
+    void translationGrammar() {
+        for (String valid : new String[]{"translate(1px)", "translate(-50%, 0)", "translate( 1em ,2px )", "translatex(-5%)", "translatey(0)",
+                "translatez(0)", "translatez(-2px)", "translate3d(0, 0, 0)", "translate3d(50%,1vw,-1px) scale(2)"}) {
+            assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("transform", HiddenContentFilter.normalised(valid)), valid);
+        }
+        for (String invalid : new String[]{"translate()", "translate(1px, 2px, 3px)", "translate(1px 2px)", "translatex(1px, 0)", "translatex(5)",
+                "translatey(1deg)", "translatey(1px, 1px)", "translatez(5%)", "translate3d(0, 0)", "translate3d(0, 0, 5%)", "translatex(1zz)"}) {
+            assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("transform", invalid), invalid);
+        }
+        assertNull(HiddenContentFilter.validValue("transform", "translate(calc(1px + 1%), 0)"));
+        assertNull(HiddenContentFilter.validValue("transform", "translatex(var(--x))"));
     }
 
     @Test

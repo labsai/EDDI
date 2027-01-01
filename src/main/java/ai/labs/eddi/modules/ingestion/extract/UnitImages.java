@@ -10,11 +10,13 @@ import ai.labs.eddi.modules.ingestion.extract.ImageNormalizer.Refused;
 import ai.labs.eddi.modules.ingestion.extract.ImageNormalizer.Result;
 import ai.labs.eddi.modules.ingestion.extract.PageLayout.Line;
 import ai.labs.eddi.modules.ingestion.extract.PdfImageCollector.Placement;
+import ai.labs.eddi.modules.ingestion.extract.document.AudioBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
+import ai.labs.eddi.modules.ingestion.extract.document.TableBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.cos.COSStream;
@@ -329,11 +331,14 @@ final class UnitImages {
         return numbered;
     }
 
-    private static Block withOrder(Block block, int order) {
+    static Block withOrder(Block block, int order) {
         return switch (block) {
             case TextBlock b -> new TextBlock(b.page(), b.y(), order, b.text(), b.heading());
             case ImageBlock b -> new ImageBlock(b.page(), b.y(), order, b.imageId(), b.w(), b.h(), b.caption(),
                     b.origin());
+            case AudioBlock b -> new AudioBlock(b.page(), b.y(), order, b.audioId(), b.mimeType(), b.bytes(),
+                    b.seconds(), b.label());
+            case TableBlock b -> new TableBlock(b.page(), b.y(), order, b.tableId(), b.rows(), b.confidence(), b.firstPage(), b.lastPage());
             default -> block;
         };
     }

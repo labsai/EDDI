@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 import { Settings2, Briefcase } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { useCan } from "../../hooks/use-auth";
 
 // ─── Constants ──────────────────────────────────────────────────
 
@@ -30,6 +31,9 @@ interface ModeSwitcherProps {
 export function ModeSwitcher({ collapsed = false }: ModeSwitcherProps) {
   const { t } = useTranslation();
   const location = useLocation();
+  // Workforce reads /catalog/*, which a dedicated eddi-viewer or eddi-approver
+  // may not: offering it led to "Couldn't load your workspace", which no retry fixes.
+  const mayUseWorkforce = useCan("workforce.use");
 
   // Helper for mode labels
   function getModeLabel(key: string): string {
@@ -43,6 +47,9 @@ export function ModeSwitcher({ collapsed = false }: ModeSwitcherProps) {
     ? "workforce"
     : "manager";
 
+  // Nothing to switch to.
+  if (!mayUseWorkforce && activeKey === "manager") return null;
+
   // ── Collapsed: icon-only link to the other mode ──
   if (collapsed) {
     const inactiveMode = MODES.find((m) => m.key !== activeKey)!;
@@ -54,7 +61,7 @@ export function ModeSwitcher({ collapsed = false }: ModeSwitcherProps) {
           "flex w-full items-center justify-center rounded-lg p-2 transition-all",
           "text-sidebar-foreground/70 hover:bg-sidebar-accent/10 hover:text-sidebar-foreground",
         )}
-        aria-label={`${t("nav.switchMode", "Switch workspace")}: ${getModeLabel(inactiveMode.key)}`}
+        aria-label={`${t("nav.switchMode", "Switch app")}: ${getModeLabel(inactiveMode.key)}`}
         title={getModeLabel(inactiveMode.key)}
         data-testid="mode-switcher-trigger"
       >
@@ -69,7 +76,7 @@ export function ModeSwitcher({ collapsed = false }: ModeSwitcherProps) {
   return (
     <nav
       className="flex items-center gap-0.5 rounded-lg bg-sidebar-accent/5 p-0.5"
-      aria-label={t("nav.switchMode", "Switch workspace")}
+      aria-label={t("nav.switchMode", "Switch app")}
       data-testid="mode-switcher-trigger"
     >
       {MODES.map((mode) => {

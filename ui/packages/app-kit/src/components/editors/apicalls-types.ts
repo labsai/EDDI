@@ -44,9 +44,39 @@ export interface QuickRepliesBuildingInstruction {
   httpCodeValidator?: HttpCodeValidator;
 }
 
+/**
+ * `preRequest.batchRequests`: one request per array element, sent in the
+ * background. Read only when the call is `fireAndForget`.
+ */
+export interface BatchRequestInstruction {
+  pathToTargetArray?: string;
+  /** Default `obj`. */
+  iterationObjectName?: string;
+  templateFilterExpression?: string;
+  executeCallsSequentially?: boolean;
+  /** Unset or `<= 0`: the deployment default (100). */
+  maxBatchSize?: number;
+}
+
+/** `forEach`: one request per array element, every result collected. */
+export interface ForEachInstruction {
+  pathToTargetArray?: string;
+  /** Default `item`. */
+  iterationObjectName?: string;
+  templateFilterExpression?: string;
+  /** Unset or `<= 0`: the deployment default (100). */
+  maxItems?: number;
+  /** 1 to 16, default 1. */
+  maxConcurrency?: number;
+  /** `continue` (default) or `fail`. */
+  onItemFailure?: string;
+  /** Unset or `<= 0`: the call's `maxResponseSizeInBytes`. */
+  maxTotalResponseSizeInBytes?: number;
+}
+
 export interface HttpPreRequest {
   propertyInstructions?: PropertyInstruction[];
-  batchRequests?: unknown;
+  batchRequests?: BatchRequestInstruction | null;
   delayBeforeExecutingInMillis?: number;
 }
 
@@ -60,6 +90,8 @@ export interface RetryMatchingInfo {
 export interface RetryApiCallInstruction {
   maxRetries?: number;
   exponentialBackoffDelayInMillis?: number;
+  /** Upper bound for one wait; the engine never waits longer than 30 s. */
+  maxBackoffDelayInMillis?: number;
   retryOnHttpCodes?: number[];
   responseValuePathMatchers?: RetryMatchingInfo[];
 }
@@ -76,6 +108,8 @@ export interface HttpRequest {
   method: string;
   headers: Record<string, string>;
   queryParams: Record<string, string>;
+  /** Keys of `queryParams` left off the request when their value is empty. */
+  optionalQueryParams?: string[] | null;
   contentType: string;
   body: string;
 }
@@ -96,6 +130,17 @@ export interface HttpCall {
    */
   isBatchCalls?: boolean;
   iterationObjectName?: string;
+  /** Unset or `<= 0`: the deployment default (30 s). */
+  timeoutInMillis?: number;
+  /** Unset or `<= 0`: the deployment default (2 MB). */
+  maxResponseSizeInBytes?: number;
+  forEach?: ForEachInstruction | null;
+  /** JSON Schema of the arguments a model may pass to this call. */
+  argumentSchema?: Record<string, unknown> | null;
+  /** `reject` (default with a schema), `drop` or `allow`. */
+  unknownFields?: string | null;
+  /** Default true. */
+  escapeToolArguments?: boolean | null;
   preRequest?: HttpPreRequest;
   /**
    * Always written by this editor, but a hand-written or imported config can
@@ -108,5 +153,7 @@ export interface HttpCall {
 
 export interface HttpCallsConfig {
   targetServerUrl?: string;
+  /** One line on what this group of calls does, shown to the model by `discover_tools`. */
+  description?: string | null;
   httpCalls: HttpCall[];
 }

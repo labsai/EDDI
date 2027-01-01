@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -15,6 +16,8 @@ import org.jboss.logging.Logger;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
+import java.time.Duration;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
 import java.time.Clock;
@@ -168,6 +171,18 @@ public class InMemoryTenantQuotaStore implements ITenantQuotaStore {
     }
 
     @Override
+    public CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit) {
+        TenantUsageCounters counters = getOrCreateCounters(tenantId);
+        synchronized (counters) {
+            counters.resetExpiredWindows();
+            CostPosting posting = counters.addCostOnce(chargeId, month, cost);
+            return posting == CostPosting.RECORDED && limit >= 0 && counters.getMonthlyCostUsd() >= limit
+                    ? CostPosting.RECORDED_OVER_BUDGET
+                    : posting;
+        }
+    }
+
+    @Override
     public CostReservationResult tryReserveCost(String tenantId, double amountUsd, double limit, long ttlMillis) {
         TenantUsageCounters counters = getOrCreateCounters(tenantId);
         synchronized (counters) {
@@ -193,6 +208,46 @@ public class InMemoryTenantQuotaStore implements ITenantQuotaStore {
     }
 
     // ─── Usage Reporting ───
+
+    @Override
+    public Map<String, String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+        TenantUsageCounters counters = getOrCreateCounters(tenantId);
+        synchronized (counters) {
+            return counters.reserveAgentSlot(agentId, token, ttl);
+        }
+    }
+
+    @Override
+    public boolean renewAgentSlot(String tenantId, String token, Duration ttl) {
+        TenantUsageCounters counters = usageMap.get(tenantId);
+        if (counters == null) {
+            return false;
+        }
+        synchronized (counters) {
+            return counters.renewAgentSlot(token, ttl);
+        }
+    }
+
+    @Override
+    public Map<String, String> agentSlots(String tenantId) {
+        TenantUsageCounters counters = usageMap.get(tenantId);
+        if (counters == null) {
+            return Map.of();
+        }
+        synchronized (counters) {
+            return counters.agentSlots();
+        }
+    }
+
+    @Override
+    public void releaseAgentSlot(String tenantId, String token) {
+        TenantUsageCounters counters = usageMap.get(tenantId);
+        if (counters != null) {
+            synchronized (counters) {
+                counters.releaseAgentSlot(token);
+            }
+        }
+    }
 
     @Override
     public UsageSnapshot getUsage(String tenantId) {

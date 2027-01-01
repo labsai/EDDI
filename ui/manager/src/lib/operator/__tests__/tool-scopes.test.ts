@@ -72,7 +72,7 @@ describe("tool-scopes", () => {
 
     it("never reaches the branding API, in either scope (white-label plan R9)", () => {
       // A brand change is seen by every user at once and is one click on the
-      // Admin → Branding page; the prompt sends the admin there instead. This
+      // System → Branding page; the prompt sends the admin there instead. This
       // covers the reads too — the theme ZIP included — and the public assets.
       for (const scope of ["read_only", "read_write"] as const) {
         const granted = endpointsForScope(scope).filter((e) => /\/branding(\/|$)/.test(e));
@@ -277,6 +277,9 @@ describe("tool-scopes", () => {
       // Sender roles are readable; their PUT is not a write the operator holds.
       expect(READ_ENDPOINTS).toContain("GET /channelstore/channels/{id}/email-roles");
       expect(WRITE_ENDPOINTS).not.toContain("PUT /channelstore/channels/{id}/email-roles");
+      // So are the send-out settings: their PUT can widen who an agent may mail.
+      expect(READ_ENDPOINTS).toContain("GET /channelstore/channels/{id}/email-send-out");
+      expect(WRITE_ENDPOINTS).not.toContain("PUT /channelstore/channels/{id}/email-send-out");
       // The whole document, read by an admin, holds any plaintext credential as stored.
       expect(READ_ENDPOINTS).not.toContain("GET /channelstore/channels/{id}");
     });
@@ -792,6 +795,17 @@ describe.each([
   it("needs every read before the prompt may describe them", () => {
     for (const missing of reads) {
       expect(grants(reads.filter((e) => e !== missing))).toBe(false);
+    }
+  });
+});
+
+describe("document library", () => {
+  it("grants the two listings in both scopes, and nothing else under the area", () => {
+    for (const scope of ["read_only", "read_write"] as const) {
+      expect(endpointsForScope(scope).filter((e) => e.includes("/documentlibrary"))).toEqual([
+        "GET /documentlibrary/documents",
+        "GET /documentlibrary/documents/{ref}",
+      ]);
     }
   });
 });

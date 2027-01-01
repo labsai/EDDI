@@ -219,7 +219,17 @@ public class SafeSocketConnector {
     static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(10);
     static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(60);
 
+    /**
+     * TLS 1.3 first, 1.2 for mail servers that have nothing newer. The default.
+     */
     private static final String[] TLS_PROTOCOLS = {"TLSv1.3", "TLSv1.2"};
+
+    /**
+     * {@code eddi.email.tls13-only}: hybrid post-quantum key exchange
+     * ({@code X25519MLKEM768}) exists only in TLS 1.3, so a server that answers
+     * with 1.2 always gets a classical key exchange. This list refuses it instead.
+     */
+    private static final String[] TLS_PROTOCOLS_13_ONLY = {"TLSv1.3"};
 
     private static final Pattern LABEL = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
 
@@ -229,11 +239,18 @@ public class SafeSocketConnector {
     private final SSLContext sslContext;
     private final int connectTimeoutMillis;
     private final int readTimeoutMillis;
+    private final String[] tlsProtocols;
 
     @Inject
-    public SafeSocketConnector(@ConfigProperty(name = "eddi.email.allowed-hosts") Optional<List<String>> allowedHosts) {
+    public SafeSocketConnector(@ConfigProperty(name = "eddi.email.allowed-hosts") Optional<List<String>> allowedHosts,
+            @ConfigProperty(name = "eddi.email.tls13-only", defaultValue = "false") boolean tls13Only) {
         this(allowedHosts.orElse(List.of()), InetAddress::getAllByName, UrlValidationUtils::isPrivateAddress, defaultSslContext(),
-                DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT);
+                DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT, tls13Only);
+    }
+
+    /** TLS 1.3 and 1.2, the default. */
+    public SafeSocketConnector(Optional<List<String>> allowedHosts) {
+        this(allowedHosts, false);
     }
 
     /**
@@ -243,12 +260,18 @@ public class SafeSocketConnector {
      */
     SafeSocketConnector(List<String> allowedHosts, UrlValidationUtils.HostResolver resolver, Predicate<InetAddress> refusedAddress,
             SSLContext sslContext, Duration connectTimeout, Duration readTimeout) {
+        this(allowedHosts, resolver, refusedAddress, sslContext, connectTimeout, readTimeout, false);
+    }
+
+    SafeSocketConnector(List<String> allowedHosts, UrlValidationUtils.HostResolver resolver, Predicate<InetAddress> refusedAddress,
+            SSLContext sslContext, Duration connectTimeout, Duration readTimeout, boolean tls13Only) {
         this.allowedHosts = normalizeAllowlist(allowedHosts);
         this.resolver = resolver;
         this.refusedAddress = refusedAddress;
         this.sslContext = sslContext;
         this.connectTimeoutMillis = Math.toIntExact(connectTimeout.toMillis());
         this.readTimeoutMillis = Math.toIntExact(readTimeout.toMillis());
+        this.tlsProtocols = tls13Only ? TLS_PROTOCOLS_13_ONLY : TLS_PROTOCOLS;
     }
 
     private static SSLContext defaultSslContext() {
@@ -432,7 +455,7 @@ public class SafeSocketConnector {
         // Angus retry with a socket of its own.
         properties.setProperty(prefix + ".socketFactory.fallback", "false");
         properties.setProperty(prefix + ".ssl.checkserveridentity", "true");
-        properties.setProperty(prefix + ".ssl.protocols", String.join(" ", TLS_PROTOCOLS));
+        properties.setProperty(prefix + ".ssl.protocols", String.join(" ", tlsProtocols));
         switch (endpoint.tlsMode()) {
             case IMPLICIT -> properties.setProperty(prefix + ".ssl.enable", "true");
             case STARTTLS -> {
@@ -471,25 +494,26 @@ public class SafeSocketConnector {
     }
 
     /**
-     * Layers TLS over a connected socket: SNI for the host, TLS 1.2+, the
-     * certificate verified against the JVM trust store and the host name verified
-     * against the certificate — then the handshake, so a failure surfaces here.
+     * Layers TLS over a connected socket: SNI for the host, TLS 1.2+ (1.3 only with
+     * {@code eddi.email.tls13-only}), the certificate verified against the JVM
+     * trust store and the host name verified against the certificate — then the
+     * handshake, so a failure surfaces here.
      */
     public SSLSocket startTls(Socket plain, Endpoint endpoint) throws IOException {
         SSLSocket tls = (SSLSocket) sslContext.getSocketFactory().createSocket(plain, endpoint.host(), endpoint.port(), true);
         SSLParameters parameters = tls.getSSLParameters();
         parameters.setEndpointIdentificationAlgorithm("LDAPS");
         parameters.setServerNames(List.of(new SNIHostName(endpoint.host())));
-        parameters.setProtocols(supported(tls.getSupportedProtocols()));
+        parameters.setProtocols(supported(tlsProtocols, tls.getSupportedProtocols()));
         tls.setSSLParameters(parameters);
         tls.setSoTimeout(readTimeoutMillis);
         tls.startHandshake();
         return tls;
     }
 
-    private static String[] supported(String[] available) {
+    private static String[] supported(String[] wanted, String[] available) {
         List<String> offered = Arrays.asList(available);
-        return Arrays.stream(TLS_PROTOCOLS).filter(offered::contains).toArray(String[]::new);
+        return Arrays.stream(wanted).filter(offered::contains).toArray(String[]::new);
     }
 
     /**

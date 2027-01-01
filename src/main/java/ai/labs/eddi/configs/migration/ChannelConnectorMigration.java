@@ -24,6 +24,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.configs.migration.model.MigrationLog;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -32,6 +33,7 @@ import static ai.labs.eddi.configs.IRestVersionInfo.versionQueryParam;
 import static ai.labs.eddi.configs.deployment.model.DeploymentInfo.DeploymentStatus.deployed;
 import static ai.labs.eddi.utils.RestUtilities.createURI;
 import static ai.labs.eddi.utils.RestUtilities.extractResourceId;
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 import java.util.*;
 import java.util.Locale;
@@ -84,13 +86,25 @@ public class ChannelConnectorMigration {
     private final IChannelIntegrationStore channelStore;
     private final IDocumentDescriptorStore descriptorStore;
     private final IMigrationLogStore migrationLogStore;
+    private final ChannelTypeRegistry channelTypes;
+
+    /** Outside CDI (tests): the built-in channel types only. */
+    public ChannelConnectorMigration(IDeploymentStore deploymentStore,
+            IAgentStore agentStore,
+            IChannelIntegrationStore channelStore,
+            IDocumentDescriptorStore descriptorStore,
+            IMigrationLogStore migrationLogStore) {
+        this(deploymentStore, agentStore, channelStore, descriptorStore, migrationLogStore, ChannelTypeRegistry.builtIns());
+    }
 
     @Inject
     public ChannelConnectorMigration(IDeploymentStore deploymentStore,
             IAgentStore agentStore,
             IChannelIntegrationStore channelStore,
             IDocumentDescriptorStore descriptorStore,
-            IMigrationLogStore migrationLogStore) {
+            IMigrationLogStore migrationLogStore,
+            ChannelTypeRegistry channelTypes) {
+        this.channelTypes = channelTypes != null ? channelTypes : ChannelTypeRegistry.builtIns();
         this.deploymentStore = deploymentStore;
         this.agentStore = agentStore;
         this.channelStore = channelStore;
@@ -202,6 +216,10 @@ public class ChannelConnectorMigration {
             var first = entries.get(0);
             String channelId = first.connector().getConfig().get("channelId");
             String channelType = first.channelType();
+            String unregistered = unregisteredTypeWarning(channelTypes, channelType, channelId);
+            if (unregistered != null) {
+                LOGGER.warn(unregistered);
+            }
 
             var config = new ChannelIntegrationConfiguration();
             config.setName(channelType + " — " + channelId);
@@ -275,6 +293,25 @@ public class ChannelConnectorMigration {
         }
 
         return new int[]{created, failed, skipped};
+    }
+
+    /**
+     * The WARN for a legacy connector whose type no registered channel type has, or
+     * {@code null} when it is registered.
+     * <p>
+     * Such a connector is copied as written: the legacy connector was not routed
+     * either, and guessing a type ({@code eddi://ai.labs.channel.slack} to
+     * {@code slack}) would change the integration's routing key behind the
+     * operator's back. But the integration routes nothing, which used to go unsaid:
+     * the log said "Migrated channel" and nothing else.
+     */
+    static String unregisteredTypeWarning(ChannelTypeRegistry registry, String channelType, String channelId) {
+        if (registry.find(channelType).isPresent()) {
+            return null;
+        }
+        return "  Channel " + sanitize(channelType) + ":" + sanitize(channelId) + " uses channel type '" + sanitize(channelType)
+                + "', which no registered channel type has (registered: " + registry.ids() + "). The integration is created as "
+                + "it was declared but routes nothing until its channelType is corrected (PUT /channelstore/channels/{id}).";
     }
 
     private record ConnectorEntry(ChannelConnector connector, String agentId,

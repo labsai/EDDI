@@ -2,6 +2,7 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@eddi/ui";
+import { GroupSelect } from "./group-target-picker";
 import {
   HANDOFF_DECISION_KINDS,
   HANDOFF_MAX_INBOX_CEILING,
@@ -9,6 +10,7 @@ import {
   HANDOFF_MAX_TARGETS,
   HANDOFF_MAX_TARGET_DESCRIPTION,
   HANDOFF_MAX_TEMPLATE_CHARS,
+  HANDOFF_MAX_TOP_N,
   handoffProblems,
   type AcceptRule,
   type DecisionKind,
@@ -20,6 +22,8 @@ import {
 } from "../../lib/api/team-handoffs";
 
 interface HandoffConfigSectionProps {
+  /** The group being edited, so it is not offered as its own target. */
+  selfGroupId?: string;
   /** `null`/absent = the group neither sends nor receives. */
   value: GroupHandoffConfig | null | undefined;
   onChange: (next: GroupHandoffConfig | null) => void;
@@ -36,7 +40,7 @@ function useProblemText() {
       case "aliasTwice":
         return t("teamHandoff.config.problemAliasTwice", "Team {{n}}: the alias '{{alias}}' is used twice.", { n, alias: p.alias ?? "" });
       case "groupId":
-        return t("teamHandoff.config.problemGroupId", "Team {{n}}: enter the id of the group it hands off to.", { n });
+        return t("teamHandoff.config.problemGroupId", "Team {{n}}: enter the id of the team it hands off to.", { n });
       case "tooManyTargets":
         return t("teamHandoff.config.problemTooManyTargets", "At most {{max}} teams can be listed.", { max: HANDOFF_MAX_TARGETS });
       case "role":
@@ -51,6 +55,12 @@ function useProblemText() {
         return t("teamHandoff.config.problemRuleTypes", "Decision rule {{n}}: pick at least one decision type.", { n });
       case "ruleSubject":
         return t("teamHandoff.config.problemRuleSubject", "Decision rule {{n}}: the subject is required.", { n });
+      case "ruleTopN":
+        return t(
+          "teamHandoff.config.problemRuleTopN",
+          "Decision rule {{n}}: ranked handoff needs VOTE among the decision types, a number from 1 to 10, and {decision.candidate} within the first 100 characters of the subject.",
+          { n },
+        );
     }
   };
 }
@@ -67,7 +77,7 @@ const inputCls =
  * show (the per-turn and per-discussion caps) ride through on the spread, so a
  * save never loses an operator-tuned number.
  */
-export function HandoffConfigSection({ value, onChange }: HandoffConfigSectionProps) {
+export function HandoffConfigSection({ value, onChange, selfGroupId }: HandoffConfigSectionProps) {
   const { t } = useTranslation();
   const uid = useId();
   const enabled = !!value;
@@ -106,23 +116,34 @@ export function HandoffConfigSection({ value, onChange }: HandoffConfigSectionPr
         <div className="space-y-3 ps-5">
           {/* ---- sending ---- */}
           <div className="space-y-1.5">
-            <p className="text-xs font-medium text-foreground">{t("teamHandoff.config.targets", "Teams this group can hand off to")}</p>
+            <p className="text-xs font-medium text-foreground">{t("teamHandoff.config.targets", "Teams this team can hand off to")}</p>
             {targets.map((target, i) => (
-              <div key={i} className="grid grid-cols-[8rem_1fr_auto] items-center gap-1.5" data-testid={`adv-handoff-target-${i}`}>
-                <input
-                  value={target.alias}
-                  onChange={(e) => setTargets(targets.map((x, j) => (j === i ? { ...x, alias: e.target.value } : x)))}
-                  placeholder={t("teamHandoff.config.aliasPlaceholder", "alias")}
-                  aria-label={t("teamHandoff.config.aliasPlaceholder", "alias")}
-                  className={inputCls}
-                />
-                <input
-                  value={target.groupId}
-                  onChange={(e) => setTargets(targets.map((x, j) => (j === i ? { ...x, groupId: e.target.value } : x)))}
-                  placeholder={t("teamHandoff.config.groupIdPlaceholder", "target group id")}
-                  aria-label={t("teamHandoff.config.groupIdPlaceholder", "target group id")}
-                  className={inputCls}
-                />
+              // Stacked: the panel is 250 px wide beside a discussion, too narrow for a
+              // readable team name next to the alias.
+              <div key={i} className="flex items-start gap-1.5" data-testid={`adv-handoff-target-${i}`}>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <input
+                    value={target.alias}
+                    onChange={(e) => setTargets(targets.map((x, j) => (j === i ? { ...x, alias: e.target.value } : x)))}
+                    placeholder={t("teamHandoff.config.aliasPlaceholder", "alias")}
+                    aria-label={t("teamHandoff.config.aliasPlaceholder", "alias")}
+                    className={inputCls}
+                  />
+                  <GroupSelect
+                    value={target.groupId}
+                    onChange={(id) => setTargets(targets.map((x, j) => (j === i ? { ...x, groupId: id } : x)))}
+                    selfGroupId={selfGroupId}
+                    className={inputCls}
+                  />
+                  <input
+                    value={target.description ?? ""}
+                    onChange={(e) => setTargets(targets.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))}
+                    placeholder={t("teamHandoff.config.descriptionPlaceholder", "when to hand off to this team (shown to the model)")}
+                    aria-label={t("teamHandoff.config.descriptionPlaceholder", "when to hand off to this team (shown to the model)")}
+                    maxLength={HANDOFF_MAX_TARGET_DESCRIPTION}
+                    className={inputCls}
+                  />
+                </div>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -132,14 +153,6 @@ export function HandoffConfigSection({ value, onChange }: HandoffConfigSectionPr
                 >
                   <Trash2 className="h-3 w-3" />
                 </Button>
-                <input
-                  value={target.description ?? ""}
-                  onChange={(e) => setTargets(targets.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))}
-                  placeholder={t("teamHandoff.config.descriptionPlaceholder", "when to hand off to this team (shown to the model)")}
-                  aria-label={t("teamHandoff.config.descriptionPlaceholder", "when to hand off to this team (shown to the model)")}
-                  maxLength={HANDOFF_MAX_TARGET_DESCRIPTION}
-                  className={`${inputCls} col-span-3`}
-                />
               </div>
             ))}
             <Button
@@ -247,6 +260,31 @@ export function HandoffConfigSection({ value, onChange }: HandoffConfigSectionPr
                       />
                       {t("teamHandoff.config.requireWinner", "Only when there is a winner")}
                     </label>
+                    <label className="flex items-center gap-1 text-[11px] text-foreground">
+                      <input
+                        type="number"
+                        min={1}
+                        max={HANDOFF_MAX_TOP_N}
+                        value={rule.topN ?? ""}
+                        onChange={(e) =>
+                          setRules(
+                            rules.map((x, j) => {
+                              if (j !== i) return x;
+                              // Empty drops the key: an absent topN files only the winner.
+                              const next: DecisionRule = { ...x };
+                              if (e.target.value === "") delete next.topN;
+                              else next.topN = Number(e.target.value);
+                              return next;
+                            }),
+                          )
+                        }
+                        aria-label={t("teamHandoff.config.topN", "Hand off the top N voted options (VOTE, 1-10; empty = the winner only)")}
+                        title={t("teamHandoff.config.topN", "Hand off the top N voted options (VOTE, 1-10; empty = the winner only)")}
+                        className={`${inputCls} w-16`}
+                        data-testid={`adv-handoff-rule-${i}-topn`}
+                      />
+                      {t("teamHandoff.config.topN", "Hand off the top N voted options (VOTE, 1-10; empty = the winner only)")}
+                    </label>
                   </div>
                   <input
                     value={rule.subjectTemplate}
@@ -286,7 +324,7 @@ export function HandoffConfigSection({ value, onChange }: HandoffConfigSectionPr
 
           {/* ---- receiving ---- */}
           <div className="space-y-1.5">
-            <p className="text-xs font-medium text-foreground">{t("teamHandoff.config.accept", "Sources this group accepts work from")}</p>
+            <p className="text-xs font-medium text-foreground">{t("teamHandoff.config.accept", "Sources this team accepts work from")}</p>
             {(accept?.from ?? []).map((rule, i) => (
               <div key={i} className="flex items-center gap-1.5" data-testid={`adv-handoff-accept-${i}`}>
                 <input

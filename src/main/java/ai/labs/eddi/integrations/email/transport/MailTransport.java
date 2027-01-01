@@ -19,10 +19,10 @@ import java.util.Optional;
  * A mailbox transport (email plan §6): fetch raw bytes, mark done, and — for a
  * conversation-mode integration only — send raw bytes. The one input format is
  * the raw RFC 5322 message; parsing, sender authentication and every guard are
- * transport-independent. IMAP in + SMTP out is the only implementation so far
- * ({@link ImapMailTransport}); where a poll stands is an opaque
- * {@link MailboxCursor}, so an API transport (Gmail history, Graph delta) fits
- * without a poller change.
+ * transport-independent. IMAP in + SMTP out ({@link ImapMailTransport}) and
+ * Microsoft Graph ({@link GraphMailTransport}) implement it; where a poll
+ * stands is an opaque {@link MailboxCursor}, so an API transport (Gmail
+ * history, Graph delta) fits without a poller change.
  */
 public interface MailTransport {
 
@@ -322,6 +322,14 @@ public interface MailTransport {
          * {@code imap:<folder>:<uidvalidity>:<uid>}.
          */
         String sourceRef();
+
+        /**
+         * The ledger row this message was fetched for, when a row was looked up first
+         * and its mail then searched for (a resubmission); null for a listed message.
+         */
+        default String ledgerRowId() {
+            return null;
+        }
 
         /**
          * The raw message ({@code BODY.PEEK[]}, so the {@code \Seen} flag is not set).

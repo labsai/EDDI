@@ -73,6 +73,22 @@ import java.util.Map;
  *            participant's name; never an identifier. Does not affect
  *            {@link #complete()}, which says whether every step ran; empty on
  *            most runs
+ * @param reviewItems
+ *            what was kept and needs a human look, because it can itself
+ *            contain the person's data and only a reviewer can know: one
+ *            display string per item, such as
+ *            {@code team:<path>/<slug> (document kept; contributor pseudonymized)}.
+ *            Never a user id; a document's name can still name a person. Does
+ *            not affect {@link #complete()}; empty on most runs
+ * @param outstanding
+ *            data of this person that is still there although no step failed:
+ *            its removal is on record and is still to be made (vectors in a
+ *            store whose secret's grant refuses the removal for now, say). One
+ *            sentence per item, prefixed with the participant's name, with
+ *            where it is and what it waits for. While there is any, the user
+ *            directory entry is kept and is an item of its own: only repeating
+ *            the erasure removes that one. Not empty means the erasure is not
+ *            {@link #complete()}
  *
  * @author ginccc
  * @since 6.0.0
@@ -96,7 +112,39 @@ public record GdprDeletionResult(
         Instant completedAt,
         Map<String, Long> additionalDeleted,
         long auditEntriesRedacted,
-        List<String> notices) {
+        List<String> notices,
+        List<String> reviewItems,
+        List<String> outstanding) {
+
+    /**
+     * Compatibility constructor for the shape that predates {@code outstanding},
+     * reported as none.
+     */
+    public GdprDeletionResult(String userId, long memoriesDeleted, long conversationsDeleted, long conversationMappingsDeleted,
+            long logsPseudonymized, long auditEntriesPseudonymized, long attachmentsDeleted, long journalEntriesDeleted,
+            long checkpointsDeleted, long groupConversationsDeleted, long sharedArtifactsDeleted, long schedulesDeleted,
+            long connectionGrantsDeleted, long autoVaultedSecretsDeleted, List<String> failedSteps, Instant completedAt,
+            Map<String, Long> additionalDeleted, long auditEntriesRedacted, List<String> notices, List<String> reviewItems) {
+        this(userId, memoriesDeleted, conversationsDeleted, conversationMappingsDeleted, logsPseudonymized, auditEntriesPseudonymized,
+                attachmentsDeleted, journalEntriesDeleted, checkpointsDeleted, groupConversationsDeleted, sharedArtifactsDeleted,
+                schedulesDeleted, connectionGrantsDeleted, autoVaultedSecretsDeleted, failedSteps, completedAt, additionalDeleted,
+                auditEntriesRedacted, notices, reviewItems, List.of());
+    }
+
+    /**
+     * Compatibility constructor for the shape that predates {@code reviewItems},
+     * reported as none.
+     */
+    public GdprDeletionResult(String userId, long memoriesDeleted, long conversationsDeleted, long conversationMappingsDeleted,
+            long logsPseudonymized, long auditEntriesPseudonymized, long attachmentsDeleted, long journalEntriesDeleted,
+            long checkpointsDeleted, long groupConversationsDeleted, long sharedArtifactsDeleted, long schedulesDeleted,
+            long connectionGrantsDeleted, long autoVaultedSecretsDeleted, List<String> failedSteps, Instant completedAt,
+            Map<String, Long> additionalDeleted, long auditEntriesRedacted, List<String> notices) {
+        this(userId, memoriesDeleted, conversationsDeleted, conversationMappingsDeleted, logsPseudonymized, auditEntriesPseudonymized,
+                attachmentsDeleted, journalEntriesDeleted, checkpointsDeleted, groupConversationsDeleted, sharedArtifactsDeleted,
+                schedulesDeleted, connectionGrantsDeleted, autoVaultedSecretsDeleted, failedSteps, completedAt, additionalDeleted,
+                auditEntriesRedacted, notices, List.of());
+    }
 
     /**
      * Compatibility constructor for the shape that predates {@code notices},
@@ -182,11 +230,14 @@ public record GdprDeletionResult(
         failedSteps = failedSteps == null ? List.of() : List.copyOf(failedSteps);
         additionalDeleted = additionalDeleted == null ? Map.of() : Map.copyOf(additionalDeleted);
         notices = notices == null ? List.of() : List.copyOf(notices);
+        reviewItems = reviewItems == null ? List.of() : List.copyOf(reviewItems);
+        outstanding = outstanding == null ? List.of() : List.copyOf(outstanding);
     }
 
     /**
-     * Whether every step of the cascade succeeded. False means some of the user's
-     * data may still exist — the caller must not report the erasure as fulfilled.
+     * Whether every step of the cascade succeeded and nothing it covers is still
+     * {@linkplain #outstanding() outstanding}. False means some of the user's data
+     * may still exist — the caller must not report the erasure as fulfilled.
      * <p>
      * Annotated because this is a derived method, not a record component and not a
      * bean getter, so Jackson left it out of the REST entity while
@@ -198,6 +249,6 @@ public record GdprDeletionResult(
      */
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     public boolean complete() {
-        return failedSteps.isEmpty();
+        return failedSteps.isEmpty() && outstanding.isEmpty();
     }
 }

@@ -221,7 +221,7 @@ See [Secrets Vault](secrets-vault.md).
 
 ### `/secretstore` answers 401 or 403
 
-- **Cause:** All of `/secretstore/secrets` requires the `eddi-admin` role. EDDI has no role hierarchy, so `eddi-editor` or `eddi-viewer` alone is refused.
+- **Cause:** All of `/secretstore/secrets` requires the `eddi-admin` role. EDDI has no role hierarchy, so `eddi-editor` or `eddi-viewer` alone is refused. Editors read the key names, without values, from [`/secretstore/keys`](secrets-vault.md#key-names-for-agent-authors).
 - **Fix:** Call it with an `eddi-admin` token. See [Authentication and roles](#11-authentication-and-roles).
 
 ### How to store a secret
@@ -231,7 +231,7 @@ Secrets are written with `PUT /secretstore/secrets/{tenantId}/{keyName}` and a b
 ### A `${vault:...}` reference is not resolved
 
 - **Log:** `Vault reference not found: ${vault:...} (no tenant given, so tenant 'default') — passing through unchanged` (the secret does not exist), or `Failed to resolve vault reference: ${vault:...} — ...` (decryption or persistence failure).
-- **Effect:** LLM tasks and API calls refuse to send the literal reference. Every such error names the tenant the reference was looked up in. For HTTP calls it names the call and says why, e.g. `API call 'weather': header 'X-Api-Key' references ${vault:api-key} (no tenant given, so tenant 'default'), which could not be resolved: no secret named 'api-key' exists in tenant 'default'. ... Refusing to send the unresolved reference.` When that happens on the `CONVERSATION_START` turn, `POST /agents/{agentId}/start` answers **`422`** `{"error": "agent_misconfigured", "message": "..."}` (see [REST API errors](rest-api-reference.md#errors)); this mapping covers the diagnosed API-call refusals (a reference naming no secret, a secret sent to a host its `allowedHosts` does not list), not an unresolved LLM parameter, which still answers `500`, and a vault that could not be read also stays a `500`.
+- **Effect:** LLM tasks and API calls refuse to send the literal reference. Every such error names the tenant the reference was looked up in. For HTTP calls it names the call and says why, e.g. `API call 'weather': header 'X-Api-Key' references ${vault:api-key} (no tenant given, so tenant 'default'), which could not be resolved: no secret named 'api-key' exists in tenant 'default'. ... Refusing to send the unresolved reference.` When that happens on the `CONVERSATION_START` turn, `POST /agents/{agentId}/start` answers **`422`** `{"error": "agent_misconfigured", "message": "..."}` (see [REST API errors](rest-api-reference.md#errors)); this covers the diagnosed API-call refusals (a reference naming no secret, a secret sent to a host its `allowedHosts` does not list) and, under `eddi.vault.grant-enforcement=enforce` or `warn` (`enforce` is the default), an LLM task's (or any other task's) `${vault:...}` key whose secret does not exist. A secret whose grant leaves the agent out answers **`403`** `{"error": "secret_not_granted", ...}` naming the grant call that fixes it, and one being changed `503 secret_changing`. Under `eddi.vault.grant-enforcement=off` an unresolved LLM parameter is not diagnosed and still answers `500`, and a vault that could not be read stays a `500` in every mode.
 - **Fix:** Check the key name and tenant (`${vault:keyName}` always means tenant `default`; `${vault:tenantId/keyName}` names one explicitly — a secret stored under tenant `eddi` needs `${vault:eddi/keyName}`). The older `${eddivault:...}` prefix is still accepted.
 
 ### Agent deployment refused because of a secret grant
@@ -303,7 +303,7 @@ See [GDPR Compliance](gdpr-compliance.md) and [Audit Ledger](audit-ledger.md).
 
 ### Export always answers 207
 
-- **Response:** `GET /admin/gdpr/{userId}/export` answers `207` with `"complete": false` and an `omittedCategories` list. This is expected today: schedules and HITL journal entries are not yet exported, although erasure deletes them.
+- **Response:** `GET /admin/gdpr/{userId}/export` answers `207` with `"complete": false` and an `omittedCategories` list. This is expected today: schedules and HITL journal entries are not yet exported, although erasure deletes them, nor are documents the user added to a team's library (`teamDocuments`).
 
 ### Conversations refused with 403 for one user
 
@@ -356,8 +356,8 @@ See [Security](security.md).
 
   | Role | Typical REST access |
   | --- | --- |
-  | `eddi-admin` | Everything, and the only role for `/secretstore`, `/connectionstore` (writes), `/admin/gdpr` and `/administration/logs` |
-  | `eddi-editor` | Config stores (`/agentstore/agents`, `/workflowstore/workflows`, ...), deployment (`/administration`), schedules |
+  | `eddi-admin` | Everything, and the only role for `/secretstore/secrets`, `/connectionstore` (writes), `/admin/gdpr` and `/administration/logs` |
+  | `eddi-editor` | Config stores (`/agentstore/agents`, `/workflowstore/workflows`, ...), vault key names (`/secretstore/keys`), deployment (`/administration`), schedules |
   | `eddi-user` | Conversations (`/agents/{agentId}/start`, `/agents/{conversationId}`) |
   | `eddi-approver` | HITL decisions (`/agents/{conversationId}/resume`, `/approval-status`, `/cancel`, `/agents/pending-approvals`) |
   | `eddi-viewer` | Mainly the MCP read tools; over REST only a few read endpoints (documentation, usage, conversation-store reads, workspaces, team budgets, cluster status, update check) accept it |

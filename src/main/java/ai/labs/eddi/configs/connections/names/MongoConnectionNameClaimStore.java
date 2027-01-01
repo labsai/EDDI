@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.connections.names;
 
+import ai.labs.eddi.engine.org.OrgCollections;
 import com.mongodb.ErrorCategory;
 import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
@@ -76,6 +77,23 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         return Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_NAME, name));
     }
 
+    /**
+     * Every filter on this store's collection goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /**
+     * Every upsert this store issues sets the bound org on the document (plan
+     * §8.1).
+     */
+    private static Bson stampedUpdate(Bson update) {
+        return OrgCollections.stampUpdate(update);
+    }
+
     @Override
     public boolean claim(String tenantId, String name, String token) {
         // An upsert whose filter includes the fresh token can never match an
@@ -83,8 +101,8 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         // claim on the same name into a duplicate-key error. An upsert rather than
         // insertOne only so that claimedAt can come from the server clock.
         try {
-            claims.updateOne(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token)),
-                    Updates.combine(Updates.setOnInsert(FIELD_CONNECTION_ID, null), Updates.currentDate(FIELD_CLAIMED_AT)),
+            claims.updateOne(scoped(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token))),
+                    stampedUpdate(Updates.combine(Updates.setOnInsert(FIELD_CONNECTION_ID, null), Updates.currentDate(FIELD_CLAIMED_AT))),
                     new UpdateOptions().upsert(true));
             return true;
         } catch (MongoWriteException e) {
@@ -100,7 +118,8 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         // From the primary at majority, whatever the client's default: an import
         // decides on this read whether a name is free, and a lagging secondary would
         // answer "no claim" for a create that already holds the name.
-        Document document = claims.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY).find(key(tenantId, name))
+        Document document = claims.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY)
+                .find(scoped(key(tenantId, name)))
                 .first();
         return Optional.ofNullable(document).map(MongoConnectionNameClaimStore::toClaim);
     }
@@ -137,23 +156,24 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
                 Updates.unset(FIELD_RELIANTS),
                 Updates.unset(FIELD_ABANDONED));
         // matchedCount: matching the filter is what winning the compare-and-set means.
-        return claims.updateOne(filter, update).getMatchedCount() == 1;
+        return claims.updateOne(scoped(filter), update).getMatchedCount() == 1;
     }
 
     @Override
     public boolean recordConnection(String tenantId, String name, String token, String connectionId) {
-        return claims.updateOne(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token)), Updates.set(FIELD_CONNECTION_ID, connectionId))
+        return claims
+                .updateOne(scoped(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token))), Updates.set(FIELD_CONNECTION_ID, connectionId))
                 .getMatchedCount() == 1;
     }
 
     @Override
     public boolean release(String tenantId, String name, String token) {
-        return claims.deleteOne(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token))).getDeletedCount() > 0;
+        return claims.deleteOne(scoped(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token)))).getDeletedCount() > 0;
     }
 
     @Override
     public boolean releaseConnection(String tenantId, String name, String connectionId) {
-        return claims.deleteOne(Filters.and(key(tenantId, name), Filters.eq(FIELD_CONNECTION_ID, connectionId))).getDeletedCount() > 0;
+        return claims.deleteOne(scoped(Filters.and(key(tenantId, name), Filters.eq(FIELD_CONNECTION_ID, connectionId)))).getDeletedCount() > 0;
     }
 
     @Override
@@ -169,7 +189,7 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         Document added = new Document("$setUnion", List.of(reliants(),
                 List.of(new Document("$literal", new Document(RELIANT_CONNECTION, connectionId).append(RELIANT_TOKEN, relianceToken)))));
         Document mark = new Document("$cond", List.of(new Document("$and", List.of(holdsIt, notWithdrawing)), added, "$" + FIELD_RELIANTS));
-        Document after = claims.findOneAndUpdate(key(tenantId, name), List.of(new Document("$set", new Document(FIELD_RELIANTS, mark))),
+        Document after = claims.findOneAndUpdate(scoped(key(tenantId, name)), List.of(new Document("$set", new Document(FIELD_RELIANTS, mark))),
                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
         return IConnectionNameClaimStore.relianceOf(after == null ? null : toClaim(after), connectionId);
     }
@@ -179,7 +199,7 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         Document holdsIt = new Document("$eq", List.of("$" + FIELD_CONNECTION_ID, new Document("$literal", connectionId)));
         Document set = new Document(FIELD_RELIANTS, without(relianceToken)).append(FIELD_RELIED_ON,
                 new Document("$cond", List.of(holdsIt, "$" + FIELD_CONNECTION_ID, "$" + FIELD_RELIED_ON)));
-        Document after = claims.findOneAndUpdate(key(tenantId, name), List.of(new Document("$set", set)),
+        Document after = claims.findOneAndUpdate(scoped(key(tenantId, name)), List.of(new Document("$set", set)),
                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
         return after != null && toClaim(after).permanentlyReliedOn() && connectionId.equals(after.getString(FIELD_CONNECTION_ID));
     }
@@ -193,7 +213,7 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         Document abandoned = new Document("$eq", List.of("$" + FIELD_ABANDONED, "$" + FIELD_CONNECTION_ID));
         Document notWithdrawing = new Document("$ne", List.of("$" + FIELD_WITHDRAWING, "$" + FIELD_CONNECTION_ID));
         Document handOff = new Document("$and", List.of(holdsIt, abandoned, notWithdrawing, notReliedOn()));
-        Document before = claims.findOneAndUpdate(key(tenantId, name),
+        Document before = claims.findOneAndUpdate(scoped(key(tenantId, name)),
                 List.of(new Document("$set", new Document(FIELD_RELIANTS, without(relianceToken))), new Document("$set",
                         new Document(FIELD_WITHDRAWING,
                                 new Document("$cond", List.of(handOff, "$" + FIELD_CONNECTION_ID, "$" + FIELD_WITHDRAWING))))),
@@ -209,7 +229,7 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         Document free = notReliedOn();
         Document set = new Document(FIELD_WITHDRAWING, new Document("$cond", List.of(free, "$" + FIELD_CONNECTION_ID, "$" + FIELD_WITHDRAWING)))
                 .append(FIELD_ABANDONED, new Document("$cond", List.of(free, "$" + FIELD_ABANDONED, "$" + FIELD_CONNECTION_ID)));
-        Document after = claims.findOneAndUpdate(filter, List.of(new Document("$set", set)),
+        Document after = claims.findOneAndUpdate(scoped(filter), List.of(new Document("$set", set)),
                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
         if (after == null) {
             return Withdrawal.REFUSED;
@@ -242,6 +262,6 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
     @Override
     public boolean cancelWithdrawal(String tenantId, String name, String connectionId) {
         Bson filter = Filters.and(key(tenantId, name), Filters.eq(FIELD_CONNECTION_ID, connectionId), Filters.eq(FIELD_WITHDRAWING, connectionId));
-        return claims.updateOne(filter, Updates.unset(FIELD_WITHDRAWING)).getMatchedCount() == 1;
+        return claims.updateOne(scoped(filter), Updates.unset(FIELD_WITHDRAWING)).getMatchedCount() == 1;
     }
 }

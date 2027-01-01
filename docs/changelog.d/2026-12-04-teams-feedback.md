@@ -23,7 +23,7 @@ Citations are not part of it (see below).
   this bean. The REST resource keeps the identity checks and delegates; Teams decides "who" from the verified Teams
   user and goes through the same writer, so a Teams rating cannot skip a check the endpoint makes.
 - **Only the owner's click counts.** In a channel or group chat anyone can click any message's buttons. A click counts
-  only when the clicker (`teams:<tenant>:<aadObjectId>`) is the person the answer was for **and** the conversation's
+  only when the clicker (`teams:<appId>:<tenant>:<aadObjectId>`) is the person the answer was for **and** the conversation's
   descriptor still names them as owner. Others are dropped and counted (`feedback_not_owner`).
 - **Feedback text** becomes the comment when the agent takes comments, cut to its limit; otherwise the score is stored
   without it rather than refused, since Teams has already thanked the user.
@@ -95,3 +95,13 @@ Citations are not part of it (see below).
   `invoke` branch to the webhook (card actions); merging it here must keep both: feedback first, then card actions,
   every other invoke answered 200.
 - Citations, once an answer's knowledge-base sources are recorded.
+
+### Updated to `main` (2027-01-01)
+
+- An answer posted after an approval carries the AI label too. It has no feedback buttons: the message is not bound to
+  the step it answers.
+- Feedback is matched against the user id that includes the app id, as `main` now writes it.
+- The reply stores follow `main`'s newer rules: the hourly sweep binds its organisation through `OrgJobs`, a knowledge
+  base cannot use the table `teams_replies`, and both stores are on the list of those still to be routed per
+  organisation, next to the Teams conversation references.
+- A click of a user whose processing is restricted is refused and counted instead of logged as an error.

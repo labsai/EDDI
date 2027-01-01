@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.connections.grants.IConnectionGrantStore;
 import ai.labs.eddi.connections.grants.InMemoryConnectionGrantStore;
 import ai.labs.eddi.connections.oauth.IOAuthStateStore;
+import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditStore;
@@ -25,6 +26,7 @@ import ai.labs.eddi.engine.gdpr.erasure.InMemoryErasureTombstoneStore;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.memory.IConversationCheckpointStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.OwedMemoryWriter;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.runtime.IDatabaseLogs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -56,6 +58,8 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -398,6 +402,23 @@ class GdprErasureGuaranteeTest {
         var result = service.deleteUserData(USER_ID);
 
         assertEquals(List.of("asyncWritePending"), result.failedSteps());
+    }
+
+    @Test
+    @DisplayName("an owed memory that could not be withdrawn fails the user-memory step; the re-run, once it works, completes it")
+    void owedMemoryNotWithdrawn() throws Exception {
+        guard = new ErasureGuard(tombstones, List.of(new OwedMemoryWriter(userMemoryStore, null)), new ErasureMetrics(new SimpleMeterRegistry()),
+                Duration.ofDays(400), Duration.ofSeconds(30), Duration.ofMinutes(5), Clock.fixed(NOW, ZoneOffset.UTC));
+        service.erasureGuard = guard;
+        tombstones.addPendingRemoval(new PendingRemoval(OwedMemoryWriter.NAME, "m1", guard.userKey(KvKeys.sha256(USER_ID)), null, NOW));
+        doThrow(new ResourceStoreException("db")).when(userMemoryStore).deleteEntry("m1");
+
+        assertEquals(List.of("userMemoriesResweep", "asyncWritePending"), service.deleteUserData(USER_ID).failedSteps());
+
+        doNothing().when(userMemoryStore).deleteEntry("m1");
+        var second = service.deleteUserData(USER_ID);
+        assertTrue(second.complete(), second.failedSteps().toString());
+        assertEquals(0, tombstones.pendingCount());
     }
 
     @Test

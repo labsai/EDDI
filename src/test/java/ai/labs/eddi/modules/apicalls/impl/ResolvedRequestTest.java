@@ -4,13 +4,19 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect.Visibility;
+import com.fasterxml.jackson.annotation.PropertyAccessor;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -377,5 +383,92 @@ class ResolvedRequestTest {
         assertTrue(resolved.isPinned());
         assertEquals(Map.of(), resolved.queryParams());
         assertEquals(Map.of(), resolved.headers());
+    }
+
+    /**
+     * The fingerprint of a release that hashed the default User-Agent is rebuilt
+     * from the request as resolved, credentials included. That material answers the
+     * match question and nothing else.
+     */
+    @Nested
+    @DisplayName("a resolved secret in URI, query and body")
+    class ResolvedSecretContainment {
+
+        /** Not secret-shaped, so only the resolved-secret pass removes it. */
+        private static final String SECRET = "plainopaque";
+        private static final String OLD_AGENT = "EDDI.TECHNOLOGY/6.7.1";
+        private static final String NEW_AGENT = "EDDI.TECHNOLOGY/6.8.0";
+
+        private static ResolvedRequest resolved(String uri, String query, String body) {
+            return ResolvedRequest.of("POST", uri, Map.of("q", List.of(query)), Map.of("User-Agent", NEW_AGENT), body, true, NEW_AGENT)
+                    .withoutResolvedSecrets(Set.of(SECRET, "otheropaque"));
+        }
+
+        /** What 6.7.1 stored: every header hashed, its User-Agent included. */
+        private static String oldFingerprint() {
+            return ResolvedRequest.of("POST", "https://x/y/" + SECRET, Map.of("q", List.of(SECRET)), Map.of("User-Agent", OLD_AGENT),
+                    "{\"note\":\"" + SECRET + "\"}", true).fingerprint();
+        }
+
+        private static ResolvedRequest current() {
+            return resolved("https://x/y/" + SECRET, SECRET, "{\"note\":\"" + SECRET + "\"}");
+        }
+
+        @Test
+        void isNotReachableThroughTheRedactedResult() throws Exception {
+            var result = current();
+            assertFalse(result.uri().contains(SECRET), result.uri());
+            assertFalse(result.queryParams().get("q").contains(SECRET));
+            assertFalse(result.body().contains(SECRET), result.body());
+
+            assertFalse(result.toString().contains(SECRET), result.toString());
+            for (String reached : readableStrings(result)) {
+                assertFalse(reached.contains(SECRET), reached);
+            }
+            var mapper = new ObjectMapper();
+            String json = mapper.writeValueAsString(result);
+            assertFalse(json.contains(SECRET), json);
+            mapper.setVisibility(PropertyAccessor.FIELD, Visibility.ANY);
+            String fieldJson = mapper.writeValueAsString(result);
+            assertFalse(fieldJson.contains(SECRET), fieldJson);
+        }
+
+        /** Everything a caller can read through public no-argument methods. */
+        private static List<String> readableStrings(Object target) throws Exception {
+            var found = new ArrayList<String>();
+            for (var method : target.getClass().getDeclaredMethods()) {
+                if (!Modifier.isPublic(method.getModifiers()) || Modifier.isStatic(method.getModifiers()) || method.getParameterCount() > 0) {
+                    continue;
+                }
+                Object value = method.invoke(target);
+                if (value == null) {
+                    continue;
+                }
+                found.add(value.toString());
+                if (value instanceof ResolvedRequest.DefaultUserAgent) {
+                    found.addAll(readableStrings(value));
+                }
+            }
+            return found;
+        }
+
+        @Test
+        void anOldFingerprintStillMatchesAndOnlyTheSameRequest() {
+            var approved = oldFingerprint();
+            var headers = Map.of("user-agent", OLD_AGENT);
+            var body = "{\"note\":\"" + SECRET + "\"}";
+
+            assertTrue(current().matchesApproved(approved, headers));
+            assertFalse(resolved("https://x/z/" + SECRET, SECRET, body).matchesApproved(approved, headers));
+            assertFalse(resolved("https://x/y/otheropaque", SECRET, body).matchesApproved(approved, headers));
+            assertFalse(resolved("https://x/y/" + SECRET, "otheropaque", body).matchesApproved(approved, headers));
+            assertFalse(resolved("https://x/y/" + SECRET, SECRET, "{\"note\":\"otheropaque\"}").matchesApproved(approved, headers));
+        }
+
+        @Test
+        void equalResolutionsStayEqual() {
+            assertEquals(current(), current());
+            assertEquals(current().hashCode(), current().hashCode());
+        }
     }
 }

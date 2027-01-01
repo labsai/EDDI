@@ -32,7 +32,8 @@ describeI18nQuality({
   // "session(s)" is also the French word, and the Agent Health strings around it
   // already use it ("Sessions engagées"). The owner report's period is two
   // placeholders around a dash ("{{from}} – {{to}}"), and "Adoption" is the
-  // French word too.
+  // French word too. "PS256 — RSASSA-PSS" is two algorithm names (the JWS one
+  // and the RFC 8017 one), written the same in every language.
   deliberatelyIdentical: Object.fromEntries(
     (["de", "es", "fr", "pt", "ar", "hi", "ja", "ko", "th", "zh"] as const).map((code) => [
       code,
@@ -42,6 +43,7 @@ describeI18nQuality({
         ...(code === "fr" ? ["health.count.sessions_one", "health.count.sessions_other"] : []),
         "ownerReport.period",
         ...(code === "fr" ? ["ownerReport.section.adoption"] : []),
+        "connections.assertionAlgPs256",
       ],
     ]),
   ),

@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -60,6 +61,12 @@ public class UserMemoryTool {
             + "written or forgotten by an agent.";
     private static final String ENGINE_KEY_REFUSAL = "⚠️ Keys starting with '%s' are the conversation's own engine properties and "
             + "cannot be stored as memories. Choose another key.";
+    /**
+     * A document library's memory card is written by the library and goes with its
+     * document: no model writes, overwrites or forgets one.
+     */
+    private static final String DOCUMENT_CARD_REFUSAL = "⚠️ Keys starting with '%s' belong to the user's document library and cannot "
+            + "be written or forgotten by an agent. Use the library tools instead.";
 
     private final IUserMemoryStore store;
     private final String userId;
@@ -91,6 +98,61 @@ public class UserMemoryTool {
      * tainted entry.
      */
     private final String origin;
+
+    /**
+     * What a call answers when other people take part in the discussion this turn
+     * answers into and the call would read or change the user's own memories.
+     */
+    public static final String SHARED_DISCUSSION_REFUSAL = "⚠️ Not available: other people take part in this discussion, so only memories "
+            + "shared with the group (visibility 'group') can be read or changed here, not the personal ones of the person who "
+            + "started it. Tell them so if it matters: they can ask you in a private chat.";
+
+    private BooleanSupplier sharedDiscussion = () -> false;
+
+    /**
+     * Asked on every call: whether somebody other than this user reads what the
+     * turn produces ({@code DiscussionAudience}). The tool then works on the
+     * memories shared with the group and on nothing else: it recalls and finds only
+     * those, stores only with visibility {@code group}, and forgets only those.
+     */
+    public UserMemoryTool onlyGroupMemoriesWhen(BooleanSupplier sharedDiscussion) {
+        this.sharedDiscussion = sharedDiscussion != null ? sharedDiscussion : () -> false;
+        return this;
+    }
+
+    /**
+     * What the store shows this agent, at most {@code maxEntries} ({@code 0}: no
+     * limit): without what another agent wrote for an agent that requires peer
+     * verification, and without tainted entries for a conversation no mail started.
+     * The store leaves both out before the limit.
+     */
+    private List<UserMemoryEntry> visibleEntries(int maxEntries) throws IResourceStore.ResourceStoreException {
+        if (origin != null) {
+            return peerVerification
+                    ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), maxEntries, true)
+                    : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), maxEntries, true);
+        }
+        return peerVerification
+                ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), maxEntries)
+                : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), maxEntries);
+    }
+
+    /**
+     * The memories this turn's group shares, as the store recalls them: the
+     * restriction is in the store's query, so the recall window (the limit, the
+     * recency reservation, the access counts) is the group's entries' alone.
+     */
+    private List<UserMemoryEntry> groupMemories(int maxEntries) throws IResourceStore.ResourceStoreException {
+        return store.getGroupEntries(userId, agentId, groupIds, config.getRecallOrder(), maxEntries, origin != null, peerVerification);
+    }
+
+    /**
+     * A memory this turn's group shares: the only kind a shared discussion sees.
+     */
+    private boolean sharedWithThisGroup(UserMemoryEntry entry) {
+        return entry != null && entry.visibility() == Visibility.group && entry.groupIds() != null
+                && entry.groupIds().stream().anyMatch(groupIds::contains);
+    }
 
     public UserMemoryTool(IUserMemoryStore store, String userId, String agentId, String conversationId, List<String> groupIds,
             AgentConfiguration.UserMemoryConfig config) {
@@ -206,8 +268,11 @@ public class UserMemoryTool {
         // The engine's own conversation properties (the rolling summary and its step
         // marker): a memory under such a key would replace them in every conversation
         // of this user (A6).
-        if (IUserMemoryStore.isEngineKey(key)) {
+        if (IUserMemoryStore.isEngineKey(key.trim())) {
             return ENGINE_KEY_REFUSAL.formatted(IUserMemoryStore.ENGINE_KEY_PREFIX);
+        }
+        if (UserMemoryWriteRules.isDocumentCardKey(key.trim())) {
+            return DOCUMENT_CARD_REFUSAL.formatted(UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
         }
 
         // Guardrail: value length
@@ -215,7 +280,11 @@ public class UserMemoryTool {
             return "⚠️ Value too long. Maximum %d characters.".formatted(guardrails.getMaxValueLength());
         }
 
-        // Guardrail: category
+        // Guardrail: category. "document" is refused before normalisation, which would
+        // quietly turn it into "fact"; no guardrail setting can allow it.
+        if (UserMemoryWriteRules.isDocumentCategory(category)) {
+            return "⚠️ Category '%s' not allowed. Allowed: %s".formatted(category, guardrails.getAllowedCategories());
+        }
         String normalizedCategory = UserMemoryEntry.normalizeCategory(category);
         if (!guardrails.getAllowedCategories().contains(normalizedCategory)) {
             return "⚠️ Category '%s' not allowed. Allowed: %s".formatted(category, guardrails.getAllowedCategories());
@@ -249,6 +318,13 @@ public class UserMemoryTool {
         // asked for, and narrowing never needs a permission.
         if (vis == Visibility.group && groupIds.isEmpty()) {
             vis = Visibility.self;
+        }
+
+        // In a discussion other people take part in, what they say is not written into
+        // the starter's own memories, where a later private chat would read it as the
+        // user's own. Shared with the group, it is stored.
+        if (vis != Visibility.group && sharedDiscussion.getAsBoolean()) {
+            return SHARED_DISCUSSION_REFUSAL;
         }
 
         if (turnDiscarded.getAsBoolean()) {
@@ -396,18 +472,11 @@ public class UserMemoryTool {
             // wrote; the store leaves those out before the recall limit.
             // An untainted conversation is shown no tainted entry; the store leaves those
             // out before the recall limit as well.
-            List<UserMemoryEntry> entries;
-            if (origin != null) {
-                entries = peerVerification
-                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries(),
-                                true)
-                        : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries(), true);
-            } else {
-                entries = peerVerification
-                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries())
-                        : store.getVisibleEntries(userId, agentId, groupIds, config.getRecallOrder(), config.getMaxRecallEntries());
+            boolean shared = sharedDiscussion.getAsBoolean();
+            List<UserMemoryEntry> entries = shared ? groupMemories(config.getMaxRecallEntries()) : visibleEntries(config.getMaxRecallEntries());
+            if (shared && entries.isEmpty()) {
+                return "No memories shared with this group. " + SHARED_DISCUSSION_REFUSAL;
             }
-
             if (entries.isEmpty()) {
                 return "No memories found for this user.";
             }
@@ -426,10 +495,17 @@ public class UserMemoryTool {
             // filterEntries is scoped by userId ONLY — it happily returns another
             // agent's visibility:self entries about the same user. Re-apply the same
             // visibility rules the recall path uses before the LLM ever sees them.
-            List<UserMemoryEntry> entries = store.filterEntries(userId, query).stream().filter(this::isVisibleToThisAgent).toList();
+            boolean shared = sharedDiscussion.getAsBoolean();
+            // In a shared discussion the store searches the group's memories only: a page
+            // full of personal matches must not hide a group one.
+            List<UserMemoryEntry> entries = shared
+                    ? store.searchGroupEntries(userId, agentId, groupIds, query, origin != null, peerVerification)
+                    : store.filterEntries(userId, query).stream().filter(this::isVisibleToThisAgent).toList();
 
             if (entries.isEmpty()) {
-                return "No memories matching '%s' found.".formatted(query);
+                return shared
+                        ? "No memories shared with this group match '%s'. ".formatted(query) + SHARED_DISCUSSION_REFUSAL
+                        : "No memories matching '%s' found.".formatted(query);
             }
 
             return entries.stream().map(UserMemoryTool::describe).collect(Collectors.joining("\n"));
@@ -450,15 +526,27 @@ public class UserMemoryTool {
         if (IUserMemoryStore.isReservedKey(key.trim())) {
             return RESERVED_KEY_REFUSAL.formatted(IUserMemoryStore.RESERVED_KEY_PREFIX);
         }
+        if (UserMemoryWriteRules.isDocumentCardKey(key.trim())) {
+            return DOCUMENT_CARD_REFUSAL.formatted(UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
+        }
 
         try {
             // getByKey is scoped by userId ONLY and returns the FIRST match, which may
             // belong to a different agent. Only delete what this agent may see and may
             // delete; if the first match is not that, look for this agent's own entry
             // with that key instead of deleting someone else's memory.
-            UserMemoryEntry target = store.getByKey(userId, key).filter(this::isVisibleToThisAgent).filter(this::mayDelete).orElse(null);
+            boolean shared = sharedDiscussion.getAsBoolean();
+            UserMemoryEntry target = store.getByKey(userId, key).filter(this::isVisibleToThisAgent).filter(this::mayDelete)
+                    .filter(entry -> !shared || sharedWithThisGroup(entry)).orElse(null);
             boolean foreignGlobalOnly = false;
-            if (target == null) {
+            if (target == null && shared) {
+                // Only a memory shared with the group may be forgotten here.
+                target = store.getAllEntries(userId).stream().filter(entry -> key.equals(entry.key())).filter(this::isVisibleToThisAgent)
+                        .filter(this::mayDelete).filter(this::sharedWithThisGroup).findFirst().orElse(null);
+                if (target == null) {
+                    return "No memory shared with this group has the key '%s'. ".formatted(key) + SHARED_DISCUSSION_REFUSAL;
+                }
+            } else if (target == null) {
                 // Every entry of the user, not filterEntries: that is a capped substring
                 // search (IUserMemoryStore.MAX_FILTER_RESULTS, newest first), so for a
                 // key whose terms many entries share, this agent's own older entry fell
@@ -869,6 +957,9 @@ public class UserMemoryTool {
                 .filter(entry -> entry.id() != null)
                 .filter(entry -> agentId != null && agentId.equals(entry.sourceAgentId()))
                 .filter(entry -> entry.key() == null || !entry.key().startsWith(GDPR_KEY_PREFIX))
+                // A document's memory card goes with the document, never to make room.
+                .filter(entry -> !UserMemoryWriteRules.isDocumentCardKey(entry.key())
+                        && !UserMemoryWriteRules.isDocumentCategory(entry.category()))
                 .toList());
         candidates.sort(Comparator.comparing(UserMemoryEntry::updatedAt, Comparator.nullsFirst(Comparator.<Instant>naturalOrder())));
         return candidates;

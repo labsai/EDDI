@@ -18,6 +18,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.StringReader;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -552,5 +553,24 @@ class ConfigJsonPatcherTest {
         var value = Json.createReader(new StringReader("{\"a\":[1,2,3,4,5,6,7,8,9,10]}")).read();
         assertTrue(ConfigJsonPatcher.weight(value, 3) <= 5);
         assertTrue(ConfigJsonPatcher.weight(value, Long.MAX_VALUE) > 10);
+    }
+
+    @Test
+    @DisplayName("a connection string the patch writes with a credential in it is a changed destination, whatever is stored")
+    void connectionStringWithACredential() throws Exception {
+        String url = "jdbc:postgresql://app:%s@db.example.com/x";
+        for (String credential : List.of("typed-credential", "another-credential")) {
+            var document = mapper.readValue(STORED_PLAINTEXT, LlmConfiguration.class);
+            document.tasks().get(0).getParameters().put("baseUrl", url.formatted(credential));
+
+            var e = assertThrows(BadRequestException.class,
+                    () -> patcher.apply(document, "[{\"op\":\"replace\",\"path\":\"/tasks/0/parameters/baseUrl\",\"value\":\""
+                            + url.formatted("typed-credential") + "\"}]", LlmConfiguration.class, true));
+            assertTrue(String.valueOf(e.getResponse().getEntity()).contains("/tasks/0/parameters/baseUrl"));
+
+            var edited = patcher.apply(document, "[{\"op\":\"replace\",\"path\":\"/tasks/0/description\",\"value\":\"new\"}]",
+                    LlmConfiguration.class, true);
+            assertEquals(document.tasks().get(0).getParameters(), edited.tasks().get(0).getParameters(), "an untouched one is kept");
+        }
     }
 }

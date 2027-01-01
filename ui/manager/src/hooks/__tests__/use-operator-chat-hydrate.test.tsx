@@ -23,6 +23,8 @@ const h = vi.hoisted(() => ({
   othersDescriptors: [] as ConversationDescriptor[],
   /** The `mine` option of every descriptor request, in call order. */
   descriptorMine: [] as Array<boolean | undefined>,
+  /** The `excludeGroupMembers` option of every descriptor request, in call order. */
+  descriptorExclude: [] as Array<boolean | undefined>,
   descriptorPages: null as ConversationDescriptor[][] | null,
   descriptorCalls: [] as Array<{ limit: number; agentId: string }>,
   logCalls: [] as Array<{ conversationId: string; returnCurrentStepOnly: boolean }>,
@@ -64,10 +66,11 @@ vi.mock("@eddi/app-kit/lib/api/conversations", async (importOriginal) => {
         _agentVersion?: number,
         _conversationState?: string,
         _viewState?: string,
-        options: { mine?: boolean } = {},
+        options: { mine?: boolean; excludeGroupMembers?: boolean } = {},
       ) => {
         h.descriptorCalls.push({ limit, agentId });
         h.descriptorMine.push(options.mine);
+        h.descriptorExclude.push(options.excludeGroupMembers);
         // `descriptorPages` drives the paging tests; `descriptors` stays the
         // single-page shorthand every other test uses.
         if (h.descriptorPages) return h.descriptorPages[index] ?? [];
@@ -135,6 +138,7 @@ beforeEach(() => {
   h.descriptors = [];
   h.othersDescriptors = [];
   h.descriptorMine = [];
+  h.descriptorExclude = [];
   h.descriptorPages = null;
   h.descriptorCalls = [];
   h.logCalls = [];
@@ -779,6 +783,8 @@ describe("hydrate: recovering after a browser restart", () => {
     });
 
     expect(h.descriptorMine).toEqual([true]);
+    // Nor a conversation the operator agent held as a member of a team session.
+    expect(h.descriptorExclude).toEqual([true]);
     expect(result.current.conversationId).toBe("conv-mine");
   });
 

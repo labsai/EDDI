@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
@@ -144,6 +145,10 @@ public class WebSearchTool {
     }
 
     void logConfigurationWarnings(@Observes StartupEvent event) {
+        OrgJobs.run("startup:WebSearchTool.logConfigurationWarnings", () -> logConfigurationWarningsBound(event));
+    }
+
+    private void logConfigurationWarningsBound(StartupEvent event) {
         for (String warning : configurationWarnings(LocalDate.now())) {
             LOGGER.warn(warning);
         }

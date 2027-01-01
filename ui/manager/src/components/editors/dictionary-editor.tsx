@@ -42,22 +42,24 @@ function WordRow({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-1.5" data-testid="word-row">
+    <div className="flex flex-wrap items-center gap-1.5" data-testid="word-row">
       <input type="text" value={word.word} onChange={(e) => onChange({ ...word, word: e.target.value })}
         readOnly={readOnly} placeholder={t("dictionaryEditor.wordPlaceholder", "e.g. hello")}
         className="h-7 w-32 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
       <span className="text-xs text-muted-foreground">→</span>
       <input type="text" value={word.expressions} onChange={(e) => onChange({ ...word, expressions: e.target.value })}
         readOnly={readOnly} placeholder={t("dictionaryEditor.expressionPlaceholder", "e.g. greeting(hello)")}
-        className="h-7 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
-      <NumberInput emptyValue={0} integer value={word.frequency} onChange={(v) => onChange({ ...word, frequency: v ?? 0 })}
-        readOnly={readOnly} title={t("dictionaryEditor.frequency", "Frequency")}
-        className="h-7 w-14 rounded border border-input bg-background px-2 text-xs text-center text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
-      {!readOnly && (
-        <button type="button" onClick={onRemove} className="rounded p-1 text-muted-foreground hover:text-destructive transition-colors">
-          <Trash2 className="h-3 w-3" />
-        </button>
-      )}
+        className="h-7 min-w-32 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+      <div className="ms-auto flex items-center gap-1.5">
+        <NumberInput emptyValue={0} integer value={word.frequency} onChange={(v) => onChange({ ...word, frequency: v ?? 0 })}
+          readOnly={readOnly} title={t("dictionaryEditor.frequency", "Frequency")}
+          className="h-7 w-14 rounded border border-input bg-background px-2 text-xs text-center text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+        {!readOnly && (
+          <button type="button" onClick={onRemove} className="rounded p-1 text-muted-foreground hover:text-destructive transition-colors">
+            <Trash2 className="h-3 w-3" />
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -70,16 +72,16 @@ function PhraseRow({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-1.5" data-testid="phrase-row">
+    <div className="flex flex-wrap items-center gap-1.5" data-testid="phrase-row">
       <input type="text" value={phrase.phrase} onChange={(e) => onChange({ ...phrase, phrase: e.target.value })}
         readOnly={readOnly} placeholder={t("dictionaryEditor.phrasePlaceholder", "e.g. good morning")}
         className="h-7 w-40 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
       <span className="text-xs text-muted-foreground">→</span>
       <input type="text" value={phrase.expressions} onChange={(e) => onChange({ ...phrase, expressions: e.target.value })}
         readOnly={readOnly} placeholder={t("dictionaryEditor.expressionPlaceholder", "e.g. greeting(hello)")}
-        className="h-7 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+        className="h-7 min-w-32 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
       {!readOnly && (
-        <button type="button" onClick={onRemove} className="rounded p-1 text-muted-foreground hover:text-destructive transition-colors">
+        <button type="button" onClick={onRemove} className="ms-auto rounded p-1 text-muted-foreground hover:text-destructive transition-colors">
           <Trash2 className="h-3 w-3" />
         </button>
       )}
@@ -95,16 +97,16 @@ function RegExRow({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-1.5" data-testid="regex-row">
+    <div className="flex flex-wrap items-center gap-1.5" data-testid="regex-row">
       <input type="text" value={regex.regEx} onChange={(e) => onChange({ ...regex, regEx: e.target.value })}
         readOnly={readOnly} placeholder={t("dictionaryEditor.regexPlaceholder", "Regular expression")}
         className="h-7 w-48 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
       <span className="text-xs text-muted-foreground">→</span>
       <input type="text" value={regex.expressions} onChange={(e) => onChange({ ...regex, expressions: e.target.value })}
         readOnly={readOnly} placeholder={t("dictionaryEditor.expressionPlaceholder", "e.g. greeting(hello)")}
-        className="h-7 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
+        className="h-7 min-w-32 flex-1 rounded border border-input bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
       {!readOnly && (
-        <button type="button" onClick={onRemove} className="rounded p-1 text-muted-foreground hover:text-destructive transition-colors">
+        <button type="button" onClick={onRemove} className="ms-auto rounded p-1 text-muted-foreground hover:text-destructive transition-colors">
           <Trash2 className="h-3 w-3" />
         </button>
       )}

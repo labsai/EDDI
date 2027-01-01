@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.exceptions.ConversationPauseException;
@@ -13,6 +14,7 @@ import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.org.OrgSecurityException;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ResponseValidation;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.Task;
 import ai.labs.eddi.modules.output.model.QuickReply;
@@ -60,7 +62,12 @@ final class LlmFallbackHandler {
     /** Longest error message kept on the step. */
     static final int MAX_MESSAGE_LENGTH = 200;
 
-    private static final Pattern URL = Pattern.compile("(?i)\\b[a-z][a-z0-9+.-]*://\\S+");
+    /**
+     * A URL of any scheme. The scheme is bounded, so a long text without one costs
+     * time in proportion to its length; there is no word boundary in front, or a
+     * URL glued to a longer word would be missed.
+     */
+    private static final Pattern URL = Pattern.compile("(?i)[a-z][a-z0-9+.-]{0,30}+://\\S++");
     private static final int MAX_CAUSE_DEPTH = 16;
 
     /**
@@ -137,7 +144,7 @@ final class LlmFallbackHandler {
         String taskId = task.getId() != null ? task.getId() : "default";
         ResponseValidation config = task.getResponseValidation();
 
-        String text = renderMessage(config, templateData);
+        String text = renderMessage(config, templateData, defaultMessage(trigger, failureClass));
         Fallback fallback = wrap(text, config, convertToObject);
 
         step.storeData(dataFactory.createData(MemoryKeys.LLM_FALLBACK_PREFIX + taskId, Boolean.TRUE));
@@ -171,21 +178,31 @@ final class LlmFallbackHandler {
         return wrap(text, task.getResponseValidation(), convertToObject);
     }
 
-    private String renderMessage(ResponseValidation config, Map<String, Object> templateData) {
+    /**
+     * The sentence served when no {@code fallbackMessage} can be: after a refusal
+     * for a used-up budget it must not invite a retry, which cannot succeed.
+     */
+    private static String defaultMessage(String trigger, String failureClass) {
+        boolean budgetUsedUp = "spend_refused".equals(trigger) && (LlmSpendGate.REASON_CONVERSATION_CEILING.equals(failureClass)
+                || LlmSpendGate.REASON_TENANT_BUDGET.equals(failureClass));
+        return budgetUsedUp ? ResponseValidation.DEFAULT_USAGE_LIMIT_MESSAGE : ResponseValidation.DEFAULT_FALLBACK_MESSAGE;
+    }
+
+    private String renderMessage(ResponseValidation config, Map<String, Object> templateData, String defaultMessage) {
         String template = config != null ? config.getFallbackMessage() : null;
         if (isNullOrEmpty(template) || template.isBlank()) {
-            return ResponseValidation.DEFAULT_FALLBACK_MESSAGE;
+            return defaultMessage;
         }
         try {
             String rendered = templatingEngine.processTemplate(template, templateData);
             if (rendered == null || rendered.isBlank()) {
                 LOGGER.warnf("fallbackMessage rendered blank — serving the default sentence instead");
-                return ResponseValidation.DEFAULT_FALLBACK_MESSAGE;
+                return defaultMessage;
             }
             return rendered;
         } catch (Exception e) {
             LOGGER.warnf("fallbackMessage failed to render (%s) — serving the default sentence instead", e.getClass().getSimpleName());
-            return ResponseValidation.DEFAULT_FALLBACK_MESSAGE;
+            return defaultMessage;
         }
     }
 
@@ -312,9 +329,11 @@ final class LlmFallbackHandler {
     /**
      * Whether {@code failure} is control flow that must propagate, never a model
      * failure to absorb: a HITL tool pause, a conversation pause, a cancelled group
-     * member turn, a graceful-shutdown interrupt, a cancelled future, or a thread
-     * interrupt — looked for through the whole cause chain, because the executors
-     * wrap what they catch.
+     * member turn, a graceful-shutdown interrupt, a cancelled future, a thread
+     * interrupt, a failed execution journal on a resume (a fallback answer would
+     * hide that an approved tool never ran), or a refusal that protects the data of
+     * another organization — looked for through the whole cause chain, because the
+     * executors wrap what they catch.
      */
     static boolean isControlFlow(Throwable failure) {
         if (Thread.currentThread().isInterrupted()) {
@@ -325,7 +344,8 @@ final class LlmFallbackHandler {
             if (current instanceof ToolApprovalRequiredException || current instanceof ConversationPauseException
                     || current instanceof LifecycleException.LifecycleInterruptedException
                     || current instanceof GroupConversationService.MemberTurnCancelledException || current instanceof InterruptedException
-                    || current instanceof CancellationException) {
+                    || current instanceof CancellationException || current instanceof JournalFailedException
+                    || current instanceof OrgSecurityException) {
                 return true;
             }
             current = current.getCause() == current ? null : current.getCause();

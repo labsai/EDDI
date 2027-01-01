@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -127,9 +128,11 @@ public interface IConversationMemoryStore {
      * store may leave out the pending batch's resume machinery that projection
      * nulls anyway — {@code chatTranscriptJson},
      * {@code gatingAssistantMessageJson}, {@code traceSoFar}, {@code fingerprint},
-     * each call's {@code argumentsRaw} — so a paused conversation's frozen LLM
-     * transcript is not transferred only to be discarded. Everything else is the
-     * full snapshot. Never persist or resume from it.
+     * {@code planNonce} — so a paused conversation's frozen LLM transcript is not
+     * transferred only to be discarded. Everything else is the full snapshot, each
+     * call's {@code argumentsRaw} included: the projection derives what the
+     * approver is shown from it and then removes it. Never serve this snapshot
+     * without that projection, and never persist or resume from it.
      * <p>
      * The default is the full load.
      *
@@ -173,13 +176,13 @@ public interface IConversationMemoryStore {
     /**
      * Which of {@code conversationIds} are stored, read from the authoritative
      * copy: on MongoDB the replica-set primary with the default read concern,
-     * whatever the client's read preference (nearest); on PostgreSQL the database
-     * itself. For a caller that deletes what is <em>not</em> stored — the Agent
-     * Health orphan sweep — a lagging secondary that has not seen a new
-     * conversation yet would read as "deleted" and cost it its history. A majority
-     * read concern is deliberately not used: a conversation written a moment ago
-     * may not be majority-committed yet, and here a false "missing" deletes, while
-     * a false "exists" only keeps rows until the next check.
+     * whatever the client's read preference; on PostgreSQL the database itself. For
+     * a caller that deletes what is <em>not</em> stored — the Agent Health orphan
+     * sweep — a lagging secondary that has not seen a new conversation yet would
+     * read as "deleted" and cost it its history. A majority read concern is
+     * deliberately not used: a conversation written a moment ago may not be
+     * majority-committed yet, and here a false "missing" deletes, while a false
+     * "exists" only keeps rows until the next check.
      * <p>
      * The default answers from {@link #loadListingSummaries} and is only there so a
      * test fake keeps working; both stores override it with a single query that
@@ -340,6 +343,50 @@ public interface IConversationMemoryStore {
     void setConversationState(String conversationId, ConversationState conversationState);
 
     /**
+     * Marks a stored conversation as reached by an A2A peer
+     * ({@link IConversationMemory#isA2aPeer}), before the turn that would mark it:
+     * a narrow write that moves no revision. The mark only ever gets set, so a full
+     * write or an append of a snapshot loaded before it keeps it. An unknown
+     * conversation is ignored.
+     */
+    void markA2aPeer(String conversationId);
+
+    /** Whether the stored conversation carries the A2A peer mark. */
+    boolean isA2aPeer(String conversationId);
+
+    /**
+     * {@link #setConversationState}, returning the state the conversation held
+     * right before the write — one atomic operation in the stores EDDI ships, so no
+     * write can land between the read and the set. Narrow like
+     * {@link #setConversationState}: no revision bump, no descriptor change.
+     * <p>
+     * The default reads, then writes (two operations, not atomic), for a store that
+     * cannot do better.
+     *
+     * @return the previous state; {@code null} when there is no such conversation
+     *         (nothing is written then), it records no state, or it records a state
+     *         this build does not know (logged at WARN with the raw value; the
+     *         write has happened, so nothing is thrown)
+     */
+    default ConversationState swapConversationState(String conversationId, ConversationState conversationState) {
+        ConversationState previous;
+        try {
+            previous = getConversationState(conversationId);
+        } catch (IllegalArgumentException failed) {
+            // Only a stored value this build does not know is absorbed (the write still
+            // happens); any other failure propagates as before.
+            String unknown = PreviousConversationState.unknownStateIn(failed);
+            if (unknown == null) {
+                throw failed;
+            }
+            PreviousConversationState.warnUnknown(unknown, conversationId, conversationState);
+            previous = null;
+        }
+        setConversationState(conversationId, conversationState);
+        return previous;
+    }
+
+    /**
      * Record why a conversation ended, as a narrow field update that — like
      * {@link #setConversationState} — does not bump the document revision.
      * Best-effort by contract: a caller ends the conversation first and a failure
@@ -386,11 +433,19 @@ public interface IConversationMemoryStore {
      *            the store does not report it — so a queued single-node turn writes
      *            with a fence raised over an abandoned write even when this node no
      *            longer remembers the raise
+     * @param withdrawal
+     *            as {@link #readContinuationWithdrawal}: a cancel moves no
+     *            revision, so a queued turn that is not reloaded takes it from here
      */
-    record StateAndRevision(ConversationState state, Long revision, Long fence) {
+    record StateAndRevision(ConversationState state, Long revision, Long fence, ContinuationWithdrawal withdrawal) {
         /** Without a fence, as a store that does not report one answers. */
         public StateAndRevision(ConversationState state, Long revision) {
-            this(state, revision, null);
+            this(state, revision, null, null);
+        }
+
+        /** Without a withdrawal. */
+        public StateAndRevision(ConversationState state, Long revision, Long fence) {
+            this(state, revision, fence, null);
         }
     }
 
@@ -495,10 +550,10 @@ public interface IConversationMemoryStore {
 
     /**
      * The state and the pause bookmark, read together from the authoritative copy:
-     * on MongoDB the replica-set primary, whatever the client's read preference
-     * (nearest). What {@link #endIfStateAndNotPaused} decides against, so a caller
-     * that has to tell a pending approval from a state that moved reads the same
-     * document it writes, never a lagging secondary.
+     * on MongoDB the replica-set primary, whatever the client's read preference.
+     * What {@link #endIfStateAndNotPaused} decides against, so a caller that has to
+     * tell a pending approval from a state that moved reads the same document it
+     * writes, never a lagging secondary.
      *
      * @return null when the conversation does not exist
      */
@@ -789,11 +844,14 @@ public interface IConversationMemoryStore {
 
     /**
      * Removes the conversation's {@link PendingContinuation} with a narrow field
-     * update that moves neither the revision nor the fence.
+     * update that moves neither the revision nor the fence. The recovery sweep's
+     * own clear: it leaves no trace, so a copy of the conversation loaded before it
+     * can put the record back. A cancel or an end uses
+     * {@link #withdrawContinuations} instead.
      *
      * @param expectedNumber
      *            remove it only while it names this continuation; {@code null}
-     *            removes whatever is there (end, cancel)
+     *            removes whatever is there
      * @param expectedDecisionId
      *            with {@code expectedNumber}: remove it only while it names this
      *            decision ({@code null} matches a record without one); ignored when
@@ -806,6 +864,52 @@ public interface IConversationMemoryStore {
     boolean clearPendingContinuation(String conversationId, Integer expectedNumber, String expectedDecisionId)
             throws IResourceStore.ResourceStoreException;
 
+    /**
+     * Withdraws every continuation of the conversation decided so far — a cancel or
+     * an end. In one atomic update that moves neither the revision nor the fence (a
+     * turn in flight must still store): raises the conversation's
+     * {@link ContinuationWithdrawal#epoch()} and version, remembers the ids given
+     * and the decision id of a stored record that carries no epoch, and removes the
+     * record. Done even when there is no record: a schedule may be armed whose
+     * record a later turn took.
+     * <p>
+     * Every other write of the conversation keeps what this stores, and drops a
+     * pending continuation it covers — also one loaded before the withdrawal.
+     *
+     * @param epochAtLeast
+     *            the lowest epoch to store; it is raised by at least one either way
+     * @param scheduleIds
+     *            schedules of the conversation that carry no epoch
+     * @return whether a record was removed that was still unhandled
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    boolean withdrawContinuations(String conversationId, long epochAtLeast, Collection<String> scheduleIds)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Withdraws one decision and nothing else: remembers its id (the schedule id
+     * for a decision without one) and removes the record while it names the
+     * decision. The epoch stays, so a newer decision is untouched. Otherwise like
+     * {@link #withdrawContinuations}.
+     *
+     * @return whether the record named the decision and was still unhandled
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    boolean withdrawContinuation(String conversationId, int number, String decisionId, String scheduleId)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * What was withdrawn from the conversation, read from the primary — what an
+     * arm, a recovery and a queued continuation turn check before they go on.
+     *
+     * @return {@code null} when nothing ever was (or the conversation is gone)
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    ContinuationWithdrawal readContinuationWithdrawal(String conversationId) throws IResourceStore.ResourceStoreException;
+
     // === GDPR ===
 
     /**
@@ -816,6 +920,12 @@ public interface IConversationMemoryStore {
      * @return list of conversation IDs
      */
     List<String> getConversationIdsByUserId(String userId);
+
+    /**
+     * Find all conversation IDs whose user id starts with {@code prefix}, compared
+     * literally: the conversations of one agent test run, for example.
+     */
+    List<String> getConversationIdsByUserIdPrefix(String prefix);
 
     /**
      * Delete all conversations belonging to a specific user (GDPR Art. 17).

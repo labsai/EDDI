@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.mail;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -61,6 +63,10 @@ public final class MentionExtractor {
     /** A signature delimiter: {@code -- } (RFC 3676) or a lone em dash. */
     private static final Pattern SIGNATURE = Pattern.compile("^(?:-- ?|\\s*\\x{2014}\\s*)$");
 
+    /** What makes the text no safe place to read a mention from. */
+    private static final Set<MailAnomaly> NO_MENTIONS = EnumSet.of(MailAnomaly.ALTERNATIVES_DIVERGE, MailAnomaly.HTML_TRUNCATED,
+            MailAnomaly.TEXT_TRUNCATED);
+
     /**
      * One mention found.
      *
@@ -92,17 +98,18 @@ public final class MentionExtractor {
      * appearance, each handle once. Handles not in {@code known} are ignored — they
      * may be people. None at all when the text and HTML alternatives of the mail
      * say different things ({@link MailAnomaly#ALTERNATIVES_DIVERGE}): which one
-     * the sender meant is unknown. None either when the HTML was cut
-     * ({@link MailAnomaly#HTML_TRUNCATED}): the cut can shorten a handle into
-     * another one ({@code @financeX} into {@code @finance}), and the divergence
-     * check compared only part of the HTML.
+     * the sender meant is unknown. None either when the HTML or the plain text was
+     * cut, at a limit or where its base64 is damaged
+     * ({@link MailAnomaly#HTML_TRUNCATED}, {@link MailAnomaly#TEXT_TRUNCATED}): the
+     * cut can shorten a handle into another one ({@code @financeX} into
+     * {@code @finance}), and the divergence check compared only a part.
      *
      * @param known
      *            lower-case handle to what it stands for
      */
     public static List<MentionHit> extract(String text, Set<MailAnomaly> anomalies, Map<String, String> known) {
         if (text == null || text.isEmpty() || known == null || known.isEmpty()
-                || (anomalies != null && (anomalies.contains(MailAnomaly.ALTERNATIVES_DIVERGE) || anomalies.contains(MailAnomaly.HTML_TRUNCATED)))) {
+                || (anomalies != null && !Collections.disjoint(anomalies, NO_MENTIONS))) {
             return List.of();
         }
         Map<String, MentionHit> hits = new LinkedHashMap<>();

@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import io.quarkus.security.identity.SecurityIdentity;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.TaskId;
@@ -46,6 +49,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * The events a client of {@code POST /agents/{id}/stream} receives under the
@@ -96,6 +100,21 @@ class RestAgentEngineStreamingContractTest {
         var events = sink.events.stream().filter(e -> eventName.equals(e.name())).toList();
         assertFalse(events.isEmpty(), "no " + eventName + " event in " + sink.events);
         return MAPPER.readTree(String.valueOf(events.getLast().data()).trim());
+    }
+
+    @Test
+    @DisplayName("task_failed names a vault reference only to a caller who may read the agent's configuration")
+    void restrictedFailureByAudience() throws Exception {
+        var failure = new RestrictedTaskErrors.Failure("aaaaaaaaaaaaaaaaaaaaaaaa", "Task 'x' failed: header references ${vault:crm-key}");
+        start().onTaskFailed(new TaskId("ai.labs.httpcalls"), "httpCalls", 5, "UNKNOWN", "Task 'x' failed: generic", failure);
+        assertEquals("Task 'x' failed: generic", lastData("task_failed").get("error").asText());
+
+        setUp();
+        streaming.identity = mock(SecurityIdentity.class);
+        streaming.resourceAccessGuard = mock(ResourceAccessGuard.class);
+        when(streaming.resourceAccessGuard.isAdmin()).thenReturn(true);
+        start().onTaskFailed(new TaskId("ai.labs.httpcalls"), "httpCalls", 5, "UNKNOWN", "Task 'x' failed: generic", failure);
+        assertEquals(failure.summary(), lastData("task_failed").get("error").asText());
     }
 
     private static SimpleConversationMemorySnapshot snapshot(ConversationState state, String finishReason) {

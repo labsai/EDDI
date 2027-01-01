@@ -145,7 +145,7 @@ for up to 1 min and a changed global variable for up to 2 min (`eddi.variables.c
 | Wrong NATS credentials, a rotated password, a certificate that does not match | Not an outage: the node reports not-ready, logs the cause at ERROR and counts it in `eddi_cluster_nats_errors_total` (cause `auth`, `tls` or `config`); `EddiClusterNatsMisconfigured` fires. Fix the credential or the certificate; the node becomes ready on its next successful connect. |
 | All NATS lost | Degraded mode as above; automatic recovery and resync when NATS returns. |
 | NATS accepts connections but stops answering | Calls fail after `eddi.nats.request-timeout` (2 s) each. A failed turn's dead letter tries the stream for at most about 2 s before it is kept node-local; audit positions stop being requested for one timeout after a failure (entries are recorded unsequenced meanwhile), so a turn does not wait out one timeout per entry. |
-| Rolling update | The chart's `preStop` sleep (5 s) lets the endpoint removal reach every proxy; readiness then goes DOWN, turns still routed here are admitted for the readiness grace (3 s), and the node drains (`eddi.shutdown.drain-timeout-seconds`), releases its leases (side by side, within a few NATS timeouts; what it misses expires by TTL) and leaves presence; queued turns that never got a lease are answered 409 + `Retry-After` and retried by clients on another node. |
+| Rolling update | The chart's `preStop` sleep (5 s) lets the endpoint removal reach every proxy; readiness then goes DOWN, turns still routed here are admitted for the readiness grace (3 s), and the node drains (`eddi.shutdown.drain-timeout-seconds`) with its HTTP server still open, so running turns deliver their replies; it then releases its leases (side by side, within a few NATS timeouts; what it misses expires by TTL) and leaves presence; queued turns that never got a lease are answered 409 + `Retry-After` and retried by clients on another node. |
 | Lease lost while a turn runs (long GC pause, partition, an administrator releasing it) | The turn is cancelled at the next task boundary (or the next round of an LLM tool loop) and dead-lettered (`lease-lost`); it does not write long-term user memory. Its caller gets 409 + `Retry-After` unless the reply had already gone out. If it still reaches a write, the fence refuses it and it is dead-lettered (`fenced`). How soon a partitioned holder notices depends on the lease manager declaring the lease lost (see `lease.ttl`); a model or tool call already in flight finishes. |
 
 ## Sizing
@@ -205,7 +205,7 @@ API behind it, and why each action is safe, is in
 |---|---|---|
 | `eddi_cluster_degraded == 1` | `/q/health/ready` (`cluster` check: `nats`, `degradedSince` — reported only with `eddi.health.verbose=true`), `GET /administration/cluster/overview`, node log | Restore NATS reachability; the node recovers by itself. |
 | Rising `eddi_cluster_lease_acquire_seconds_count{outcome="timeout"}` | `GET /administration/coordinator/status?scope=cluster` (queue depths per node) | A conversation is hammered from several clients at once, or turns are slower than the acquire timeout. |
-| `eddi_cluster_fence_rejected_total` increases | Dead letters | Every refusal is a turn that was dead-lettered; replay or discard it. Frequent refusals mean nodes lose leases — check GC pauses and NATS latency (`natsRtt` in presence). |
+| `eddi_cluster_fence_rejected_total` increases | Dead letters | Every refusal is a turn that was dead-lettered. It cannot be replayed (409). The caller of a message was told to send it again; an approval that resumed a paused conversation may already have been answered, and that answer was not stored. Read it, then discard it. Frequent refusals mean nodes lose leases — check GC pauses and NATS latency (`natsRtt` in presence). |
 | `eddi_coordinator_dead_letters > 0` | `GET /administration/coordinator/dead-letters` | Replay (`POST …/{id}/replay`) or discard (`DELETE …/{id}`) — see [Coordinator Admin](coordinator-admin.md). |
 | An agent still answers after undeploy | Node log ("Undeployed agent … on this node"), `deployment.propagated` entries on the activity timeline | It is undeployed within ~1 s (event) or 10–20 s (sweep); *Reconcile deployments* runs the sweep on every node at once. |
 | A conversation answers 409 for a long time | The console's stuck-conversation lookup, the lease list (`HOLDER_GONE`, `NOT_RENEWED`, `LONG_RUNNING`) | Wait for the lease TTL, or force-release it — the fence keeps a late write of the old holder out. |
@@ -306,7 +306,8 @@ SHA-256 of the body. A receiving node:
 - refuses a nonce it has already seen within that window, so a captured message cannot be
   replayed. Each nonce is remembered exactly until its message expires and never forgotten
   earlier; a node that already remembers `eddi.cluster.signing.max-remembered-nonces`
-  (500,000) unexpired nonces refuses further messages (`reason="nonce_capacity"`) rather
+  unexpired nonces (500,000 for an event retention of up to an hour, in proportion for a longer
+  one up to 2,000,000, unless you set it) refuses further messages (`reason="nonce_capacity"`) rather
   than evict one whose message could still be replayed. Events may fill only nine tenths
   of that capacity: an event's nonce is kept for the whole event retention, an RPC's for
   its 60-second window, so the last tenth is kept for RPCs and a busy event stream cannot
@@ -314,7 +315,10 @@ SHA-256 of the body. A receiving node:
   reason was genuine, so the node also runs a full cache resync, as it does for a gap in the
   event stream, instead of keeping whatever the event would have invalidated; at most one
   such resync runs per 30 seconds, plus one at the end of that interval for the refusals
-  inside it, so a replayed copy of a refused event cannot flush the caches over and over. Freshness and nonce expiry are
+  inside it, so a replayed copy of a refused event cannot flush the caches over and over. What a
+  resync cannot repair, because it is not in a cache — the mark that keeps an erased user out of
+  this node's queued audit entries — is taken from the refused event itself; marking a user twice
+  changes nothing. Freshness and nonce expiry are
   judged on a clock that never goes back (the latest wall-clock reading the node has seen),
   so a correction of the node's clock cannot make an expired message fresh again after its
   nonce was forgotten. The cost: a node whose clock ran ahead and is then set back by more
@@ -595,7 +599,9 @@ hand. None of them is part of the normal build or a required check.
   late audit entries when they are queued and again when they are written. A
   node that does not answer `gdpr-stop` in time (it is named in the log) is
   covered only once the `gdpr.user-erased` event reaches it, so an entry it
-  writes between the scrub and that event keeps the raw id.
+  writes between the scrub and that event keeps the raw id. A node whose nonce
+  replay cache is full can receive that event more than once; the one-hour window
+  runs from its first delivery there, and a repeat does not extend it.
 - A turn whose write the fence refuses has usually already answered its
   caller: the reply is rendered inside the pipeline, before the write. The
   conversation history does not contain that turn and it is dead-lettered —

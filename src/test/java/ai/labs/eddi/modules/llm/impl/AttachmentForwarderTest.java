@@ -201,6 +201,24 @@ class AttachmentForwarderTest {
             assertFalse(note.contains("u3"), note);
         }
 
+        @Test
+        void partsOfOneFileSentOnSeveralTurns_nameTheFileOnce() {
+            when(currentStep.getData(ATTACHMENTS)).thenReturn(null);
+            Attachment pages12 = storedPdf("ref-1", "outline.pdf");
+            pages12.getMetadata().put("doc.pages", "1-2");
+            Attachment pages34 = storedPdf("ref-1", "outline.pdf");
+            pages34.getMetadata().put("doc.pages", "3-4");
+            mockPreviousTurnAttachments(pages12, pages34, storedPdf("ref-1", "outline.pdf"), storedPdf("ref-2", "outline.pdf"));
+            List<ChatMessage> messages = messages(UserMessage.from("and now?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            String note = ((TextContent) ((UserMessage) messages.get(0)).contents().get(1)).text();
+            // ref-1 once, and ref-2 — another file of the same name — still named.
+            assertTrue(note.startsWith("[Files shared earlier in this conversation and still available: outline.pdf (application/pdf), "
+                    + "outline.pdf (application/pdf). "), note);
+        }
+
         /**
          * Images are the exception to note-only: there is no OCR, so a note plus
          * readAttachment dead-ends in "no readable content" — the exact reply that made

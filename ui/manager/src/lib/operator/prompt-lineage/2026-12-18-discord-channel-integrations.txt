@@ -1,0 +1,4 @@
+# Lines of the default operator instructions that revision note 2026-12-18-discord-channel-integrations added. Generated; see history.txt.
+82e2414f
+95f8d211
+c11e49b8

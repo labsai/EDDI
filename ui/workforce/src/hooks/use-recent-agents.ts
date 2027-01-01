@@ -1,14 +1,14 @@
 import { useCallback, useState } from "react";
+import { readPersonal, RECENT_AGENTS_KEY, writePersonal } from "@eddi/app-kit/lib/personal-storage";
 
-const STORAGE_KEY = "workforce-recent-agents";
 const MAX_ENTRIES = 200;
 
-/** agentId → epoch ms of the last time this browser opened a chat with it. */
+/** agentId → epoch ms of the last time this person opened a chat with it in this browser. */
 type RecentMap = Record<string, number>;
 
 function readRecent(): RecentMap {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = readPersonal(RECENT_AGENTS_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : {};
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as RecentMap)
@@ -28,14 +28,14 @@ export function markAgentUsed(agentId: string): void {
       entries.length > MAX_ENTRIES
         ? Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, MAX_ENTRIES))
         : next;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(kept));
+    writePersonal(RECENT_AGENTS_KEY, JSON.stringify(kept));
   } catch {
     // localStorage may be full or unavailable
   }
 }
 
 /**
- * Orders agents most-recently-used first (per browser); agents never used
+ * Orders agents most-recently-used first (per person and browser); agents never used
  * keep their incoming order (already last-modified descending).
  */
 export function sortByRecentUse<T extends { id: string }>(

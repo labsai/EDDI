@@ -86,10 +86,10 @@ function TemplateGalleryView({
   return (
     <div className="space-y-6">
       <div className="space-y-2">
-        <BackLink to="/manage/groups" label={t("groups.backToGroups", "Back to Groups")} />
+        <BackLink to="/manage/groups" label={t("groups.backToGroups", "Back to agent teams")} />
         <h1 className="flex items-center gap-2 text-3xl font-bold text-foreground">
           <LayoutTemplate className="h-8 w-8 text-primary" />
-          {t("groupTemplates.title", "Group Templates")}
+          {t("groupTemplates.title", "Team templates")}
         </h1>
         <p className="text-muted-foreground">
           {t(
@@ -101,13 +101,13 @@ function TemplateGalleryView({
         <p className="text-xs text-muted-foreground" data-testid="templates-wizard-note">
           {t(
             "groupTemplates.wizardNote",
-            "Prefer to create new agents as you go, or build from scratch? The group wizard offers lighter starter presets.",
+            "Prefer to create new agents as you go, or build from scratch? The team wizard offers lighter starter presets.",
           )}{" "}
           <Link
             to="/manage/groups/wizard"
             className="font-medium text-primary underline-offset-2 hover:underline"
           >
-            {t("groupTemplates.wizardLink", "Open the group wizard")}
+            {t("groupTemplates.wizardLink", "Open the team wizard")}
           </Link>
         </p>
       </div>
@@ -136,7 +136,7 @@ function TemplateGalleryView({
           title={t("groupTemplates.empty", "No templates available")}
           description={t(
             "groupTemplates.emptyDescription",
-            "This server ships no group templates. You can still build a group from scratch with the wizard.",
+            "This server ships no team templates. You can still build a team from scratch with the wizard.",
           )}
         />
       )}
@@ -227,7 +227,7 @@ function TemplateInstantiateView({ templateId, onBack }: { templateId: string; o
       },
       {
         onSuccess: (data) => {
-          toast.success(t("groupTemplates.created", "Group created from template"));
+          toast.success(t("groupTemplates.created", "Agent team created from template"));
           try {
             const { id, version } = parseGroupResourceUri(data.location);
             navigate(`/manage/groups/${id}?version=${version}`);
@@ -263,7 +263,7 @@ function TemplateInstantiateView({ templateId, onBack }: { templateId: string; o
       <div className="max-w-xl space-y-4 rounded-xl border border-border bg-card p-5">
         <div>
           <label htmlFor="template-group-name" className="mb-1 block text-xs font-medium text-muted-foreground">
-            {t("groupTemplates.nameLabel", "Group name")}
+            {t("groupTemplates.nameLabel", "Team name")}
           </label>
           <input
             id="template-group-name"
@@ -338,7 +338,7 @@ function TemplateInstantiateView({ templateId, onBack }: { templateId: string; o
           ) : (
             <Sparkles className="h-4 w-4" />
           )}
-          {t("groupTemplates.createButton", "Create Group")}
+          {t("groupTemplates.createButton", "New agent team")}
         </Button>
       </div>
     </div>

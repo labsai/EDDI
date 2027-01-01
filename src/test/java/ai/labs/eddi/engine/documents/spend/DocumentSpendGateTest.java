@@ -394,12 +394,12 @@ class DocumentSpendGateTest {
         @DisplayName("never throws: a store failure is logged and the work carries on")
         void storeFailureIsSwallowed() {
             IDocumentSpendStore broken = mock(IDocumentSpendStore.class);
-            when(broken.add(any(), anyString(), anyLong(), anyDouble(),
+            when(broken.addOnce(anyString(), any(), anyString(), anyLong(), anyDouble(),
                     anyLong())).thenThrow(new DocumentSpendStoreException("down", null));
             var brokenGate = new DocumentSpendGate(tenants, broken, limits::get, Clock.fixed(NOON, ZoneOffset.UTC));
             assertDoesNotThrow(() -> brokenGate.record(OWNER, 1.0));
-            verify(broken).add(SubjectKind.USER, USER, TODAY, 1.0, TODAY - 34);
-            verify(broken).add(SubjectKind.TEAM, TEAM, TODAY, 1.0, TODAY - 34);
+            verify(broken).addOnce(anyString(), eq(SubjectKind.USER), eq(USER), eq(TODAY), eq(1.0), eq(TODAY - 34));
+            verify(broken).addOnce(anyString(), eq(SubjectKind.TEAM), eq(TEAM), eq(TODAY), eq(1.0), eq(TODAY - 34));
         }
 
         @Test

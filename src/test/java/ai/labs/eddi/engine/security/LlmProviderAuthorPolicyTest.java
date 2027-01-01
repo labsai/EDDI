@@ -472,6 +472,24 @@ class LlmProviderAuthorPolicyTest {
         }
 
         @Test
+        @DisplayName("the answer does not depend on a stored plaintext credential the caller cannot read")
+        void plaintextCredentialsAreNotCompared() {
+            String task = "{%s\"type\":\"azure-openai\",\"parameters\":{\"deploymentName\":\"%s\",\"apiKey\":\"%s\"}}";
+            var policy = policy(editor, true, List.of("azure-openai"), false, null);
+            for (String id : List.of("\"id\":\"t1\",", "")) {
+                String candidate = "{\"tasks\":[" + task.formatted(id, "d1", "typed-credential") + "]}";
+                String repointed = "{\"tasks\":[" + task.formatted(id, "d2", "typed-credential") + "]}";
+                String reference = "{\"tasks\":[" + task.formatted(id, "d1", "${vault:other}") + "]}";
+                for (String credential : List.of("typed-credential", "another-credential")) {
+                    String stored = "{\"tasks\":[" + task.formatted(id, "d1", credential) + "]}";
+                    assertDoesNotThrow(() -> policy.requireMayAuthor(candidate, stored, "langchain"));
+                    assertThrows(ForbiddenException.class, () -> policy.requireMayAuthor(repointed, stored, "langchain"));
+                    assertThrows(ForbiddenException.class, () -> policy.requireMayAuthor(reference, stored, "langchain"));
+                }
+            }
+        }
+
+        @Test
         @DisplayName("an unchanged id-less task keeps its approval")
         void unchangedIdLessTaskPasses() {
             String stored = "{\"tasks\":[" + idless("approved", "true") + "," + idless("other", "false") + "]}";

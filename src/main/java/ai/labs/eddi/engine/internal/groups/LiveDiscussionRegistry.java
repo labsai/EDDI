@@ -181,6 +181,17 @@ public class LiveDiscussionRegistry {
     }
 
     /**
+     * Whether a running discussion is a standing team's scheduled run:
+     * {@code requiresGroupLease} is set only where a cadence starts its discussion,
+     * and no client can send it. Only in the first round: a later one answers a
+     * question somebody asked of the finished discussion
+     * ({@code continueDiscussion}), which is that person's run, not the schedule's.
+     */
+    public static boolean isCadenceRun(GroupConversation running) {
+        return running != null && running.isRequiresGroupLease() && running.getRound() == 1;
+    }
+
+    /**
      * Whether {@code conversationId} is a member of the running discussion
      * {@code groupConversationId} and that discussion belongs to {@code groupId} —
      * the check {@code ConversationGroups} applies before it trusts a

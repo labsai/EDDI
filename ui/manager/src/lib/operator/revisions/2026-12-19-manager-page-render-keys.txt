@@ -1,0 +1,1 @@
+Explains the page-render keys now that they ship (images.pageRender, tables.image): no renderings without vision, none on a server whose fonts cannot start.

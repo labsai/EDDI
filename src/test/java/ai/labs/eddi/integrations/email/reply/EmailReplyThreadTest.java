@@ -86,6 +86,15 @@ class EmailReplyThreadTest {
     }
 
     @Test
+    void narrationOfAGatedCallIsLeftOut() {
+        Map<String, Object> output = new HashMap<>(output(List.of("Thanks.", "I'll call refund_order for 4711.", "Your refund is on its way.")));
+        output.put("hitl:narration", List.of(1L));
+        assertEquals("Thanks.\nYour refund is on its way.", EmailReplyThread.textOf(output));
+        output.put("hitl:narration", "not-a-list");
+        assertEquals(3, EmailReplyThread.textOf(output).split("\n").length);
+    }
+
+    @Test
     void withoutOutputItemsTheTextKeysAreRead() {
         Map<String, Object> output = new HashMap<>();
         output.put("output", "not-a-list");

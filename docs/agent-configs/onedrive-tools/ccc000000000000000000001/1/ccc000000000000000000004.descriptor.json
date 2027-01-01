@@ -1,0 +1,6 @@
+{
+  "resource" : "eddi://ai.labs.llm/llmstore/llms/ccc000000000000000000004?version=1",
+  "name" : "OneDrive Assistant (recipe)",
+  "description" : "LLM task with the workflow's httpcalls as tools and no built-in tools",
+  "deleted" : false
+}

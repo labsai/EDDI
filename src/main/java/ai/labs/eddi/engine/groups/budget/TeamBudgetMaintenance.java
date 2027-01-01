@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.groups.budget;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -31,6 +32,10 @@ public class TeamBudgetMaintenance {
 
     @Scheduled(every = "6h", delayed = "15m", identity = "team-budget-retention")
     void sweepExpiredMonths() {
+        OrgJobs.run("job:TeamBudgetMaintenance.sweepExpiredMonths", () -> sweepExpiredMonthsBound());
+    }
+
+    private void sweepExpiredMonthsBound() {
         try {
             int deleted = store.deleteExpired(Instant.now());
             if (deleted > 0) {

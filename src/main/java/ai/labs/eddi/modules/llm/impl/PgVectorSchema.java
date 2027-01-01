@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import dev.langchain4j.store.embedding.pgvector.DefaultMetadataStorageConfig;
 import dev.langchain4j.store.embedding.pgvector.MetadataStorageConfig;
 import dev.langchain4j.store.embedding.pgvector.MetadataStorageMode;
@@ -99,7 +100,7 @@ final class PgVectorSchema {
      * pgvector cannot build an HNSW index over a {@code vector} column of more
      * dimensions than this.
      */
-    static final int MAX_HNSW_DIMENSIONS = 2000;
+    static final int MAX_HNSW_DIMENSIONS = KnowledgeBaseSizing.PGVECTOR_MAX_HNSW_DIMENSIONS;
 
     /** PostgreSQL truncates longer identifiers, which could make two names one. */
     static final int MAX_IDENTIFIER_LENGTH = 63;

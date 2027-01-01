@@ -76,7 +76,7 @@ describe("Workforce Coverage Tests", () => {
 
       renderWithProviders(<WorkforceAnalytics />);
       expect(screen.getByText(/No insights yet/i)).toBeInTheDocument();
-      expect(screen.getByText(/Assemble Task Force/i)).toBeInTheDocument();
+      expect(screen.getByTestId("analytics-new-team")).toBeInTheDocument();
     });
 
     it("renders data and filters", async () => {

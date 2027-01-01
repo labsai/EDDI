@@ -588,7 +588,7 @@ class CascadingModelExecutor {
                 }
             }
 
-            StepModel stepModel = resolveStepModel(step, task, baseParams, templateDataObjects, memory, "Cascade step " + i);
+            StepModel stepModel = mergeStepModel(step, task, baseParams, templateDataObjects, memory, "Cascade step " + i);
             String modelType = stepModel.modelType();
             Map<String, String> mergedParams = stepModel.params();
             String modelName = resolveVariables(resolveModelName(mergedParams, modelType));
@@ -663,6 +663,9 @@ class CascadingModelExecutor {
             var stepExchange = new ToolExchangeRecorder(stepPrices);
 
             try {
+                // Before either lookup below: a step an editor's template steers builds no
+                // model, and escalates like any other refused one.
+                requireNotSteered(step, task, modelType);
                 // strict mode: a refused unpriced step fails like any other and escalates
                 UnpricedCallPolicy.require(stepPrices.override(), modelType, modelName, memory, cascade.getMaxCostPerRun() != null, "cascade_step");
                 // Live-stream a step only when it is GUARANTEED to be accepted regardless of
@@ -1278,10 +1281,27 @@ class CascadingModelExecutor {
     /**
      * Resolve one step's model exactly as the cascade does, for the cascade itself
      * and for the HITL resume of a pause raised inside that step — two copies of
-     * this would drift, and the resume is the one nobody tests by hand.
+     * this would drift, and the resume is the one nobody tests by hand. Refuses a
+     * restricted provider an editor's template points; the cascade does that inside
+     * its step, so that a refused step escalates.
      */
     StepModel resolveStepModel(CascadeStep step, LlmConfiguration.Task task, Map<String, String> baseParams,
-                               Map<String, Object> templateDataObjects, IConversationMemory memory, String what) {
+                               Map<String, Object> templateDataObjects, IConversationMemory memory, String what)
+            throws ChatModelRegistry.UnsupportedLlmTaskException {
+        StepModel stepModel = mergeStepModel(step, task, baseParams, templateDataObjects, memory, what);
+        requireNotSteered(step, task, stepModel.modelType());
+        return stepModel;
+    }
+
+    // On the configured text: the rendered one no longer shows a variable.
+    private void requireNotSteered(CascadeStep step, LlmConfiguration.Task task, String modelType)
+            throws ChatModelRegistry.UnsupportedLlmTaskException {
+        registry.requireNotSteeredByTemplate(modelType, mergeParams(task.getParameters(), step.getParameters(),
+                task.getType() != null ? globalVariableResolver.resolveValue(task.getType()) : null, modelType));
+    }
+
+    StepModel mergeStepModel(CascadeStep step, LlmConfiguration.Task task, Map<String, String> baseParams,
+                             Map<String, Object> templateDataObjects, IConversationMemory memory, String what) {
         // #8: resolve step type through global variables (parity with the standard
         // path).
         String rawType = step.getType() != null ? step.getType() : task.getType();
@@ -1420,7 +1440,8 @@ class CascadingModelExecutor {
      *             heuristic is not set to stand in: a configured judge refused for
      *             that reason would otherwise leave every answer unjudged while the
      *             cascade went on — a judge stored before the refusal existed
-     *             included, so an upgrade must not turn it off quietly
+     *             included, so an upgrade must not turn it off quietly. The same
+     *             holds for a judge {@link RestrictedProviderPointing} refuses
      */
     private ChatModel buildJudgeModel(JudgeModelConfig judgeConfig, HeuristicConfig heuristicConfig, Map<String, Object> templateDataObjects,
                                       IConversationMemory memory)
@@ -1443,6 +1464,7 @@ class CascadingModelExecutor {
         // heuristic and hide the attempt.
         Map<String, String> params = templateParams(judgeConfig.getParameters(), templateDataObjects, memory, "Cascade judge");
         try {
+            registry.requireNotSteeredByTemplate(judgeType.type(), judgeConfig.getParameters());
             // The type resolved once, above, for the refusal decision and the build alike.
             return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>(), LlmTask.secretAccessOf(memory));
         } catch (SecretResolver.SecretNotGrantedException e) {
@@ -1456,6 +1478,14 @@ class CascadingModelExecutor {
                 return null;
             }
             throw e;
+        } catch (RestrictedProviderPointing.SteerableException e) {
+            // As the refused type above: not a quiet loss of the judge.
+            if (heuristicConfig != null && Boolean.TRUE.equals(heuristicConfig.getFallbackWhenJudgeUnavailable())) {
+                LOGGER.warnf("Cascade judge not built: %s; scoring with the heuristic (fallbackWhenJudgeUnavailable)", e.getMessage());
+                return null;
+            }
+            throw new LifecycleException("The cascade judge was not built, so no answer could be judged: " + e.getMessage()
+                    + " Or set heuristic.fallbackWhenJudgeUnavailable=true.", e);
         } catch (Exception e) {
             LOGGER.warnf("Failed to build judge model: %s; no judge, so the answer scores 0.0 unless fallbackWhenJudgeUnavailable", e.getMessage());
             return null;

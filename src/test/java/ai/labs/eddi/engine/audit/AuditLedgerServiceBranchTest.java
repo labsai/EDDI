@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.SigningTestSupport;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
@@ -284,8 +285,8 @@ class AuditLedgerServiceBranchTest {
     }
 
     /**
-     * Sign, store, verify — with real Ed25519 keys over an in-memory vault, and a
-     * signing agent version from a stubbed agent store.
+     * Sign, store, verify — with real keys over an in-memory vault, and a signing
+     * agent version from a stubbed agent store.
      */
     @Nested
     @DisplayName("agent signature round trip")
@@ -474,7 +475,9 @@ class AuditLedgerServiceBranchTest {
             var redacted = ArgumentCaptor.forClass(AuditEntry.class);
             verify(auditStore).redactEntry(redacted.capture(), eq(stored.hmac()));
             assertNull(redacted.getValue().agentSignature(), "the deleted agent cannot sign the redacted row");
-            assertEquals(AuditVerificationStatus.VALID, afterDeletion.verifyEntry(redacted.getValue()));
+            // As before the erasure: the agent's key vouched for it and nothing can check
+            // that any more. It must not come out reading as never signed.
+            assertEquals(AuditVerificationStatus.AGENT_KEY_UNAVAILABLE, afterDeletion.verifyEntry(redacted.getValue()));
             afterDeletion.shutdown();
         }
 
@@ -561,7 +564,8 @@ class AuditLedgerServiceBranchTest {
          * agent's unversioned vault name.
          */
         private AuditEntry legacySignedRow() throws Exception {
-            var legacy = signingService.generateKey("default", "agent1", 5);
+            // The legacy key is always Ed25519.
+            var legacy = signingService.generateKey("default", "agent1", 5, SignatureAlgorithm.ED25519);
             config.getIdentity().setPublicKey(legacy.publicKeyB64());
             service.submit(entry("id1", "conv1", "agent1"));
             AuditEntry stored = flushedEntry(service);
@@ -607,7 +611,7 @@ class AuditLedgerServiceBranchTest {
             AuditEntry erased = erasedRow(uncheckable);
 
             assertNull(erased.agentSignature());
-            assertEquals(AuditVerificationStatus.AGENT_SIGNATURE_MISSING, service.verifyEntry(erased));
+            assertEquals(AuditVerificationStatus.AGENT_KEY_UNAVAILABLE, service.verifyEntry(erased), "still unproven, as before");
             service.shutdown();
         }
 

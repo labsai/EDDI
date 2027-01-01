@@ -130,6 +130,19 @@ class AuditKeyringTest {
     }
 
     @Test
+    @DisplayName("the moment signing began is recorded once and never moves")
+    void signingSinceIsPinnedOnce() {
+        assertEquals(Optional.empty(), keyring(null, null, null, vault).signingSince(), "nothing signs, so nothing began");
+
+        var first = keyring(MASTER, null, null, vault).signingSince();
+        String recorded = pinned.get(AuditKeyring.SIGNING_SINCE_NAME);
+
+        assertEquals(recorded, first.orElseThrow().toString());
+        assertEquals(first, keyring(NEW_MASTER, "audit-only-secret-123", null, vault).signingSince());
+        assertEquals(recorded, pinned.get(AuditKeyring.SIGNING_SINCE_NAME));
+    }
+
+    @Test
     @DisplayName("without the vault the master-derived key signs, and with no secret at all nothing does")
     void fallbacks() {
         var noVault = keyring(MASTER, null, null, null);

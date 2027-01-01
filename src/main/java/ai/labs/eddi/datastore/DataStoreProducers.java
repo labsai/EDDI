@@ -24,6 +24,8 @@ import ai.labs.eddi.configs.properties.mongo.MongoUserMemoryStore;
 import ai.labs.eddi.datastore.mongo.GridFsAttachmentStore;
 import ai.labs.eddi.datastore.mongo.GridFsBlobBackend;
 import ai.labs.eddi.datastore.mongo.MongoResourceStorageFactory;
+import ai.labs.eddi.datastore.postgres.PostgresAuditCheckpointPublicationStore;
+import ai.labs.eddi.datastore.postgres.PostgresAuditCheckpointStore;
 import ai.labs.eddi.datastore.postgres.PostgresAuditStore;
 import ai.labs.eddi.datastore.postgres.PostgresBrandingStore;
 import ai.labs.eddi.datastore.postgres.PostgresAttachmentStore;
@@ -50,10 +52,26 @@ import ai.labs.eddi.engine.audit.AuditStore;
 import ai.labs.eddi.datastore.mongo.MongoDocumentJobStore;
 import ai.labs.eddi.datastore.postgres.PostgresDocumentJobStore;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import ai.labs.eddi.configs.rag.approvals.IKnowledgeBaseApprovalStore;
+import ai.labs.eddi.configs.rag.approvals.MongoKnowledgeBaseApprovalStore;
+import ai.labs.eddi.configs.rag.approvals.PostgresKnowledgeBaseApprovalStore;
+import ai.labs.eddi.engine.documents.library.team.ITeamLibrarySettingsStore;
+import ai.labs.eddi.engine.documents.library.team.MongoTeamLibrarySettingsStore;
+import ai.labs.eddi.engine.documents.library.team.PostgresTeamLibrarySettingsStore;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.MongoDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.PostgresDocumentSpendStore;
+import ai.labs.eddi.engine.delegation.IDelegationAllowanceStore;
+import ai.labs.eddi.engine.delegation.MongoDelegationAllowanceStore;
+import ai.labs.eddi.engine.delegation.PostgresDelegationAllowanceStore;
+import ai.labs.eddi.engine.pricing.ISpendOutboxStore;
+import ai.labs.eddi.engine.pricing.MongoSpendOutboxStore;
+import ai.labs.eddi.engine.pricing.PostgresSpendOutboxStore;
 import ai.labs.eddi.engine.audit.IAuditStore;
+import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointPublicationStore;
+import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointStore;
+import ai.labs.eddi.engine.audit.checkpoint.MongoAuditCheckpointPublicationStore;
+import ai.labs.eddi.engine.audit.checkpoint.MongoAuditCheckpointStore;
 import ai.labs.eddi.engine.health.IHealthAlertStateStore;
 import ai.labs.eddi.engine.health.IHealthDailyStore;
 import ai.labs.eddi.engine.health.IHealthDirtyDayStore;
@@ -126,6 +144,9 @@ import ai.labs.eddi.datastore.postgres.PostgresIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.mongo.MongoIngestionStateStore;
 import ai.labs.eddi.datastore.postgres.PostgresIngestionStateStore;
 import ai.labs.eddi.datastore.postgres.PostgresProviderCooldownStore;
+import ai.labs.eddi.datastore.postgres.PostgresIngestionBudgetStore;
+import ai.labs.eddi.modules.ingestion.IIngestionBudgetStore;
+import ai.labs.eddi.modules.ingestion.mongo.MongoIngestionBudgetStore;
 import ai.labs.eddi.modules.llm.impl.IProviderCooldownStore;
 import ai.labs.eddi.modules.llm.mongo.MongoProviderCooldownStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -255,6 +276,13 @@ public class DataStoreProducers {
 
     @Produces
     @ApplicationScoped
+    public IIngestionBudgetStore ingestionBudgetStore(Instance<MongoIngestionBudgetStore> mongo,
+                                                      Instance<PostgresIngestionBudgetStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
     public IIngestedFileStore ingestedFileStore(Instance<MongoIngestedFileStore> mongo,
                                                 Instance<PostgresIngestedFileStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
@@ -369,6 +397,19 @@ public class DataStoreProducers {
 
     @Produces
     @ApplicationScoped
+    public IAuditCheckpointStore auditCheckpointStore(Instance<MongoAuditCheckpointStore> mongo, Instance<PostgresAuditCheckpointStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IAuditCheckpointPublicationStore auditCheckpointPublicationStore(Instance<MongoAuditCheckpointPublicationStore> mongo,
+                                                                            Instance<PostgresAuditCheckpointPublicationStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
     public ISecretPersistence secretPersistence(Instance<MongoSecretPersistence> mongo, Instance<PostgresSecretPersistence> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
@@ -423,6 +464,19 @@ public class DataStoreProducers {
     @Produces
     @ApplicationScoped
     public IDocumentSpendStore documentSpendStore(Instance<MongoDocumentSpendStore> mongo, Instance<PostgresDocumentSpendStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IDelegationAllowanceStore delegationAllowanceStore(Instance<MongoDelegationAllowanceStore> mongo,
+                                                              Instance<PostgresDelegationAllowanceStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public ISpendOutboxStore spendOutboxStore(Instance<MongoSpendOutboxStore> mongo, Instance<PostgresSpendOutboxStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 
@@ -578,6 +632,20 @@ public class DataStoreProducers {
     @ApplicationScoped
     public IWorkspaceSettingsStore workspaceSettingsStore(Instance<MongoWorkspaceSettingsStore> mongo,
                                                           Instance<PostgresWorkspaceSettingsStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public ITeamLibrarySettingsStore teamLibrarySettingsStore(Instance<MongoTeamLibrarySettingsStore> mongo,
+                                                              Instance<PostgresTeamLibrarySettingsStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IKnowledgeBaseApprovalStore knowledgeBaseApprovalStore(Instance<MongoKnowledgeBaseApprovalStore> mongo,
+                                                                  Instance<PostgresKnowledgeBaseApprovalStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

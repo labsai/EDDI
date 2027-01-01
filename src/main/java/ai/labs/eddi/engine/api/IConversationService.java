@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.lifecycle.TaskId;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Deployment.Environment;
@@ -83,6 +84,19 @@ public interface IConversationService {
      * end is attributable in the audit trail.
      */
     void endConversation(String conversationId);
+
+    /**
+     * Marks the conversation as one an A2A peer reached, ahead of the peer's turn:
+     * A2A stores a message's files before it runs, and a marked conversation's
+     * files never reach a document library. Never cleared.
+     */
+    void markA2aPeer(String conversationId);
+
+    /**
+     * Whether the stored conversation carries that mark — for a running turn, whose
+     * memory may have been loaded before it was set.
+     */
+    boolean isA2aPeer(String conversationId);
 
     /**
      * Reset the state of a stuck conversation (ERROR, EXECUTION_INTERRUPTED or
@@ -273,13 +287,68 @@ public interface IConversationService {
         Consumer<String> toolCallObserver();
     }
 
+    /**
+     * Optional capability of a {@link ConversationResponseHandler}: this turn is
+     * one a running group discussion takes for a member. Only the group engine
+     * hands in such a handler, so the turn's memory
+     * ({@code IConversationMemory#getDiscussionTurnOf()}) can tell it from a turn
+     * somebody else starts in the same conversation: a message, a rerun, a resume.
+     *
+     * @since 6.8.0
+     */
+    interface DiscussionTurn {
+        /** The discussion's id. */
+        String discussionTurnOf();
+
+        /**
+         * Whether the discussion was a standing team's scheduled run when the engine
+         * started the turn. A turn can outlive its run, so this is not asked again.
+         */
+        boolean cadenceTurn();
+    }
+
+    /**
+     * Whether {@code handler}'s turn is taken for a standing team's scheduled run.
+     */
+    static boolean isCadenceTurn(ConversationResponseHandler handler) {
+        return handler instanceof DiscussionTurn turn && turn.cadenceTurn();
+    }
+
+    /**
+     * The discussion {@code handler}'s turn is taken for, or {@code null}.
+     */
+    static String discussionTurnOf(ConversationResponseHandler handler) {
+        return handler instanceof DiscussionTurn turn ? turn.discussionTurnOf() : null;
+    }
+
+    /** A handler of a member's turn in the discussion {@code discussionId}. */
+    abstract class DiscussionTurnHandler implements ConversationResponseHandler, DiscussionTurn {
+        private final String discussionId;
+        private final boolean cadenceTurn;
+
+        protected DiscussionTurnHandler(String discussionId, boolean cadenceTurn) {
+            this.discussionId = discussionId;
+            this.cadenceTurn = cadenceTurn;
+        }
+
+        @Override
+        public final boolean cadenceTurn() {
+            return cadenceTurn;
+        }
+
+        @Override
+        public final String discussionTurnOf() {
+            return discussionId;
+        }
+    }
+
     /** The handler {@code delegate} with a tool-call observer attached. */
     static ConversationResponseHandler observing(Consumer<String> observer, ConversationResponseHandler delegate) {
         return new ObservingHandler(observer, delegate);
     }
 
     /** See {@link #observing}. */
-    final class ObservingHandler implements ConversationResponseHandler, ToolCallObserving {
+    final class ObservingHandler implements ConversationResponseHandler, ToolCallObserving, DiscussionTurn {
         private final Consumer<String> observer;
         private final ConversationResponseHandler delegate;
 
@@ -301,6 +370,16 @@ public interface IConversationService {
         @Override
         public Consumer<String> toolCallObserver() {
             return observer;
+        }
+
+        @Override
+        public String discussionTurnOf() {
+            return IConversationService.discussionTurnOf(delegate);
+        }
+
+        @Override
+        public boolean cadenceTurn() {
+            return IConversationService.isCadenceTurn(delegate);
         }
     }
 
@@ -357,6 +436,13 @@ public interface IConversationService {
         }
 
         /**
+         * Where the reading of a large document stands; see
+         * {@code ConversationEventSink#onAttachmentProgress}. Default no-op.
+         */
+        default void onAttachmentProgress(String fileName, String state, int pagesDone, int pagesTotal) {
+        }
+
+        /**
          * The turn's agent is resolved; see
          * {@code ConversationEventSink#onTurnStarted}. Default no-op.
          */
@@ -387,6 +473,12 @@ public interface IConversationService {
 
         default void onTaskFailed(TaskId taskId, String taskType, long durationMs,
                                   String errorType, String errorSummary) {
+        }
+
+        /** See ConversationEventSink#onTaskFailed with a restricted summary. */
+        default void onTaskFailed(TaskId taskId, String taskType, long durationMs,
+                                  String errorType, String errorSummary, RestrictedTaskErrors.Failure restricted) {
+            onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary);
         }
 
         /** One tool call is about to execute — see ConversationEventSink#onToolCall. */
@@ -697,6 +789,25 @@ public interface IConversationService {
             throws ResourceStoreException, ResourceNotFoundException;
 
     /**
+     * Whether a paused turn of a member's conversation must not be resumed for the
+     * discussion it belongs to: other people take part in it by now, and the
+     * conversation holds a turn, the paused one included, that ran for the starter
+     * alone. The question {@code say} answers for a new turn
+     * ({@code InputData#getHistoryAudience}), asked by the group before it resumes
+     * one. {@code true} when it cannot be told.
+     */
+    boolean memberHistoryIsNotFor(String conversationId, String groupConversationId);
+
+    /**
+     * Writes the long-term memories a conversation still owes its user, for one
+     * that runs no further turn: a turn that paused or whose write failed leaves
+     * them to the next one. Under the rules of that make-up write; a conversation
+     * that owes nothing, or whose turn is running, is left alone. Never throws:
+     * what could not be written is logged and stays owed.
+     */
+    void storeOwedMemories(String conversationId);
+
+    /**
      * As
      * {@link #resumeConversation(String, HitlDecision, ConversationResponseHandler)},
      * with the snapshot flags {@code say} takes, applied to the snapshot handed to
@@ -783,6 +894,8 @@ public interface IConversationService {
      * ({@code approval-status?detail=full}), possibly without the pending batch's
      * resume-only fields, which that view strips anyway — see
      * {@code IConversationMemoryStore#loadConversationMemorySnapshotForApprover}.
+     * It holds the raw tool arguments: serve it only through
+     * {@code ConversationMemoryUtilities#sanitizePendingToolCallsForApprover}.
      * Never persist or resume from it.
      *
      * @throws ResourceStoreException
@@ -892,6 +1005,17 @@ public interface IConversationService {
 
         public int getLimit() {
             return limit;
+        }
+    }
+
+    /**
+     * A turn that may run only on a history written for a certain audience
+     * ({@code InputData#getHistoryAudience}) found a turn of another kind stored in
+     * the conversation. Nothing ran and the input was not consumed.
+     */
+    class ConversationHistoryAudienceException extends IllegalStateException {
+        public ConversationHistoryAudienceException(String conversationId) {
+            super("conversation " + conversationId + " holds a turn that the people in the discussion this turn answers into may not read");
         }
     }
 

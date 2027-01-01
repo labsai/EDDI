@@ -25,6 +25,10 @@ import { useDeleteGroup, useDeleteGroupWithMembers, useUpdateGroup } from "../..
 import { offerEndMemberConversations } from "../../hooks/use-end-member-conversations";
 import { CatalogListingToggle } from "../shared/catalog-listing-toggle";
 import { GroupAdvancedEditor } from "./group-advanced-editor";
+import { useGroupOptions } from "../../hooks/use-group-options";
+import { effectiveNegotiationLimit } from "../../lib/group-negotiation";
+import { cadenceRunSettings, hasCadenceRunSettings } from "../../lib/group-cadence-runs";
+import { DOCUMENT_SPLIT_DEFAULTS, MEMBER_SHARING_DEFAULT_MAX } from "../../lib/group-document-split";
 import { GroupHitlEditor } from "./group-hitl-editor";
 import { GroupPhaseEditor } from "./group-phase-editor";
 import { useAppNavigate } from "../../hooks/use-app-navigate";
@@ -118,11 +122,14 @@ export function GroupConfigPanel({
   const hasAdvanced =
     !!config.humanMemberConfig ||
     !!config.retroConfig ||
+    !!config.negotiationConfig ||
     !!config.outcomeConfig ||
     !!config.lessonConfig ||
     !!config.contextWindow?.enabled ||
     !!config.facilitator?.enabled ||
     !!config.artifactConfig?.allowArtifactTools ||
+    config.documentSplit?.enabled === true ||
+    config.attachmentConfig?.allowMemberSharing === true ||
     config.taskListConfig?.assignmentMode === "BID";
   const canEditHitl = !!groupId && groupVersion != null;
   const deleteGroupMutation = useDeleteGroup();
@@ -155,7 +162,11 @@ export function GroupConfigPanel({
 
   const hitl = config.hitlConfig;
   const approvalPhaseNames = (config.phases ?? []).filter((p) => p.requiresApproval).map((p) => p.name);
-  const hasHitl = !!hitl || approvalPhaseNames.length > 0;
+  const cadenceRuns = cadenceRunSettings(hitl);
+  const hasCadenceRuns = hasCadenceRunSettings(cadenceRuns);
+  // A block that only carries the scheduled-run settings gates nothing: no approval rows for it.
+  const hasApproval = approvalPhaseNames.length > 0 || (!!hitl && !hasCadenceRuns);
+  const hasHitl = hasApproval || hasCadenceRuns;
   const moderatorlessPhases = useMemo(() => moderatorlessPhaseNames(config), [config]);
   const verdictPhases = useMemo(() => debateVerdictSynthesisPhaseNames(config), [config]);
   const roleGaps = useMemo(() => uncoveredRolePhases(config), [config]);
@@ -189,7 +200,7 @@ export function GroupConfigPanel({
       { id: groupId, version: groupVersion, permanent: deletePermanently },
       {
         onSuccess: () => {
-          toast.success(t("groups.deleteGroupOnlySuccess", "Group deleted (agents kept)"));
+          toast.success(t("groups.deleteGroupOnlySuccess", "Team deleted (agents kept)"));
           // The group is gone; a dirty page must not hold back leaving it.
           allowNextNavigation();
           navigate("/manage/groups");
@@ -202,7 +213,7 @@ export function GroupConfigPanel({
   function handleDeleteWithMembers() {
     if (!groupId || groupVersion == null) return;
     const onDeleted = () => {
-      toast.success(t("groups.deleteWithMembersSuccess", "Group and all member agents deleted"));
+      toast.success(t("groups.deleteWithMembersSuccess", "Team and all member agents deleted"));
       // The group is gone; a dirty page must not hold back leaving it.
       allowNextNavigation();
       navigate("/manage/groups");
@@ -290,12 +301,13 @@ export function GroupConfigPanel({
                   hashColor(member.agentId || String(idx))
                 )}
               >
-                {getInitials(member.displayName || "?")}
+                {getInitials(member.displayName?.trim() || "?")}
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1">
-                  <p className="text-xs font-medium text-foreground truncate" title={member.displayName}>
-                    {member.displayName}
+                  <p className="text-xs font-medium text-foreground truncate" title={member.agentId || undefined}>
+                    {/* A short id only for a member nobody named; the full one is the tooltip. */}
+                    {member.displayName?.trim() || (member.agentId ? `${member.agentId.slice(0, 12)}…` : "")}
                   </p>
                   {member.speakingOrder != null && (
                     <span
@@ -306,11 +318,6 @@ export function GroupConfigPanel({
                     </span>
                   )}
                 </div>
-                {member.agentId && (
-                  <p className="text-[10px] text-muted-foreground font-mono truncate" title={member.agentId}>
-                    {member.agentId.slice(0, 12)}…
-                  </p>
-                )}
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 {member.role && (
@@ -319,9 +326,9 @@ export function GroupConfigPanel({
                   </Badge>
                 )}
                 {member.memberType === "GROUP" && (
-                  <Badge variant="secondary" className="text-[10px] px-1 py-0">
+                  <Badge variant="secondary" className="text-[10px] px-1 py-0" data-testid={`group-member-team-badge-${idx}`}>
                     <Users className="h-2 w-2 me-0.5" />
-                    {t("groups.memberTypeGroup", "Group")}
+                    {t("groups.memberTypeGroup", "Agent team")}
                   </Badge>
                 )}
                 {member.memberType === "HUMAN" && (
@@ -470,7 +477,7 @@ export function GroupConfigPanel({
           <p className="text-[10px] leading-relaxed text-muted-foreground">
             {t(
               "groups.moderatorlessWarning",
-              "Restricted to a moderator this group does not have: {{phases}}. The first member by speaking order will stand in.",
+              "Restricted to a moderator this team does not have: {{phases}}. The first member by speaking order will stand in.",
               { phases: moderatorlessPhases.join(", ") },
             )}
           </p>
@@ -554,7 +561,7 @@ export function GroupConfigPanel({
                   value={approvalPhaseNames.join(", ")}
                 />
               )}
-              {hitl?.timeoutPolicy && (
+              {hasApproval && hitl?.timeoutPolicy && (
                 <InfoRow
                   label={t("hitl.timeoutPolicy", "Timeout")}
                   value={
@@ -563,16 +570,30 @@ export function GroupConfigPanel({
                   }
                 />
               )}
-              {hitl?.granularity && (
+              {hasApproval && hitl?.granularity && (
                 <InfoRow
                   label={t("hitl.granularity", "Granularity")}
                   value={granularityLabel(t, hitl.granularity)}
                 />
               )}
-              {hitl?.granularity === "TASK" && hitl?.onTaskRejection && (
+              {hasApproval && hitl?.granularity === "TASK" && hitl?.onTaskRejection && (
                 <InfoRow
                   label={t("groups.hitlOnTaskRejection", "On rejection")}
                   value={rejectionPolicyLabel(t, hitl.onTaskRejection)}
+                />
+              )}
+              {(cadenceRuns.maxPausedCadenceRuns ?? 0) > 0 && (
+                <InfoRow
+                  testId="group-summary-paused-runs"
+                  label={t("groups.hitlCadence.sumPaused", "Paused runs set aside")}
+                  value={String(cadenceRuns.maxPausedCadenceRuns)}
+                />
+              )}
+              {cadenceRuns.stoppedRunKeepsFinishedTasks && (
+                <InfoRow
+                  testId="group-summary-keep-finished"
+                  label={t("groups.hitlCadence.sumKeep", "Stopped run keeps finished tasks")}
+                  value={t("groups.hitlCadence.yes", "Yes")}
                 />
               )}
             </div>
@@ -662,6 +683,9 @@ export function GroupConfigPanel({
                     label={t("groups.delegationTargets", "Allow-list")}
                     value={config.dynamicAgents.allowedDelegationTargets!.join(", ")}
                   />
+                )}
+                {(config.dynamicAgents.allowedGroupTargets?.length ?? 0) > 0 && (
+                  <GroupTargetsRow ids={config.dynamicAgents.allowedGroupTargets!} />
                 )}
               </>
             )}
@@ -769,6 +793,17 @@ export function GroupConfigPanel({
                 })}
               />
             )}
+            {config.negotiationConfig && (
+              <InfoRow
+                testId="group-summary-negotiation"
+                label={t("groups.negotiationConfig.summary", "Negotiation limits")}
+                value={t("groups.negotiationConfig.summaryValue", "{{perMove}}/turn, {{ledger}} in total, {{rendered}} read per turn", {
+                  perMove: effectiveNegotiationLimit(config.negotiationConfig, "maxConcessionsPerMove"),
+                  ledger: effectiveNegotiationLimit(config.negotiationConfig, "maxLedgerConcessions"),
+                  rendered: effectiveNegotiationLimit(config.negotiationConfig, "maxRenderedConcessions"),
+                })}
+              />
+            )}
             {config.outcomeConfig && (
               <InfoRow
                 label={t("groupLearning.configLabel", "Team outcomes")}
@@ -805,7 +840,11 @@ export function GroupConfigPanel({
               <>
                 <InfoRow
                   label={t("groups.facilitatorLabel", "Facilitator")}
-                  value={config.facilitator.agentId || t("groups.notSet", "not set")}
+                  value={
+                    config.members?.find((m) => m.agentId === config.facilitator?.agentId)?.displayName?.trim() ||
+                    config.facilitator.agentId ||
+                    t("groups.notSet", "not set")
+                  }
                 />
                 <InfoRow
                   label={t("groups.facilitatorMoves", "Allowed moves")}
@@ -818,6 +857,24 @@ export function GroupConfigPanel({
                 label={t("groups.artifactConfigLabel", "Shared artifacts")}
                 value={t("groups.artifactConfigValue", "max {{count}}/discussion", {
                   count: config.artifactConfig.maxArtifactsPerDiscussion,
+                })}
+              />
+            )}
+            {config.documentSplit?.enabled === true && (
+              <InfoRow
+                testId="group-summary-document-split"
+                label={t("groups.documentSplit.title", "Split a document across the team")}
+                value={t("groups.documentSplit.summary", "one task per chapter, {{perMember}} per member", {
+                  perMember: config.documentSplit.maxUnitsPerMember ?? DOCUMENT_SPLIT_DEFAULTS.maxUnitsPerMember,
+                })}
+              />
+            )}
+            {config.attachmentConfig?.allowMemberSharing === true && (
+              <InfoRow
+                testId="group-summary-member-sharing"
+                label={t("groups.attachmentConfig.title", "Members may share files")}
+                value={t("groups.attachmentConfig.summary", "max {{n}} files/discussion", {
+                  n: config.attachmentConfig.maxSharedPerDiscussion ?? MEMBER_SHARING_DEFAULT_MAX,
                 })}
               />
             )}
@@ -850,7 +907,7 @@ export function GroupConfigPanel({
                 disabled={deleteGroupMutation.isPending || deleteWithMembersMutation.isPending}
               >
                 <Trash2 className="h-3.5 w-3.5 me-1.5" />
-                {t("groups.deleteGroupOnly", "Delete Group Only")}
+                {t("groups.deleteGroupOnly", "Delete team only")}
               </Button>
               <Button
                 variant="outline"
@@ -864,7 +921,7 @@ export function GroupConfigPanel({
                 disabled={deleteGroupMutation.isPending || deleteWithMembersMutation.isPending}
               >
                 <Trash2 className="h-3.5 w-3.5 me-1.5" />
-                {t("groups.deleteGroupAndAgents", "Delete Group + All Agents")}
+                {t("groups.deleteGroupAndAgents", "Delete team and all its agents")}
               </Button>
             </>
           ) : (
@@ -873,8 +930,8 @@ export function GroupConfigPanel({
                 <AlertTriangle className="h-3.5 w-3.5 text-warning shrink-0 mt-0.5" />
                 <p className="text-[10px] text-muted-foreground leading-relaxed" data-testid="group-delete-warning">
                   {showDeleteConfirm === "all"
-                    ? t("groups.deleteWithMembersWarning", "This will delete the group and all {{count}} member agents.", { count: config.members.length })
-                    : t("groups.deleteGroupOnlyWarning", "This will delete the group. All member agents will be kept.")}
+                    ? t("groups.deleteWithMembersWarning", "This will delete the team and all {{count}} member agents.", { count: config.members.length })
+                    : t("groups.deleteGroupOnlyWarning", "This will delete the team. All member agents will be kept.")}
                 </p>
               </div>
               <PermanentDeleteOption
@@ -882,8 +939,8 @@ export function GroupConfigPanel({
                 onChange={setDeletePermanently}
                 consequence={
                   showDeleteConfirm === "all"
-                    ? t("groups.deletePermanentlyWithMembersHint", "Cannot be undone: the group, its workspace and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.")
-                    : t("groups.deletePermanentlyHint", "Cannot be undone: the group and its standing workspace (backlog, cadences and their schedules) are removed for good. Without this the group is only marked deleted and stays recoverable until purged.")
+                    ? t("groups.deletePermanentlyWithMembersHint", "Cannot be undone: the team, its backlog and schedules and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.")
+                    : t("groups.deletePermanentlyHint", "Cannot be undone: the team, its backlog, cadences and their schedules are removed for good. Without this the team is only marked deleted and stays recoverable until purged.")
                 }
               />
               <div className="flex gap-2">
@@ -924,11 +981,24 @@ export function GroupConfigPanel({
   );
 }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
+/** The teams members may start, by name; an id nobody can resolve stays an id. */
+function GroupTargetsRow({ ids }: { ids: string[] }) {
+  const { t } = useTranslation();
+  const { data } = useGroupOptions();
   return (
-    <div className="flex items-center justify-between text-xs">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="font-medium text-foreground">{value}</span>
+    <InfoRow
+      testId="group-summary-group-targets"
+      label={t("groups.groupTargets.summary", "May start teams")}
+      value={ids.map((id) => data?.teams.find((g) => g.id === id)?.name ?? id).join(", ")}
+    />
+  );
+}
+
+function InfoRow({ label, value, testId }: { label: string; value: string; testId?: string }) {
+  return (
+    <div className="flex items-start justify-between gap-2 text-xs" data-testid={testId}>
+      <span className="max-w-[60%] shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-words text-end font-medium text-foreground">{value}</span>
     </div>
   );
 }

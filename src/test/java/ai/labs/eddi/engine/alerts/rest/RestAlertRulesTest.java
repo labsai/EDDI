@@ -51,6 +51,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -83,7 +84,8 @@ class RestAlertRulesTest {
         senders = mock(AlertSenders.class);
         schedule = mock(AlertMaintenanceSchedule.class);
         when(store.create(any())).thenAnswer(inv -> ((AlertRule) inv.getArgument(0)).withId(RULE_ID));
-        when(store.update(any())).thenReturn(true);
+        when(store.update(any(), anyInt()))
+                .thenAnswer(inv -> Optional.of(((AlertRule) inv.getArgument(0)).withVersion(inv.<Integer>getArgument(1) + 1)));
         router = mock(ChannelTargetRouter.class);
         when(router.channelTargetsAgent("slack", "C0123ABC", AGENT)).thenReturn(true);
         access = new AlertAccess(guard, conversationGuard, router);
@@ -97,6 +99,65 @@ class RestAlertRulesTest {
     }
 
     private ChannelTargetRouter router;
+
+    @Nested
+    @DisplayName("the version an update was made from")
+    class Versions {
+
+        private AlertRule stored(int version, boolean enabled) {
+            AlertRule rule = scoped(AlertScope.agent(AGENT), SLACK);
+            return new AlertRule(RULE_ID, rule.name(), enabled, rule.scope(), rule.source(), rule.condition(), rule.delivery(), rule.throttle(),
+                    rule.digest(), "alice", NOW, "alice", NOW, version);
+        }
+
+        /**
+         * An editor opened at version 2 saves after a colleague switched the rule off.
+         */
+        @Test
+        @DisplayName("a stale one is refused with 409 and the rule stays switched off")
+        void staleVersionRefused() {
+            asEditor();
+            when(store.read(RULE_ID)).thenReturn(Optional.of(stored(3, false)));
+
+            assertError(409, AlertErrors.RULE_MODIFIED, () -> rest.updateRule(RULE_ID, stored(2, true)));
+
+            verify(store, never()).update(any(), anyInt());
+        }
+
+        @Test
+        @DisplayName("the current one is written conditionally and answered with the next")
+        void currentVersionAccepted() {
+            asEditor();
+            when(store.read(RULE_ID)).thenReturn(Optional.of(stored(3, false)));
+
+            assertEquals(4, rest.updateRule(RULE_ID, stored(3, true)).version());
+
+            verify(store).update(any(), eq(3));
+            assertEquals(3, rest.readRule(RULE_ID).version(), "a read must carry the version, or nothing is ever refused");
+        }
+
+        @Test
+        @DisplayName("a change landing between the check and the write is a 409 too")
+        void changeDuringTheUpdate() {
+            asEditor();
+            when(store.read(RULE_ID)).thenReturn(Optional.of(stored(3, true)));
+            doReturn(Optional.empty()).when(store).update(any(), anyInt());
+
+            assertError(409, AlertErrors.RULE_MODIFIED, () -> rest.updateRule(RULE_ID, stored(3, true)));
+
+            verify(store).update(any(), anyInt());
+        }
+
+        @Test
+        @DisplayName("without one the rule is replaced, also when it changes during the update")
+        void noVersionReplaces() {
+            asEditor();
+            when(store.read(RULE_ID)).thenReturn(Optional.of(stored(3, false)), Optional.of(stored(4, false)));
+            doReturn(Optional.empty()).when(store).update(any(), eq(3));
+
+            assertEquals(5, rest.updateRule(RULE_ID, stored(0, true).withVersion(null)).version());
+        }
+    }
 
     @Nested
     @DisplayName("Slack channels and test sends")
@@ -136,7 +197,7 @@ class RestAlertRulesTest {
             when(store.read(RULE_ID)).thenReturn(Optional.of(scoped(AlertScope.agent(AGENT), SLACK)));
 
             assertError(403, AlertErrors.SLACK_CHANNEL_NOT_PERMITTED, () -> rest.updateRule(RULE_ID, scoped(AlertScope.agent(AGENT), foreign)));
-            verify(store, never()).update(any());
+            verify(store, never()).update(any(), anyInt());
         }
 
         @Test
@@ -300,7 +361,7 @@ class RestAlertRulesTest {
             when(store.read(RULE_ID)).thenReturn(Optional.of(scoped(new AlertScope(true, List.of()), SLACK)));
             assertError(403, AlertErrors.ADMIN_SCOPE_REQUIRED, () -> rest.updateRule(RULE_ID, scoped(AlertScope.agent(AGENT), SLACK)));
             assertError(403, AlertErrors.ADMIN_SCOPE_REQUIRED, () -> rest.deleteRule(RULE_ID));
-            verify(store, never()).update(any());
+            verify(store, never()).update(any(), anyInt());
             verify(store, never()).delete(any());
         }
 
@@ -311,7 +372,7 @@ class RestAlertRulesTest {
             when(store.read(RULE_ID)).thenReturn(Optional.of(scoped(AlertScope.agent(OTHER_AGENT), SLACK)));
             doThrow(new ForbiddenException("no")).when(guard).requireAccess(OTHER_AGENT, AccessLevel.EDIT, "agent");
             assertThrows(ForbiddenException.class, () -> rest.updateRule(RULE_ID, scoped(AlertScope.agent(AGENT), SLACK)));
-            verify(store, never()).update(any());
+            verify(store, never()).update(any(), anyInt());
         }
 
         @Test
@@ -469,7 +530,7 @@ class RestAlertRulesTest {
 
             rest.updateRule(RULE_ID, scoped(AlertScope.agent(AGENT), SLACK));
 
-            verify(store).update(any());
+            verify(store).update(any(), anyInt());
         }
 
         @Test
@@ -484,12 +545,12 @@ class RestAlertRulesTest {
             assertError(409, AlertErrors.RULE_LIMIT_REACHED,
                     () -> rest.updateRule(RULE_ID, scoped(new AlertScope(false, List.of(AGENT, OTHER_AGENT)), SLACK)));
             assertError(409, AlertErrors.RULE_LIMIT_REACHED, () -> rest.updateRule(RULE_ID, scoped(new AlertScope(true, List.of()), SLACK)));
-            verify(store, never()).update(any());
+            verify(store, never()).update(any(), anyInt());
 
             // Already an every-agent rule: editing it is not counted again.
             when(store.read(RULE_ID)).thenReturn(Optional.of(scoped(new AlertScope(true, List.of()), SLACK)));
             rest.updateRule(RULE_ID, scoped(new AlertScope(true, List.of()), SLACK));
-            verify(store).update(any());
+            verify(store).update(any(), anyInt());
         }
 
         @Test
@@ -597,7 +658,7 @@ class RestAlertRulesTest {
             rest.updateRule(RULE_ID,
                     scoped(AlertScope.agent(AGENT), DeliveryTarget.webhook("https://other.example.com/new", "${vault:hook}").withTargetId(id)));
 
-            verify(store, times(3)).update(updated.capture());
+            verify(store, times(3)).update(updated.capture(), anyInt());
             assertEquals(secretHook.url(), updated.getAllValues().get(0).delivery().get(0).url());
             assertEquals(secretHook.url(), updated.getAllValues().get(1).delivery().get(0).url());
             assertEquals("https://other.example.com/new", updated.getAllValues().get(2).delivery().get(0).url());
@@ -620,7 +681,7 @@ class RestAlertRulesTest {
         private AlertRule savedAfter(AlertRule body) {
             rest.updateRule(RULE_ID, body);
             ArgumentCaptor<AlertRule> updated = ArgumentCaptor.forClass(AlertRule.class);
-            verify(store).update(updated.capture());
+            verify(store).update(updated.capture(), anyInt());
             return updated.getValue();
         }
 
@@ -674,7 +735,7 @@ class RestAlertRulesTest {
                     scoped(AlertScope.agent(AGENT), DeliveryTarget.webhook("https://hooks.example.com/***", "${vault:a}").withTargetId("tZ"))));
             assertError(400, AlertErrors.INVALID_RULE, () -> rest.updateRule(RULE_ID,
                     scoped(AlertScope.agent(AGENT), DeliveryTarget.webhook(null, "${vault:a}").withTargetId("tZ"))));
-            verify(store, never()).update(any());
+            verify(store, never()).update(any(), anyInt());
         }
 
         @Test
@@ -721,7 +782,7 @@ class RestAlertRulesTest {
                             scoped(AlertScope.agent(AGENT), DeliveryTarget.webhook("https://evil.example.com/***", "${vault:hook}"))));
             assertError(400, AlertErrors.INVALID_RULE,
                     () -> rest.createRule(scoped(AlertScope.agent(AGENT), DeliveryTarget.webhook("https://hooks.example.com/***", "${vault:hook}"))));
-            verify(store, never()).update(any());
+            verify(store, never()).update(any(), anyInt());
             verify(store, never()).create(any());
         }
 

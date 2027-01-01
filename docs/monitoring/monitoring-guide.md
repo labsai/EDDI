@@ -141,7 +141,8 @@ can reach EDDI.
 | `eddi_vault_rotate_count` | Counter | Secret rotations |
 | `eddi_vault_grant_update_count` | Counter | Grant edits (`allowedAgents` changed without the value) |
 | `eddi_vault_errors_count` | Counter | General vault errors |
-| `eddi_vault_legacy_unbound_opened_count` | Counter | Values opened only through the legacy no-AAD fallback; zero after a `rotate-dek` means `eddi.vault.accept-unbound-legacy-data` can be turned off |
+| `eddi_vault_legacy_unbound_opened_count` | Counter | Values opened only through the legacy no-AAD fallback. Each start re-seals them; the vault stops opening them by itself once a start has found none left |
+| `eddi_vault_grant_binding_refused_count` | Counter | Reads that were refused because a secret's allowed agents or hosts were changed outside EDDI. A history of refused attempts, not the current state: it stays where it is after the secret is confirmed, and a secret nobody reads does not raise it. For what needs review now, see `grantUnverified` in `GET /secretstore/secrets/{tenantId}` |
 | `eddi_vault_cache_hits` | Counter | Vault cache hits |
 | `eddi_vault_cache_misses` | Counter | Vault cache misses |
 | `eddi_vault_resolve_time` | Timer | End-to-end resolve time (incl. cache) |
@@ -200,7 +201,8 @@ error text is redacted and capped, never copied raw (it can echo the prompt).
 Every tool call the model makes gets an `execute_tool {tool}` span (kind
 `INTERNAL`), including the ones that never reach the tool: a cache hit carries
 `eddi.tool.cache_hit=true`, a rate-limited call `error.type=rate_limited`, a
-timed-out one `error.type=timeout`, and a failing one `error.type=<exception class>`,
+timed-out one `error.type=timeout`, a failing one `error.type=<exception class>`, and
+one that returned its failure (`Error: …`, a status other than 2xx) `error.type=tool_error`,
 each with status ERROR except the cache hit. `eddi.tool.source` is one of `builtin`,
 `http`, `mcp`, `a2a`, `dynamic`, `memory`, `recall`, `team` (the team-handoff tool). Tools run by an `mcpcalls`
 workflow step get the span too, without a source or call id.
@@ -550,8 +552,11 @@ saturation alerts tend to follow.
 More than 25% of one tool's executions failed for 10 minutes (at least 5
 failures). Failures include rate-limit refusals (`eddi_tool_execution_ratelimited_total`)
 and timeouts (`eddi_tool_execution_timeout_total`); the remainder are the tool's
-own errors, logged as `Tool '<name>' failed`. An HTTP tool failing on every call
-usually has a moved endpoint or an expired credential.
+own errors: thrown ones, logged as `Tool '<name>' failed`, and ones it returned, such
+as an HTTP status other than 2xx or an `Error: …` text, which show in the turn's trace.
+An HTTP tool failing on every call usually has a moved endpoint or an expired
+credential. For a tool where 404 is a normal answer the ratio can be high without a
+fault; exclude it by its `tool` label.
 
 ### EddiVaultErrors
 
@@ -651,7 +656,7 @@ The Kubernetes monitoring component provisions all three dashboards into the sam
 and its Prometheus datasource has the fixed uid `prometheus`. There the Full Metrics
 Reference arrives as three dashboards, "(1/3)" to "(3/3)", linked to each other: as
 one, its ConfigMap no longer fits the 256 KiB annotation client-side `kubectl apply`
-writes. `scripts/sync-monitoring-assets.py` splits it at a row boundary; part 1 keeps
+writes. `scripts/sync-monitoring-assets.py` splits it at row boundaries; part 1 keeps
 the uid `eddi-metrics-all`.
 
 > **Percentile panels.** Only `eddi_pipeline_task_duration` and

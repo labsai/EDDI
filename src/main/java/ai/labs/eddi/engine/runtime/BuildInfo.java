@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.runtime;
 
 import ai.labs.eddi.engine.api.model.PlatformBuildInfo;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -61,6 +62,10 @@ public class BuildInfo {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:BuildInfo.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         LOGGER.infov("EDDI {0} (commit {1})", info.version(), info.commitShort());
     }
 }

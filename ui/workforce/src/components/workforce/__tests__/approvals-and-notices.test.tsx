@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { http, HttpResponse } from "msw";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { ThemeProvider } from "@eddi/ui";
@@ -10,6 +11,7 @@ import { UserEventBridge } from "@eddi/app-kit/components/layout/user-event-brid
 import { appUserEventStream } from "@eddi/app-kit/lib/user-event-stream";
 import { createTestQueryClient } from "@eddi/app-kit/test/test-utils";
 import { closeMockUserEventStreams, pushMockUserEvent } from "@eddi/app-kit/test/mocks/handlers";
+import { server } from "@eddi/app-kit/test/mocks/server";
 import { ApprovalsIndicator } from "@/components/workforce/approvals-indicator";
 import { WorkforceNotices } from "@/components/workforce/workforce-notices";
 import { BROWSER_NOTICES_KEY } from "@/lib/workforce-notices";
@@ -65,6 +67,8 @@ afterEach(() => {
 
 describe("ApprovalsIndicator (T2.3)", () => {
   it("counts what waits on a human and lists one's own apart from what to review", async () => {
+    // An approver who is no author learns an agent's name from the catalog.
+    server.use(http.get("*/catalog/agents", () => HttpResponse.json([{ agentId: "agent1", name: "Support Agent" }])));
     mount();
     expect(await screen.findByTestId("workforce-approvals-count")).toHaveTextContent("3");
     const button = screen.getByTestId("workforce-approvals-button");
@@ -80,7 +84,33 @@ describe("ApprovalsIndicator (T2.3)", () => {
     const review = screen.getByTestId("workforce-approvals-review");
     expect(within(review).getByTestId("workforce-approval-conv-awaiting-2")).toHaveAttribute("href", "/manage/approvals");
     expect(within(review).getByTestId("workforce-approval-conv-awaiting-2")).toHaveTextContent("Rejected automatically at");
-    expect(within(review).getByTestId("workforce-approval-gconv-awaiting-1")).toHaveTextContent("Team session waiting for approval");
+    expect(within(review).getByTestId("workforce-approval-gconv-awaiting-1")).toHaveTextContent("Team discussion waiting for approval");
+    // Two chats waiting read the same without saying whose they are and since when.
+    await waitFor(() =>
+      expect(within(mine).getByTestId("workforce-approval-conv-awaiting-1")).toHaveTextContent(/Support Agent · \S+ ago/),
+    );
+  });
+
+  it("names the team on a team discussion's approval", async () => {
+    server.use(
+      http.get("*/groups/pending-approvals", () =>
+        HttpResponse.json([
+          {
+            conversationId: "gconv-awaiting-1",
+            groupId: "grp1",
+            userId: "manager-user",
+            pausedAt: new Date(Date.now() - 90_000).toISOString(),
+            timeoutPolicy: "WAIT_INDEFINITELY",
+          },
+        ]),
+      ),
+    );
+    mount();
+
+    fireEvent.click(await screen.findByTestId("workforce-approvals-button"));
+
+    const row = await screen.findByTestId("workforce-approval-gconv-awaiting-1");
+    await waitFor(() => expect(row).toHaveTextContent(/Product Review Panel · .*ago/));
   });
 
   it("jumps to the paused turn in Workforce and closes the panel", async () => {
@@ -165,7 +195,7 @@ describe("WorkforceNotices (T2.8)", () => {
       pushMockUserEvent({ kind: "team.waiting_for_human", surface: "group", groupId: "g1", groupConversationId: "gc1", yourTurn: false });
       pushMockUserEvent({ kind: "team.waiting_for_human", surface: "group", groupId: "g1", groupConversationId: "gc2", yourTurn: true });
     });
-    expect(await screen.findAllByText("A team is waiting for your turn.")).toHaveLength(1);
+    expect(await screen.findAllByText("An agent team is waiting for your turn.")).toHaveLength(1);
   });
 
   it("sends a browser notification only when opted in and the tab is in the background", async () => {

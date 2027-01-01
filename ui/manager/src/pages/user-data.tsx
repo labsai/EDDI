@@ -78,7 +78,7 @@ export function UserDataPage() {
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-violet-500/10">
             <UserRoundSearch className="h-5 w-5 text-violet-500" />
           </div>
-          {t("userData.title", "User Data")}
+          {t("userData.title", "User data")}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {t(

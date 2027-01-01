@@ -4,6 +4,7 @@ import { AlertCircle, RefreshCw } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
 import { useCatalogAgents, useCatalogGroups } from "@/hooks/use-catalog";
+import { OlderWorkNotice } from "@/components/workforce/older-work-notice";
 import { usePinnedGroups } from "@/hooks/use-pinned-groups";
 import { catalogDisplayName, catalogMembers, safeAccentColor } from "@eddi/app-kit/lib/api/catalog";
 import { AgentAvatar, HomeComposer, RecentSessions } from "@/components/workforce/workforce-home";
@@ -37,7 +38,7 @@ export function EndUserCatalog() {
       <div className="flex flex-1 flex-col items-center justify-center gap-4 py-24" data-testid="catalog-error">
         <AlertCircle className="h-12 w-12 text-destructive/60" />
         <p className="text-sm text-muted-foreground text-center max-w-xs">
-          {t("Workforce.dashboard.loadError", "Couldn't load your workspace. Please try again.")}
+          {t("Workforce.dashboard.loadError", "Couldn't load your home page. Please try again.")}
         </p>
         <Button
           variant="outline"
@@ -70,6 +71,9 @@ export function EndUserCatalog() {
             <RecentSessions />
           </div>
 
+          {/* This home has no templates panel, but its teams can be pinned. */}
+          <OlderWorkNotice />
+
           {agentList.length > 0 && (
             <section aria-label={t("Workforce.catalog.agents", "Agents")}>
               <h2 className="text-lg font-semibold text-foreground mb-3">
@@ -97,9 +101,9 @@ export function EndUserCatalog() {
           )}
 
           {groupList.length > 0 && (
-            <section aria-label={t("Workforce.catalog.teams", "Teams")}>
+            <section aria-label={t("Workforce.catalog.teams", "Agent teams")}>
               <h2 className="text-lg font-semibold text-foreground mb-3">
-                {t("Workforce.catalog.teams", "Teams")}
+                {t("Workforce.catalog.teams", "Agent teams")}
               </h2>
               <div className="@container/br-dash">
                 <div className="grid grid-cols-1 @[32rem]/br-dash:grid-cols-2 @[56rem]/br-dash:grid-cols-3 gap-5">
@@ -151,7 +155,7 @@ export function CatalogPreview() {
         <CatalogEmptyState canAuthor />
       ) : (
         <p className="text-sm text-muted-foreground" data-testid="catalog-preview-counts">
-          {t("Workforce.catalog.previewCounts", "{{agents}} listed agents and {{teams}} listed teams are offered to the people allowed to use them.", {
+          {t("Workforce.catalog.previewCounts", "{{agents}} listed agents and {{teams}} listed agent teams are offered to the people allowed to use them.", {
             agents: agentCount,
             teams: groupCount,
           })}

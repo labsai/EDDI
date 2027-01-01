@@ -1,6 +1,8 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
+import type { TFunction } from "i18next";
+import { toast } from "sonner";
 import { Inbox, Search } from "lucide-react";
 import { Badge, Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
@@ -8,7 +10,7 @@ import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
 import { isApiError } from "@eddi/app-kit/lib/api-client";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ErrorState } from "@/components/shared/error-state";
-import { useEmailLog, useEmailLogDenial, useEmailLogLookup } from "@/hooks/use-email-log";
+import { useEmailLog, useEmailLogDenial, useEmailLogLookup, useStopEmailToReportedAddress } from "@/hooks/use-email-log";
 import {
   EMAIL_LOG_REASON_CATEGORIES,
   EMAIL_LOG_STATES,
@@ -31,8 +33,73 @@ function formatTime(iso: string, locale: string): string {
   return Number.isNaN(at.getTime()) ? iso : at.toLocaleString(locale);
 }
 
-function LogRow({ row }: { row: EmailLogRow }) {
+/**
+ * What a row's reason means and what to do about it, for the reasons an
+ * administrator can act on; null for the others, whose code stands alone.
+ */
+function explain(row: EmailLogRow, t: TFunction): string | null {
+  // Whatever the row's own reason: a reply that failed for one recipient can still wait for a decision about another.
+  if (row.undelivered?.length) return t("emailLog.why.bounceUnverifiedReply", "A delivery report says this mail could not be delivered, but nothing proves who wrote the report. Mail to that address goes on until you stop it.");
+  if (row.reason === "parse_error:TOO_COMPLEX") return t("emailLog.why.tooComplex", "The mail's formatting is too complex to tell hidden text from visible text, so it was not read. Ask the sender to send it again as plain text.");
+  switch (row.reasonCategory) {
+    case "bounce_unverified":
+      return t("emailLog.why.bounceUnverifiedReport", "A delivery report says a reply could not be delivered, but nothing proves who wrote the report. Mail to that address goes on. To stop it, find the reply in this log and choose \"Stop mail to this address\".");
+    case "not_a_recipient":
+      return t("emailLog.why.notARecipient", "The To and Cc its sender signed do not name this mailbox. If it reached you through a list or a forwarding address, add that address under \"Other addresses that deliver here\".");
+    case "daily_limit":
+      return t("emailLog.why.dailyLimit", "The daily limit for all senders together is reached. The mail waits and runs on the next UTC day, or sooner if you raise the limit.");
+    case "throttled":
+      return t("emailLog.why.throttled", "This sender reached their daily limit. The mail waits and runs on the next UTC day.");
+    default:
+      return null;
+  }
+}
+
+/** What an administrator should know about a mail that ran. */
+function noticeText(row: EmailLogRow, t: TFunction): string | null {
+  const [code, role] = (row.notice ?? "").split(":", 2);
+  if (code !== "role_withheld" || !role) return null;
+  return t("emailLog.why.roleWithheld", {
+    role,
+    defaultValue: "Ran without the extra rights of the role {{role}}: the To and Cc its sender signed do not name this mailbox. If it came through a list or a forwarding address, add that address under \"Other addresses that deliver here\".",
+  });
+}
+
+/** One recipient a report nobody can vouch for calls undeliverable, and the button that stops mail to it. */
+function StopMail({ channelId, rowId, address, status }: { channelId: string; rowId: string; address: string; status: string }) {
+  const { t } = useTranslation();
+  const addressId = useId();
+  const stop = useStopEmailToReportedAddress(channelId);
+  return (
+    <li className="mt-1 flex flex-wrap items-center gap-2">
+      <span id={addressId}>{address} ({status})</span>
+      <Button
+        variant="outline"
+        size="sm"
+        className="font-sans"
+        disabled={stop.isPending}
+        aria-describedby={addressId}
+        data-testid={`email-log-stop-${rowId}-${address}`}
+        onClick={() =>
+          stop.mutate({ logRowId: rowId, address }, {
+            onSuccess: () => toast.success(t("emailLog.stopMailDone", "Mail to this address is stopped. An administrator can allow it again by clearing the suppression.")),
+            onError: (error) =>
+              isApiError(error) && error.status === 404
+                ? toast.info(t("emailLog.stopMailDecided", "Nothing was stopped: this was already decided. The log has been refreshed."))
+                : toast.error(t("emailLog.stopMailFailed", "Mail to this address could not be stopped.")),
+          })
+        }
+      >
+        {t("emailLog.stopMail", "Stop mail to this address")}
+      </Button>
+    </li>
+  );
+}
+
+function LogRow({ row, channelId }: { row: EmailLogRow; channelId: string }) {
   const { t, i18n } = useTranslation();
+  const why = explain(row, t);
+  const notice = noticeText(row, t);
   return (
     <tr className="border-t border-border align-top" data-testid={`email-log-row-${row.id}`}>
       <td className="py-2 pe-3 whitespace-nowrap text-muted-foreground">{formatTime(row.createdAt, i18n.language)}</td>
@@ -44,13 +111,24 @@ function LogRow({ row }: { row: EmailLogRow }) {
       <td className="py-2 pe-3">
         <Badge variant={stateVariant(row.state)} data-testid={`email-log-state-${row.id}`}>{row.state}</Badge>
       </td>
-      <td className="py-2 pe-3 font-mono text-[11px] break-all" data-testid={`email-log-reason-${row.id}`}>{row.reason ?? "—"}</td>
+      <td className="py-2 pe-3 font-mono text-[11px] break-all" data-testid={`email-log-reason-${row.id}`}>
+        {row.reason ?? "—"}
+        {why && <p className="mt-1 max-w-md font-sans text-xs break-words text-foreground" data-testid={`email-log-why-${row.id}`}>{why}</p>}
+        {notice && <p className="mt-1 max-w-md font-sans text-xs break-words text-foreground" data-testid={`email-log-notice-${row.id}`}>{notice}</p>}
+        {!!row.undelivered?.length && (
+          <ul>
+            {row.undelivered.map(({ address, status }) => (
+              <StopMail key={address} channelId={channelId} rowId={row.id} address={address} status={status} />
+            ))}
+          </ul>
+        )}
+      </td>
       <td className="py-2 font-mono text-[11px] break-all text-muted-foreground">{row.conversationId ?? "—"}</td>
     </tr>
   );
 }
 
-function LogTable({ rows, testId }: { rows: EmailLogRow[]; testId: string }) {
+function LogTable({ rows, testId, channelId }: { rows: EmailLogRow[]; testId: string; channelId: string }) {
   const { t } = useTranslation();
   return (
     <div className="overflow-x-auto">
@@ -67,7 +145,7 @@ function LogTable({ rows, testId }: { rows: EmailLogRow[]; testId: string }) {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <LogRow key={row.id} row={row} />
+            <LogRow key={row.id} row={row} channelId={channelId} />
           ))}
         </tbody>
       </table>
@@ -80,17 +158,19 @@ function MessageIdLookup({ channelId }: { channelId: string }) {
   const { t } = useTranslation();
   const uid = useId();
   const [messageId, setMessageId] = useState("");
-  const lookup = useEmailLogLookup(channelId);
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const lookup = useEmailLogLookup(channelId, submitted);
   // The outcome belongs to the Message-ID that was submitted: once the field no
   // longer holds it, the outcome is hidden rather than read as the new id's.
-  const current = lookup.variables !== undefined && messageId.trim() === lookup.variables;
+  const current = submitted !== null && messageId.trim() === submitted;
   const notFound = current && lookup.isError && isApiError(lookup.error) && lookup.error.status === 404;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const value = messageId.trim();
     // A 403 denies the whole log; the hook handles it (even after an unmount).
-    if (value) lookup.mutate(value);
+    if (value && value === submitted) void lookup.refetch();
+    else if (value) setSubmitted(value);
   };
 
   return (
@@ -106,7 +186,7 @@ function MessageIdLookup({ channelId }: { channelId: string }) {
             placeholder="<CAF1234@mail.example.com>"
           />
         </div>
-        <Button type="submit" variant="outline" size="sm" disabled={!messageId.trim() || lookup.isPending} data-testid="email-log-lookup-btn">
+        <Button type="submit" variant="outline" size="sm" disabled={!messageId.trim() || lookup.isFetching} data-testid="email-log-lookup-btn">
           <Search />
           {t("emailLog.lookupAction", "Look up")}
         </Button>
@@ -120,7 +200,7 @@ function MessageIdLookup({ channelId }: { channelId: string }) {
         </p>
       )}
       {current && lookup.isError && !notFound && <ErrorState error={lookup.error} />}
-      {current && lookup.data && <LogTable rows={lookup.data} testId="email-log-lookup-result" />}
+      {current && !lookup.isError && lookup.data && <LogTable rows={lookup.data} testId="email-log-lookup-result" channelId={channelId} />}
     </div>
   );
 }
@@ -202,7 +282,7 @@ export function EmailMailLog({ channelId }: { channelId: string }) {
       {!forbidden && log.isSuccess && rows.length === 0 && (
         <EmptyState icon={Inbox} title={t("emailLog.empty", "No mail in the log")} description={t("emailLog.emptyHint", "Nothing matches these filters, or the integration has not fetched any mail yet.")} />
       )}
-      {rows.length > 0 && !forbidden && <LogTable rows={rows} testId="email-log-table" />}
+      {rows.length > 0 && !forbidden && <LogTable rows={rows} testId="email-log-table" channelId={channelId} />}
       {log.hasNextPage && !forbidden && (
         <Button variant="outline" size="sm" onClick={() => void log.fetchNextPage()} disabled={log.isFetching} data-testid="email-log-load-more">
           {t("emailLog.loadMore", "Load more")}

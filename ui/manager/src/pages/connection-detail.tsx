@@ -53,6 +53,7 @@ import {
   type StaticAuth,
 } from "@eddi/app-kit/lib/api/connections";
 import { getConnectionCurrentVersion } from "@eddi/app-kit/lib/api/connections";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { useResolvedVersion } from "@/hooks/use-resolved-version";
 import {
   bindingFor,
@@ -926,8 +927,10 @@ export function ConnectionDetailPage() {
         />
       </section>
 
-      {/* Advanced */}
-      <section className="space-y-3 rounded-xl border border-border/50 p-5">
+      {/* Advanced — the token endpoint timeout, read only by the OAuth token client:
+          a static credential or an S/MIME certificate has no token endpoint. */}
+      {draft.authType.startsWith("OAUTH2_") && (
+      <section className="space-y-3 rounded-xl border border-border/50 p-5" data-testid="connection-advanced">
         <h2 className="text-sm font-semibold">
           {t("connections.advanced", "Advanced")}
         </h2>
@@ -962,7 +965,16 @@ export function ConnectionDetailPage() {
           />
         </div>
       </section>
+      )}
       </fieldset>
+
+      <ChangeHistoryPanel
+        key={`history-${id}`}
+        collection={{ store: "connectionstore", plural: "connections" }}
+        resourceId={id!}
+        currentVersion={version}
+        latestVersion={version}
+      />
 
       {/* Raw */}
       <section className="overflow-hidden rounded-xl border border-border/50">

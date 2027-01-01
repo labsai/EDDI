@@ -8,12 +8,19 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
+import ai.labs.eddi.engine.documents.DocumentCard;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
 import ai.labs.eddi.engine.documents.UnitBlocks;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
@@ -27,11 +34,14 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.OutlinePart;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.PagesTooLargeException;
 import ai.labs.eddi.modules.ingestion.extract.PdfSliceBuilder;
 import ai.labs.eddi.modules.ingestion.extract.PdfSliceBuilder.SliceTooLargeException;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.EmbeddedFileInfo;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.llm.capability.ModelCapabilityService;
 import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
@@ -44,6 +54,7 @@ import ai.labs.eddi.modules.llm.tools.UrlValidationUtils.HostResolver;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.data.message.AudioContent;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.Content;
@@ -63,12 +74,16 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -76,6 +91,7 @@ import java.util.StringJoiner;
 import static ai.labs.eddi.engine.memory.MemoryKeys.ATTACHMENTS;
 import static ai.labs.eddi.engine.memory.MemoryKeys.ATTACHMENT_ERRORS;
 import static ai.labs.eddi.engine.memory.MemoryKeys.ATTACHMENT_EXTRACTS;
+import static ai.labs.eddi.engine.memory.MemoryKeys.ATTACHMENTS_PROCESSING;
 import static ai.labs.eddi.modules.llm.tools.UrlValidationUtils.validateUrl;
 
 /**
@@ -103,7 +119,11 @@ import static ai.labs.eddi.modules.llm.tools.UrlValidationUtils.validateUrl;
  * reads no PDFs) becomes text and figures in reading order
  * ({@link DocumentContentAssembler}); a whole stored PDF that cannot go
  * natively, for an agent with {@code documents.structure: AUTO_EXPAND}, becomes
- * its units in that form.</li>
+ * its units in that form. A whole stored PDF too large to send — above
+ * {@code eddi.attachments.max-size-bytes} for any agent, or over the task's
+ * large-document threshold for an agent with the document tools — becomes a
+ * {@link DocumentCard}, and is never loaded
+ * ({@link DocumentForwardPlanner#card}).</li>
  * <li>text-like ({@code text/*}, JSON, XML, CSV, YAML) → decoded and inlined
  * (no capability required).</li>
  * <li>{@code audio/*} → {@link AudioContent} when supported, else a note.</li>
@@ -150,10 +170,26 @@ public class AttachmentForwarder {
     DocumentSettings documentSettings;
 
     /**
+     * The modality bridge: descriptions and transcripts for a medium the model
+     * cannot take ({@code documents.bridge}). Field-injected like the two above;
+     * {@code null} there means no bridge.
+     */
+    @Inject
+    DocumentModalityBridge modalityBridge;
+
+    /**
      * Resolves the host of an attachment URL for the address check. Replaceable
      * only so unit tests need no DNS.
      */
     HostResolver hostResolver = InetAddress::getAllByName;
+
+    /**
+     * Where the background reading of a large document stands, for its card; and
+     * the request a card makes when the task asks for processing on upload.
+     * {@code null}: cards carry no state.
+     */
+    @Inject
+    DocumentProcessing documentProcessing;
 
     @Inject
     public AttachmentForwarder(IAttachmentStore attachmentStore,
@@ -217,6 +253,14 @@ public class AttachmentForwarder {
     AttachmentForwarder withDocuments(DocumentStructureService structure, DocumentSettings settings) {
         this.documentStructureService = structure;
         this.documentSettings = settings;
+        return this;
+    }
+
+    /**
+     * The processing status of large documents, for tests. Returns this forwarder.
+     */
+    AttachmentForwarder withProcessing(DocumentProcessing processing) {
+        this.documentProcessing = processing;
         return this;
     }
 
@@ -292,8 +336,15 @@ public class AttachmentForwarder {
             return;
         }
         List<Attachment> attachments = readAttachments(memory);
+        // Rows for attachments:processing: one per document carded or whose
+        // processing changed state; the newest row per document wins.
+        Map<String, Map<String, Object>> processing = new LinkedHashMap<>();
         if (attachments.isEmpty()) {
             noteAttachmentsFromEarlierTurns(messages, memory, provider, model, visionOverride, record);
+            appendNotes(messages, processingChanges(memory, documents, Set.of(), processing, record));
+            if (record) {
+                persistProcessing(memory.getCurrentStep(), processing);
+            }
             return;
         }
         int lastUserIdx = lastUserMessageIndex(messages);
@@ -314,26 +365,274 @@ public class AttachmentForwarder {
                 ? AttachmentContextExtractor.withheldFiles(memory, attachmentStore)
                 : new AttachmentContextExtractor.WithheldFiles(Set.of(), false));
         BlocksRequest blocks = new BlocksRequest(documents, new ForwardBudget(maxForwardBytes, maxAggregateBytes, aggregate,
-                documentSettings != null ? documentSettings.maxImagesPerRequest(provider).orElse(0) : 0, maxImagesPerUnit(documents)),
-                capabilityService.supportsVision(provider, model, visionOverride), record);
+                documentSettings != null ? documentSettings.maxImagesPerRequest(provider).orElse(0) : 0, maxImagesPerUnit(documents),
+                maxAudioPerUnit(documents)).withAudioTokenCap(audioTokenCap(documents), audioTokensPerSecond(),
+                        documents != null && documents.audio() != null ? documents.audio().maxDurationSeconds() : 0),
+                capabilityService.supportsVision(provider, model, visionOverride),
+                capabilityService.supportsAudio(provider, model, audioOverride), record,
+                modalityBridge != null && documents != null ? modalityBridge.open(memory, documents.bridge(), record) : null,
+                // One for the whole pass: every file's renderings together take at most half of
+                // what the turn has left.
+                ReadTime.of(memory));
 
+        Set<String> carded = new HashSet<>();
         for (Attachment att : attachments) {
-            List<Content> produced = process(att, memory.getConversationId(), provider, model, aggregate, extracts, errors,
-                    visionOverride, documentsOverride, audioOverride, withheld, documents, blocks);
+            // A document too large to send is a card, decided before any branch below
+            // can load it.
+            List<Content> produced = cardOrNull(att, memory, withheld, documents, errors, processing, record);
+            if (produced != null) {
+                carded.add(rootRefOf(att));
+            } else {
+                produced = process(att, memory.getConversationId(), provider, model, aggregate, extracts, errors,
+                        visionOverride, documentsOverride, audioOverride, withheld, documents, blocks);
+            }
             if (!produced.isEmpty()) {
                 contents.addAll(produced);
                 added++;
             }
         }
+        for (String line : processingChanges(memory, documents, carded, processing, record)) {
+            contents.add(TextContent.from(line));
+        }
 
-        if (added > 0) {
+        if (contents.size() > original.contents().size()) {
             messages.set(lastUserIdx, UserMessage.from(contents));
             LOGGER.debugf("Forwarded %d attachment(s) to the LLM", added);
         }
         if (record) {
             recordMetrics(added, errors.size());
             persist(memory.getCurrentStep(), extracts, errors);
+            persistProcessing(memory.getCurrentStep(), processing);
         }
+    }
+
+    // --- WP-4.4a: cards for documents too large to send ---
+
+    /**
+     * The card for a whole stored PDF that {@link DocumentForwardPlanner#card} says
+     * may not be sent; {@code null} for anything else, which then takes its usual
+     * path. Reads metadata only: the size the turn already resolved, and — for a
+     * task with the document tools — the recorded page count, the job's state and
+     * the outline a job already stored. The file is never loaded or opened. With
+     * {@code record}, the card's state is recorded in
+     * {@code attachments:processing}, sent as an {@code attachment_progress} event,
+     * and — when the task sets {@code large.processOnUpload} — processing is
+     * requested.
+     */
+    private List<Content> cardOrNull(Attachment att, IConversationMemory memory, Withheld withheld, EffectiveDocumentsConfig documents,
+                                     List<String> errors, Map<String, Map<String, Object>> processing, boolean record) {
+        if (att.getContentSource() != Attachment.ContentSource.STORED || att.getStorageRef() == null || att.getMimeType() == null
+                || !att.getMimeType().toLowerCase(Locale.ROOT).startsWith("application/pdf")) {
+            return null;
+        }
+        AttachmentSelector selector = AttachmentSelector.fromAttachment(att);
+        if (DocumentForwardPlanner.isPart(selector)) {
+            return null;
+        }
+        boolean tools = DocumentForwardPlanner.hasDocumentTools(documents);
+        String ref = att.getStorageRef();
+        String conversationId = memory.getConversationId();
+        // The page count is asked only of a task with the document tools: an agent
+        // that configured nothing makes no call it did not make before.
+        Integer pages = tools ? recordedPageCount(ref, conversationId) : null;
+        long guard = documentSettings != null ? documentSettings.attachmentMaxSizeBytes() : DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+        var facts = new DocumentForwardPlanner.Facts(att.getSizeBytes(), pages, guard);
+        if (!DocumentForwardPlanner.card(selector, facts, documents)) {
+            return null;
+        }
+        String name = safeName(att.getFileName());
+        // A file an input guardrail withheld gets no card either: a card carries its
+        // outline (text from the document) and may start its processing. The same
+        // store-resolved set the other paths use, so a sibling view or the root of a
+        // withheld file is caught too.
+        if (isWithheld(att, withheld, conversationId)) {
+            errors.add("Attachment '" + name + "' was not sent: the file was withheld earlier in this conversation.");
+            return List.of();
+        }
+        DocumentCard card = DocumentCard.of(name, att.getMimeType(), att.getSizeBytes()).tools(tools);
+        String reason = att.getSizeBytes() > guard
+                ? "it is larger than the " + guard + " bytes a file may have to be loaded (eddi.attachments.max-size-bytes)"
+                : "it is over the task's large-document threshold (documents.large)";
+        if (tools) {
+            card.pages(pages).outline(outline(ref, conversationId, documents));
+            Status status = null;
+            if (documentProcessing != null) {
+                status = record && documents.large() != null && documents.large().processOnUpload()
+                        ? documentProcessing.request(rootRefOf(att), conversationId, memory.getUserId())
+                        : documentProcessing.status(rootRefOf(att));
+                card.state(status.phase() == Phase.NOT_STARTED
+                        ? "not started; describeDocument or readDocumentUnit starts it, and the document can be read once it is done."
+                        : status.sentence());
+            }
+            if (record && status != null) {
+                recordProcessing(memory, processing, rootRefOf(att), name, status);
+            }
+        }
+        errors.add("Attachment '" + name + "' was sent as a document card, not as the document: " + reason + ".");
+        return List.of(TextContent.from(card.text()));
+    }
+
+    /** The page count the store records for a root, or {@code null}. */
+    private Integer recordedPageCount(String ref, String conversationId) {
+        try {
+            Integer known = attachmentStore.pageCount(ref, conversationId);
+            return known != null && known > 0 ? known : null;
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("The page count of a stored PDF is not recorded: %s", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /**
+     * The top-level outline for a card, from what is already stored: a manifest
+     * under the task's split, else a job's outline. Never extracted from the file.
+     */
+    private List<DocumentCard.OutlineEntry> outline(String ref, String conversationId, EffectiveDocumentsConfig documents) {
+        if (documentStructureService == null) {
+            return List.of();
+        }
+        try {
+            Optional<DocumentManifest> manifest = documentStructureService.availableManifest(ref, conversationId,
+                    DocumentStructureService.splitConfig(documents.split()));
+            if (manifest.isPresent()) {
+                return manifest.get().units().stream().filter(unit -> unit.parentId() == null)
+                        .map(unit -> new DocumentCard.OutlineEntry(unit.title(), unit.firstPage(), unit.lastPage())).toList();
+            }
+            Optional<OutlinePart> outline = documentStructureService.availableOutline(ref, conversationId);
+            if (outline.isPresent() && outline.get().sections() != null) {
+                return outline.get().sections().stream()
+                        .map(section -> new DocumentCard.OutlineEntry(section.title(), section.firstPage(), section.lastPage())).toList();
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("No stored outline for a document card in conversation='%s': %s", LogSanitizer.sanitize(conversationId),
+                    e.getClass().getSimpleName());
+        }
+        return List.of();
+    }
+
+    /**
+     * Records a document's processing state in this turn's rows and sends it as an
+     * {@code attachment_progress} event.
+     */
+    private static void recordProcessing(IConversationMemory memory, Map<String, Map<String, Object>> processing, String rootRef,
+                                         String name, Status status) {
+        processing.put(rootRef, DocumentProcessing.row(rootRef, name, status));
+        ConversationEventSink sink = memory.getEventSink();
+        if (sink != null) {
+            try {
+                sink.onAttachmentProgress(name, status.phase().label(), status.pagesDone(),
+                        status.pagesTotal() != null ? status.pagesTotal() : 0);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("An attachment_progress event could not be sent: %s", e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /** States a later turn still asks about: the job may yet finish. */
+    private static final Set<String> PENDING = Set.of(Phase.QUEUED.label(), Phase.RUNNING.label());
+
+    /**
+     * For each document whose newest row on an earlier step says it was still
+     * queued or being read: its state now. A document whose state changed gets a
+     * new row; with {@code large.onReady: NOTE} (the default) one that finished
+     * gets one line for the model, once — the new row ends the asking. Documents
+     * carded this turn already carry their state. Reads memory first: a
+     * conversation without such a row never reaches the job store.
+     *
+     * @return the lines for the model
+     */
+    private List<String> processingChanges(IConversationMemory memory, EffectiveDocumentsConfig documents, Set<String> carded,
+                                           Map<String, Map<String, Object>> processing, boolean record) {
+        if (documentProcessing == null) {
+            return List.of();
+        }
+        Map<String, Map<String, Object>> newest = newestProcessingRows(memory);
+        List<String> lines = new ArrayList<>();
+        boolean note = documents == null || documents.large() == null
+                || documents.large().onReady() == EffectiveDocumentsConfig.OnReady.NOTE;
+        for (Map.Entry<String, Map<String, Object>> entry : newest.entrySet()) {
+            String ref = entry.getKey();
+            Object state = entry.getValue().get("state");
+            if (carded.contains(ref) || !PENDING.contains(String.valueOf(state))) {
+                continue;
+            }
+            Status now = documentProcessing.status(ref);
+            if (now.phase() == Phase.UNAVAILABLE || now.phase().label().equals(state)
+                    && Objects.equals(now.pagesDone(), number(entry.getValue().get("pagesDone")))) {
+                continue;
+            }
+            String name = safeName(String.valueOf(entry.getValue().getOrDefault("fileName", "unnamed")));
+            if (record) {
+                recordProcessing(memory, processing, ref, name, now);
+            }
+            if (note && now.phase().terminal()) {
+                lines.add(now.phase().readable()
+                        ? "[The document " + name + " has been read in the background and is " + now.sentence()
+                                + " Use describeDocument(\"" + name + "\") to see its chapters.]"
+                        : "[Background reading of the document " + name + " " + now.sentence() + "]");
+            }
+        }
+        return lines;
+    }
+
+    /**
+     * The newest {@code attachments:processing} row per document across the earlier
+     * steps.
+     */
+    static Map<String, Map<String, Object>> newestProcessingRows(IConversationMemory memory) {
+        Map<String, Map<String, Object>> newest = new LinkedHashMap<>();
+        // The current step first: a row an earlier forward call of this turn recorded
+        // is newer than any row of an earlier step, so a later call sees it and adds no
+        // second completion note.
+        if (memory.getCurrentStep() != null) {
+            collectNewest(memory.getCurrentStep().getData(ATTACHMENTS_PROCESSING.key()), newest);
+        }
+        IConversationMemory.IConversationStepStack previous = memory.getPreviousSteps();
+        if (previous == null) {
+            return newest;
+        }
+        for (int i = 0; i < previous.size(); i++) {
+            collectNewest(previous.get(i).getData(ATTACHMENTS_PROCESSING.key()), newest);
+        }
+        return newest;
+    }
+
+    private static void collectNewest(IData<List<?>> data, Map<String, Map<String, Object>> newest) {
+        if (data == null || data.getResult() == null) {
+            return;
+        }
+        List<?> rows = data.getResult();
+        // Within a step, a later row is newer; across steps, get(0) is the newest.
+        for (int j = rows.size() - 1; j >= 0; j--) {
+            if (rows.get(j) instanceof Map<?, ?> raw && raw.get("storageRef") instanceof String ref && !newest.containsKey(ref)) {
+                Map<String, Object> row = new HashMap<>();
+                raw.forEach((k, v) -> row.put(String.valueOf(k), v));
+                newest.put(ref, row);
+            }
+        }
+    }
+
+    private static Integer number(Object value) {
+        return value instanceof Number n ? n.intValue() : null;
+    }
+
+    /** Appends lines to the last user message. */
+    private static void appendNotes(List<ChatMessage> messages, List<String> lines) {
+        if (lines.isEmpty()) {
+            return;
+        }
+        int lastUserIdx = lastUserMessageIndex(messages);
+        if (lastUserIdx < 0) {
+            return;
+        }
+        List<Content> contents = new ArrayList<>(((UserMessage) messages.get(lastUserIdx)).contents());
+        lines.forEach(line -> contents.add(TextContent.from(line)));
+        messages.set(lastUserIdx, UserMessage.from(contents));
+    }
+
+    /** Adds this turn's rows to {@code attachments:processing}. */
+    private static void persistProcessing(IWritableConversationStep step, Map<String, Map<String, Object>> rows) {
+        DocumentProcessing.recordRows(step, rows);
     }
 
     /**
@@ -392,6 +691,9 @@ public class AttachmentForwarder {
         boolean vision = capabilityService.supportsVision(provider, model, visionOverride);
         List<Attachment> reinline = new ArrayList<>();
         List<Attachment> noteOnly = new ArrayList<>();
+        // The note names files, not parts: parts of one file sent on several turns are
+        // distinct earlier attachments, but one file of the conversation.
+        Set<String> notedFiles = new HashSet<>();
         for (Attachment att : earlier) {
             String mime = att.getMimeType() == null ? "" : att.getMimeType().toLowerCase(Locale.ROOT);
             if (vision && mime.startsWith("image/") && reinline.size() < MAX_EARLIER_IMAGES_REINLINED) {
@@ -403,7 +705,7 @@ public class AttachmentForwarder {
                 // again is the same: it is listed by listAttachments, and noting dozens
                 // of them would crowd real files out of the note.
                 continue;
-            } else {
+            } else if (notedFiles.add(att.getStorageRef())) {
                 noteOnly.add(att);
             }
         }
@@ -532,20 +834,28 @@ public class AttachmentForwarder {
         }
         if (isPdf && DocumentForwardPlanner.isPart(selector)) {
             var capabilities = new DocumentForwardPlanner.Capabilities(
-                    capabilityService.supportsDocuments(provider, model, documentsOverride), blocks != null && blocks.vision());
+                    capabilityService.supportsDocuments(provider, model, documentsOverride), blocks != null && blocks.vision(),
+                    blocks != null && blocks.audio());
             return processPart(att, selector, name, conversationId, capabilities, aggregate, extracts, errors, withheld,
                     documents, blocks);
         }
+        Instant until = null;
         if (isPdf && blocks != null && expands(att, documents)) {
             // Decided before the bytes are charged: a file that expands is never sent
             // whole, so only what goes into the message counts against the budget.
             var capabilities = new DocumentForwardPlanner.Capabilities(
-                    capabilityService.supportsDocuments(provider, model, documentsOverride), blocks.vision());
+                    capabilityService.supportsDocuments(provider, model, documentsOverride), blocks.vision(), blocks.audio());
             List<Content> expanded = processExpandable(att, selector, name, conversationId, capabilities, aggregate, extracts, errors,
                     withheld, blocks);
             if (expanded != null) {
                 return expanded;
             }
+            // Reading its units failed: as for a part, its text is not read once the turn's
+            // time is used, and else in what is left of it.
+            if (!capabilities.documents() && blocks.time().turnTimeUsed()) {
+                return List.of(note(errors, name, mime, att.getSizeBytes(), "this turn has no time left to read it"));
+            }
+            until = blocks.time().turnEnds();
         }
 
         if (isWithheld(att, withheld, conversationId)) {
@@ -581,11 +891,11 @@ public class AttachmentForwarder {
                 return List.of(PdfFileContent.from(Base64.getEncoder().encodeToString(bytes), att.getMimeType()));
             }
             return List.of(extractInline(bytes, att.getMimeType(), name, extracts, errors,
-                    "PDF text-extracted (model has no native document support)"));
+                    "PDF text-extracted (model has no native document support)", until));
         }
 
         if (textExtractor.canExtractText(att.getMimeType())) {
-            return List.of(extractInline(bytes, att.getMimeType(), name, extracts, errors, "inlined as text"));
+            return List.of(extractInline(bytes, att.getMimeType(), name, extracts, errors, "inlined as text", null));
         }
 
         if (isAudio) {
@@ -626,12 +936,14 @@ public class AttachmentForwarder {
         Sizes sizes = Sizes.beforeSlice(maxForwardBytes, maxAggregateBytes - aggregate[0]);
         Form form = DocumentForwardPlanner.plan(selector, capabilities, sizes, documents);
         String reason = capabilities.documents() ? null : "the model has no native document support";
+        BlocksRead failed = null;
         if (form == Form.BLOCKS) {
-            List<Content> produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
+            BlocksRead produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
                     capabilities.documents() ? "this agent asks for parts as text and figures" : reason, null);
-            if (produced != null) {
-                return produced;
+            if (produced.contents() != null) {
+                return produced.contents();
             }
+            failed = produced;
             if (capabilities.documents()) {
                 reason = "the part could not be read as text and figures";
             }
@@ -640,13 +952,14 @@ public class AttachmentForwarder {
         byte[] root;
         try {
             root = attachmentStore.load(ref, conversationId);
-        } catch (IAttachmentStore.AttachmentStoreException e) {
-            // The store's message tells "not found" from "another conversation's"; the
-            // model and the conversation record get the same fixed reason as the
-            // whole-file path, the detail goes to the log.
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("A stored PDF could not be loaded for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getMessage());
-            String msg = "Stored attachment '" + name + "' could not be loaded: " + AttachmentContextExtractor.UNRESOLVABLE_STORED_ATTACHMENT;
+            // Of a file too large to load, the stored text is all there is: when that could
+            // not be read, it is the reason, not the size.
+            boolean textUnread = e instanceof IAttachmentStore.AttachmentTooLargeForMemoryException && failed != null
+                    && failed.storeFailure() != null;
+            String msg = couldNotLoad(att, name, textUnread ? failed.storeFailure() : e);
             errors.add(msg);
             return List.of(TextContent.from(msg));
         }
@@ -675,25 +988,29 @@ public class AttachmentForwarder {
         // A slice that could not go is replaced as the planner says for a slice that
         // does not fit: blocks when the task takes images, else the text below.
         if (slicePlanned && DocumentForwardPlanner.plan(selector, capabilities, sizes.withSlice(Long.MAX_VALUE), documents) == Form.BLOCKS) {
-            List<Content> produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
+            BlocksRead produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
                     reason, reason);
-            if (produced != null) {
-                return produced;
+            if (produced.contents() != null) {
+                return produced.contents();
             }
+            failed = produced;
         }
         // A fallback from a PDF is recorded only when the text was actually sent;
         // a part that ends in a note records the note instead.
         boolean fellBack = capabilities.documents();
-        return List.of(rangeText(root, ref, range, part, conversationId, extracts, errors, reason, fellBack));
+        return List.of(rangeText(root, ref, range, part, conversationId, extracts, errors, reason, fellBack, failed,
+                failed != null && blocks != null ? blocks.time() : ReadTime.NO_TURN));
     }
 
     /**
      * What one {@link #forward} call carries for the ordered-blocks forms: the
      * task's documents configuration, the request's budget (shared with every other
      * file of the request through the running byte total), whether the model sees
-     * images, and whether this pass records errors and meters.
+     * images, whether this pass records errors and meters, and the time its reads
+     * share.
      */
-    private record BlocksRequest(EffectiveDocumentsConfig documents, ForwardBudget budget, boolean vision, boolean record) {
+    private record BlocksRequest(EffectiveDocumentsConfig documents, ForwardBudget budget, boolean vision, boolean audio, boolean record,
+            DocumentModalityBridge.Session bridge, ReadTime time) {
     }
 
     /**
@@ -705,6 +1022,30 @@ public class AttachmentForwarder {
                 && att.getContentSource() == Attachment.ContentSource.STORED && att.getStorageRef() != null
                 && att.getMimeType() != null && att.getMimeType().toLowerCase(Locale.ROOT).startsWith("application/pdf")
                 && !DocumentForwardPlanner.isPart(AttachmentSelector.fromAttachment(att));
+    }
+
+    /**
+     * Whether embedded audio reaches this model: the task takes it and the model
+     * hears it. Only then are a document's files listed before it is expanded.
+     */
+    private static boolean hearsAudio(DocumentForwardPlanner.Capabilities capabilities, EffectiveDocumentsConfig documents) {
+        return capabilities != null && capabilities.audio() && DocumentForwardPlanner.withAudio(documents);
+    }
+
+    /** {@code split.maxUnitTokens} when the task takes audio, else 0 (no cap). */
+    private static long audioTokenCap(EffectiveDocumentsConfig documents) {
+        return DocumentForwardPlanner.withAudio(documents) && documents.split() != null ? Math.max(0, documents.split().maxUnitTokens()) : 0;
+    }
+
+    private int audioTokensPerSecond() {
+        return documentSettings != null
+                ? documentSettings.estimateTokensPerAudioSecond()
+                : DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND;
+    }
+
+    /** The task's {@code audio.maxPerUnit} when it takes audio, else 0. */
+    private static int maxAudioPerUnit(EffectiveDocumentsConfig documents) {
+        return DocumentForwardPlanner.withAudio(documents) ? Math.max(0, documents.audio().maxPerUnit()) : 0;
     }
 
     /** The task's {@code images.maxPerUnit} when it takes images, else 0. */
@@ -731,8 +1072,8 @@ public class AttachmentForwarder {
         if (capabilities.documents()) {
             try {
                 bytes = attachmentStore.load(ref, conversationId);
-            } catch (IAttachmentStore.AttachmentStoreException e) {
-                String msg = "Stored attachment '" + name + "' could not be loaded: " + AttachmentContextExtractor.UNRESOLVABLE_STORED_ATTACHMENT;
+            } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+                String msg = couldNotLoad(att, name, e);
                 errors.add(msg);
                 return List.of(TextContent.from(msg));
             }
@@ -769,7 +1110,7 @@ public class AttachmentForwarder {
         SplitConfig split = DocumentStructureService.splitConfig(documents.split());
         DocumentManifest manifest;
         try {
-            manifest = documentStructureService.manifest(ref, conversationId, split);
+            manifest = documentStructureService.manifest(ref, conversationId, split, hearsAudio(capabilities, documents), blocks.time());
         } catch (RuntimeException e) {
             LOGGER.debugf("A PDF could not be expanded for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
@@ -783,8 +1124,20 @@ public class AttachmentForwarder {
         // Never more text than the whole file's text form would have sent, and at
         // least one unit's worth.
         long tokenBudget = Math.max(maxChars / 4L, maxUnitTokens);
+        // Audio the model hears counts at its estimated tokens per second; a file whose
+        // duration is unknown counts as long as the task lets one be.
+        int tokensPerAudioSecond = hearsAudio(capabilities, documents)
+                ? (documentSettings != null
+                        ? documentSettings.estimateTokensPerAudioSecond()
+                        : DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND)
+                : 0;
+        List<EmbeddedFileInfo> files = manifest.embeddedFiles();
+        double unknownSeconds = Math.max(0, documents.audio().maxDurationSeconds());
         DocumentForwardPlanner.Expansion expansion = DocumentForwardPlanner.expansion(manifest.units(), tokenBudget, tokensPerImage,
-                maxUnitTokens);
+                maxUnitTokens, unit -> tokensPerAudioSecond == 0
+                        ? 0L
+                        : Math.round(DocumentStructureService.audioSecondsIn(files, unit.firstPage(), unit.lastPage(), unknownSeconds)
+                                * tokensPerAudioSecond));
 
         List<Content> contents = new ArrayList<>();
         List<DocumentUnit> remaining = new ArrayList<>(expansion.remaining());
@@ -800,7 +1153,7 @@ public class AttachmentForwarder {
             var selector = new AttachmentSelector(ref, range.text(), unit.id(), split.hash());
             String part = ConversationListing.partName(name, selector);
             List<Content> produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
-                    reason, null, charsLeft);
+                    reason, null, charsLeft).contents();
             if (produced == null) {
                 remaining.addAll(0, included.subList(i, included.size()));
                 break;
@@ -831,10 +1184,28 @@ public class AttachmentForwarder {
         return coalesce(contents);
     }
 
+    /**
+     * What {@link #blocksOf} brought.
+     *
+     * @param contents
+     *            the part, or null when it cannot be read as blocks
+     * @param unreadable
+     *            why not, in words that describe the file and never quote it; null
+     *            when it was read, or when no more can be said
+     * @param pagesTooLarge
+     *            whether what the pages draw is the reason: neither their text nor
+     *            another copy of the file would help
+     * @param storeFailure
+     *            what the store failed with when it did not hand out the file or
+     *            its stored text ({@link StoredFileProblem}), else null
+     */
+    private record BlocksRead(List<Content> contents, String unreadable, boolean pagesTooLarge, RuntimeException storeFailure) {
+    }
+
     /** {@link #blocksOf} with the default character allowance. */
-    private List<Content> blocksOf(String ref, AttachmentSelector selector, String name, String part, SelectorResolver.PageRange range,
-                                   String conversationId, DocumentForwardPlanner.Capabilities capabilities, List<String> extracts,
-                                   List<String> errors, BlocksRequest blocks, String reason, String fellBackReason) {
+    private BlocksRead blocksOf(String ref, AttachmentSelector selector, String name, String part, SelectorResolver.PageRange range,
+                                String conversationId, DocumentForwardPlanner.Capabilities capabilities, List<String> extracts,
+                                List<String> errors, BlocksRequest blocks, String reason, String fellBackReason) {
         return blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks, reason, fellBackReason,
                 textExtractor.getDefaultMaxChars());
     }
@@ -842,8 +1213,8 @@ public class AttachmentForwarder {
     /**
      * {@link Form#BLOCKS}: the part read as blocks and handed to
      * {@link DocumentContentAssembler} — the only thing this branch does beyond
-     * reading. {@code null} when the part cannot be read as blocks: the caller then
-     * sends its text.
+     * reading. Without contents when the part cannot be read as blocks: the caller
+     * then sends its text.
      *
      * @param fellBackReason
      *            why a document-capable model gets blocks instead of a PDF, for
@@ -852,28 +1223,46 @@ public class AttachmentForwarder {
      * @param maxChars
      *            the most characters of text to read
      */
-    private List<Content> blocksOf(String ref, AttachmentSelector selector, String name, String part, SelectorResolver.PageRange range,
-                                   String conversationId, DocumentForwardPlanner.Capabilities capabilities, List<String> extracts,
-                                   List<String> errors, BlocksRequest blocks, String reason, String fellBackReason, int maxChars) {
+    private BlocksRead blocksOf(String ref, AttachmentSelector selector, String name, String part, SelectorResolver.PageRange range,
+                                String conversationId, DocumentForwardPlanner.Capabilities capabilities, List<String> extracts,
+                                List<String> errors, BlocksRequest blocks, String reason, String fellBackReason, int maxChars) {
         if (documentStructureService == null || blocks == null) {
-            return null;
+            return new BlocksRead(null, null, false, null);
         }
         EffectiveDocumentsConfig documents = blocks.documents();
         EffectiveDocumentsConfig.Images images = DocumentForwardPlanner.withImages(documents) ? documents.images() : null;
+        EffectiveDocumentsConfig.Audio audio = DocumentForwardPlanner.withAudio(documents) ? documents.audio() : null;
+        // Tables are text: detected for every model; only their renderings need vision.
+        EffectiveDocumentsConfig.Tables tables = documents != null ? documents.tables() : null;
+        // An image bridge describes figures for a model that cannot see them, so its
+        // renderings are still wanted; without one they would be a placeholder.
+        boolean imageBridge = documents != null && documents.bridge() != null && documents.bridge().images() != null;
+        if (images != null && !capabilities.vision() && !imageBridge) {
+            // A model that cannot see images gets no renderings: rendering would cost a
+            // page program's run for a placeholder.
+            images = new EffectiveDocumentsConfig.Images(images.mode(), EffectiveDocumentsConfig.PageRender.NEVER, images.maxPerUnit(),
+                    images.maxEdgePx(), images.minEdgePx(), images.renderDpi());
+            tables = tables == null
+                    ? null
+                    : new EffectiveDocumentsConfig.Tables(EffectiveDocumentsConfig.TableImage.NEVER, tables.format(), tables.maxInlineRows());
+        }
         UnitBlocks read;
         try {
             read = documentStructureService.blocks(selector, conversationId,
-                    documents != null ? DocumentStructureService.splitConfig(documents.split()) : null, images,
-                    ExtractionLimits.defaults().withMaxCharacters(Math.max(1, maxChars)));
+                    documents != null ? DocumentStructureService.splitConfig(documents.split()) : null, images, audio, tables,
+                    ExtractionLimits.defaults().withMaxCharacters(Math.max(1, maxChars)), blocks.time());
         } catch (RuntimeException e) {
-            LOGGER.debugf("A PDF part could not be read as blocks for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
-                    e.getClass().getSimpleName());
-            return null;
+            LOGGER.warnf("A PDF part could not be read with its figures for conversation='%s'; its text is sent if it has any: %s",
+                    LogSanitizer.sanitize(conversationId), LogSanitizer.sanitize(e.toString()));
+            return new BlocksRead(null,
+                    e instanceof SelectorException unread && unread.reason() == SelectorException.Reason.UNREADABLE ? e.getMessage() : null,
+                    e.getCause() instanceof PagesTooLargeException, StoredFileProblem.of(e).isPresent() ? e : null);
         }
         errors.addAll(read.errors());
-        var assembler = new DocumentContentAssembler(blocks.record() ? meterRegistry : null);
+        var assembler = new DocumentContentAssembler(blocks.record() ? meterRegistry : null, tables, read.tableRefs().keySet());
         List<Content> produced = assembler.assemble(read.blocks(), new UnitHeader(name, selector.unit(), range.from(), range.to(), reason),
-                capabilities, blocks.budget(), imageId -> loadImage(read, imageId, conversationId));
+                capabilities, blocks.budget(), id -> loadImage(read, id, conversationId),
+                blocks.bridge() != null ? blocks.bridge().forPart(ref, conversationId) : null);
         StringBuilder text = new StringBuilder();
         for (Content content : produced) {
             if (content instanceof TextContent t) {
@@ -884,7 +1273,7 @@ public class AttachmentForwarder {
         if (fellBackReason != null) {
             errors.add("Attachment '" + part + "' was sent as text and figures: " + fellBackReason + ".");
         }
-        return produced;
+        return new BlocksRead(produced, null, false, null);
     }
 
     /**
@@ -892,7 +1281,7 @@ public class AttachmentForwarder {
      * not there.
      */
     private LoadedImage loadImage(UnitBlocks read, String imageId, String conversationId) {
-        String imageRef = read.imageRefs().get(imageId);
+        String imageRef = read.imageRefs().containsKey(imageId) ? read.imageRefs().get(imageId) : read.audioRefs().get(imageId);
         if (imageRef == null) {
             return null;
         }
@@ -991,8 +1380,17 @@ public class AttachmentForwarder {
      * whole rest of the document.
      */
     private Content rangeText(byte[] root, String ref, SelectorResolver.PageRange range, String part, String conversationId,
-                              List<String> extracts, List<String> errors, String reason, boolean fellBack) {
-        Integer pageCount = pageCount(root, ref, conversationId);
+                              List<String> extracts, List<String> errors, String reason, boolean fellBack, BlocksRead failed,
+                              ReadTime fallback) {
+        // {@code fallback} is the turn's time when the part was already read once as
+        // blocks: no second read starts once that time is used, and one that starts
+        // gets only what is left of it.
+        if (fallback.turnTimeUsed()) {
+            return partNote(errors, part,
+                    failed != null && failed.unreadable() != null ? failed.unreadable() : "this turn has no time left to read it");
+        }
+        Instant until = fallback.turnEnds();
+        Integer pageCount = pageCount(root, ref, conversationId, until);
         if (pageCount == null) {
             return partNote(errors, part, "the PDF could not be read");
         }
@@ -1006,10 +1404,19 @@ public class AttachmentForwarder {
                 ? new SelectorResolver.PageRange(range.from(), range.from() + maxPages - 1)
                 : range;
         String shortened = read.equals(range) ? "" : " of the requested " + pagesText(range);
+        String tooLarge = failed != null && failed.pagesTooLarge() ? failed.unreadable() : null;
         try {
-            String text = textExtractor.extractPdfText(root, read.from(), read.to(), textExtractor.getDefaultMaxChars());
+            String text = until == null
+                    ? textExtractor.extractPdfText(root, read.from(), read.to(), textExtractor.getDefaultMaxChars())
+                    : textExtractor.extractPdfText(root, read.from(), read.to(), textExtractor.getDefaultMaxChars(), until);
             if (text == null || text.isBlank()) {
-                return partNote(errors, part, "those pages have no extractable text");
+                if (tooLarge != null) {
+                    return partNote(errors, part, tooLarge);
+                }
+                String unreadable = failed != null ? failed.unreadable() : null;
+                return partNote(errors, part, unreadable == null
+                        ? "those pages have no extractable text"
+                        : "those pages have no extractable text, and with their figures they could not be read: " + unreadable);
             }
             // Third-party page text: fenced like extractInline, and the fenced form is
             // persisted.
@@ -1033,11 +1440,11 @@ public class AttachmentForwarder {
                     + shortened + " only" + (cut ? ", cut at the character limit before their end" : "")
                     + (reason != null ? "; " + reason : "") + "]\n" + fenced);
         } catch (AttachmentExtractionException e) {
-            return partNote(errors, part, "text extraction failed: " + e.getMessage());
+            return partNote(errors, part, tooLarge != null ? tooLarge : "text extraction failed: " + e.getMessage());
         }
     }
 
-    private Integer pageCount(byte[] root, String ref, String conversationId) {
+    private Integer pageCount(byte[] root, String ref, String conversationId, Instant until) {
         try {
             Integer known = attachmentStore.pageCount(ref, conversationId);
             if (known != null && known > 0) {
@@ -1047,14 +1454,15 @@ public class AttachmentForwarder {
             LOGGER.debugf("The page count of a stored PDF is not recorded: %s", e.getClass().getSimpleName());
         }
         try {
-            return textExtractor.extractPdfInfo(root).numberOfPages();
+            return (until == null ? textExtractor.extractPdfInfo(root) : textExtractor.extractPdfInfo(root, until)).numberOfPages();
         } catch (AttachmentExtractionException e) {
             return null;
         }
     }
 
     private static Content partNote(List<String> errors, String part, String reason) {
-        String msg = "[Attachment: " + part + " — not forwarded: " + reason + ". No other part of the file was sent instead.]";
+        String msg = "[Attachment: " + part + " — not forwarded: " + StringUtilities.endSentence(reason)
+                + " No other part of the file was sent instead.]";
         errors.add(msg);
         return TextContent.from(msg);
     }
@@ -1145,6 +1553,25 @@ public class AttachmentForwarder {
     }
 
     /**
+     * What the model and the conversation record are told of a stored file that the
+     * store did not hand out ({@link AttachmentContextExtractor#unresolvable}). One
+     * too large to load is read by a background job: when that ended without a
+     * result, its reason is the one that counts.
+     */
+    private String couldNotLoad(Attachment att, String name, Exception failure) {
+        String reason;
+        if (failure instanceof IAttachmentStore.AttachmentTooLargeForMemoryException tooLarge) {
+            String ended = documentProcessing != null ? documentProcessing.ended(rootRefOf(att)) : null;
+            reason = ended != null
+                    ? StringUtilities.endSentence(DocumentProcessing.ENDED + ended)
+                    : "it is too large to be loaded whole: " + tooLarge.getSizeBytes() + " bytes, limit " + tooLarge.getLimitBytes() + ".";
+        } else {
+            reason = AttachmentContextExtractor.unresolvable(failure);
+        }
+        return "Stored attachment '" + name + "' could not be loaded: " + reason;
+    }
+
+    /**
      * Resolve the attachment bytes from its source, enforcing the per-file and
      * running aggregate caps.
      */
@@ -1161,11 +1588,8 @@ public class AttachmentForwarder {
                     throw new ForwardSkipException(("Attachment '%s' (%d bytes) exceeds the per-file forward limit of %d bytes "
                             + "and was not sent. Use the readAttachment tool to access it.")
                             .formatted(name, e.getSizeBytes(), maxForwardBytes));
-                } catch (IAttachmentStore.AttachmentStoreException e) {
-                    // The store's message tells "not found" from "another conversation's";
-                    // the model (and the conversation record) get one fixed reason.
-                    throw new ForwardSkipException(
-                            "Stored attachment '" + name + "' could not be loaded: " + AttachmentContextExtractor.UNRESOLVABLE_STORED_ATTACHMENT);
+                } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+                    throw new ForwardSkipException(couldNotLoad(att, name, e));
                 }
             }
             case URL -> bytes = download(att.getUrl(), name);
@@ -1217,9 +1641,11 @@ public class AttachmentForwarder {
     }
 
     private Content extractInline(byte[] bytes, String mime, String name,
-                                  List<String> extracts, List<String> errors, String outcome) {
+                                  List<String> extracts, List<String> errors, String outcome, Instant until) {
         try {
-            String text = textExtractor.extractText(bytes, mime);
+            String text = until == null
+                    ? textExtractor.extractText(bytes, mime)
+                    : textExtractor.extractPdfText(bytes, textExtractor.getDefaultMaxChars(), until);
             if (text == null || text.isBlank()) {
                 return note(errors, name, mime, bytes.length, "no extractable text");
             }
@@ -1235,8 +1661,8 @@ public class AttachmentForwarder {
     }
 
     private Content note(List<String> errors, String name, String mime, long sizeBytes, String reason) {
-        String msg = "[Attachment: %s (%s, %d bytes) — not forwarded: %s. Use the readAttachment tool to read it.]"
-                .formatted(name, safeMime(mime), sizeBytes, reason);
+        String msg = "[Attachment: %s (%s, %d bytes) — not forwarded: %s Use the readAttachment tool to read it.]"
+                .formatted(name, safeMime(mime), sizeBytes, StringUtilities.endSentence(reason));
         errors.add(msg);
         return TextContent.from(msg);
     }

@@ -46,10 +46,34 @@ export const SECRET_MASK = "●●●●●●●●";
  * remounting them, replaying their entrance animation and re-parsing their
  * markdown.
  */
-function makeMessage(id: string, role: "user" | "agent", content: string, stepIndex?: number): SnapshotMessage {
-  const message: SnapshotMessage = { id: `snap-${id}-${role}`, role, content, timestamp: Date.now() };
+function makeMessage(
+  id: string,
+  role: "user" | "agent",
+  content: string,
+  stepIndex: number | undefined,
+  timestamp: number,
+): SnapshotMessage {
+  const message: SnapshotMessage = { id: `snap-${id}-${role}`, role, content, timestamp };
   if (stepIndex !== undefined) message.stepIndex = stepIndex;
   return message;
+}
+
+/**
+ * When a stored step happened, in epoch milliseconds: the backend writes a
+ * step's `timestamp` as epoch milliseconds (a `Date`), an older one or a
+ * proxy may hand it on as an ISO string. A restored transcript is stamped with
+ * it — stamping the time of the read showed every message of a reloaded chat
+ * at the minute the page was opened. `fallback` (the time of the read) when
+ * the step carries none.
+ */
+export function stepTimestamp(step: { timestamp?: unknown } | null | undefined, fallback: number = Date.now()): number {
+  const raw = step?.timestamp;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return fallback;
 }
 
 /**
@@ -103,6 +127,7 @@ export function stepsToMessages(
     let part = 0;
     const nextId = () => `${index}-${part++}`;
     const stepNo = fullHistory ? index : undefined;
+    const at = stepTimestamp(step);
 
     for (const entry of data) {
       const key = entry?.key;
@@ -125,6 +150,7 @@ export function stepsToMessages(
               ? SECRET_MASK
               : text,
             stepNo,
+            at,
           ),
         );
         continue;
@@ -135,11 +161,11 @@ export function stepsToMessages(
         // strings, and a single string is possible too.
         const items = Array.isArray(entry.value) ? entry.value : [entry.value];
         for (const text of extractOutputTexts(items)) {
-          messages.push(makeMessage(nextId(), "agent", text, stepNo));
+          messages.push(makeMessage(nextId(), "agent", text, stepNo, at));
         }
         const images = extractOutputImages(items);
         if (images.length) {
-          messages.push({ ...makeMessage(nextId(), "agent", "", stepNo), images });
+          messages.push({ ...makeMessage(nextId(), "agent", "", stepNo, at), images });
         }
       }
       // actions / quickReplies are control data, not transcript content.

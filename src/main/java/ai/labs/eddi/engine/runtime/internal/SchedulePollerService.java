@@ -5,9 +5,14 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.org.OrgJobs;
+import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.engine.runtime.internal.readiness.IAgentsReadiness;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
@@ -151,6 +156,26 @@ public class SchedulePollerService {
      */
     private Duration effectiveLeaseTimeout;
 
+    /**
+     * Field-injected, so plain unit tests build the poller without it (never
+     * shutting down).
+     */
+    @Inject
+    GracefulShutdownService gracefulShutdownService;
+
+    /** Field-injected like the above; absent means nothing to wait for. */
+    @Inject
+    IAgentsReadiness agentsReadiness;
+
+    /**
+     * The longest the poller waits for the startup deployment before it fires
+     * anyway, so that a deployment that never finishes (a hanging agent, a
+     * migration that failed) cannot stop every schedule.
+     */
+    Duration startupDeploymentWait = Duration.ofMinutes(10);
+    private Instant startupDeploymentDeadline = Instant.MIN;
+    private volatile boolean startupDeploymentSettled;
+
     private String instanceId;
     private Counter pollCounter;
     private Counter fireCounter;
@@ -225,6 +250,7 @@ public class SchedulePollerService {
                     leaseTimeout, fireTimeout, batchGrace, effectiveLeaseTimeout);
         }
 
+        startupDeploymentDeadline = Instant.now().plus(startupDeploymentWait);
         fireSlots = new Semaphore(Math.max(1, maxConcurrentFires));
         fireWorkers = Executors.newVirtualThreadPerTaskExecutor();
         ScheduledThreadPoolExecutor watchdog = new ScheduledThreadPoolExecutor(1, runnable -> {
@@ -284,7 +310,19 @@ public class SchedulePollerService {
     @Scheduled(every = "${eddi.schedule.poll-interval:15s}", identity = "schedule-poller",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void pollDueSchedules() {
-        if (!schedulingEnabled || stopping) {
+        OrgJobs.run("job:SchedulePollerService.pollDueSchedules", () -> pollDueSchedulesBound());
+    }
+
+    private void pollDueSchedulesBound() {
+        // Readiness DOWN is the shutdown signal. This bean's own stop comes only after
+        // the drain, and what the poller claimed in between was refused its turn.
+        if (!schedulingEnabled || stopping || shutdownSignalled()) {
+            return;
+        }
+
+        // Before any claim: a fire for an agent that is not deployed yet fails and
+        // uses up a retry. Unclaimed, the schedule stays due for this node or another.
+        if (awaitingStartupDeployment()) {
             return;
         }
 
@@ -310,7 +348,7 @@ public class SchedulePollerService {
                 // Shutdown can begin while this loop runs: a claim made after it is rejected at
                 // dispatch and then sits CLAIMED until its lease expires, so no replica can run
                 // it.
-                if (stopping) {
+                if (stopping || shutdownSignalled()) {
                     break;
                 }
                 if (!fireSlots.tryAcquire()) {
@@ -340,6 +378,30 @@ public class SchedulePollerService {
         } catch (Exception e) {
             LOGGER.errorf(e, "[SCHEDULE] Poll cycle failed");
         }
+    }
+
+    private boolean awaitingStartupDeployment() {
+        if (startupDeploymentSettled || agentsReadiness == null) {
+            return false;
+        }
+        if (!agentsReadiness.isAgentsReady()) {
+            if (Instant.now().isBefore(startupDeploymentDeadline)) {
+                return true;
+            }
+            LOGGER.warnf("[SCHEDULE] The startup agent deployment has not finished after %s — firing due schedules anyway",
+                    startupDeploymentWait);
+        }
+        startupDeploymentSettled = true;
+        return false;
+    }
+
+    private boolean shutdownSignalled() {
+        return gracefulShutdownService != null && gracefulShutdownService.isReadinessDown();
+    }
+
+    /** Whether this node is now refusing turns or interrupting its fires. */
+    private boolean refusingFires() {
+        return stopping || gracefulShutdownService != null && gracefulShutdownService.isShuttingDown();
     }
 
     /**
@@ -377,6 +439,10 @@ public class SchedulePollerService {
     @Scheduled(every = "${eddi.schedule.fire-log-prune-interval:1h}", identity = "schedule-fire-log-prune",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void pruneFireLogs() {
+        OrgJobs.run("job:SchedulePollerService.pruneFireLogs", () -> pruneFireLogsBound());
+    }
+
+    private void pruneFireLogsBound() {
         if (!schedulingEnabled || fireLogRetention == null || fireLogRetention.isZero() || fireLogRetention.isNegative()) {
             return;
         }
@@ -471,6 +537,10 @@ public class SchedulePollerService {
      * {@code metadata.turnOrigin} after that copy was read — a tainted retry,
      * enable or manual fire stamped it — fires tainted. It is only ever added,
      * never removed.
+     * <p>
+     * The email approval gate stored next to the taint follows the same rule: an
+     * edit that gated the schedule after that copy was read must hold for this fire
+     * already, or it would run without the approvals the edit asked for.
      */
     static void adoptClaimedState(ScheduleConfiguration schedule, ScheduleConfiguration claimed) {
         if (claimed == schedule) {
@@ -487,7 +557,8 @@ public class SchedulePollerService {
         schedule.setPersistentConversationId(claimed.getPersistentConversationId());
         schedule.setOccurrenceRunId(claimed.getOccurrenceRunId());
         schedule.setOccurrenceConversationId(claimed.getOccurrenceConversationId());
-        schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.fromMetadata(claimed.getMetadata())));
+        schedule.setMetadata(EmailApprovalGate.withGateOf(claimed.getMetadata(),
+                TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.fromMetadata(claimed.getMetadata()))));
     }
 
     /**
@@ -550,7 +621,8 @@ public class SchedulePollerService {
         InFlightFire fire = new InFlightFire();
         FutureTask<Void> task = new FutureTask<>(() -> {
             try {
-                fireClaimedSchedule(schedule);
+                // a background fire: per item once the schedule carries its org (plan §7.4)
+                OrgJobs.run("job:SchedulePollerService.fire", () -> fireClaimedSchedule(schedule));
             } finally {
                 fire.finish();
             }
@@ -989,6 +1061,26 @@ public class SchedulePollerService {
     }
 
     /**
+     * The outcome of a fire that failed while this node was shutting down: the
+     * claim is released for another node (or this one after its restart) and no
+     * retry is used up, because the failure is the stop's and not the schedule's.
+     * The row is left as a failed attempt is (same run, same idempotency key), with
+     * the backoff base as its delay, which gives a turn still running here time to
+     * end before the run is taken again.
+     */
+    private void releaseWithoutCounting(ScheduleConfiguration schedule) {
+        Instant retryAt = Instant.now().plusSeconds(backoffBaseSeconds);
+        try {
+            scheduleStore.releaseClaim(schedule.getId(), schedule.getFireId(), retryAt);
+            LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s) did not finish because this node is shutting down — released "
+                    + "without counting a failure, retry at %s", schedule.getName(), schedule.getId(), retryAt);
+        } catch (Exception e) {
+            LOGGER.warnf("[SCHEDULE] Could not release schedule %s while shutting down; its claim expires with the lease: %s",
+                    schedule.getId(), e.getMessage());
+        }
+    }
+
+    /**
      * Compute next fire time based on trigger type. Fix #13: handle heartbeat and
      * one-shot correctly.
      *
@@ -1044,11 +1136,25 @@ public class SchedulePollerService {
     }
 
     private void onFireFailed(ScheduleConfiguration schedule) {
+        if (refusingFires() && !isRearmedWithoutCounting(schedule)) {
+            releaseWithoutCounting(schedule);
+            return;
+        }
         try {
             failFire(schedule);
         } catch (Exception e) {
             LOGGER.errorf(e, "[SCHEDULE] Error handling failure for schedule %s", schedule.getId());
         }
+    }
+
+    /**
+     * The server's own schedules that {@link #failFire} re-arms instead of
+     * counting. A shutdown keeps that: released as a failed row instead, one whose
+     * fail count already reached {@code max-retries} could never be claimed again.
+     */
+    private static boolean isRearmedWithoutCounting(ScheduleConfiguration schedule) {
+        return HitlSchedules.isHitlTimeout(schedule.getMetadata()) || AuditCheckpointSchedules.isServerOwned(schedule)
+                || HealthSchedules.isRollup(schedule.getMetadata()) || DocumentLibrarySchedules.isReaper(schedule.getMetadata());
     }
 
     /**
@@ -1060,8 +1166,12 @@ public class SchedulePollerService {
             rearmHitlTimeout(schedule);
             return;
         }
-        if (HealthSchedules.isRollup(schedule.getMetadata())) {
-            rearmHealthRollup(schedule);
+        if (AuditCheckpointSchedules.isServerOwned(schedule)) {
+            rearmAuditCheckpoint(schedule);
+            return;
+        }
+        if (HealthSchedules.isRollup(schedule.getMetadata()) || DocumentLibrarySchedules.isReaper(schedule.getMetadata())) {
+            rearmHeartbeat(schedule);
             return;
         }
         int newFailCount = schedule.getFailCount() + 1;
@@ -1106,6 +1216,22 @@ public class SchedulePollerService {
     }
 
     /**
+     * A lapsed claim or failed fire of the audit checkpoint heartbeat goes back to
+     * PENDING at a fixed interval and is never dead-lettered, whatever the
+     * {@code max-retries} count says. A run that ignored the watchdog interrupt
+     * reports nothing, and each lapse would otherwise count toward the dead letter:
+     * the heartbeat would stop for good, with nobody told, and entries would go
+     * uncovered until someone re-enabled it ({@link AuditCheckpointSchedules}).
+     */
+    private void rearmAuditCheckpoint(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+        Instant retryAt = Instant.now().plusSeconds(Math.max(1L, (long) backoffBaseSeconds));
+        scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
+        fireFailedCounter.increment();
+        LOGGER.warnf("[SCHEDULE] Audit checkpoint heartbeat (id=%s) did not report an outcome — re-armed for %s, never dead-lettered",
+                schedule.getId(), retryAt);
+    }
+
+    /**
      * A failed Agent Health rollup pass is re-armed at its next heartbeat, not
      * retried toward a dead letter. Its failures are the queue's, not the
      * schedule's (a health store briefly unavailable, a pass past the fire
@@ -1113,15 +1239,19 @@ public class SchedulePollerService {
      * five in a row stopped all daily rows until an administrator retried the
      * system schedule by hand, restarts included. Every attempt stays visible as a
      * FAILED fire log.
+     * <p>
+     * The document library reaper is re-armed the same way: one document that
+     * cannot be deleted would otherwise dead-letter it, and retention would stop
+     * for every other document.
      */
-    private void rearmHealthRollup(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+    private void rearmHeartbeat(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
         long seconds = schedule.getHeartbeatIntervalSeconds() != null && schedule.getHeartbeatIntervalSeconds() > 0
                 ? schedule.getHeartbeatIntervalSeconds()
                 : 300L;
         Instant retryAt = Instant.now().plusSeconds(seconds);
         scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
         fireFailedCounter.increment();
-        LOGGER.warnf("[SCHEDULE] Agent Health rollup pass failed (schedule %s) — re-armed for %s", schedule.getId(), retryAt);
+        LOGGER.warnf("[SCHEDULE] '%s' pass failed (schedule %s) — re-armed for %s", schedule.getName(), schedule.getId(), retryAt);
     }
 
     private ZoneId resolveTimeZone(String timeZone) {
@@ -1180,13 +1310,14 @@ public class SchedulePollerService {
         AtomicBoolean endedInterrupted = new AtomicBoolean();
         ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
         try {
-            Future<ScheduleFireLog> future = executor.submit(() -> {
+            // a manual fire: the requester's org carries on to the fire thread (plan §6.3)
+            Future<ScheduleFireLog> future = executor.submit(OrgPropagation.wrap(() -> {
                 try {
                     return fire.call();
                 } finally {
                     endedInterrupted.set(Thread.interrupted());
                 }
-            });
+            }));
             try {
                 ScheduleFireLog log = future.get(Math.max(bound.toMillis(), 1L), TimeUnit.MILLISECONDS);
                 restoreInterrupt(endedInterrupted.get());

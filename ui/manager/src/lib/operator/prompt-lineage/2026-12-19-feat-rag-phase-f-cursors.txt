@@ -1,0 +1,13 @@
+# Lines of the default operator instructions that revision note 2026-12-19-feat-rag-phase-f-cursors added. Generated; see history.txt.
+23fbae93
+5d0ad143
+65620c5c
+7f57cbd9
+887e7e1e
+98837fd9
+a98604cb
+b434df88
+d9919a7f
+dc6b83ee
+ed51f957
+f91d4da5

@@ -91,7 +91,7 @@ public class PostgresAlertRuleStore implements IAlertRuleStore {
     @Override
     public AlertRule create(AlertRule rule) {
         ensureSchema();
-        AlertRule stored = rule.withId(new ObjectId().toHexString());
+        AlertRule stored = rule.withId(new ObjectId().toHexString()).withVersion(1);
         String sql = "INSERT INTO alert_rules (id, enabled, all_agents, agent_ids, created_by, created_at, updated_by, updated_at, doc) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -112,14 +112,17 @@ public class PostgresAlertRuleStore implements IAlertRuleStore {
     }
 
     @Override
-    public boolean update(AlertRule rule) {
+    public Optional<AlertRule> update(AlertRule rule, int expectedVersion) {
         ensureSchema();
+        AlertRule stored = rule.withVersion(expectedVersion + 1);
+        // 0: a rule stored before rules had a version.
         String sql = "UPDATE alert_rules SET enabled = ?, all_agents = ?, agent_ids = ?, created_by = ?, created_at = ?, updated_by = ?, "
-                + "updated_at = ?, doc = ?::jsonb WHERE id = ?";
+                + "updated_at = ?, doc = ?::jsonb WHERE id = ? AND COALESCE((doc->>'version')::int, 0) = ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            bindColumns(conn, ps, 1, rule);
+            bindColumns(conn, ps, 1, stored);
             ps.setString(9, rule.id());
-            return ps.executeUpdate() > 0;
+            ps.setInt(10, expectedVersion);
+            return ps.executeUpdate() > 0 ? Optional.of(stored) : Optional.empty();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to update alert rule", e);
         }
@@ -199,9 +202,14 @@ public class PostgresAlertRuleStore implements IAlertRuleStore {
     public long clearAuthor(String userId) {
         ensureSchema();
         long changed = 0;
+        // Counted as a save: an update that read the rule before must not write the
+        // name
+        // back.
         for (String column : new String[]{"created_by", "updated_by"}) {
             try (Connection conn = dataSourceInstance.get().getConnection();
-                    PreparedStatement ps = conn.prepareStatement("UPDATE alert_rules SET " + column + " = NULL WHERE " + column + " = ?")) {
+                    PreparedStatement ps = conn.prepareStatement("UPDATE alert_rules SET " + column
+                            + " = NULL, doc = jsonb_set(doc, '{version}', to_jsonb(COALESCE((doc->>'version')::int, 0) + 1)) WHERE " + column
+                            + " = ?")) {
                 ps.setString(1, userId);
                 changed += ps.executeUpdate();
             } catch (SQLException e) {
@@ -244,7 +252,8 @@ public class PostgresAlertRuleStore implements IAlertRuleStore {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     AlertRule rule = AlertJson.read(rs.getString(1), AlertRule.class);
-                    rules.add(rule.withAudit(rs.getString(2), rule.createdAt(), rs.getString(3), rule.updatedAt()));
+                    rules.add(rule.withAudit(rs.getString(2), rule.createdAt(), rs.getString(3), rule.updatedAt())
+                            .withVersion(rule.version() == null ? 0 : rule.version()));
                 }
             }
             return rules;

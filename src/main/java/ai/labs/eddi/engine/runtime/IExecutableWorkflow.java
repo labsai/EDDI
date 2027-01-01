@@ -27,4 +27,15 @@ public interface IExecutableWorkflow {
     default boolean hasSecretPropertyInstructions() {
         return false;
     }
+
+    /**
+     * How many document library memory cards a conversation of this workflow's
+     * agent recalls at its start (WP-5a.3): the largest effective
+     * {@code documents.library.maxCardsRecalled} of its LLM tasks whose
+     * {@code library.enabled} and {@code library.memoryCard} are both on; 0 when
+     * none.
+     */
+    default int documentCardsRecalled() {
+        return 0;
+    }
 }

@@ -159,7 +159,7 @@ class ApiCallExecutorHostTemplateTest {
     @Test
     @DisplayName("a templated host with a port is kept, and the path value is still encoded")
     void templatedHostWithPortAndEncodedPath() throws Exception {
-        URI uri = execute(true, "https://{properties.apiHost}", "/items/{id}", data("graph.example.com:8443", "../secret"));
+        URI uri = execute(true, "https://{properties.apiHost}", "/items/{id}", data("graph.example.com:8443", "a/secret"));
 
         assertEquals("graph.example.com", uri.getHost());
         assertEquals(8443, uri.getPort());

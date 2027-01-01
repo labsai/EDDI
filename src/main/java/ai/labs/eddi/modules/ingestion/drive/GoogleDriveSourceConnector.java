@@ -6,7 +6,9 @@ package ai.labs.eddi.modules.ingestion.drive;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.IngestionSource.GoogleDriveSource;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.modules.ingestion.ContentHashes;
+import ai.labs.eddi.modules.ingestion.connector.ChangeFeed;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
@@ -15,6 +17,7 @@ import ai.labs.eddi.modules.ingestion.connector.Partition;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnector;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
+import ai.labs.eddi.modules.ingestion.media.MediaTypes;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.ResponseValidators;
 import ai.labs.eddi.modules.ingestion.connector.SourceError;
@@ -48,6 +51,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -55,6 +59,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.TreeSet;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,14 +71,18 @@ import java.util.stream.Collectors;
  *
  * <h2>Discovery</h2>
  * <p>
- * Style C of {@link SourceConnector} — listing only. The framework does not
- * store cursors yet, so the Drive change feed ({@code changes.list}) is not
- * used: every run lists the scope in full, breadth-first from the configured
- * folders (or the drive's root), and the framework's version comparison skips
- * what has not changed. A run over an unchanged drive therefore costs its
- * listing requests and nothing else — no download, no export, no embedding.
- * Moving to the change feed is a matter of returning a cursor once the
- * framework keeps one.
+ * Style A of {@link SourceConnector} — a listing plus the change feed. The
+ * first run takes Drive's start page token ({@code changes.getStartPageToken})
+ * <em>before</em> it lists the scope in full, breadth-first from the configured
+ * folders (or the drive's root); later runs read {@code changes.list} from the
+ * stored token and queue only what changed ({@link DriveChangeFeed}). A full
+ * listing comes back when the token is refused, when the scope's signature
+ * changed, when the last listing did not complete, when the feed reports
+ * something only a listing settles, and every
+ * {@code googleDrive.fullRelistEveryDays}. {@code googleDrive.changeFeed:
+ * false} lists in full on every run, and the framework's version comparison
+ * skips what has not changed — a run over an unchanged drive costs its listing
+ * requests and nothing else.
  *
  * <p>
  * Every listing is scoped to the Shared Drive ({@code corpora=drive}), so a
@@ -126,6 +135,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     public static final String HINT_VERSION = "version";
     static final String HINT_PARENT = "parentId";
     static final String HINT_FOLDERS = "folderIds";
+    /** The size the listing gave for a stored file. */
+    static final String HINT_SIZE = "size";
 
     /**
      * A folder chain longer than this is not recorded; retrieval keeps such a
@@ -250,6 +261,86 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             LOGGER.warnf("Source '%s': %s", LogSanitizer.sanitize(source.source().getName()),
                     LogSanitizer.sanitize(warning));
         }
+        String signature = scope.signature();
+        String filters = filterSignature(drive, source.mediaModalities(), source.mediaSignature(),
+                source.source().settings().mediaOrDefault().maxMediaBytesOrDefault());
+
+        // The change feed: only for a run whose discovered documents are queued
+        // durably, never for a preview, and not when the operator turned it off.
+        boolean feed = drive.changeFeedOrDefault() && context.keepsCursor() && !source.preview();
+        FeedCursor cursor = feed ? FeedCursor.parse(context.cursor().orElse(null)) : null;
+        ChangeFeed.Status feedStatus = null;
+        int changes = 0;
+        String baseline = null;
+        if (feed) {
+            if (cursor != null && cursor.driveId().equals(drive.getSharedDriveId())) {
+                boolean scopeChanged = !signature.equals(cursor.scopeSignature());
+                boolean filtersChanged = !filters.equals(cursor.filterSignature());
+                DriveChangeFeed reader = new DriveChangeFeed(this, context, drive, scope, api,
+                        cursor.shortcutTargets(), cursor.shortcutsOverflow());
+                if (scopeChanged) {
+                    // The old token is still good: it is read on under the new scope, after
+                    // the deletions the change itself makes, and then the new scope is listed.
+                    reader.scopeChanged(cursor.roots(), cursor.excluded());
+                }
+                DriveChangeFeed.Outcome outcome = reader.drain(cursor, filtersChanged);
+                // With the targets the reader's own subtree listings found.
+                cursor = cursor.knowing(reader.shortcutTargets());
+                changes = outcome.changes();
+                switch (outcome.kind()) {
+                    case STOPPED -> {
+                        FeedCursor reached = cursor.at(outcome.newStartToken(), outcome.relistOwed() || scopeChanged
+                                || filtersChanged);
+                        if (outcome.passing()
+                                || !reached.listingDue(clock.get(), drive.fullRelistEveryDaysOrDefault())) {
+                            // What was read is queued and its cursor committed page by page; the
+                            // rest waits for the next run. A feed proves nothing about absence.
+                            LOGGER.infof("Source '%s': the change feed stopped after %d change(s): %s",
+                                    LogSanitizer.sanitize(source.source().getName()), changes,
+                                    LogSanitizer.sanitize(outcome.reason()));
+                            return new DiscoveryResult(outcome.stopReason(), Coverage.INCREMENTAL, outcome.reason(),
+                                    reached.serialize(), feedSummary(changes, api.requests(), scope.warnings()),
+                                    signature, new ChangeFeed(ChangeFeed.Status.STOPPED, changes));
+                        }
+                        // The feed cannot be read on for now, yet a listing is due: list,
+                        // and keep the token the feed reached for the next run.
+                        feedStatus = ChangeFeed.Status.STOPPED;
+                        cursor = reached;
+                        baseline = outcome.newStartToken();
+                    }
+                    case INVALID -> {
+                        LOGGER.infof("Source '%s': Google Drive no longer accepts the change feed's token (%s); "
+                                + "the source is listed in full", LogSanitizer.sanitize(source.source().getName()),
+                                LogSanitizer.sanitize(outcome.reason()));
+                        feedStatus = ChangeFeed.Status.RESET;
+                        cursor = cursor.at(cursor.token(), true);
+                        // Before the listing: whatever changes while it runs is in the feed.
+                        baseline = takeBaseline(api, drive);
+                    }
+                    case DRAINED -> {
+                        FeedCursor drained = cursor.at(outcome.newStartToken(), outcome.relistOwed());
+                        if (!scopeChanged && !filtersChanged
+                                && !drained.listingDue(clock.get(), drive.fullRelistEveryDaysOrDefault())) {
+                            return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null,
+                                    drained.serialize(), feedSummary(changes, api.requests(), scope.warnings()),
+                                    signature, new ChangeFeed(ChangeFeed.Status.APPLIED, changes));
+                        }
+                        feedStatus = ChangeFeed.Status.APPLIED_THEN_LISTED;
+                        cursor = drained;
+                        // Just read to its end: a starting point taken before the listing.
+                        baseline = outcome.newStartToken();
+                    }
+                }
+            } else {
+                feedStatus = cursor == null && !context.cursorWithheld()
+                        ? ChangeFeed.Status.STARTED
+                        : ChangeFeed.Status.RESET;
+                cursor = null;
+                baseline = takeBaseline(api, drive);
+            }
+        }
+        Instant listingStarted = clock.get();
+
         Listing listing = new Listing(context, drive, scope);
 
         Deque<Folder> queue = new ArrayDeque<>();
@@ -264,6 +355,151 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
         }
 
+        Walk walk = walk(context, drive, api, listing, queue, visited, outOfScope, confirmedPresent, scope);
+        StopReason stopReason = walk.stopReason();
+        boolean complete = walk.complete();
+        String incompleteReason = walk.incompleteReason();
+
+        if (stopReason == StopReason.COMPLETED && context.isCancelled()) {
+            stopReason = StopReason.CANCELLED;
+        } else if (stopReason == StopReason.COMPLETED && clock.get().isAfter(context.deadline())) {
+            stopReason = StopReason.TIME_LIMIT;
+        }
+        if (listing.incompleteReason != null) {
+            complete = false;
+            incompleteReason = listing.incompleteReason;
+        }
+
+        Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
+        String nextCursor = null;
+        String settledCursor = null;
+        if (feed && baseline != null) {
+            // A complete listing settles what is owed and restarts the clock of the
+            // periodic one; an incomplete one leaves it owed, and the next run reads the
+            // feed from the baseline and lists again.
+            boolean listed = coverage == Coverage.FULL_LISTING;
+            // The shortcut targets this listing followed; an incomplete one keeps those
+            // the last one knew too, since it may not have reached them.
+            Set<String> targets = new LinkedHashSet<>(listing.shortcutTargets);
+            if (!listed && cursor != null) {
+                targets.addAll(cursor.shortcutTargets());
+            }
+            FeedCursor reached = new FeedCursor(baseline, drive.getSharedDriveId(), signature,
+                    listed ? listingStarted : cursor == null ? null : cursor.listedAt(), !listed, filters,
+                    scope.roots().stream().map(DriveScope.Root::id).toList(), List.copyOf(scope.excluded()),
+                    List.copyOf(targets), !listed && cursor != null && cursor.shortcutsOverflow());
+            // A listing is only done once what it did not find has been dealt with: it is
+            // stored as still owed, and as complete after the reconciliation.
+            nextCursor = reached.at(baseline, true).serialize();
+            settledCursor = listed ? reached.serialize() : null;
+        }
+        return new DiscoveryResult(stopReason, coverage, coverage == Coverage.PARTIAL ? incompleteReason : null,
+                nextCursor, listing.summary(visited.size(), api.requests(), outOfScope.size(), scope.warnings()), signature,
+                // Without a token nothing was started or reset. Still a status, never
+                // null: the pipeline reads "a cursor served and no status" as a run that
+                // saw only what came after the cursor.
+                feed ? new ChangeFeed(baseline != null ? feedStatus : ChangeFeed.Status.NOT_STARTED, changes) : null,
+                settledCursor);
+    }
+
+    /**
+     * Drive's start page token for the feed, taken before a listing. A failure to
+     * read it that does not stop listing (a server error, a throttle) costs only
+     * the cursor: the source is listed in full without publishing one, and the next
+     * run takes a baseline again. Anything else (access, a rejected request) still
+     * fails.
+     */
+    private static String takeBaseline(DriveApi api, GoogleDriveSource drive) throws SourceException {
+        try {
+            return api.getStartPageToken(drive.getSharedDriveId());
+        } catch (SourceException e) {
+            SourceError.Kind kind = e.error().kind();
+            if (kind == SourceError.Kind.TRANSIENT || kind == SourceError.Kind.THROTTLED) {
+                LOGGER.warnf("Google Drive did not give a start page token (%s); the source is listed without a change cursor",
+                        LogSanitizer.sanitize(e.error().reason()));
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * The file filters a cursor was read under: the formats, the excluded name
+     * patterns and the size limit. When they change, the feed reports nothing for a
+     * file they now refuse or admit, so the source is listed in full.
+     */
+    static String filterSignature(GoogleDriveSource drive) {
+        return filterSignature(drive, Set.of());
+    }
+
+    /**
+     * As above, with the media the source reads: switching images on or off admits
+     * or refuses files the feed would report nothing for. Left out while media is
+     * off, so a cursor written before media existed stays valid.
+     */
+    static String filterSignature(GoogleDriveSource drive, Set<MediaModality> media) {
+        return filterSignature(drive, media, null);
+    }
+
+    /**
+     * As above, with the fingerprint of the media settings that shape an image's
+     * entries (vector mode, companion model): changing them re-embeds the images
+     * already stored, which a feed that reports nothing would never do.
+     */
+    static String filterSignature(GoogleDriveSource drive, Set<MediaModality> media, String mediaSignature) {
+        return filterSignature(drive, media, mediaSignature, 0);
+    }
+
+    /**
+     * As above, with {@code settings.media.maxMediaBytes}: an image the old limit
+     * skipped did not change, so the feed would never report it.
+     */
+    static String filterSignature(GoogleDriveSource drive, Set<MediaModality> media, String mediaSignature,
+                                  long maxMediaBytes) {
+        StringBuilder text = new StringBuilder("formats=")
+                .append(String.join(",", new TreeSet<>(drive.formatsOrDefault())))
+                .append("\nexclude=");
+        TreeSet<String> patterns = new TreeSet<>();
+        for (String pattern : drive.getExcludeNamePatterns()) {
+            patterns.add(pattern.toLowerCase(Locale.ROOT));
+        }
+        text.append(String.join("\n", patterns)).append("\nmaxFileBytes=").append(drive.maxFileBytesOrDefault());
+        if (media != null && !media.isEmpty()) {
+            text.append("\nmedia=").append(String.join(",",
+                    new TreeSet<>(media.stream().map(MediaModality::id).toList())));
+            if (mediaSignature != null) {
+                text.append("\nmediaSettings=").append(mediaSignature);
+            }
+            if (maxMediaBytes > 0) {
+                text.append("\nmaxMediaBytes=").append(maxMediaBytes);
+            }
+        }
+        return "drive-filters:" + ContentHashes.sha256(text.toString()).substring(0, 32);
+    }
+
+    /** One line for a run that read the change feed and listed nothing. */
+    private static String feedSummary(int changes, int requests, List<String> warnings) {
+        StringBuilder text = new StringBuilder("Google Drive change feed: ").append(changes)
+                .append(" change(s) read; ").append(requests).append(" API request(s)");
+        for (String warning : warnings) {
+            text.append(". Warning: ").append(warning);
+        }
+        return text.toString();
+    }
+
+    /** How one walk of folders ended. */
+    record Walk(StopReason stopReason, boolean complete, String incompleteReason) {
+    }
+
+    /**
+     * Lists the folders in {@code queue} and, when subfolders are read, everything
+     * below them, breadth-first, handing every file to {@code listing}. The full
+     * listing walks from the scope's roots; the change feed walks a folder that
+     * entered the scope.
+     */
+    Walk walk(DiscoveryContext context, GoogleDriveSource drive, DriveApi api, Listing listing, Deque<Folder> queue,
+              Set<String> visited, Set<String> outOfScope, Set<String> confirmedPresent, DriveScope scope)
+            throws SourceException {
         StopReason stopReason = StopReason.COMPLETED;
         boolean complete = true;
         String incompleteReason = null;
@@ -418,20 +654,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             complete = false;
             incompleteReason = "a folder of the drive moved to another drive during the listing";
         }
-
-        if (stopReason == StopReason.COMPLETED && context.isCancelled()) {
-            stopReason = StopReason.CANCELLED;
-        } else if (stopReason == StopReason.COMPLETED && clock.get().isAfter(context.deadline())) {
-            stopReason = StopReason.TIME_LIMIT;
-        }
-        if (listing.incompleteReason != null) {
-            complete = false;
-            incompleteReason = listing.incompleteReason;
-        }
-
-        Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
-        return new DiscoveryResult(stopReason, coverage, coverage == Coverage.PARTIAL ? incompleteReason : null, null,
-                listing.summary(visited.size(), api.requests(), outOfScope.size(), scope.warnings()), scope.signature());
+        return new Walk(stopReason, complete, incompleteReason);
     }
 
     /**
@@ -539,7 +762,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         }
 
         DriveApi api = api(context, requestDeadline(context));
-        long maxBytes = drive.maxFileBytesOrDefault();
+        // A media file is read into memory: its own limit caps the download too, so a
+        // file that grew after it was listed is not buffered up to a larger general
+        // one.
+        long maxMediaBytes = context.source().settings().mediaOrDefault().maxMediaBytesOrDefault();
+        boolean mediaLimitApplies = format.isMedia() && maxMediaBytes < drive.maxFileBytesOrDefault();
+        long maxBytes = mediaLimitApplies ? maxMediaBytes : drive.maxFileBytesOrDefault();
         DriveResponse response;
         try {
             response = format.isNative()
@@ -561,8 +789,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             throw e;
         }
         if (response.tooLarge()) {
-            return skipped(item, context, name, "it is larger than googleDrive.maxFileBytes (" + maxBytes + " bytes)",
-                    metadata);
+            if (item.hints().containsKey(HINT_SIZE)) {
+                // The listing let it through by its size, so the limit was lowered, or the file
+                // grew, since. Without a listed size every listing would queue it again.
+                metadata = new LinkedHashMap<>(metadata);
+                metadata.put(SourceDocument.OVER_LIMIT, true);
+            }
+            return skipped(item, context, name, "it is larger than "
+                    + (mediaLimitApplies ? "settings.media.maxMediaBytes" : "googleDrive.maxFileBytes")
+                    + " (" + maxBytes + " bytes)", metadata);
         }
 
         Content content;
@@ -572,6 +807,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 case GOOGLE_SHEETS -> new Content.FileBytes(response.body(), DriveFormat.XLSX_MIME);
                 default -> new Content.FileBytes(response.body(), "text/plain");
             };
+        } else if (format.isMedia()) {
+            content = mediaFile(response.body(), driveMime);
         } else {
             String detectedMime = storedFileMime(response.body(), name, format);
             DriveFormat detected = DriveFormat.of(baseMime(detectedMime));
@@ -889,6 +1126,18 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
         }
         return -1;
+    }
+
+    /**
+     * A media file, its type confirmed from its bytes like any stored file's; the
+     * pipeline segments it. Bytes that are no media keep the type Drive listed: the
+     * segmenter then refuses them as unreadable, which retires what an earlier,
+     * readable version had indexed. Thrown from here, that version would go on
+     * answering queries.
+     */
+    private static Content mediaFile(byte[] bytes, String listedMime) {
+        String media = MediaTypes.detect(bytes);
+        return new Content.FileBytes(bytes, media == null ? baseMime(listedMime) : media);
     }
 
     /**
@@ -1254,7 +1503,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     }
 
     /** A folder waiting to be listed, and the path to it from its root. */
-    private record Folder(String id, String path, boolean root, boolean listable, boolean verify, String chain) {
+    record Folder(String id, String path, boolean root, boolean listable, boolean verify, String chain) {
 
         /**
          * The chain of a folder below this one: the walk's own path, so a folder
@@ -1281,13 +1530,16 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * What one discovery has found so far: the files handed over, what was skipped
      * and why, and the counts the summary reports.
      */
-    private static final class Listing {
+    static final class Listing {
 
         private final DiscoveryContext context;
         private final GoogleDriveSource drive;
         private final DriveScope scope;
         private final Set<String> formats;
         private final String formatTag;
+        /** Whether the source's {@code settings.media} reads images. */
+        private final boolean readsImages;
+        private final long maxMediaBytes;
         private final List<String> excluded;
         private final Partition partition;
         private final Set<String> seenFiles = new HashSet<>();
@@ -1301,12 +1553,16 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         private int skippedFormat;
         private int skippedName;
         private int skippedSize;
+        private int skippedMediaSize;
         private int skippedShortcuts;
         private int repeatedFolders;
         private int excludedFolders;
 
         /** Why this listing cannot count as coverage, when something says so. */
-        private String incompleteReason;
+        String incompleteReason;
+
+        /** The folders this listing reached through a shortcut. */
+        final Set<String> shortcutTargets = new LinkedHashSet<>();
 
         Listing(DiscoveryContext context, GoogleDriveSource drive, DriveScope scope) {
             this.context = context;
@@ -1314,6 +1570,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             this.scope = scope;
             this.formats = drive.formatsOrDefault();
             this.formatTag = formatTag(formats);
+            this.readsImages = context.source().mediaModalities().contains(MediaModality.IMAGE);
+            this.maxMediaBytes = context.source().source().settings().mediaOrDefault().maxMediaBytesOrDefault();
             this.excluded = drive.getExcludeNamePatterns().stream().map(p -> p.toLowerCase(Locale.ROOT)).toList();
             this.partition = context.partition();
         }
@@ -1369,6 +1627,10 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     }
                     // A shortcut back to a folder already listed is how Drive makes a
                     // cycle; the visited set is what stops the listing going round it.
+                    // Recorded for the change feed, also when the walk already reached the
+                    // target directly: what lies below it is in the scope by this path too,
+                    // which the feed cannot see.
+                    shortcutTargets.add(target);
                     if (visited.add(target)) {
                         String chain;
                         try {
@@ -1392,30 +1654,95 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             if (!seenFiles.add(file.id())) {
                 return true;
             }
-            DriveFormat format = DriveFormat.of(file.mimeType());
-            if (format == null) {
-                unsupportedByMime.merge(String.valueOf(file.mimeType()), 1, Integer::sum);
-                context.reportSkipped(file.id(), "files of type " + file.mimeType() + " are not read");
+            if (mediaSwitchedOff(file) && context.storedByEarlierRun(file.id())) {
+                // Media switched off: the image is out of what the source indexes, a
+                // change of scope. Deleted now, not left to the miss counter, which a
+                // run that reads only the change feed never moves.
+                // Excluded by its name or size as well, it is a plain deletion: switching
+                // media on again must not keep it.
+                context.accept(excludedByNameOrSize(file, name)
+                        ? WorkItem.delete(file.id(), partition)
+                        : WorkItem.withdrawMedia(file.id(), partition, MediaModality.IMAGE.id(), folder.chain()));
                 return true;
             }
-            if (!formats.contains(format.key())) {
-                skippedFormat++;
-                context.reportSkipped(file.id(), "format " + format.key() + " is not in googleDrive.mimeTypes");
-                return true;
-            }
-            if (excluded.stream().anyMatch(glob -> nameMatches(glob, name))) {
-                skippedName++;
-                context.reportSkipped(file.id(), "excluded by googleDrive.excludeNamePatterns");
-                return true;
-            }
-            if (!format.isNative() && file.size() != null && file.size() > drive.maxFileBytesOrDefault()) {
-                skippedSize++;
-                context.reportSkipped(file.id(), "larger than googleDrive.maxFileBytes");
+            if (!readable(file, name)) {
                 return true;
             }
             if (accepted >= drive.maxFilesOrDefault()) {
                 return false;
             }
+            context.accept(item(file, name, folder));
+            return true;
+        }
+
+        /** Whether a file is media the source does not read now. */
+        boolean mediaSwitchedOff(DriveFile file) {
+            DriveFormat format = DriveFormat.of(file.mimeType());
+            return format != null && format.isMedia() && !readsImages;
+        }
+
+        /**
+         * Whether an image would be left out with media on too: by an excluded name, or
+         * by either size limit.
+         */
+        boolean excludedByNameOrSize(DriveFile file, String name) {
+            return excluded.stream().anyMatch(glob -> nameMatches(glob, name))
+                    || file.size() != null
+                            && file.size() > Math.min(drive.maxFileBytesOrDefault(), maxMediaBytes);
+        }
+
+        /**
+         * Whether a file is of a format the source reads, under no excluded name, and
+         * within the size limit; reports it skipped when not.
+         */
+        boolean readable(DriveFile file, String name) {
+            DriveFormat format = DriveFormat.of(file.mimeType());
+            if (format != null && format.isMedia() && !readsImages) {
+                // Media off: an image is the unsupported type it always was, counted the
+                // same way, so nothing about a media-off source changes.
+                format = null;
+            }
+            if (format == null) {
+                unsupportedByMime.merge(String.valueOf(file.mimeType()), 1, Integer::sum);
+                context.reportSkipped(file.id(), "files of type " + file.mimeType() + " are not read");
+                return false;
+            }
+            if (!format.isMedia() && !formats.contains(format.key())) {
+                skippedFormat++;
+                context.reportSkipped(file.id(), "format " + format.key() + " is not in googleDrive.mimeTypes");
+                return false;
+            }
+            if (excluded.stream().anyMatch(glob -> nameMatches(glob, name))) {
+                skippedName++;
+                context.reportSkipped(file.id(), "excluded by googleDrive.excludeNamePatterns");
+                return false;
+            }
+            if (!format.isNative() && file.size() != null && file.size() > drive.maxFileBytesOrDefault()) {
+                skippedSize++;
+                if (format.isMedia()) {
+                    context.reportMediaSkipped(file.id(), "larger than googleDrive.maxFileBytes");
+                } else {
+                    context.reportSkipped(file.id(), "larger than googleDrive.maxFileBytes");
+                }
+                return false;
+            }
+            if (format.isMedia() && file.size() != null && file.size() > maxMediaBytes) {
+                // From the listing's size, so an oversized image is never downloaded —
+                // on this run or any other.
+                skippedMediaSize++;
+                context.reportMediaSkipped(file.id(), "larger than settings.media.maxMediaBytes");
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * The work item for a readable file in {@code folder} — the one shape both the
+         * listing and the change feed hand over, so neither re-embeds what the other
+         * queued: the same hints, the same version token, the same folder chain.
+         */
+        WorkItem item(DriveFile file, String name, Folder folder) {
+            DriveFormat format = DriveFormat.of(file.mimeType());
             accepted++;
             acceptedByFormat.merge(format.key(), 1, Integer::sum);
             if (file.size() != null) {
@@ -1424,6 +1751,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
             Map<String, String> hints = hints(file, name, folder.child(name), drive.maxFileBytesOrDefault());
             hints.put(HINT_PARENT, folder.id());
+            if (!format.isNative() && file.size() != null) {
+                hints.put(HINT_SIZE, String.valueOf(file.size()));
+            }
+            if (format.isMedia()) {
+                hints.put(WorkItem.HINT_MEDIA, MediaModality.IMAGE.id());
+                if (file.size() != null) {
+                    hints.put(WorkItem.HINT_MEDIA_BYTES, String.valueOf(file.size()));
+                }
+            }
             if (folder.chain() != null) {
                 hints.put(HINT_FOLDERS, folder.chain());
                 String version = hints.get(HINT_VERSION);
@@ -1435,23 +1771,23 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     hints.put(HINT_VERSION, version + "#" + ContentHashes.sha256(folder.chain()).substring(0, 12));
                 }
             }
+            // With its citation, which carries the folder chain the framework records
+            // on the document's row: a folder that later leaves the scope finds it.
+            Citation citation = citationOf(file.id(), hints);
             if (format.isNative()) {
                 String version = hints.get(HINT_VERSION);
                 Optional<KnownVersion> known = context.knownVersion(file.id());
                 if (version != null && known.isPresent() && version.equals(known.get().etag())) {
-                    context.accept(WorkItem.unchanged(file.id(), partition));
-                } else {
-                    // No version token: the hash of the export decides, because the
-                    // native version also moves on a rename or a sharing change.
-                    context.accept(WorkItem.upsert(file.id(), null, partition, hints));
+                    return new WorkItem(file.id(), null, WorkItem.Action.UNCHANGED, partition.id(), Map.of(), null,
+                            citation);
                 }
-            } else {
-                // With its citation: a file renamed without a byte change keeps its
-                // checksum and is not downloaded, and only the listing knows its new name.
-                context.accept(WorkItem.upsert(file.id(), storedVersion(file, format, formatTag), partition, hints,
-                        citationOf(file.id(), hints)));
+                // No version token: the hash of the export decides, because the
+                // native version also moves on a rename or a sharing change.
+                return WorkItem.upsert(file.id(), null, partition, hints, citation);
             }
-            return true;
+            // A file renamed without a byte change keeps its checksum and is not
+            // downloaded, and only the listing knows its new name.
+            return WorkItem.upsert(file.id(), storedVersion(file, format, formatTag), partition, hints, citation);
         }
 
         private static String storedVersion(DriveFile file, DriveFormat format, String formatTag) {
@@ -1462,6 +1798,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 version = "rev:" + file.headRevisionId();
             } else {
                 return null;
+            }
+            if (format.isMedia()) {
+                // Not the text-format filter: an image is never judged against
+                // googleDrive.mimeTypes after its download, so changing that list must not
+                // fetch, embed and caption every image again — that is paid work.
+                return version + FORMATS_SEPARATOR + format.key();
             }
             return version + FORMATS_SEPARATOR + format.key() + FORMAT_FILTER_SEPARATOR + formatTag;
         }
@@ -1500,7 +1842,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     .append(" stored file(s) — Google Docs, Sheets and Slides have no size before export");
             text.append("; ").append(folders).append(" folder(s), ").append(requests).append(" API request(s)");
             int unsupported = unsupportedByMime.values().stream().mapToInt(Integer::intValue).sum();
-            int skipped = unsupported + skippedFormat + skippedName + skippedSize + skippedShortcuts;
+            int skipped = unsupported + skippedFormat + skippedName + skippedSize + skippedMediaSize + skippedShortcuts;
             if (skipped > 0) {
                 text.append(". Skipped ").append(skipped).append(':');
                 if (unsupported > 0) {
@@ -1511,6 +1853,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 appendSkip(text, skippedFormat, "not in mimeTypes");
                 appendSkip(text, skippedName, "excluded by name");
                 appendSkip(text, skippedSize, "over maxFileBytes");
+                appendSkip(text, skippedMediaSize, "over settings.media.maxMediaBytes");
                 appendSkip(text, skippedShortcuts, "shortcut to a file");
                 text.setLength(text.length() - 1);
             }

@@ -49,7 +49,7 @@ export function ClusterRecoveryActions({ localDeadLetters, clustered }: { localD
       title: t("cluster.action.resyncTitle", "Resync every cache in the cluster?"),
       description: t(
         "cluster.action.resyncText",
-        "Every node flushes its invalidatable caches (secrets, variables, connections, deployments, triggers, conversation states) and reloads them from the database. No data changes; expect a short burst of database reads. Use it when a node serves stale configuration.",
+        "Every node flushes its invalidatable caches (secrets, variables, connections, deployments, intent routes, conversation states) and reloads them from the database. No data changes; expect a short burst of database reads. Use it when a node serves stale configuration.",
       ),
       confirm: t("cluster.action.resync", "Resync caches"),
     },

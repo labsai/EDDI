@@ -1,0 +1,18 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integration.postgres;
+
+import ai.labs.eddi.integration.HitlPauseResumeIT;
+import ai.labs.eddi.integration.PostgresIntegrationTestProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+
+/**
+ * Runs the HITL pause/resume/end tests against PostgreSQL.
+ */
+@QuarkusTest
+@TestProfile(PostgresIntegrationTestProfile.class)
+class PostgresHitlPauseResumeIT extends HitlPauseResumeIT {
+}

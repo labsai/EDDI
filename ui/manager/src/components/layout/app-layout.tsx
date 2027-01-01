@@ -16,6 +16,8 @@ import { isUpdateUiVisible } from "@eddi/app-kit/lib/brand";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { useRouteEntityName } from "@/hooks/use-route-entity-name";
 import { RouteGate } from "./route-gate";
+import { SectionTabs } from "./section-tabs";
+import { useSectionTabs } from "./use-section-tabs";
 
 import { cn } from "@eddi/app-kit/lib/utils";
 
@@ -36,6 +38,7 @@ export function AppLayout() {
   // A brand hides the update UI unless it opts in (white-label plan, R5).
   const updateUi = isUpdateUiVisible(useBrand());
   useDocumentTitle(useRouteEntityName());
+  const sectionTabs = useSectionTabs();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   // Initialised from the real width: starting at `false` rendered the desktop
@@ -197,10 +200,15 @@ export function AppLayout() {
               scrolling, with the scroll-to-bottom arrow tracking the wrong
               one. Pages taller than the viewport still overflow this wrapper
               and scroll <main>, exactly as before. */}
-          <div className="@container/main mx-auto h-full max-w-screen-2xl">
-            <RouteGate>
-              <SuspendedOutlet />
-            </RouteGate>
+          <div className={cn("@container/main mx-auto h-full max-w-screen-2xl", sectionTabs && "flex flex-col")}>
+            {sectionTabs && <SectionTabs {...sectionTabs} />}
+            {/* Always present, so adding the strip never remounts the page. With
+                it, the page gets the height that is left. */}
+            <div className={sectionTabs ? "min-h-0 flex-1" : "h-full"}>
+              <RouteGate>
+                <SuspendedOutlet />
+              </RouteGate>
+            </div>
           </div>
         </main>
       </div>

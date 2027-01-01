@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
@@ -301,6 +302,20 @@ class ConversationMemoryUtilitiesHitlTest {
         }
 
         @Test
+        @DisplayName("the projected call says whether it was shown in full by the rule every approval surface uses")
+        void projectedCallJudgesTheArgumentsItself() {
+            var paused = toolPausedSnapshot();
+            var call = paused.getHitlPendingToolCalls().getCalls().getFirst();
+            // paused by an earlier release, which did not mark such arguments
+            call.setArgumentsRaw("{\"to\":\"bob\"} {\"to\":\"eve\"}");
+            call.setArgsTruncated(false);
+
+            var simple = ConversationMemoryUtilities.convertSimpleConversationMemory(paused, true, false);
+
+            assertTrue(simple.getHitlPendingToolCalls().getCalls().getFirst().isArgsTruncated());
+        }
+
+        @Test
         @DisplayName("delegated/MCP consumer still reads tool names from the projected batch")
         void delegatedConsumerStillReadsToolNames() {
             var simple = ConversationMemoryUtilities.convertSimpleConversationMemory(
@@ -416,6 +431,18 @@ class ConversationMemoryUtilitiesHitlTest {
         }
 
         @Test
+        @DisplayName("leaves the org out, with and without a pending tool call")
+        void leavesTheOrgOut() {
+            var toolPause = pausedSnapshot();
+            toolPause.setOrgId("default");
+            var rulePause = new ConversationMemorySnapshot();
+            rulePause.setOrgId("default");
+
+            assertNull(ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(toolPause).getOrgId());
+            assertNull(ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(rulePause).getOrgId());
+        }
+
+        @Test
         @DisplayName("A2: drops the batch fingerprint — an unsalted digest over the raw arguments")
         void dropsBatchFingerprint() {
             // Served next to the redacted arguments it is an offline guessing oracle:
@@ -468,6 +495,24 @@ class ConversationMemoryUtilitiesHitlTest {
         }
 
         @Test
+        @DisplayName("the preview URI keeps its host and its other parameters, and redacting it again changes nothing")
+        void previewUriStaysReadableAroundASecret() {
+            for (String uri : List.of("https://api.example.test/a?token=fixture-secret-1&to=mallory",
+                    "https://token:fixture-secret-1@api.example.test/pay?to=mallory")) {
+                var paused = pausedSnapshot();
+                paused.getHitlPendingToolCalls().getCalls().get(0).getRequestPreview().setUri(uri);
+
+                var once = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(paused);
+                String shown = once.getHitlPendingToolCalls().getCalls().get(0).getRequestPreview().getUri();
+                assertTrue(shown.contains("api.example.test/") && shown.endsWith("to=mallory"), shown);
+                assertFalse(shown.contains("fixture-secret-1"), shown);
+
+                var twice = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(once);
+                assertEquals(shown, twice.getHitlPendingToolCalls().getCalls().get(0).getRequestPreview().getUri());
+            }
+        }
+
+        @Test
         @DisplayName("keeps the fingerprint contract: marker, not null")
         void fingerprintMarker() {
             var snapshot = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(pausedSnapshot());
@@ -488,5 +533,16 @@ class ConversationMemoryUtilitiesHitlTest {
             emptyBatch.setHitlPendingToolCalls(new PendingToolCallBatch());
             assertSame(emptyBatch, ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(emptyBatch));
         }
+    }
+
+    @Test
+    void fullReadsDoNotShowTheContinuationWithdrawal() {
+        var raw = new ConversationMemorySnapshot();
+        raw.setContinuationWithdrawal(new ContinuationWithdrawal(1, 1, List.of("decision")));
+        assertNull(ConversationMemoryUtilities.redactRawPendingToolCallsForRead(raw).getContinuationWithdrawal());
+
+        var approver = new ConversationMemorySnapshot();
+        approver.setContinuationWithdrawal(new ContinuationWithdrawal(1, 1, List.of("decision")));
+        assertNull(ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(approver).getContinuationWithdrawal());
     }
 }

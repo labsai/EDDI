@@ -93,4 +93,108 @@ describe("DiscussionInsights", () => {
     expect(updates).toHaveTextContent("created");
     expect(updates).toHaveTextContent("updated");
   });
+
+  it("says when another team's member started the discussion", () => {
+    renderWithProviders(<DiscussionInsights conversation={conversation({ delegated: true })} />);
+    expect(screen.getByTestId("delegated-discussion")).toHaveTextContent("A member of another team started this discussion");
+  });
+
+  it("lists each task a ranked vote handed over in order, and why one was not", () => {
+    renderWithProviders(
+      <DiscussionInsights
+        conversation={conversation({
+          handoffState: {
+            filed: [
+              { handoffId: "h1", targetAlias: "account-desk", targetGroupId: "g2", outcome: "FILED", subject: "Acme" },
+              { handoffId: "h2", targetAlias: "account-desk", targetGroupId: "g2", outcome: "QUEUED_FOR_REVIEW", subject: "Globex" },
+              { handoffId: null, targetAlias: "account-desk", targetGroupId: "g2", outcome: "BACKLOG_FULL", subject: "Initech" },
+            ],
+          },
+        })}
+      />,
+    );
+    expect(screen.getByTestId("team-handoff-0")).toHaveTextContent("Acmeto account-deskOn their backlog");
+    expect(screen.getByTestId("team-handoff-1")).toHaveTextContent("Waiting for their review");
+    expect(screen.getByTestId("team-handoff-2")).toHaveTextContent("Not handed over: that team's list is full");
+  });
+
+  // A duplicate refusal files nothing: the other item only has the same subject.
+  it("marks a duplicate neutrally, not like work the other team received", () => {
+    const row = { targetAlias: "desk", targetGroupId: "g2", subject: "Acme" };
+    renderWithProviders(
+      <DiscussionInsights
+        conversation={conversation({ handoffState: { filed: [{ ...row, handoffId: "h1", outcome: "FILED" }] } })}
+        teamHandoffs={[{ ...row, handoffId: null, outcome: "DUPLICATE", mode: "AUTO", trigger: "TOOL" }]}
+      />,
+    );
+    expect(screen.getByTestId("team-handoff-outcome-0")).toHaveAttribute("data-received", "true");
+    expect(screen.getByTestId("team-handoff-outcome-1")).toHaveAttribute("data-received", "false");
+  });
+
+  it("shows a live handoff once, also when the stored discussion already has it", () => {
+    const filed = { handoffId: "h1", targetAlias: "desk", targetGroupId: "g2", outcome: "FILED", subject: "Acme" };
+    renderWithProviders(
+      <DiscussionInsights
+        conversation={conversation({ handoffState: { filed: [filed] } })}
+        teamHandoffs={[
+          { ...filed, mode: "AUTO", trigger: "DECISION" },
+          { ...filed, handoffId: "h2", subject: "Globex", mode: "AUTO", trigger: "TOOL" },
+        ]}
+      />,
+    );
+    expect(screen.getAllByTestId(/^team-handoff-\d/)).toHaveLength(2);
+    expect(screen.getByTestId("team-handoff-0")).toHaveTextContent("Acme");
+    expect(screen.getByTestId("team-handoff-1")).toHaveTextContent("Globex");
+  });
+
+  it("names who shared a file, its pages, and who has received it", () => {
+    renderWithProviders(
+      <DiscussionInsights
+        conversation={conversation({
+          memberConversationIds: { a1: "c1", a2: "c2" },
+          memberDisplayNames: { a1: "Ann", a2: "Ben" },
+          memberShares: [
+            { selector: { storageRef: "ref", pages: "4-9" }, sharedByConversationId: "c1", deliveredTo: ["c1", "c2"] },
+            { selector: { storageRef: "ref2" }, sharedByConversationId: "c2", deliveredTo: ["c2"] },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByTestId("member-share-0")).toHaveTextContent("pages 4-9");
+    expect(screen.getByTestId("member-share-0")).toHaveTextContent("shared by Ann");
+    expect(screen.getByTestId("member-share-0")).toHaveTextContent("Received by Ben");
+    expect(screen.getByTestId("member-share-1")).toHaveTextContent("No other member has received it yet");
+  });
+
+  it("does not name the engine's own conversations as receivers of a shared file", () => {
+    renderWithProviders(
+      <DiscussionInsights
+        conversation={conversation({
+          memberConversationIds: { a1: "c1", a2: "c2", "__dissent__a1": "c3", __convergence_judge: "c4" },
+          memberDisplayNames: { a1: "Ann", a2: "Ben" },
+          memberShares: [
+            { selector: { storageRef: "ref" }, sharedByConversationId: "c1", deliveredTo: ["c1", "c2", "c3", "c4"] },
+            { selector: { storageRef: "ref2" }, sharedByConversationId: "c1", deliveredTo: ["c1", "c3"] },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByTestId("member-share-0")).toHaveTextContent(/Received by Ben$/);
+    expect(screen.getByTestId("member-share-1")).toHaveTextContent("No other member has received it yet");
+  });
+
+  it("counts concessions a full ledger did not record", () => {
+    renderWithProviders(
+      <DiscussionInsights
+        conversation={conversation({
+          negotiation: {
+            proposals: [],
+            concessions: [{ byAgentId: "a", gaveUp: "price", inReturnFor: "time", refProposalId: "p1", round: 1 }],
+            droppedConcessions: 4,
+          },
+        })}
+      />,
+    );
+    expect(screen.getByTestId("negotiation-not-recorded")).toHaveTextContent("ledger was full: 4");
+  });
 });

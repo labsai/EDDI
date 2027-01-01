@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.lifecycle.exceptions.AgentConfigurationRefusal;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -39,6 +40,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import java.net.ConnectException;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -976,6 +978,27 @@ class CascadingModelExecutorCoverageTest {
                 memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
         assertEquals("answer", result.response());
         assertEquals(ConfidenceEvaluator.evaluateHeuristic("answer", optedIn.getHeuristic()).confidence(), result.confidence(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a judge an editor could re-point through a variable fails the cascade, and the heuristic scores only when the author opted in (#1621)")
+    void judgePointedThroughVariable_heuristicOnlyWithTheOptIn() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
+        when(registry.getOrCreate(eq("ollama"), anyMap(), any())).thenThrow(new RestrictedProviderPointing.SteerableException("steerable"));
+
+        var failure = assertThrows(LifecycleException.class,
+                () -> executorWithJudgeVariable(registry, "ollama").execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                        Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+        assertTrue(failure.getMessage().contains("steerable"), failure.getMessage());
+        assertInstanceOf(RestrictedProviderPointing.SteerableException.class, AgentConfigurationRefusal.find(failure));
+        verify(model, never()).chat(anyList());
+
+        ModelCascadeConfig optedIn = cascadeJudgedThroughVariable(true);
+        var result = executorWithJudgeVariable(registry, "ollama").execute(optedIn, messages(), "sys", Map.of("apiKey", "k"), task(),
+                memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+        assertEquals("answer", result.response());
     }
 
     private CascadingModelExecutor executorWithJudgeVariableReading(ChatModelRegistry registry, GlobalVariableResolver resolver) {

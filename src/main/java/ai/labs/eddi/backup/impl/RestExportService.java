@@ -16,7 +16,6 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.org.OrgBound;
-import ai.labs.eddi.engine.org.PlatformPlane;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.apicalls.IApiCallsStore;
@@ -29,6 +28,8 @@ import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.snippets.IPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.model.PromptSnippet;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -49,7 +50,6 @@ import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import ai.labs.eddi.utils.FileUtilities;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
-import io.quarkus.scheduler.Scheduled;
 import io.quarkus.security.ForbiddenException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -86,6 +86,17 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
 @ApplicationScoped
 @OrgBound
 public class RestExportService extends AbstractBackupService implements IRestExportService {
+
+    /**
+     * Leaves out what only the owner of a knowledge base with audience
+     * {@code OWNER} may see.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
     private final IDocumentDescriptorStore documentDescriptorStore;
     private final IAgentStore agentStore;
     private final IWorkflowStore workflowStore;
@@ -260,14 +271,12 @@ public class RestExportService extends AbstractBackupService implements IRestExp
     }
 
     /**
-     * The retention sweep on a timer, so an instance that stops exporting still
-     * reclaims what it already wrote. Sweeping only from {@link #exportAgent} meant
-     * the last archives an instance produced sat on disk until the next export —
-     * which on a deployment that exports occasionally is indefinitely.
+     * The retention sweep {@link ExportArchiveRetentionJob} fires on a timer, so an
+     * instance that stops exporting still reclaims what it already wrote. Sweeping
+     * only from {@link #exportAgent} meant the last archives an instance produced
+     * sat on disk until the next export — which on a deployment that exports
+     * occasionally is indefinitely.
      */
-    @Scheduled(every = "${eddi.backup.export.sweep-interval:15m}", delayed = "1m",
-               identity = "backup-export-archive-retention")
-    @PlatformPlane("a retention sweep across all export archives, not a request (plan §8.9)")
     void sweepExpiredArchivesOnSchedule() {
         sweepExpiredArchives();
     }
@@ -846,6 +855,12 @@ public class RestExportService extends AbstractBackupService implements IRestExp
         Map<IResourceId, String> converted = new LinkedHashMap<>();
         for (Map.Entry<IResourceId, ?> e : configurationMap.entrySet()) {
             try {
+                if (e.getValue() instanceof RagConfiguration knowledgeBase) {
+                    ownerGuard.hideFromOthers(knowledgeBase);
+                    // User ids. Like a descriptor's ownership, they do not travel.
+                    knowledgeBase.setOwner(null);
+                    KnowledgeBaseOwnerGuard.forgetMediaAcknowledger(knowledgeBase);
+                }
                 String json = jsonSerialization.serialize(e.getValue());
                 // Scrub secrets before export (defense-in-depth)
                 converted.put(e.getKey(), secretScrubber.scrubJson(json));

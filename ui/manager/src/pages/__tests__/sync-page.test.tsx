@@ -29,7 +29,7 @@ describe("SyncPage", () => {
 
   it("renders page title and subtitle", () => {
     renderPage();
-    expect(screen.getByText("Agent Sync")).toBeInTheDocument();
+    expect(screen.getByText("Sync agents")).toBeInTheDocument();
     expect(
       screen.getByText("Synchronize agents between EDDI instances")
     ).toBeInTheDocument();

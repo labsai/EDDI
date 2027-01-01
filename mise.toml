@@ -1,7 +1,9 @@
 [tools]
-# Temurin jdk-25.0.4.1+1. mise uses the semver form, which folds the fourth version
-# component into the build (.1+1 -> +101); check a new pin against https://mise-java.jdx.dev/jvm/ga/<os>/<arch>.json.
-java = "temurin-25.0.4+101.0.LTS"
+# Temurin jdk-25.0.5.1+2: its JSSE offers the hybrid post-quantum TLS group X25519MLKEM768,
+# as the production image's JDK does (docs/cryptography.md#tls-key-exchange); 25.0.4.1 does not.
+# Copy the "version" field from https://mise-java.jdx.dev/jvm/ga/<os>/<arch>.json, which now
+# keeps the fourth component (25.0.5.1+2.0.LTS) rather than folding it into the build.
+java = "temurin-25.0.5.1+2.0.LTS"
 maven = "3.9.16"
 # One Node for the repo: the version Maven vendors for the UI build (pom.xml node.version)
 # and CI uses. ui/manager no longer pins its own (it pinned v25 while CI ran 20).

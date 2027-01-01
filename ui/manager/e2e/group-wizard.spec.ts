@@ -8,7 +8,7 @@ test.describe("Group Wizard", () => {
   });
 
   test("renders wizard heading", async ({ page }) => {
-    await expectHeading(page, /create|new group|wizard/i);
+    await expectHeading(page, /new agent team/i);
   });
 
   test("shows wizard step indicators", async ({ page }) => {
@@ -78,7 +78,7 @@ test.describe("Group Wizard", () => {
   });
 
   test("wizard has cancel action", async ({ page }) => {
-    const cancelLink = page.getByRole("link", { name: /back to groups/i });
+    const cancelLink = page.getByRole("link", { name: /back to agent teams/i });
     await expect(cancelLink).toBeVisible();
   });
 });
@@ -90,7 +90,7 @@ test.describe("Groups List Page", () => {
   });
 
   test("renders groups heading", async ({ page }) => {
-    await expectHeading(page, /group/i);
+    await expectHeading(page, /agent team/i);
   });
 
   test("shows group cards from MSW mock data", async ({ page }) => {
