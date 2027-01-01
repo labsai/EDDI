@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.exceptions.WorkflowConfigurationException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
@@ -920,9 +921,13 @@ class LlmTaskGuardrailsTest {
     /** A run that pauses for approval, as the tool loop hands it over. */
     private PendingToolCallBatch pauseOf(LlmConfiguration.Task task, boolean onResume) throws Exception {
         var batch = new PendingToolCallBatch();
+        batch.setUnscreenedNarration(NARRATION);
+        return pauseOf(task, onResume, batch);
+    }
+
+    private PendingToolCallBatch pauseOf(LlmConfiguration.Task task, boolean onResume, PendingToolCallBatch batch) throws Exception {
         batch.setLlmTaskId(TASK_ID);
         batch.setLlmTaskIndex(0);
-        batch.setUnscreenedNarration(NARRATION);
         var pause = new ToolApprovalRequiredException("needs approval", batch);
         if (onResume) {
             resumeWith("unused", resumeTranscript());
@@ -955,6 +960,22 @@ class LlmTaskGuardrailsTest {
         task.setOutputGuardrails(List.of(guardrail("json-object", "block")));
 
         assertNull(pauseOf(task, false).getInterimText());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"I read: " + PAGE, "Engineers need time, so the bridge is shut."})
+    @DisplayName("pause: near-copy reads a tool result that only the stored transcript holds")
+    void narrationCopiedFromTheStoredTranscriptIsDropped(String narration) throws Exception {
+        var call = ToolExecutionRequest.builder().id("call-1").name("webscraper").arguments("{}").build();
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
+        var batch = new PendingToolCallBatch();
+        batch.setUnscreenedNarration(narration);
+        batch.setChatTranscriptJson(new ChatTranscriptCodec()
+                .serialize(List.of(UserMessage.from("question"), AiMessage.from(call), ToolExecutionResultMessage.from(call, PAGE)), 100_000)
+                .json());
+
+        assertEquals(narration.contains(PAGE) ? null : narration, pauseOf(task, false, batch).getInterimText());
     }
 
     @Test

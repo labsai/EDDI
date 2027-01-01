@@ -426,7 +426,7 @@ public class NearCopyGuardrail implements ContentGuardrail {
         private int[] values = new int[64];
         private int size;
 
-        /** The target stored for the key, or -1. */
+        /** The edge stored for the key, or -1. */
         int get(long key) {
             int slot = slot(keys, key);
             return keys[slot] == key ? values[slot] : -1;
@@ -532,7 +532,8 @@ public class NearCopyGuardrail implements ContentGuardrail {
         }
 
         int next(int state, int word) {
-            return transitions.get(key(state, word));
+            int edge = transitions.get(key(state, word));
+            return edge < 0 ? -1 : target[edge];
         }
 
         /**
@@ -543,7 +544,7 @@ public class NearCopyGuardrail implements ContentGuardrail {
         }
 
         private void connect(int from, int word, int to) {
-            transitions.put(key(from, word), to);
+            transitions.put(key(from, word), edges);
             symbol[edges] = word;
             target[edges] = to;
             following[edges] = first[from];
@@ -551,13 +552,7 @@ public class NearCopyGuardrail implements ContentGuardrail {
         }
 
         private void redirect(int from, int word, int to) {
-            transitions.put(key(from, word), to);
-            for (int e = first[from]; e >= 0; e = following[e]) {
-                if (symbol[e] == word) {
-                    target[e] = to;
-                    return;
-                }
-            }
+            target[transitions.get(key(from, word))] = to;
         }
 
         private void add(int word) {

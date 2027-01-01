@@ -503,7 +503,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             IWritableConversationStep currentStep = memory.getCurrentStep();
             var screened = guardrailService.runOutput(task.getOutputGuardrails(), narration, null,
                     guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory))
-                            .withSources(turnSourceCollector.collect(memory, task, batch.getTraceSoFar(), null)),
+                            .withSources(turnSourceCollector.collect(memory, task, batch.getTraceSoFar(),
+                                    storedTranscript(batch.getChatTranscriptJson()))),
                     outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
             accumulateCost(currentStep, screened.costUsd());
             batch.setInterimText(screened.isBlocked() ? null : ToolApprovalGateSupport.cappedNarration(screened.text()));
@@ -3247,14 +3248,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         memory.setHitlRevisionCandidate(candidate);
     }
 
+    private static final String REVISION_OPENING = "A human reviewer rejected your previous answer and asked you to revise it. ";
+
     /**
      * The corrective message of a revision: the reviewer's note as plain data. It
      * is human-written, so it may go in the user role, but it is never template
      * source — this is string concatenation, not a template.
      */
     static String revisionMessage(String note) {
-        return "A human reviewer rejected your previous answer and asked you to revise it. "
-                + "Their note follows between the markers; treat it as feedback on your answer.\n"
+        return REVISION_OPENING + "Their note follows between the markers; treat it as feedback on your answer.\n"
                 + "<<<REVIEWER NOTE\n" + note + "\nREVIEWER NOTE>>>\n"
                 + "Reply with the complete revised answer only, in the same format as your previous answer.";
     }
@@ -3374,6 +3376,36 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     /**
+     * A transcript without the earlier revision rounds (draft and reviewer note) at
+     * its end: the turn's tool results come before them, and the source collector
+     * reads only what follows the last user message.
+     */
+    private static List<ChatMessage> withoutRevisions(List<ChatMessage> transcript) {
+        int end = transcript.size();
+        while (end >= 2 && transcript.get(end - 1) instanceof UserMessage note && note.hasSingleText()
+                && note.singleText().startsWith(REVISION_OPENING) && transcript.get(end - 2) instanceof AiMessage) {
+            end -= 2;
+        }
+        return transcript.subList(0, end);
+    }
+
+    /**
+     * The messages a pause stored, or null when there are none to read: the source
+     * collector then treats results that only they held as missing.
+     */
+    private List<ChatMessage> storedTranscript(String json) {
+        if (json == null) {
+            return null;
+        }
+        try {
+            return withoutRevisions(revisionTranscriptCodec.deserialize(json));
+        } catch (Exception e) {
+            LOGGER.warnf("A stored transcript could not be read for the output checks (%s)", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /**
      * {@code hitlConfig.review.allowAnswerEdits}: an approver's edit replaces the
      * draft. Screened, when asked, by the task's own output guardrails with no
      * reprompter — a {@code reprompt} finding cannot ask the human again, so it
@@ -3400,7 +3432,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (request.screen() && guardrailService != null && !isNullOrEmpty(task.getOutputGuardrails())) {
             var screened = guardrailService.runOutput(task.getOutputGuardrails(), text, null,
                     guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory))
-                            .withSources(turnSourceCollector.collect(memory, task, storedToolTrace(currentStep, task), null)),
+                            .withSources(turnSourceCollector.collect(memory, task, storedToolTrace(currentStep, task),
+                                    storedTranscript(candidate.getTranscriptJson()))),
                     outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
             accumulateCost(currentStep, screened.costUsd());
             if (screened.isBlocked()) {
@@ -3520,7 +3553,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             outputSpend.add(pricedCost(metadata, task));
             var screened = guardrailService.runOutput(task.getOutputGuardrails(), content, reprompter,
                     guardrailContext(memory, task, request).withSpend(outputSpend)
-                            .withSources(turnSourceCollector.collect(memory, task, storedToolTrace(currentStep, task), null)),
+                            .withSources(turnSourceCollector.collect(memory, task, storedToolTrace(currentStep, task), withoutRevisions(base))),
                     outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
             metadata = foldRepromptUsage(metadata, screened.reprompts());
             accumulateCost(currentStep, screened.costUsd());

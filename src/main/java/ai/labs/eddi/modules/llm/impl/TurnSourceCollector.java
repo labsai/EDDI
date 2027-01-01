@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Collects the source texts of a turn for a task that configures a
@@ -58,9 +59,6 @@ public class TurnSourceCollector {
      * length counts as cut.
      */
     static final int MAX_RETRIEVED_CHARS = 200_000;
-
-    /** A shorter traced result may stand inside another call's text by chance. */
-    private static final int MIN_ENVELOPED_CHARS = 100;
 
     /**
      * Trace entries of a call whose transcript result is not what a tool returned.
@@ -173,9 +171,17 @@ public class TurnSourceCollector {
                 out.add(SourceText.KIND_TOOLS, tool, tracedTexts.getLast());
                 // A pause shortens the trace's results; the transcript may hold them whole.
                 if (isCapped(result, PendingToolCallBatch.TRACE_ENTRY_MAX_BYTES)) {
-                    int kept = result.length();
-                    List<String> whole = received.stream().filter(m -> callId != null && callId.equals(m.id()))
-                            .map(m -> unquoted(m.text())).filter(text -> text.length() >= kept).toList();
+                    String kept = tracedTexts.getLast();
+                    if (callId == null) {
+                        // Known by its tool and its start; the whole copy is added below.
+                        if (received.stream().noneMatch(m -> withoutProviderId(m) && tool.equals(m.toolName())
+                                && unquoted(m.text()).contains(kept))) {
+                            out.cut.add(SourceText.KIND_TOOLS);
+                        }
+                        continue;
+                    }
+                    List<String> whole = received.stream().filter(m -> callId.equals(m.id()))
+                            .map(m -> unquoted(m.text())).filter(text -> text.length() >= result.length()).toList();
                     if (whole.isEmpty()) {
                         out.cut.add(SourceText.KIND_TOOLS);
                     } else {
@@ -183,6 +189,11 @@ public class TurnSourceCollector {
                     }
                 }
             }
+        }
+        // A replayed call is traced without its result: with no transcript to read it
+        // from, a source is missing.
+        if (!received.stream().map(ToolExecutionResultMessage::id).collect(Collectors.toSet()).containsAll(replayed)) {
+            out.cut.add(SourceText.KIND_TOOLS);
         }
         // What only the transcript holds: a step carried to the next model, a call
         // replayed from the approval journal.
@@ -196,8 +207,8 @@ public class TurnSourceCollector {
             }
             // A call without a provider id is traced without one and gets a stand-in id
             // in the transcript: the same result must not count twice against the caps.
-            if ((callId == null || callId.startsWith("gen-"))
-                    && tracedTexts.stream().anyMatch(t -> t.equals(text) || t.length() >= MIN_ENVELOPED_CHARS && text.contains(t))) {
+            // One that only contains a traced result has text of its own and is kept.
+            if (withoutProviderId(message) && tracedTexts.contains(text)) {
                 continue;
             }
             // The journal keeps only the start of a large result.
@@ -207,6 +218,11 @@ public class TurnSourceCollector {
             out.add(SourceText.KIND_TOOLS, message.toolName(), text);
         }
         return new TurnSources(out.texts, out.cut);
+    }
+
+    /** Whether the provider gave the call no id, so that it carries a stand-in. */
+    private static boolean withoutProviderId(ToolExecutionResultMessage message) {
+        return message.id() == null || message.id().startsWith("gen-");
     }
 
     /** The tool results after the last user message, in order. */

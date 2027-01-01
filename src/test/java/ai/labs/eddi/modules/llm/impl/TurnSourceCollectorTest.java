@@ -119,6 +119,37 @@ class TurnSourceCollectorTest {
     }
 
     @Test
+    void aResultThatContainsAnotherOneIsKept() {
+        String shared = "a passage both results carry ".repeat(5);
+        var trace = List.<Map<String, Object>>of(Map.of("type", "tool_result", "tool", "webscraper", "result", shared));
+
+        var sources = collect(trace, turn(result("gen-1", shared), result("gen-2", shared + "and text of its own")));
+
+        assertEquals(List.of(shared, shared + "and text of its own"), texts(sources));
+    }
+
+    @Test
+    void aShortenedResultWithoutACallIdIsCompletedByToolAndStart() {
+        String whole = "a".repeat(CAP) + " the end";
+        var shortened = ToolApprovalGateSupport
+                .capTrace(List.of(Map.of("type", "tool_result", "tool", "webscraper", "result", whole)));
+
+        var sources = collect(shortened, turn(result("gen-1", whole)));
+
+        assertEquals(List.of("a".repeat(CAP), whole), texts(sources));
+        assertEquals(Set.of(), sources.cutKinds());
+        assertEquals(Set.of(SourceText.KIND_TOOLS), collect(shortened, turn(result("gen-1", "another page"))).cutKinds());
+    }
+
+    @Test
+    void aReplayedResultNoTranscriptHoldsIsMissing() {
+        var trace = List.<Map<String, Object>>of(Map.of("type", "hitl_replayed", "tool", "webscraper", "callId", "c1"));
+
+        assertEquals(Set.of(SourceText.KIND_TOOLS), collect(trace, null).cutKinds());
+        assertEquals(Set.of(), collect(trace, turn(result("c1", "the page"))).cutKinds());
+    }
+
+    @Test
     void anEmptyTracedResultHidesNothing() {
         var trace = List.<Map<String, Object>>of(Map.of("type", "tool_result", "tool", "webscraper", "result", ""),
                 Map.of("type", "tool_result", "tool", "webscraper", "result", "ok"));
