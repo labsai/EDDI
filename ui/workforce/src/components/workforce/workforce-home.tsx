@@ -157,7 +157,7 @@ export function HomeComposer() {
         />
         <div className="mt-2 flex items-center gap-2">
           <label htmlFor={pickerId} className="sr-only">
-            {teams.length > 0 ? t("Workforce.home.recipientLabel", "Agent or team") : t("Workforce.home.agentLabel", "Agent")}
+            {teams.length > 0 ? t("Workforce.home.recipientLabel", "Agent or agent team") : t("Workforce.home.agentLabel", "Agent")}
           </label>
           <select
             id={pickerId}
@@ -183,7 +183,7 @@ export function HomeComposer() {
                     ))}
                   </optgroup>
                 )}
-                <optgroup label={t("Workforce.home.teamsGroup", "Teams")}>
+                <optgroup label={t("Workforce.home.teamsGroup", "Agent teams")}>
                   {teams.map((g) => (
                     <option key={g.id} value={`${TEAM_VALUE_PREFIX}${g.id}`} data-testid={`home-team-option-${g.id}`}>
                       {g.name}

@@ -14,9 +14,40 @@ export const DOCUMENTS_BUILT_IN_DEFAULTS = {
   "sharing.maxFilesPerShare": 5,
   "sharing.maxSharesPerTurn": 10,
   "sharing.maxDepth": 3,
+  "images.maxPerUnit": 20,
+  "images.maxEdgePx": 1568,
+  "images.minEdgePx": 48,
+  "library.maxCardsRecalled": 5,
+  "library.retentionDays": 365,
+  "large.thresholdPages": 80,
+  "large.thresholdBytes": 10485760,
+  "large.summary.leafOutputTokens": 300,
+  "large.summary.reduceFanIn": 12,
+  "large.summary.maxLevels": 4,
+  "large.summary.maxParallelUnits": 4,
+  "large.summary.maxCostPerDocument": 5,
 } as const;
 
-export type DocumentsNumberPath = keyof typeof DOCUMENTS_BUILT_IN_DEFAULTS;
+/** The number keys that take a fraction; every other one is a whole number. */
+export const DOCUMENTS_DECIMAL_PATHS: ReadonlySet<string> = new Set(["large.summary.maxCostPerDocument"]);
+
+/**
+ * Built-in defaults of number keys whose control was built before the key was
+ * live. The placeholder reads both maps, so an entry stays here once its key is
+ * live: `images.renderDpi` has been since WP-2b.4.
+ */
+export const DOCUMENTS_PENDING_DEFAULTS = {
+  "images.renderDpi": 110,
+} as const;
+
+export type DocumentsNumberPath = keyof typeof DOCUMENTS_BUILT_IN_DEFAULTS | keyof typeof DOCUMENTS_PENDING_DEFAULTS;
+
+/** The built-in default shown as a number field's placeholder. */
+export function documentsBuiltInDefault(path: DocumentsNumberPath): number {
+  return path in DOCUMENTS_BUILT_IN_DEFAULTS
+    ? DOCUMENTS_BUILT_IN_DEFAULTS[path as keyof typeof DOCUMENTS_BUILT_IN_DEFAULTS]
+    : DOCUMENTS_PENDING_DEFAULTS[path as keyof typeof DOCUMENTS_PENDING_DEFAULTS];
+}
 
 /** The value stored at a dotted path of the block, or undefined. */
 export function documentsValue(documents: DocumentsConfig | undefined, path: string): unknown {

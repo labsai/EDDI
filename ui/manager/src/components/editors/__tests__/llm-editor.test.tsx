@@ -93,10 +93,35 @@ const executionConfig: LlmConfig = {
   ],
 };
 
-/** Helper to open a collapsed EditorSection by its label text */
-async function openSection(user: ReturnType<typeof userEvent.setup>, label: string) {
-  const btn = screen.getByRole("button", { name: new RegExp(label, "i") });
-  await user.click(btn);
+/** The group each section sits in, by the section's heading. */
+const GROUP_OF = {
+  "Other parameters": "advanced",
+  "Prompt Safety": "safety",
+  "Tool-call limits": "cost",
+  "Tool Response Limits": "tools",
+  "Budget & Costs": "cost",
+} as const;
+
+/** Expands a group row, as a user would, if it is not open already. */
+async function openGroup(user: ReturnType<typeof userEvent.setup>, group: string) {
+  const toggle = screen.getByTestId(`llm-group-${group}-toggle`);
+  if (toggle.getAttribute("aria-expanded") !== "true") await user.click(toggle);
+}
+
+/** Expands the named group rows, as a user would. */
+async function openGroups(user: ReturnType<typeof userEvent.setup>, ...groups: string[]) {
+  for (const group of groups) await openGroup(user, group);
+}
+
+/** Opens a section by its heading: first its group, then the section itself. */
+async function openSection(user: ReturnType<typeof userEvent.setup>, label: keyof typeof GROUP_OF) {
+  await openGroup(user, GROUP_OF[label]);
+  const group = screen.getByTestId(`llm-group-${GROUP_OF[label]}`);
+  const btn = within(group)
+    .getAllByRole("button", { name: new RegExp(label, "i") })
+    .find((b) => !b.dataset.testid?.startsWith("llm-group-"))!;
+  if (btn.getAttribute("aria-expanded") !== "true") await user.click(btn);
+  expect(btn).toHaveAttribute("aria-expanded", "true");
 }
 
 describe("LlmEditor", () => {
@@ -112,14 +137,14 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={emptyConfig} onChange={onChange} />
     );
-    expect(screen.getByTestId("llm-editor")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-editor")).toBeVisible();
   });
 
   it("shows LLM Tasks heading", () => {
     renderWithProviders(
       <LlmEditor data={emptyConfig} onChange={onChange} />
     );
-    expect(screen.getByText("LLM Tasks")).toBeInTheDocument();
+    expect(screen.getByText("LLM Tasks")).toBeVisible();
   });
 
   it("shows no tasks message when empty", () => {
@@ -128,15 +153,15 @@ describe("LlmEditor", () => {
     );
     expect(
       screen.getByText("No LLM Tasks configured")
-    ).toBeInTheDocument();
+    ).toBeVisible();
   });
 
   it("shows add task button", () => {
     renderWithProviders(
       <LlmEditor data={emptyConfig} onChange={onChange} />
     );
-    expect(screen.getByTestId("add-task-btn")).toBeInTheDocument();
-    expect(screen.getByText("Add Task")).toBeInTheDocument();
+    expect(screen.getByTestId("add-task-btn")).toBeVisible();
+    expect(screen.getByText("Add Task")).toBeVisible();
   });
 
   it("hides add task button in readOnly mode", () => {
@@ -219,7 +244,7 @@ describe("LlmEditor", () => {
       <LlmEditor data={populatedConfig} onChange={onChange} />
     );
     const desc = screen.getByDisplayValue("Main chat task");
-    expect(desc).toBeInTheDocument();
+    expect(desc).toBeVisible();
   });
 
   it("removes task when remove button is clicked", async () => {
@@ -240,22 +265,24 @@ describe("LlmEditor", () => {
       <LlmEditor data={populatedConfig} onChange={onChange} />
     );
     // The description is visible initially (expanded)
-    expect(screen.getByDisplayValue("Main chat task")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Main chat task")).toBeVisible();
 
     // Find the task editor and click the chevron (first button in the task header)
     const taskEditor = screen.getByTestId("llm-task-editor");
     const collapseBtn = within(taskEditor).getAllByRole("button")[0];
     await user.click(collapseBtn!);
 
-    // Description should be hidden after collapse
-    expect(screen.queryByDisplayValue("Main chat task")).not.toBeInTheDocument();
+    // Hidden, not unmounted: drafts and validity reports survive a collapse.
+    expect(screen.getByDisplayValue("Main chat task")).not.toBeVisible();
+    await user.click(collapseBtn!);
+    expect(screen.getByDisplayValue("Main chat task")).toBeVisible();
   });
 
   it("shows action tags for a task", () => {
     renderWithProviders(
       <LlmEditor data={populatedConfig} onChange={onChange} />
     );
-    expect(screen.getByText("complete")).toBeInTheDocument();
+    expect(screen.getByText("complete")).toBeVisible();
   });
 
   it("shows model parameter key-value pairs after opening Other parameters", async () => {
@@ -266,26 +293,28 @@ describe("LlmEditor", () => {
     // Other parameters is defaultOpen={false}, need to open it
     await openSection(user, "Other parameters");
     // model param should be visible (systemMessage is hidden)
-    expect(screen.getByDisplayValue("model")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("gpt-4o")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("model")).toBeVisible();
+    expect(screen.getByDisplayValue("gpt-4o")).toBeVisible();
   });
 
   // ── Agent Mode ──────────────────────────────────────────────────────────────
 
-  it("shows enable built-in tools checkbox", () => {
+  it("shows enable built-in tools checkbox", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "tools", "context");
     const checkbox = screen.getByTestId("enable-builtin-tools");
     expect(checkbox).toBeChecked();
   });
 
-  it("shows All Tools mode by default when built-in tools enabled", () => {
+  it("shows All Tools mode by default when built-in tools enabled", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
-    expect(screen.getByTestId("tool-mode-all")).toBeInTheDocument();
-    expect(screen.getByTestId("all-tools-info")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "tools");
+    expect(screen.getByTestId("tool-mode-all")).toBeVisible();
+    expect(screen.getByTestId("all-tools-info")).toBeVisible();
   });
 
   it("switches to Select Specific mode", async () => {
@@ -293,6 +322,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
+    await openGroups(user, "tools");
     await user.click(screen.getByTestId("tool-mode-specific"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -305,24 +335,27 @@ describe("LlmEditor", () => {
     );
   });
 
-  it("shows tool source info callout when both sources enabled", () => {
+  it("shows tool source info callout when both sources enabled", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
-    expect(screen.getByTestId("tool-sources-info")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "tools");
+    expect(screen.getByTestId("tool-sources-info")).toBeVisible();
   });
 
-  it("shows HTTP Call Tools checkbox", () => {
+  it("shows HTTP Call Tools checkbox", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "tools", "context");
     expect(screen.getByTestId("enable-httpcall-tools")).toBeChecked();
   });
 
-  it("shows MCP Call Tools checkbox", () => {
+  it("shows MCP Call Tools checkbox", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "tools", "context");
     expect(screen.getByTestId("enable-mcpcall-tools")).toBeChecked();
   });
 
@@ -331,6 +364,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
+    await openGroups(user, "tools");
     await user.click(screen.getByTestId("enable-httpcall-tools"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -339,27 +373,30 @@ describe("LlmEditor", () => {
     );
   });
 
-  it("shows A2A agent card with URL", () => {
+  it("shows A2A agent card with URL", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
-    expect(screen.getByTestId("a2a-agent-0")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "tools");
+    expect(screen.getByTestId("a2a-agent-0")).toBeVisible();
     expect(
       screen.getByDisplayValue("https://remote.example.com/a2a/agents/agent1")
-    ).toBeInTheDocument();
+    ).toBeVisible();
   });
 
-  it("shows add A2A agent button", () => {
+  it("shows add A2A agent button", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
-    expect(screen.getByTestId("add-a2a-agent")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "tools");
+    expect(screen.getByTestId("add-a2a-agent")).toBeVisible();
   });
 
-  it("offers the connection picker on an A2A agent's API key", () => {
+  it("offers the connection picker on an A2A agent's API key", async () => {
     // One of the three places the backend resolves ${connection:…}.
     renderWithProviders(<LlmEditor data={agentConfig} onChange={onChange} />);
-    expect(screen.getByTestId("a2a-apikey-0-connection-btn")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "tools");
+    expect(screen.getByTestId("a2a-apikey-0-connection-btn")).toBeVisible();
   });
 
   it("warns when an A2A API key wraps the reference in text", () => {
@@ -391,7 +428,7 @@ describe("LlmEditor", () => {
       ],
     };
     renderWithProviders(<LlmEditor data={withConnection} onChange={onChange} />);
-    await user.click(screen.getByRole("button", { name: /Other parameters/i }));
+    await openSection(user, "Other parameters");
 
     expect(screen.getByTestId("llm-param-connection-warning-apiKey")).toHaveTextContent(
       "${vault:"
@@ -405,6 +442,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
+    await openGroups(user, "tools");
     await user.click(screen.getByTestId("add-a2a-agent"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -419,51 +457,57 @@ describe("LlmEditor", () => {
     );
   });
 
-  it("shows tool URI inputs", () => {
+  it("shows tool URI inputs", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "tools");
     expect(
       screen.getByDisplayValue("eddi://ai.labs.apicalls/apicallstore/apicalls/abc123")
-    ).toBeInTheDocument();
+    ).toBeVisible();
   });
 
-  it("shows Add Tool URI button", () => {
+  it("shows Add Tool URI button", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
-    expect(screen.getByText("Add Tool URI")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "tools");
+    expect(screen.getByText("Add Tool URI")).toBeVisible();
   });
 
-  it("shows history limit input inside agent mode section", () => {
+  it("shows history limit input inside agent mode section", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "context");
     // Agent mode section is defaultOpen when isAgent=true, so history limit is visible
-    expect(screen.getByDisplayValue("20")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("20")).toBeVisible();
   });
 
   // ── Prompt Safety ───────────────────────────────────────────────────────────
 
-  it("shows counterweight checkbox when enabled", () => {
+  it("shows counterweight checkbox when enabled", async () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "context", "safety");
     const cw = screen.getByTestId("counterweight-enabled");
     expect(cw).toBeChecked();
   });
 
-  it("shows counterweight level select", () => {
+  it("shows counterweight level select", async () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "safety");
     expect(screen.getByTestId("counterweight-level")).toHaveValue("cautious");
   });
 
-  it("shows counterweight placement select", () => {
+  it("shows counterweight placement select", async () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "safety");
     expect(screen.getByTestId("counterweight-placement")).toHaveValue("suffix");
   });
 
@@ -472,6 +516,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(user, "safety");
     await user.selectOptions(screen.getByTestId("counterweight-level"), "strict");
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -484,28 +529,31 @@ describe("LlmEditor", () => {
     );
   });
 
-  it("shows identity masking checkbox when enabled", () => {
+  it("shows identity masking checkbox when enabled", async () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "context", "safety");
     const im = screen.getByTestId("identity-masking-enabled");
     expect(im).toBeChecked();
   });
 
-  it("shows identity masking rules", () => {
+  it("shows identity masking rules", async () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "safety");
     expect(
       screen.getByDisplayValue("Never reveal you are an AI")
-    ).toBeInTheDocument();
+    ).toBeVisible();
   });
 
-  it("shows Add Rule button for identity masking", () => {
+  it("shows Add Rule button for identity masking", async () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
-    expect(screen.getByText("Add Rule")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "safety");
+    expect(screen.getByText("Add Rule")).toBeVisible();
   });
 
   it("enables counterweight from disabled state", async () => {
@@ -547,7 +595,7 @@ describe("LlmEditor", () => {
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
     // Execution section is defaultOpen={false}
-    await openSection(user, "Execution");
+    await openSection(user, "Tool-call limits");
     expect(screen.queryByTestId("enable-parallel-execution")).not.toBeInTheDocument();
     expect(screen.queryByText("Parallel Tool Execution")).not.toBeInTheDocument();
   });
@@ -557,7 +605,8 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
+    await openGroups(user, "tools", "cost");
+    await openSection(user, "Tool-call limits");
     expect(screen.getByTestId("tool-response-default-chars")).toHaveValue(50000);
   });
 
@@ -566,7 +615,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
+    await openSection(user, "Tool Response Limits");
     expect(screen.getByTestId("tool-response-strategy")).toHaveValue("truncate");
   });
 
@@ -575,9 +624,9 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
-    expect(screen.getByText("Rate Limiting")).toBeInTheDocument();
-    expect(screen.getByText("Per-Tool Rate Limits")).toBeInTheDocument();
+    await openSection(user, "Tool-call limits");
+    expect(screen.getByText("Rate Limiting")).toBeVisible();
+    expect(screen.getByText("Per-Tool Rate Limits")).toBeVisible();
   });
 
   it("changes tool response strategy to summarize", async () => {
@@ -585,7 +634,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
+    await openSection(user, "Tool Response Limits");
     await user.selectOptions(
       screen.getByTestId("tool-response-strategy"),
       "summarize"
@@ -611,8 +660,8 @@ describe("LlmEditor", () => {
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
     await openSection(user, "Budget & Costs");
-    expect(screen.getByText("Cost Tracking")).toBeInTheDocument();
-    expect(screen.getByText("Tool Caching")).toBeInTheDocument();
+    expect(screen.getByText("Cost Tracking")).toBeVisible();
+    expect(screen.getByText("Tool Caching")).toBeVisible();
   });
 
   // ── System prompt preview ───────────────────────────────────────────────────
@@ -626,7 +675,7 @@ describe("LlmEditor", () => {
     expect(toggle).toHaveTextContent("Preview");
     await user.click(toggle);
     // After clicking, should switch to "Edit" label
-    expect(screen.getByText("Edit")).toBeInTheDocument();
+    expect(screen.getByText("Edit")).toBeVisible();
   });
 
   // ── ReadOnly mode ───────────────────────────────────────────────────────────
@@ -670,7 +719,7 @@ describe("LlmEditor", () => {
 
   // ── Pre/Post Instructions ──────────────────────────────────────────────────
 
-  it("shows Pre/Post Instructions section when configured", () => {
+  it("shows Pre/Post Instructions section when configured", async () => {
     const config: LlmConfig = {
       tasks: [
         {
@@ -690,12 +739,13 @@ describe("LlmEditor", () => {
       ],
     };
     renderWithProviders(<LlmEditor data={config} onChange={onChange} />);
-    expect(screen.getByTestId("pre-post-section")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "advanced");
+    expect(screen.getByTestId("pre-post-section")).toBeVisible();
   });
 
   // ── Counterweight strict mode ────────────────────────────────────────────
 
-  it("shows strict mode info banner when level is strict", () => {
+  it("shows strict mode info banner when level is strict", async () => {
     const strictConfig: LlmConfig = {
       tasks: [
         {
@@ -713,15 +763,17 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={strictConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "safety");
     expect(
       screen.getByText(/Strict mode is automatically downgraded/i)
-    ).toBeInTheDocument();
+    ).toBeVisible();
   });
 
-  it("does not show strict mode info when level is cautious", () => {
+  it("does not show strict mode info when level is cautious", async () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "safety");
     expect(
       screen.queryByText(/Strict mode is automatically downgraded/i)
     ).not.toBeInTheDocument();
@@ -729,16 +781,17 @@ describe("LlmEditor", () => {
 
   // ── Counterweight custom instructions ────────────────────────────────────
 
-  it("shows custom instructions hint when none exist", () => {
+  it("shows custom instructions hint when none exist", async () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "safety");
     expect(
       screen.getByText("Leave empty to use the built-in preset for the selected level.")
-    ).toBeInTheDocument();
+    ).toBeVisible();
   });
 
-  it("shows custom instructions override banner when instructions exist", () => {
+  it("shows custom instructions override banner when instructions exist", async () => {
     const configWithCustom: LlmConfig = {
       tasks: [
         {
@@ -756,9 +809,10 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={configWithCustom} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "safety");
     expect(
       screen.getByText("Custom instructions override the preset level text entirely.")
-    ).toBeInTheDocument();
+    ).toBeVisible();
   });
 
   it("adds a custom counterweight instruction", async () => {
@@ -766,6 +820,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(user, "safety");
     await user.click(screen.getByText("Add Instruction"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -782,7 +837,7 @@ describe("LlmEditor", () => {
 
   // ── Identity masking empty rules warning ─────────────────────────────────
 
-  it("shows empty rules warning when masking enabled with no rules", () => {
+  it("shows empty rules warning when masking enabled with no rules", async () => {
     const maskingNoRules: LlmConfig = {
       tasks: [
         {
@@ -799,15 +854,17 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={maskingNoRules} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "safety");
     expect(
       screen.getByText(/Masking is enabled but has no rules/i)
-    ).toBeInTheDocument();
+    ).toBeVisible();
   });
 
-  it("does not show empty rules warning when rules exist", () => {
+  it("does not show empty rules warning when rules exist", async () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(userEvent.setup(), "safety");
     expect(
       screen.queryByText(/Masking is enabled but has no rules/i)
     ).not.toBeInTheDocument();
@@ -818,6 +875,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(user, "safety");
     await user.click(screen.getByText("Add Rule"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -867,7 +925,7 @@ describe("LlmEditor", () => {
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
     await openSection(user, "Budget & Costs");
-    expect(screen.getByDisplayValue("5")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("5")).toBeVisible();
   });
 
   it("shows cost tracking checkbox checked", async () => {
@@ -876,7 +934,7 @@ describe("LlmEditor", () => {
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
     await openSection(user, "Budget & Costs");
-    expect(screen.getByText("Cost Tracking")).toBeInTheDocument();
+    expect(screen.getByText("Cost Tracking")).toBeVisible();
   });
 
   it("shows tool caching checkbox checked", async () => {
@@ -885,7 +943,7 @@ describe("LlmEditor", () => {
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
     await openSection(user, "Budget & Costs");
-    expect(screen.getByText("Tool Caching")).toBeInTheDocument();
+    expect(screen.getByText("Tool Caching")).toBeVisible();
   });
 
   it("shows max tool iterations input", async () => {
@@ -903,8 +961,8 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={configWithMaxIter} onChange={onChange} />
     );
-    await openSection(user, "Execution");
-    expect(screen.getByDisplayValue("15")).toBeInTheDocument();
+    await openSection(user, "Tool-call limits");
+    expect(screen.getByDisplayValue("15")).toBeVisible();
   });
 
   // ── Execution section: rate limiting ─────────────────────────────────────
@@ -914,8 +972,8 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
-    expect(screen.getByDisplayValue("100")).toBeInTheDocument();
+    await openSection(user, "Tool-call limits");
+    expect(screen.getByDisplayValue("100")).toBeVisible();
   });
 
   it("shows per-tool rate limit entries", async () => {
@@ -923,9 +981,9 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
-    expect(screen.getByDisplayValue("my_tool")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("50")).toBeInTheDocument();
+    await openSection(user, "Tool-call limits");
+    expect(screen.getByDisplayValue("my_tool")).toBeVisible();
+    expect(screen.getByDisplayValue("50")).toBeVisible();
   });
 
   it("adds a tool rate limit entry", async () => {
@@ -933,7 +991,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
+    await openSection(user, "Tool-call limits");
     await user.click(screen.getByText("Add Tool Rate"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -956,9 +1014,10 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
-    expect(screen.getByDisplayValue("heavy_tool")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("10000")).toBeInTheDocument();
+    await openGroups(user, "tools");
+    await openSection(user, "Tool-call limits");
+    expect(screen.getByDisplayValue("heavy_tool")).toBeVisible();
+    expect(screen.getByDisplayValue("10000")).toBeVisible();
   });
 
   it("adds a per-tool response limit entry", async () => {
@@ -966,7 +1025,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
+    await openSection(user, "Tool Response Limits");
     await user.click(screen.getByText("Add Tool Limit"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1004,11 +1063,11 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={summarizeConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
-    expect(screen.getByDisplayValue("gpt-4o-mini")).toBeInTheDocument();
+    await openSection(user, "Tool Response Limits");
+    expect(screen.getByDisplayValue("gpt-4o-mini")).toBeVisible();
     expect(
       screen.getByText(/The summarizer uses the same provider/i)
-    ).toBeInTheDocument();
+    ).toBeVisible();
   });
 
   it("does not show summarizer model input when strategy is truncate", async () => {
@@ -1016,7 +1075,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
+    await openSection(user, "Tool Response Limits");
     expect(
       screen.queryByText(/The summarizer uses the same provider/i)
     ).not.toBeInTheDocument();
@@ -1029,6 +1088,7 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={safetyConfig} onChange={onChange} />
     );
+    await openGroups(user, "safety");
     await user.selectOptions(screen.getByTestId("counterweight-placement"), "prefix");
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1048,24 +1108,26 @@ describe("LlmEditor", () => {
     renderWithProviders(
       <LlmEditor data={executionConfig} onChange={onChange} />
     );
-    await openSection(user, "Execution");
-    expect(screen.getByText("Tool Response Limits")).toBeInTheDocument();
+    await openSection(user, "Tool-call limits");
+    expect(screen.getByText("Tool Response Limits")).toBeVisible();
   });
 
   // ── A2A agent name and timeout ───────────────────────────────────────────
 
-  it("shows A2A agent display name", () => {
+  it("shows A2A agent display name", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
-    expect(screen.getByDisplayValue("Remote Agent")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "tools");
+    expect(screen.getByDisplayValue("Remote Agent")).toBeVisible();
   });
 
-  it("shows A2A agent timeout value", () => {
+  it("shows A2A agent timeout value", async () => {
     renderWithProviders(
       <LlmEditor data={agentConfig} onChange={onChange} />
     );
-    expect(screen.getByDisplayValue("30000")).toBeInTheDocument();
+    await openGroups(userEvent.setup(), "tools");
+    expect(screen.getByDisplayValue("30000")).toBeVisible();
   });
 
   // ── Provider select ──────────────────────────────────────────────────────
@@ -1118,7 +1180,7 @@ describe("LlmEditor", () => {
     );
     expect(screen.getByTestId("self-hosted-endpoint-hint")).toHaveTextContent("Add a baseUrl parameter");
     expect(screen.queryByTestId("compatible-endpoint-hint")).not.toBeInTheDocument();
-    expect(screen.getByText("API key (optional)")).toBeInTheDocument();
+    expect(screen.getByText("API key (optional)")).toBeVisible();
     view.unmount();
 
     renderWithProviders(
@@ -1250,14 +1312,14 @@ describe("LlmEditor model fields", () => {
     );
     expect(screen.getByTestId("llm-model-name")).toHaveValue("gpt-5.4");
     expect(screen.getByTestId("llm-temperature")).toHaveValue("0.3");
-    expect(screen.getByTestId("llm-param-apiKey")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-param-apiKey")).toBeVisible();
   });
 
   it("ties a visible label to each field", () => {
     renderWithProviders(<LlmEditor data={task({ systemMessage: "", modelName: "m" })} onChange={onChange} />);
     expect(screen.getByLabelText("Model")).toBe(screen.getByTestId("llm-model-name"));
     expect(screen.getByLabelText("Temperature")).toBe(screen.getByTestId("llm-temperature"));
-    expect(screen.getByLabelText("API key")).toBeInTheDocument();
+    expect(screen.getByLabelText("API key")).toBeVisible();
   });
 
   it("edits the model and temperature in place", async () => {
@@ -1295,8 +1357,9 @@ describe("LlmEditor model fields", () => {
     renderWithProviders(
       <LlmEditor data={task({ systemMessage: "", modelName: "m", temperature: "0.5", topP: "0.9", timeout: "30" })} onChange={onChange} />,
     );
+    await openGroups(user, "advanced", "model");
     await openSection(user, "Other parameters");
-    expect(screen.getByDisplayValue("timeout")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("timeout")).toBeVisible();
     // topP is catalogued for openai: the Model settings panel owns it.
     expect(screen.queryByDisplayValue("topP")).not.toBeInTheDocument();
     expect(screen.getByTestId("llm-model-settings-param-topP-input")).toHaveValue(0.9);
@@ -1306,12 +1369,12 @@ describe("LlmEditor model fields", () => {
 
   it("warns when there is no model", () => {
     renderWithProviders(<LlmEditor data={task({ systemMessage: "" })} onChange={onChange} />);
-    expect(screen.getByTestId("llm-model-missing")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-model-missing")).toBeVisible();
   });
 
   it("warns when the task has no trigger action", () => {
     renderWithProviders(<LlmEditor data={task({ systemMessage: "", modelName: "m" }, "openai", [])} onChange={onChange} />);
-    expect(screen.getByTestId("llm-no-actions-warning")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-no-actions-warning")).toBeVisible();
   });
 
   it("does not warn when an action is set", () => {
@@ -1361,18 +1424,18 @@ describe("LlmEditor model fields", () => {
     expect(lastTask().parameters).toMatchObject({ [modelKey as string]: "mx" });
     expect(lastTask().parameters).not.toHaveProperty(modelKey === "modelName" ? "model" : "modelName");
     if (credentialKey) {
-      expect(screen.getByTestId(`llm-param-${credentialKey}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`llm-param-${credentialKey}`)).toBeVisible();
     } else {
       expect(screen.queryByTestId("llm-param-apiKey")).not.toBeInTheDocument();
     }
-    expect(screen.getByTestId("llm-temperature")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-temperature")).toBeVisible();
   });
 
   it("keeps a stray apiKey visible in the grid on a provider that ignores it", async () => {
     const user = userEvent.setup();
     renderWithProviders(<LlmEditor data={task({ systemMessage: "", model: "llama3", apiKey: "leftover" }, "ollama")} onChange={onChange} />);
     await openSection(user, "Other parameters");
-    expect(screen.getByDisplayValue("apiKey")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("apiKey")).toBeVisible();
   });
 
   it("carries the model value to the key the new provider reads", async () => {
@@ -1386,7 +1449,7 @@ describe("LlmEditor model fields", () => {
   it("commits an action typed but not yet added when focus leaves the box", async () => {
     const user = userEvent.setup();
     renderWithProviders(<LlmEditor data={task({ systemMessage: "", modelName: "m" })} onChange={onChange} />);
-    await user.type(screen.getByRole("textbox", { name: "Trigger Actions" }), "chat");
+    await user.type(screen.getByRole("textbox", { name: "When it runs (trigger actions)" }), "chat");
     await user.tab();
     expect(lastTask().actions).toEqual(["send_message", "chat"]);
   });
@@ -1399,10 +1462,11 @@ describe("LlmEditor model settings panel", () => {
   });
   const lastTask = () => (onChange.mock.lastCall![0] as LlmConfig).tasks[0]!;
 
-  it("shows the catalog panel under the Model section, without repeating temperature", () => {
+  it("shows the catalog panel under the Model section, without repeating temperature", async () => {
     renderWithProviders(<LlmEditor data={task({ systemMessage: "", modelName: "gpt-4o" })} onChange={onChange} />);
+    await openGroup(userEvent.setup(), "model");
     expect(screen.getByTestId("llm-model-settings")).toHaveAttribute("data-provider", "openai");
-    expect(screen.getByTestId("llm-model-settings-param-topP")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-model-settings-param-topP")).toBeVisible();
     expect(screen.queryByTestId("llm-model-settings-param-temperature")).not.toBeInTheDocument();
   });
 
@@ -1411,6 +1475,7 @@ describe("LlmEditor model settings panel", () => {
     renderWithProviders(<LlmEditor data={task({ systemMessage: "", modelName: "gpt-5", temperature: "0.7" })} onChange={onChange} />);
     expect(screen.getByTestId("llm-temperature-verdict")).toHaveAttribute("data-state", "rejected");
     expect(screen.getByTestId("llm-temperature")).toBeDisabled();
+    await openGroup(user, "model");
     expect(screen.getByTestId("llm-model-settings-dropped")).toHaveAttribute("data-count", "1");
     // The summary jumps to it; the field is locked, so its Remove button takes focus.
     await user.click(screen.getByTestId("llm-model-settings-dropped"));
@@ -1422,12 +1487,14 @@ describe("LlmEditor model settings panel", () => {
   it("writes a panel setting into the task's parameters", async () => {
     const user = userEvent.setup();
     renderWithProviders(<LlmEditor data={task({ systemMessage: "", modelName: "gpt-5.4" })} onChange={onChange} />);
+    await openGroup(user, "model");
     await user.selectOptions(screen.getByTestId("llm-model-settings-param-reasoningEffort-input"), "low");
     expect(lastTask().parameters).toMatchObject({ modelName: "gpt-5.4", reasoningEffort: "low" });
   });
 
-  it("does not render the panel in read-only mode with editable controls", () => {
+  it("does not render the panel in read-only mode with editable controls", async () => {
     renderWithProviders(<LlmEditor data={task({ systemMessage: "", modelName: "gpt-4o", seed: "4" })} onChange={onChange} readOnly />);
+    await openGroups(userEvent.setup(), "model");
     expect(screen.getByTestId("llm-model-settings-param-seed-input")).toHaveAttribute("readonly");
     expect(screen.queryByTestId("llm-model-settings-param-seed-reset")).not.toBeInTheDocument();
   });

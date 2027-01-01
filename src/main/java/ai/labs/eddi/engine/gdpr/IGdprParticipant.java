@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.gdpr;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -35,6 +36,58 @@ public interface IGdprParticipant {
      *             incomplete
      */
     long erase(String userId) throws Exception;
+
+    /**
+     * What one {@link #eraseReporting} did.
+     *
+     * @param removed
+     *            how many records were removed, as {@link #erase} returns it
+     * @param outstanding
+     *            data of this person that is still there although the step
+     *            finished: its removal is on record and is made later without the
+     *            erasure being repeated. One sentence per item: where it is, what
+     *            it waits for and who can change that. No identifier of the person
+     */
+    record Erased(long removed, List<String> outstanding) {
+        public Erased {
+            outstanding = outstanding == null ? List.of() : List.copyOf(outstanding);
+        }
+    }
+
+    /**
+     * Thrown by {@link #eraseReporting} when the step failed for part of the data:
+     * the step is reported as failed like after any other exception, and what the
+     * rest of it left {@link Erased#outstanding() outstanding} is reported too.
+     */
+    class PartlyErasedException extends IllegalStateException {
+
+        private final transient List<String> outstanding;
+
+        public PartlyErasedException(String message, Collection<String> outstanding, Throwable cause) {
+            super(message, cause);
+            this.outstanding = List.copyOf(outstanding);
+        }
+
+        /** As {@link Erased#outstanding()}. */
+        public List<String> outstanding() {
+            return outstanding == null ? List.of() : outstanding;
+        }
+    }
+
+    /**
+     * {@link #erase}, and what of this very erasure is still owed. A non-empty
+     * {@link Erased#outstanding()} makes the erasure incomplete
+     * ({@link GdprDeletionResult#complete()}) without failing the step, so the rest
+     * of the cascade still runs. This is what the erasure calls; a participant that
+     * can leave something owed overrides it.
+     *
+     * @throws Exception
+     *             as {@link #erase}; a {@link PartlyErasedException} when something
+     *             is outstanding as well
+     */
+    default Erased eraseReporting(String userId) throws Exception {
+        return new Erased(erase(userId), List.of());
+    }
 
     /**
      * What is held about {@code userId}, in a form that serialises to JSON, or
@@ -82,6 +135,24 @@ public interface IGdprParticipant {
      * nothing. Empty by default.
      */
     default List<String> notices(String userId, Operation operation) throws Exception {
+        return List.of();
+    }
+
+    /**
+     * What this participant <b>kept</b> although it names, or may contain, the
+     * person — one display string per item a human has to look at, because no code
+     * can tell whether it holds their data (a document they contributed to a team's
+     * library). Returned to the caller in {@link GdprDeletionResult#reviewItems()}.
+     * <p>
+     * Called after a successful {@link #erase}, on the same singleton that serves
+     * every other erasure: answer it from what is stored, never from a field
+     * {@code erase} filled in, so that concurrent erasures cannot see each other's
+     * items and a repeated erasure lists them again. No user id in an item. Unlike
+     * {@link #notices}, a failure fails the step ({@code <name>ReviewItems}): the
+     * counts of the erasure stand, but the caller must not take a list that could
+     * not be read for an empty one. Empty by default.
+     */
+    default List<String> reviewItems(String userId) throws Exception {
         return List.of();
     }
 

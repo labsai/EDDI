@@ -33,6 +33,8 @@ describe("rolesForScreen", () => {
     ["/manage/quotas", [ROLE_ADMIN]],
     ["/manage/orphans", [ROLE_ADMIN]],
     ["/manage/gdpr", [ROLE_ADMIN]],
+    // IRestDocumentLibrary admits eddi-user too, who has Workforce for it.
+    ["/manage/team-libraries", [ROLE_ADMIN, ROLE_EDITOR]],
     // IRestBrandingAdmin: eddi-admin only.
     ["/manage/branding", [ROLE_ADMIN]],
     // IRestConnectionStore: descriptors and reads admit eddi-editor too.
@@ -75,7 +77,7 @@ describe("rolesForScreen", () => {
   });
 
   it("leaves the per-user and shared screens open to any role", () => {
-    for (const path of ["/manage/linked-accounts", "/manage/conversations", "/manage/conversationview/c1", "/manage/updates"]) {
+    for (const path of ["/manage/linked-accounts", "/manage/conversations", "/manage/conversationview/c1"]) {
       expect(rolesForScreen(path)).toBeNull();
     }
   });
@@ -129,12 +131,12 @@ describe("the permission map, one role at a time", () => {
     }
   });
 
-  it("viewer holds exactly one Manager capability: the cluster console, read-only", () => {
-    expect(allowed([ROLE_VIEWER])).toEqual(["cluster.read"]);
+  it("viewer holds two Manager capabilities: the cluster console, read-only, and the update check", () => {
+    expect(allowed([ROLE_VIEWER])).toEqual(["cluster.read", "updates.read"]);
   });
 
   it("user holds approvals and their own data, nothing that authors", () => {
-    expect(allowed([ROLE_USER])).toEqual(["approvals.decide", "userdata.own"]);
+    expect(allowed([ROLE_USER])).toEqual(["approvals.decide", "workforce.use", "userdata.own", "updates.read"]);
   });
 
   it("approver decides approvals and reads oversight", () => {
@@ -151,6 +153,24 @@ describe("the permission map, one role at a time", () => {
   });
 });
 
+describe("the Updates page", () => {
+  const updates = (roles: string[], authDisabled = false) => mayUse(rolesForScreen("/manage/updates"), roles, authDisabled);
+
+  it("is hidden from a role that cannot read the update check", () => {
+    expect(updates([ROLE_APPROVER])).toBe(false);
+  });
+
+  it("stays for an approver who also holds a role that can", () => {
+    expect(updates([ROLE_APPROVER, ROLE_USER])).toBe(true);
+    for (const role of [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER, ROLE_VIEWER]) expect(updates([role])).toBe(true);
+  });
+
+  it("stays with auth off or unknown roles", () => {
+    expect(updates([ROLE_APPROVER], true)).toBe(true);
+    expect(updates(["default-roles-eddi"])).toBe(true);
+  });
+});
+
 describe("homePathForRoles — the explicit role wins over the realm's default eddi-user", () => {
   it.each([
     [["eddi-viewer", "eddi-user", "default-roles-eddi"], "/manage/coordinator"],
@@ -163,10 +183,10 @@ describe("homePathForRoles — the explicit role wins over the realm's default e
     expect(homePathForRoles(roles)).toBe(path);
   });
 
-  it("the realistic viewer token holds the cluster console and nothing else of the Manager", () => {
+  it("the realistic viewer token holds the cluster console and the update check, nothing else of the Manager", () => {
     const viewer = ["eddi-viewer", "eddi-user", "default-roles-eddi"];
     const held = (Object.keys(CAPABILITY_ROLES) as Capability[]).filter((c) => mayDo(c, viewer, false));
-    expect(held).toEqual(["approvals.decide", "cluster.read", "userdata.own"]);
+    expect(held).toEqual(["approvals.decide", "workforce.use", "cluster.read", "userdata.own", "updates.read"]);
   });
 });
 

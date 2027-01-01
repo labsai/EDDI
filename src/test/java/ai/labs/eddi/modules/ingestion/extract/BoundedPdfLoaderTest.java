@@ -6,8 +6,10 @@ package ai.labs.eddi.modules.ingestion.extract;
 
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
+import org.apache.pdfbox.cos.COSDocument;
 import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.io.RandomAccessReadBuffer;
+import org.apache.pdfbox.pdfparser.BruteForceParser;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.DisplayName;
@@ -19,10 +21,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -225,6 +230,191 @@ public class BoundedPdfLoaderTest {
                 + " objects"), refused.getMessage());
         assertTrue(new PdfTextExtractor().extract(spaceWidthInObjectStreamPdf(1), ExtractionLimits.defaults())
                 .contains("Hello"));
+    }
+
+    @Test
+    @DisplayName("an intact file packed with obj markers is refused before a dangling reference sends PDFBox scanning for them")
+    void markerSoupBehindDanglingReference() throws IOException {
+        // The table is valid, so the resolver sees five entries. The page also names
+        // object 6, which the table lacks: reading it makes PDFBox brute-force scan
+        // the file and keep every marker it finds, after the resolver is gone.
+        byte[] pdf = markerSoupPdf(50);
+
+        var refused = assertThrows(UnreadableDocumentException.class, () -> BoundedPdfLoader
+                .load(new RandomAccessReadBuffer(pdf), IOUtils.createMemoryOnlyStreamCache(), 20, true));
+        assertTrue(refused.getMessage().contains("declares more than 20 objects"), refused.getMessage());
+
+        try (PDDocument document = BoundedPdfLoader.load(new RandomAccessReadBuffer(pdf),
+                IOUtils.createMemoryOnlyStreamCache(), 100, true)) {
+            assertEquals("Hello", new PDFTextStripper().getText(document).strip());
+        }
+    }
+
+    @Test
+    @DisplayName("the marker count finds obj after whitespace, and apart from those xref after whitespace and /XRef")
+    void markerCount() throws IOException {
+        assertEquals(0, count("endobj startxref /Xref 1 0obj axref"));
+        assertEquals(2, count("1 0 obj\nendobj\nxref\n2 0\tobj"), "objects and tables are counted apart");
+        assertEquals(3, count("\nxref\n<</Type/XRef>>\nxref 1 0 obj"), "the larger of the two counts");
+        assertEquals(1, count("obj"), "a marker at offset 0 is over-counted, never missed");
+        // a marker straddling the 64 KiB read buffer
+        byte[] straddling = new byte[64 * 1024 + 8];
+        Arrays.fill(straddling, (byte) 'a');
+        System.arraycopy(" obj".getBytes(StandardCharsets.US_ASCII), 0, straddling, 64 * 1024 - 2, 4);
+        var source = new RandomAccessReadBuffer(straddling);
+        assertEquals(1, BoundedPdfLoader.countRepairMarkers(source));
+        assertEquals(0, source.getPosition());
+    }
+
+    @Test
+    @DisplayName("for every byte before obj, the marker count is never below what PDFBox's scan stores")
+    void markerCountAgreesWithPdfBoxForEveryByte() throws IOException {
+        int storedWithSecondMarker = 0;
+        for (int b = 0; b < 256; b++) {
+            byte[] bytes = ("%PDF-1.4\n1 0" + (char) b + "obj\nendobj\n2 0 obj\nendobj\n%%EOF\n")
+                    .getBytes(StandardCharsets.ISO_8859_1);
+            long counted = BoundedPdfLoader.countRepairMarkers(new RandomAccessReadBuffer(bytes));
+            int stored = objectsPdfBoxScanFinds(bytes);
+            assertTrue(counted >= stored, "byte " + b + ": counted " + counted + " < stored " + stored);
+            storedWithSecondMarker += stored == 2 ? 1 : 0;
+        }
+        assertEquals(6, storedWithSecondMarker, "PDFBox reads exactly six bytes as whitespace before obj");
+    }
+
+    @Test
+    @DisplayName("on random marker soup, the marker count is never below what PDFBox's scan stores")
+    void markerCountBoundsPdfBoxScan() throws IOException {
+        var random = new Random(1530);
+        String[] pieces = {"1", "23", "0", " ", "\n", "\r", "\t", "\f", "\0", "obj", "endobj", "o", "b", "j", "x", "%",
+                "e", "ndo", "7 0 obj", "12 0\nobj", "3 1\r\nobj", "44 0 obj\n<<>>\nendobj\n"};
+        long storedInAll = 0;
+        for (int round = 0; round < 500; round++) {
+            var soup = new StringBuilder("%PDF-1.4\n");
+            for (int i = 0, n = 50 + random.nextInt(400); i < n; i++) {
+                if (random.nextInt(8) == 0) {
+                    // an object number and generation, then any byte at all before "obj"
+                    soup.append(random.nextInt(1000)).append(' ').append(random.nextInt(10)).append(' ')
+                            .append((char) random.nextInt(256)).append("obj");
+                } else {
+                    soup.append(pieces[random.nextInt(pieces.length)]);
+                }
+            }
+            if (random.nextBoolean()) {
+                soup.append("\nendobj\n%%EOF\n");
+            }
+            byte[] bytes = soup.toString().getBytes(StandardCharsets.ISO_8859_1);
+            long counted = BoundedPdfLoader.countRepairMarkers(new RandomAccessReadBuffer(bytes));
+            int stored = objectsPdfBoxScanFinds(bytes);
+            assertTrue(counted >= stored, "counted " + counted + " < stored " + stored + " for " + soup);
+            storedInAll += stored;
+        }
+        assertTrue(storedInAll > 1_000, "the soup must give PDFBox's scan markers to find; it found " + storedInAll);
+    }
+
+    @Test
+    @DisplayName("PDFBox lists no more xref offsets than were counted, but for one partial match at the end of the file")
+    void markerCountBoundsPdfBoxTableOffsets() throws Exception {
+        int listedInAll = 0;
+        for (int b = 0; b < 256; b++) {
+            byte[] bytes = ("%PDF-1.4\nabc" + (char) b + "xref\nstartxref\n9\nxref\n%%EOF\n")
+                    .getBytes(StandardCharsets.ISO_8859_1);
+            long counted = BoundedPdfLoader.countRepairMarkers(new RandomAccessReadBuffer(bytes));
+            int listed = tableOffsetsPdfBoxScanFinds(bytes);
+            assertTrue(counted >= listed, "byte " + b + ": counted " + counted + " < listed " + listed);
+            listedInAll += listed;
+        }
+        assertEquals(256 + 6, listedInAll, "one xref in every file, and a second after each of six whitespace bytes");
+
+        assertEquals(0, count("%PDF-1.4\nabc\nxre"));
+        assertEquals(1, tableOffsetsPdfBoxScanFinds("%PDF-1.4\nabc\nxre".getBytes(StandardCharsets.ISO_8859_1)));
+    }
+
+    @Test
+    @DisplayName("a strict parse never runs the repair scan, so its markers are not counted")
+    void strictParseIsNotCounted() throws IOException {
+        try (PDDocument document = BoundedPdfLoader.load(new RandomAccessReadBuffer(markerSoupPdf(50)),
+                IOUtils.createMemoryOnlyStreamCache(), 20, false)) {
+            assertEquals(1, document.getNumberOfPages());
+        }
+    }
+
+    @Test
+    @DisplayName("a source that ends before its length is an error, not a lower count")
+    void shortReadIsAnError() {
+        var source = new RandomAccessReadBuffer("1 0 obj".getBytes(StandardCharsets.US_ASCII)) {
+            @Override
+            public int read(byte[] b, int offset, int length) {
+                return -1;
+            }
+        };
+        var failure = assertThrows(IOException.class, () -> BoundedPdfLoader.countRepairMarkers(source));
+        assertTrue(failure.getMessage().contains("Read 0 of 7 bytes"), failure.getMessage());
+    }
+
+    private static int tableOffsetsPdfBoxScanFinds(byte[] bytes) throws Exception {
+        // private in PDFBox, and nothing it exposes returns the list
+        Method search = BruteForceParser.class.getDeclaredMethod("bfSearchForXRefTables");
+        search.setAccessible(true);
+        try (var document = new COSDocument()) {
+            return ((List<?>) search.invoke(new BruteForceParser(new RandomAccessReadBuffer(bytes), document))).size();
+        }
+    }
+
+    private static long count(String text) throws IOException {
+        return BoundedPdfLoader.countRepairMarkers(
+                new RandomAccessReadBuffer(text.getBytes(StandardCharsets.ISO_8859_1)));
+    }
+
+    private static int objectsPdfBoxScanFinds(byte[] bytes) throws IOException {
+        try (var document = new COSDocument()) {
+            return new ExposedBruteForceParser(new RandomAccessReadBuffer(bytes), document).objectsFound();
+        }
+    }
+
+    /** PDFBox's brute-force parser, with the map its scan fills made visible. */
+    private static final class ExposedBruteForceParser extends BruteForceParser {
+        ExposedBruteForceParser(RandomAccessReadBuffer source, COSDocument document) throws IOException {
+            super(source, document);
+        }
+
+        int objectsFound() throws IOException {
+            return getBFCOSObjectOffsets().size();
+        }
+    }
+
+    /**
+     * A valid five-object file whose page also names object 6, which its table
+     * lacks, with a comment holding {@code markers} distinct {@code N 0 obj}
+     * markers before the table.
+     */
+    static byte[] markerSoupPdf(int markers) {
+        List<String> objects = List.of(
+                PAGE_OBJECTS.get(0),
+                PAGE_OBJECTS.get(1),
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents[4 0 R 6 0 R]/Resources<</Font<</F1 5 0 R>>>>>>",
+                PAGE_OBJECTS.get(3),
+                PAGE_OBJECTS.get(4));
+        var out = new ByteArrayOutputStream();
+        write(out, "%PDF-1.4\n");
+        long[] offsets = new long[objects.size()];
+        for (int i = 0; i < objects.size(); i++) {
+            offsets[i] = out.size();
+            write(out, (i + 1) + " 0 obj\n" + objects.get(i) + "\nendobj\n");
+        }
+        var soup = new StringBuilder("%");
+        for (int i = 0; i < markers; i++) {
+            soup.append(1000 + i).append(" 0 obj");
+        }
+        write(out, soup + "\n");
+        int xref = out.size();
+        var table = new StringBuilder("xref\n0 ").append(objects.size() + 1).append("\n0000000000 65535 f \n");
+        for (long offset : offsets) {
+            table.append(String.format("%010d 00000 n \n", offset));
+        }
+        table.append("trailer<</Size ").append(objects.size() + 1).append("/Root 1 0 R>>\nstartxref\n").append(xref)
+                .append("\n%%EOF\n");
+        write(out, table.toString());
+        return out.toByteArray();
     }
 
     /**

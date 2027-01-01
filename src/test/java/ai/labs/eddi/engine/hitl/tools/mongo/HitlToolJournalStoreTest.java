@@ -129,6 +129,41 @@ class HitlToolJournalStoreTest {
         verify(collection).dropIndex("idx_journal_ttl_claimed");
     }
 
+    @Test
+    @DisplayName("a claim carries no retention anchor, so its entry cannot expire while the pause can still be decided")
+    void aClaimStartsNoRetention() {
+        store.tryClaim("conv-1", "epoch-1", "call-1", "toolA", "user-1");
+
+        var inserted = ArgumentCaptor.forClass(Document.class);
+        verify(collection).insertOne(inserted.capture());
+        assertFalse(inserted.getValue().containsKey("claimedAt"), inserted.getValue().toString());
+    }
+
+    @Test
+    @DisplayName("startRetention dates the entries of exactly that pause")
+    void startRetentionDatesThePausesEntries() {
+        store.startRetention("conv-1", "epoch-1");
+
+        var filter = ArgumentCaptor.forClass(Bson.class);
+        var update = ArgumentCaptor.forClass(Bson.class);
+        verify(collection).updateMany(filter.capture(), update.capture());
+        var codecs = MongoClientSettings.getDefaultCodecRegistry();
+        String rendered = filter.getValue().toBsonDocument(Document.class, codecs).toJson();
+        assertTrue(rendered.contains("conv-1") && rendered.contains("epoch-1"), rendered);
+        assertTrue(update.getValue().toBsonDocument(Document.class, codecs).getDocument("$set").containsKey("claimedAt"));
+    }
+
+    @Test
+    @DisplayName("releaseClaim removes the claim of that call only, and never a completed entry")
+    void releaseClaimRemovesOnlyAnOpenClaim() {
+        store.releaseClaim("conv-1", "epoch-1", "call-1");
+
+        var filter = ArgumentCaptor.forClass(Bson.class);
+        verify(collection).deleteOne(filter.capture());
+        String rendered = filter.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
+        assertTrue(rendered.contains("call-1") && rendered.contains("EXECUTING"), rendered);
+    }
+
     @Nested
     @DisplayName("reconcileRetention")
     class ReconcileRetention {
@@ -241,16 +276,15 @@ class HitlToolJournalStoreTest {
         }
 
         @Test
-        @DisplayName("writes claimedAt as a java.util.Date so the TTL monitor honors it")
+        @DisplayName("startRetention writes claimedAt as a java.util.Date so the TTL monitor honors it")
         void writesClaimedAtAsDate() {
-            store.tryClaim("conv-1", "epoch-1", "call-1", "toolA", "user-1");
+            store.startRetention("conv-1", "epoch-1");
 
-            var docCaptor = ArgumentCaptor.forClass(Document.class);
-            verify(collection).insertOne(docCaptor.capture());
-            Object claimedAt = docCaptor.getValue().get("claimedAt");
-            assertNotNull(claimedAt, "every entry must carry claimedAt for TTL expiry");
-            assertInstanceOf(Date.class, claimedAt,
-                    "claimedAt must be a BSON Date (java.util.Date) — an int64 is ignored by the TTL monitor");
+            var update = ArgumentCaptor.forClass(Bson.class);
+            verify(collection).updateMany(any(Bson.class), update.capture());
+            BsonDocument set = update.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry())
+                    .getDocument("$set");
+            assertTrue(set.get("claimedAt").isDateTime(), "an int64 is ignored by the TTL monitor: " + set.toJson());
         }
 
         @Test

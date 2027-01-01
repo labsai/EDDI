@@ -142,7 +142,7 @@ function WorkforceCard({
           const newId = parseIdFromLocation(data.location);
           if (newId && newId.length > 0) {
             toast.success(
-              t("Workforce.card.duplicated", "Task Force duplicated"),
+              t("Workforce.card.duplicated", "Team duplicated"),
               {
                 action: {
                   label: t("Workforce.card.openSettings", "Open Settings"),
@@ -152,13 +152,13 @@ function WorkforceCard({
             );
           } else {
             toast.success(
-              t("Workforce.card.duplicated", "Task Force duplicated"),
+              t("Workforce.card.duplicated", "Team duplicated"),
             );
           }
         },
         onError: () =>
           toast.error(
-            t("Workforce.dashboard.duplicateError", "Failed to duplicate task force"),
+            t("Workforce.dashboard.duplicateError", "Failed to duplicate team"),
           ),
       },
     );
@@ -170,14 +170,14 @@ function WorkforceCard({
       {
         onSuccess: () => {
           toast.success(
-            t("Workforce.dashboard.deleteSuccess", "Task Force deleted"),
+            t("Workforce.dashboard.deleteSuccess", "Team deleted"),
           );
           setDeleteOpen(false);
           setDeletePermanently(false);
         },
         onError: () =>
           toast.error(
-            t("Workforce.dashboard.deleteError", "Failed to delete task force"),
+            t("Workforce.dashboard.deleteError", "Failed to delete team"),
           ),
       },
     );
@@ -208,7 +208,7 @@ function WorkforceCard({
                 </span>
               )}
               <h3 className="min-w-0 flex-1 text-base font-semibold text-foreground line-clamp-1">
-                {name || t("Workforce.card.untitled", "Untitled Task Force")}
+                {name || t("Workforce.card.untitled", "Untitled team")}
               </h3>
               {/* Pin toggle + Quick actions dropdown */}
               <div className="flex items-center gap-1 shrink-0">
@@ -325,7 +325,7 @@ function WorkforceCard({
                   <StackedAvatarsInline members={members} />
                 ) : (
                   <span className="text-xs text-muted-foreground">
-                    {t("Workforce.card.noMembers", "No experts")}
+                    {t("Workforce.card.noMembers", "No members")}
                   </span>
                 )}
               </div>
@@ -333,7 +333,7 @@ function WorkforceCard({
               {/* End — meta */}
               <div className="flex items-center gap-3 text-xs text-muted-foreground">
                 <span>
-                  {t("Workforce.card.advisorCount", "{{count}} experts", {
+                  {t("Workforce.card.advisorCount", "{{count}} members", {
                     count: members.length,
                   })}
                 </span>
@@ -355,7 +355,7 @@ function WorkforceCard({
             )}
             <div className="min-w-0 flex-1">
               <h3 className="text-sm font-semibold text-foreground line-clamp-1">
-                {name || t("Workforce.card.untitled", "Untitled Task Force")}
+                {name || t("Workforce.card.untitled", "Untitled team")}
               </h3>
               {description && (
                 <p className="mt-0.5 text-xs text-muted-foreground line-clamp-1">
@@ -386,7 +386,7 @@ function WorkforceCard({
                 <StackedAvatarsInline members={members} />
               ) : (
                 <span className="text-xs text-muted-foreground">
-                  {t("Workforce.card.noMembers", "No experts")}
+                  {t("Workforce.card.noMembers", "No members")}
                 </span>
               )}
             </div>
@@ -394,7 +394,7 @@ function WorkforceCard({
             {/* Meta */}
             <div className="hidden md:flex items-center gap-3 text-xs text-muted-foreground shrink-0">
               <span>
-                {t("Workforce.card.advisorCount", "{{count}} experts", {
+                {t("Workforce.card.advisorCount", "{{count}} members", {
                   count: members.length,
                 })}
               </span>
@@ -492,10 +492,10 @@ function WorkforceCard({
           setDeleteOpen(open);
           if (!open) setDeletePermanently(false);
         }}
-        title={t("Workforce.dashboard.deleteWorkforce", "Dissolve Task Force")}
+        title={t("Workforce.dashboard.deleteWorkforce", "Delete team")}
         description={t(
           "Workforce.dashboard.deleteConfirm",
-          "Are you sure you want to dissolve this task force? Member agents are not affected.",
+          "Are you sure you want to delete this team? Member agents are not affected.",
         )}
         confirmLabel={
           deletePermanently
@@ -510,7 +510,7 @@ function WorkforceCard({
         <PermanentDeleteOption
           checked={deletePermanently}
           onChange={setDeletePermanently}
-          consequence={t("groups.deletePermanentlyHint", "Cannot be undone: the group and its standing workspace (backlog, cadences and their schedules) are removed for good. Without this the group is only marked deleted and stays recoverable until purged.")}
+          consequence={t("groups.deletePermanentlyHint", "Cannot be undone: the team, its backlog, cadences and their schedules are removed for good. Without this the team is only marked deleted and stays recoverable until purged.")}
         />
       </AlertDialog>
     </>

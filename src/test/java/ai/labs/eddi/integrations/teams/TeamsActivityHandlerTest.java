@@ -23,7 +23,9 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChatThreadConversations;
+import ai.labs.eddi.integrations.slack.SlackHitlSupport;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
+import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore.TeamsConversationReference;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -33,7 +35,9 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -63,6 +67,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -181,7 +186,7 @@ class TeamsActivityHandlerTest {
     void personalChat() throws Exception {
         integration("dm", APP, null, "agent-dm");
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
-        verify(threads).open(eq("agent-dm"), eq("teams:" + TENANT + ":" + USER), anyString());
+        verify(threads).open(eq("agent-dm"), eq("teams:" + APP + ":" + TENANT + ":" + USER), anyString());
         verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"));
         verify(references).upsert(any());
     }
@@ -199,6 +204,33 @@ class TeamsActivityHandlerTest {
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         handler.handle(APP, message(CHANNEL + ";messageid=1700000000000", "channel", TENANT, "<at>Bot</at> what's up"));
         verify(threads).open(eq("agent-general"), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("the conversation a message opens leads back to the reference stored for it, so an approval's outcome finds its way")
+    void intentLeadsToTheStoredReference() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        integration("general", APP, CHANNEL, "agent-general");
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(answer("hi"));
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+        handler.handle(APP, message(CHANNEL + ";messageid=17", "channel", TENANT, "<at>Bot</at> hello"));
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+
+        var userIds = ArgumentCaptor.forClass(String.class);
+        var intents = ArgumentCaptor.forClass(String.class);
+        var stored = ArgumentCaptor.forClass(TeamsConversationReference.class);
+        verify(threads, times(2)).open(anyString(), userIds.capture(), intents.capture());
+        verify(references, times(2)).upsert(stored.capture());
+        for (int i = 0; i < 2; i++) {
+            var route = TeamsHitlResumeObserver.parseIntent(intents.getAllValues().get(i));
+            assertEquals(stored.getAllValues().get(i).appId(), route.appId());
+            assertEquals(stored.getAllValues().get(i).conversationId(), route.conversationId());
+            assertEquals(stored.getAllValues().get(i).tenantId(), TeamsUserIdentity.tenantOf(userIds.getAllValues().get(i)));
+        }
+        assertEquals(CHANNEL + ";messageid=17", stored.getAllValues().get(0).conversationId(), "the thread, not only its channel");
     }
 
     @Test
@@ -340,6 +372,44 @@ class TeamsActivityHandlerTest {
         verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("took longer"));
         verify(threads, never()).replaceEnded(anyString(), anyString(), anyString(), anyString(), any());
         verify(conversationService, times(1)).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    @DisplayName("text in italics said before a pause is posted; the no-text placeholder is not")
+    void italicTextBeforeAPauseIsPosted() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        var said = new AtomicReference<>("_Checking with a colleague._");
+        doAnswer(inv -> {
+            var snapshot = answer(said.get());
+            snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        said.set(SlackHitlSupport.NO_TEXT_OUTPUT);
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello again"));
+
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("_Checking with a colleague._"));
+        verify(connector, times(2)).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq(TeamsActivityHandler.AWAITING_NOTICE));
+        verify(connector, never()).sendText(any(), any(), any(), any(), eq(SlackHitlSupport.NO_TEXT_OUTPUT));
+    }
+
+    @Test
+    @DisplayName("an answer whose post was cut off is not reported as undelivered: it may be there")
+    void unknownDeliveryGetsItsOwnNotice() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(answer("The answer"));
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        when(connector.sendText(any(), any(), any(), any(), eq("The answer")))
+                .thenThrow(new TeamsDeliveryException("connection lost", new IOException("reset"), true));
+
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq(TeamsActivityHandler.DELIVERY_UNKNOWN_TEXT));
+        verify(connector, never()).sendText(any(), any(), any(), any(), eq(TeamsActivityHandler.DELIVERY_FAILED_TEXT));
     }
 
     @Test
@@ -611,7 +681,7 @@ class TeamsActivityHandlerTest {
 
         handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, ""), "a.pdf", "big.pdf"));
 
-        verify(store).store(PDF, null, "a.pdf", "conv-1", null, "teams:" + TENANT + ":" + USER);
+        verify(store).store(PDF, null, "a.pdf", "conv-1", null, "teams:" + APP + ":" + TENANT + ":" + USER);
         var input = ArgumentCaptor.forClass(InputData.class);
         verify(conversationService).say(eq("conv-1"), any(), any(), any(), input.capture(), anyBoolean(), any());
         assertEquals("Attached: a.pdf, big.pdf", input.getValue().getInput());
@@ -654,5 +724,50 @@ class TeamsActivityHandlerTest {
         verify(store).delete("ref-1", "old");
         assertEquals("store_refused", after.described().get(1).get("skipped"));
         assertEquals(List.of("b.pdf (store refused)"), after.newlySkipped(before));
+    }
+
+    @Test
+    @DisplayName("files of a message the conversation did not take are removed again; after a timeout they stay")
+    void filesOfAMessageNotTaken() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        when(store.store(any(), any(), anyString(), anyString(), any(), anyString()))
+                .thenReturn(new IAttachmentStore.Attachment("ref-1", "a.pdf", "application/pdf", PDF.length, "conv-1"));
+        TeamsFileDownloader downloader = filesHandler(store);
+        when(downloader.download(any(), any(), anyLong())).thenReturn(new TeamsFileDownloader.Outcome("a.pdf", PDF, null));
+        integration("dm", APP, null, "agent-dm", Map.of("files", "true"));
+        JsonNode sent = withFiles(message("a:personal-1", "personal", TENANT, "read this"), "a.pdf");
+
+        handler.handle(APP, sent);
+        verify(store, never()).delete(any(), any());
+
+        AtomicLong now = new AtomicLong(1_000_000L);
+        handler.clock = now::get;
+        doAnswer(inv -> {
+            now.addAndGet(60_000);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, never()).delete(any(), any());
+
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onCallerGone(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store).delete("ref-1", "conv-1");
+
+        doAnswer(inv -> {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onSkipped(snapshot);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, times(2)).delete("ref-1", "conv-1");
+
+        doThrow(mock(IConversationService.ConversationAwaitingApprovalException.class)).when(conversationService).say(anyString(), any(), any(),
+                any(), any(), anyBoolean(), any());
+        handler.handle(APP, sent);
+        verify(store, times(3)).delete("ref-1", "conv-1");
     }
 }

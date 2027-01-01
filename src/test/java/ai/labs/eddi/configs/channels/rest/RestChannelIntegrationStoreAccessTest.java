@@ -9,8 +9,15 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.security.spaces.CallerSpaces;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceTenants;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.teams.TeamsChannelType;
+import ai.labs.eddi.secrets.VaultGrantChecker;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import io.quarkus.security.ForbiddenException;
@@ -21,7 +28,9 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -115,6 +124,129 @@ class RestChannelIntegrationStoreAccessTest {
 
         verify(accessGuard).requireUseAccess(eq(GROUP_ID), anyString());
         verify(accessGuard, never()).requireAgentUseAccess(GROUP_ID);
+    }
+
+    private static ChannelIntegrationConfiguration slackWith(String botToken) {
+        var cfg = config(ChannelTarget.TargetType.AGENT, AGENT_ID);
+        cfg.setPlatformConfig(new HashMap<>(Map.of("channelId", "C0000TEST", "botToken", botToken, "signingSecret", "${vault:slack-signing}")));
+        return cfg;
+    }
+
+    /**
+     * A real guard over mocks: workspaces enforced, the caller a member of
+     * research.
+     */
+    private VaultGrantChecker workspaces(boolean admin) {
+        var checker = mock(VaultGrantChecker.class);
+        var settings = mock(WorkspaceSettings.class);
+        when(settings.isEnforcing()).thenReturn(true);
+        when(accessGuard.settings()).thenReturn(settings);
+        when(accessGuard.isAdmin()).thenReturn(admin);
+        when(accessGuard.callerSpaces()).thenReturn(new CallerSpaces(Set.of("alice"), Set.of("team:research"), Set.of()));
+        store.spaceReferenceGuard = new SpaceReferenceGuard(checker, accessGuard);
+        return checker;
+    }
+
+    @Test
+    @DisplayName("a credential from a space the author is not a member of is refused on create, update and copy, and nothing is stored")
+    void refusesAnotherSpacesCredential() throws Exception {
+        String foreign = SpaceTenants.tenantFor("team:finance");
+        var checker = workspaces(false);
+        when(checker.referencedTenantsOf(org.mockito.ArgumentMatchers.any())).thenReturn(Set.of(foreign));
+        var config = slackWith("${vault:" + foreign + "/slack-bot}");
+
+        var refused = assertThrows(ForbiddenException.class, () -> store.createChannel(config));
+        assertTrue(refused.getMessage().contains(foreign), refused.getMessage());
+        assertThrows(ForbiddenException.class, () -> store.updateChannel("cccccccccccccccccccccccc", 1, config));
+        when(channelStore.read("cccccccccccccccccccccccc", 1)).thenReturn(config);
+        assertThrows(ForbiddenException.class, () -> store.duplicateChannel("cccccccccccccccccccccccc", 1));
+
+        verify(channelStore, never()).create(org.mockito.ArgumentMatchers.any());
+        verify(channelStore, never()).update(anyString(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    @DisplayName("the credentials are judged without the connection entry, which use access governs")
+    void connectionEntryIsNotFollowed() throws Exception {
+        var checker = workspaces(false);
+        var config = slackWith("${vault:slack-bot}");
+        // getPlatformConfig() answers a copy.
+        var platform = new HashMap<>(config.getPlatformConfig());
+        platform.put("connection", "${connection:shared-by-finance}");
+        config.setPlatformConfig(platform);
+        assertTrue(config.getPlatformConfig().containsKey("connection"));
+        var judged = org.mockito.ArgumentCaptor.forClass(Object.class);
+        when(checker.referencedTenantsOf(judged.capture())).thenReturn(Set.of("default"));
+
+        try {
+            store.createChannel(config);
+        } catch (RuntimeException laterValidation) {
+            // Whatever a later check makes of this document is not this test's subject.
+        }
+
+        assertTrue(judged.getValue() instanceof Map<?, ?> map && !map.containsKey("connection") && map.containsKey("botToken"),
+                String.valueOf(judged.getAllValues()));
+    }
+
+    @Test
+    @DisplayName("a further connection a type names (Teams fileConnection) is left to its use check as well")
+    void additionalConnectionIsNotFollowed() throws Exception {
+        // The built-in registry does not know Teams, and would refuse the type first.
+        store = new RestChannelIntegrationStore(channelStore, mock(IDocumentDescriptorStore.class), accessGuard, null, null, null,
+                new ChannelTypeRegistry(List.of(new TeamsChannelType())), null);
+        var checker = workspaces(false);
+        var config = config(ChannelTarget.TargetType.AGENT, AGENT_ID);
+        config.setChannelType("teams");
+        config.setPlatformConfig(new HashMap<>(Map.of("appId", "11111111-2222-3333-4444-555555555555", "tenantId",
+                "22222222-2222-3333-4444-555555555555", "connection", "teams-bot", "files", "true",
+                "fileHost", "contoso-my.sharepoint.com", "fileConnection", "${connection:shared-by-finance}")));
+        var judged = org.mockito.ArgumentCaptor.forClass(Object.class);
+        when(checker.referencedTenantsOf(judged.capture())).thenReturn(Set.of("default"));
+
+        RuntimeException refused = null;
+        try {
+            store.createChannel(config);
+        } catch (RuntimeException laterValidation) {
+            // Whatever a later check makes of this document is not this test's subject.
+            refused = laterValidation;
+        }
+
+        assertEquals(1, judged.getAllValues().size(), "the space check was not reached: " + refused);
+        assertTrue(judged.getValue() instanceof Map<?, ?> map && !map.containsKey("fileConnection") && !map.containsKey("connection")
+                && map.containsKey("fileHost"), String.valueOf(judged.getAllValues()));
+    }
+
+    @Test
+    @DisplayName("a member's own space, the deployment-wide vault and an administrator pass the space check")
+    void membersAndAdministratorsPass() throws Exception {
+        String foreign = SpaceTenants.tenantFor("team:finance");
+        var checker = workspaces(false);
+        when(checker.referencedTenantsOf(org.mockito.ArgumentMatchers.any())).thenReturn(Set.of(SpaceTenants.tenantFor("team:research"), "default"));
+        assertCreated(slackWith("${vault:" + SpaceTenants.tenantFor("team:research") + "/slack-bot}"));
+        verify(checker, org.mockito.Mockito.atLeastOnce()).referencedTenantsOf(org.mockito.ArgumentMatchers.any());
+
+        var asAdmin = workspaces(true);
+        when(asAdmin.referencedTenantsOf(org.mockito.ArgumentMatchers.any())).thenReturn(Set.of(foreign));
+        assertCreated(slackWith("${vault:" + foreign + "/slack-bot}"));
+    }
+
+    private void assertCreated(ChannelIntegrationConfiguration config) throws Exception {
+        org.mockito.Mockito.clearInvocations(channelStore);
+        when(channelStore.create(org.mockito.ArgumentMatchers.any())).thenReturn(new IResourceStore.IResourceId() {
+            @Override
+            public String getId() {
+                return "cccccccccccccccccccccccc";
+            }
+
+            @Override
+            public Integer getVersion() {
+                return 1;
+            }
+        });
+
+        assertEquals(201, store.createChannel(config).getStatus());
+
+        verify(channelStore).create(org.mockito.ArgumentMatchers.any());
     }
 
     @Test

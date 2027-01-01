@@ -129,6 +129,26 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
         }
 
         @Test
+        @DisplayName("an index may not take a location an earlier, unfiltered version of another knowledge base still reads")
+        void earlierUnfilteredVersionOfAnotherKnowledgeBaseCounts() throws Exception {
+            // Version 2, the current one, has moved on; version 1 is in the 6.5.0 layout
+            // at the table and stays searchable by its number.
+            otherKnowledgeBaseUsesTable("moved_on", null);
+            var nameLayout = kb(null, Map.of("table", "old_chunks"));
+            nameLayout.setStoreNamespace("name");
+            when(ragStore.read(OTHER, 1)).thenReturn(nameLayout);
+
+            var refused = assertThrows(BadRequestException.class, () -> guard.prepareNew(kb(true, Map.of("table", "old_chunks")), true));
+            assertTrue(refused.getMessage().contains("document index"), refused.getMessage());
+
+            // An ordinary knowledge base is judged by current versions, as before.
+            assertDoesNotThrow(() -> guard.prepareNew(kb(null, Map.of("table", "old_chunks")), true));
+            // And an earlier version that filters (the per-id layout) is no occupant.
+            when(ragStore.read(OTHER, 1)).thenReturn(kb(null, Map.of("table", "old_chunks")));
+            assertDoesNotThrow(() -> guard.prepareNew(kb(true, Map.of("table", "old_chunks")), true));
+        }
+
+        @Test
         @DisplayName("an index's location is judged by its current version, not by a descriptor left at an older one")
         void staleDescriptorDoesNotHideAnIndex() throws Exception {
             // The descriptor still names version 1, an ordinary knowledge base; version

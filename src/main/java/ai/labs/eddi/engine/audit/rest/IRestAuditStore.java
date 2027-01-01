@@ -89,6 +89,39 @@ public interface IRestAuditStore {
                                      @DefaultValue("100") int limit);
 
     /**
+     * List the team-library records: every operation on a team's document library —
+     * who added, opened, searched, downloaded, shared, removed, restored or moved a
+     * document, or changed a team's settings — newest first. These records have no
+     * conversation and no agent, so neither of the trail lookups above reaches
+     * them. The filters combine; the store applies them before it pages.
+     *
+     * @param actor
+     *            only what this principal did (optional)
+     * @param document
+     *            only the records of the document with this storage reference
+     *            (optional). A record never holds the reference; the server
+     *            computes the {@code documentId} the record carries instead
+     * @param documentId
+     *            only the records that carry this {@code documentId}, as another
+     *            record shows it: 32 hexadecimal digits (optional). 400 for
+     *            anything else, or when {@code document} is given too and names
+     *            another document
+     * @param skip
+     *            number of entries to skip (default: 0)
+     * @param limit
+     *            maximum entries to return (default: 100, at most 1000)
+     * @return team-library records, newest first
+     */
+    @GET
+    @Path("/document-library")
+    List<AuditEntry> getDocumentLibraryRecords(@QueryParam("actor") String actor, @QueryParam("document") String document,
+                                               @QueryParam("documentId") String documentId,
+                                               @QueryParam("skip")
+                                               @DefaultValue("0") int skip,
+                                               @QueryParam("limit")
+                                               @DefaultValue("100") int limit);
+
+    /**
      * Get the number of audit entries for a conversation.
      *
      * @param conversationId
@@ -156,4 +189,48 @@ public interface IRestAuditStore {
                                         @DefaultValue("0") int skip,
                                         @QueryParam("limit")
                                         @DefaultValue("1000") int limit);
+
+    /**
+     * Verify the integrity of the team-library records
+     * {@link #getDocumentLibraryRecords} lists, under the same filters. They are
+     * signed like every other entry but take no chain position, so the chain
+     * verdict is {@code NOT_APPLICABLE}: an altered record is found, a deleted one
+     * is not (a checkpoint finds it).
+     *
+     * @param skip
+     *            number of entries to skip
+     * @param limit
+     *            maximum entries to verify (default: 1000, hard ceiling 10 000). A
+     *            non-positive value falls back to the default
+     * @return per-entry HMAC status
+     */
+    @GET
+    @Path("/verify/document-library")
+    AuditVerificationReport verifyDocumentLibraryRecords(@QueryParam("actor") String actor, @QueryParam("document") String document,
+                                                         @QueryParam("documentId") String documentId,
+                                                         @QueryParam("skip")
+                                                         @DefaultValue("0") int skip,
+                                                         @QueryParam("limit")
+                                                         @DefaultValue("1000") int limit);
+
+    /**
+     * Verify the integrity of the administrative-action records
+     * {@link #getAdminActions} lists, as {@link #verifyDocumentLibraryRecords} does
+     * for the team library's.
+     *
+     * @param actor
+     *            only the actions of this principal (optional)
+     * @param skip
+     *            number of entries to skip
+     * @param limit
+     *            maximum entries to verify (default: 1000, hard ceiling 10 000). A
+     *            non-positive value falls back to the default
+     * @return per-entry HMAC status
+     */
+    @GET
+    @Path("/verify/admin-actions")
+    AuditVerificationReport verifyAdminActions(@QueryParam("actor") String actor, @QueryParam("skip")
+    @DefaultValue("0") int skip,
+                                               @QueryParam("limit")
+                                               @DefaultValue("1000") int limit);
 }

@@ -213,7 +213,8 @@ public interface IUserMemoryStore {
      * back by a client cannot keep its old verdict. The same holds for
      * {@link #insertIfAbsent}, {@link #upsertIfOwnedBy},
      * {@link #replaceIfUnchanged} and {@link #upsertReserved}; only
-     * {@link #setAssessmentIfUnchanged} records a verdict.
+     * {@link #setAssessmentIfUnchanged} records a verdict, and
+     * {@link #insertCopyIfAbsent} carries one over.
      *
      * <strong>Refuses a {@linkplain #isReservedKey reserved key}</strong> with
      * {@link ReservedMemoryKeyException}, whatever the entry's category. Those keys
@@ -249,6 +250,24 @@ public interface IUserMemoryStore {
                         ? e.visibility() == Visibility.global
                         : e.visibility() != Visibility.global && Objects.equals(entry.sourceAgentId(), e.sourceAgentId())));
         return exists ? null : upsert(entry);
+    }
+
+    /**
+     * {@link #insertIfAbsent} for an entry copied from another user id of the same
+     * person: what is stored is what {@code entry} says, its
+     * {@linkplain UserMemoryEntry#assessment() assessment}, access count and
+     * timestamps included (a missing timestamp is now). A copy is no new statement
+     * of the fact, so a superseded entry must not become the accepted one. An
+     * entry's {@code supersededBy} must already name an entry of the new user id:
+     * the caller maps it. Refuses a reserved key like every other write.
+     *
+     * @return the id of the inserted entry, or {@code null} when one already
+     *         existed
+     * @throws UnsupportedOperationException
+     *             from a store that does not implement it
+     */
+    default String insertCopyIfAbsent(UserMemoryEntry entry) throws IResourceStore.ResourceStoreException {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " does not copy memories");
     }
 
     /**
@@ -483,6 +502,12 @@ public interface IUserMemoryStore {
      * each supplied group. The team branch never widens the user's own scope — a
      * personal entry of another human user is unreachable through it, because team
      * owner ids are derived from the supplied group ids, not caller-supplied.
+     * <p>
+     * A document library's memory cards (category
+     * {@code UserMemoryWriteRules.DOCUMENT_CATEGORY}) are never returned: they
+     * would take places in the recall window, and a conversation loads them on
+     * their own, capped ({@link #getEntriesByCategory}). Left out in the query, so
+     * {@code maxEntries} counts memories only.
      *
      * @param recallOrder
      *            "most_recent" (updatedAt DESC) or "most_accessed" (accessCount
@@ -534,6 +559,61 @@ public interface IUserMemoryStore {
     }
 
     /**
+     * The entries the given groups share, and nothing else: of what
+     * {@link #getVisibleEntries} (or, for {@code verifyingReader},
+     * {@link #getVisibleEntriesForVerifyingReader}) would return, only those with
+     * {@code group} visibility — the user's own group entries and the team's
+     * lessons. What a turn recalls when somebody other than the user reads its
+     * answer.
+     * <p>
+     * The restriction is part of the query, so the recall window — the limit, and
+     * for {@code most_accessed} its recency reservation and the access counts it
+     * raises — is computed over the group's entries alone: a personal entry never
+     * takes the place of a group one, and is never counted as accessed by a turn
+     * that was not shown it. No groups: nothing.
+     * <p>
+     * This default serves a store that cannot put the restriction into its query:
+     * it filters the bounded result, which may show too little and never too much.
+     * Both shipped stores override it.
+     */
+    default List<UserMemoryEntry> getGroupEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
+                                                  boolean includeTainted, boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return List.of();
+        }
+        List<UserMemoryEntry> visible = verifyingReader
+                ? getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries, includeTainted)
+                : getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, includeTainted);
+        return visible.stream().filter(entry -> entry.visibility() == Visibility.group).toList();
+    }
+
+    /**
+     * {@link #filterEntries} over the entries the given groups share (see
+     * {@link #getGroupEntries}): the same search rule, newest first, with the
+     * restriction in the query so the page counts group entries only. A search is
+     * not a recall: it raises no access count. A blank query matches every such
+     * entry; one without a letter or digit matches nothing, as in
+     * {@link #filterEntries}. Never more than {@link #MAX_FILTER_RESULTS}, a blank
+     * query included. No groups: nothing.
+     * <p>
+     * This default filters {@link #filterEntries}' page (too little, never too
+     * much); both shipped stores override it.
+     */
+    default List<UserMemoryEntry> searchGroupEntries(String userId, String agentId, List<String> groupIds, String query, boolean includeTainted,
+                                                     boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return List.of();
+        }
+        return filterEntries(userId, query).stream()
+                .filter(entry -> entry.visibility() == Visibility.group && entry.groupIds() != null
+                        && entry.groupIds().stream().anyMatch(groupIds::contains))
+                .filter(entry -> includeTainted || !entry.isTainted()).filter(entry -> !verifyingReader || !entry.writtenByAgentOtherThan(agentId))
+                .filter(entry -> !UserMemoryWriteRules.isDocumentCategory(entry.category())).limit(MAX_FILTER_RESULTS).toList();
+    }
+
+    /**
      * Owner prefix for TEAM-OWNED memory (I8): a group's retro lessons are stored
      * under the synthetic user {@code "group:"+groupId} so they belong to the team,
      * not to whichever human happened to run the discussion — and survive that
@@ -561,6 +641,16 @@ public interface IUserMemoryStore {
     List<UserMemoryEntry> filterEntries(String userId, String query) throws IResourceStore.ResourceStoreException;
 
     List<UserMemoryEntry> getEntriesByCategory(String userId, String category) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * A page of every user's document memory cards (category
+     * {@code UserMemoryWriteRules.DOCUMENT_CATEGORY}), in the order of their ids.
+     * For reconciliation only.
+     *
+     * @param afterEntryIdOrNull
+     *            the last id of the page before; {@code null} for the first page
+     */
+    List<UserMemoryEntry> pageOfDocumentCards(String afterEntryIdOrNull, int limit) throws IResourceStore.ResourceStoreException;
 
     Optional<UserMemoryEntry> getByKey(String userId, String key) throws IResourceStore.ResourceStoreException;
 
@@ -606,6 +696,9 @@ public interface IUserMemoryStore {
      * {@link #deleteAllForUser} let a restricted user lift their own Art. 18
      * restriction by clearing their memories, with no admin and no audit entry.
      * <p>
+     * A document library's memory cards are kept too: a card goes with its library
+     * document, and only the library (or the erasure cascade) removes it.
+     * <p>
      * Entry by entry rather than one filtered delete so the contract needs no new
      * query in every backend; a user's memories are bounded by
      * {@code maxEntriesPerUser}.
@@ -615,7 +708,8 @@ public interface IUserMemoryStore {
     default long deleteAllExceptReserved(String userId) throws IResourceStore.ResourceStoreException {
         long deleted = 0;
         for (UserMemoryEntry entry : getAllEntries(userId)) {
-            if (entry.id() != null && !isReservedKey(entry.key())) {
+            if (entry.id() != null && !isReservedKey(entry.key()) && !UserMemoryWriteRules.isDocumentCategory(entry.category())
+                    && !UserMemoryWriteRules.isDocumentCardKey(entry.key())) {
                 deleteEntry(entry.id());
                 deleted++;
             }

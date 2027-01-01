@@ -165,6 +165,7 @@ function WorkforceBoard() {
     version: resolvedVersion,
     data: groupConfig,
     isLoading: configLoading,
+    forbidden,
   } = useWorkforceGroup(boardId, searchParams.get("version"));
   const version = resolvedVersion ?? 1;
   const { canAuthor } = useWorkforceAccess();
@@ -954,6 +955,25 @@ function WorkforceBoard() {
     );
   }
 
+  // A team the caller may not open: without this the board rendered empty, with
+  // a composer whose every request was refused.
+  if (forbidden) {
+    return (
+      <div className="flex h-full items-center justify-center p-8" data-testid="board-no-access">
+        <div className="text-center max-w-md">
+          <p className="text-sm text-destructive mb-2">
+            {t("Workforce.board.noAccess", "You don't have access to this agent team.")}
+          </p>
+          <div className="mt-4 flex items-center justify-center gap-2">
+            <Button size="sm" asChild>
+              <AppLink to="/workforce">{t("notFound.backToWorkforce", "Back to Workforce")}</AppLink>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // ─── Error state ───────────────────────────────────────────────
   // A discussion that could not even start (the request was refused). The
   // error lives in the per-board stream store, which outlives navigation, so
@@ -980,7 +1000,7 @@ function WorkforceBoard() {
                   setShowHistory(true);
                 }}
               >
-                {t("Workforce.board.viewSessions", "View past sessions")}
+                {t("Workforce.board.viewSessions", "View past discussions")}
               </Button>
             )}
           </div>
@@ -992,17 +1012,20 @@ function WorkforceBoard() {
   return (
     <div className="flex flex-1 min-h-0 flex-col relative">
       {/* Action bar */}
-      <div className="flex items-center justify-between ps-4 pe-4 py-2 border-b border-border">
-        <div className="flex items-center gap-2">
+      {/* The title gives way first (it wraps, so the whole name is readable without
+          a pointer); where even that is not enough, the actions take a second line
+          rather than leave the screen. */}
+      <div className="flex flex-wrap items-center justify-between gap-2 ps-4 pe-4 py-2 border-b border-border">
+        <div className="flex min-w-40 flex-1 items-center gap-2">
           <AppLink
             to="/workforce"
-            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
             aria-label={t("Workforce.back", "Back")}
           >
             <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
           </AppLink>
-          <h2 className="text-sm font-semibold text-foreground truncate">
-            {groupConfig?.name ?? t("Workforce.board.title", "Task Force")}
+          <h2 className="min-w-0 wrap-anywhere text-sm font-semibold text-foreground" data-testid="board-team-name">
+            {groupConfig?.name ?? t("Workforce.board.title", "Agent team")}
           </h2>
 
           {/* Announcement channel for the badge below. Mounted unconditionally:
@@ -1071,7 +1094,7 @@ function WorkforceBoard() {
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1">
           {canStopView && (
             <Button
               variant="ghost"
@@ -1108,7 +1131,7 @@ function WorkforceBoard() {
               setShowArtifacts(false);
             }}
             className={cn("h-8 w-8", showMembers && "bg-primary/10")}
-            aria-label={t("Workforce.board.members", "Team")}
+            aria-label={t("Workforce.board.members", "Members")}
             aria-expanded={showMembers}
             data-testid="members-toggle"
           >
@@ -1124,7 +1147,7 @@ function WorkforceBoard() {
               setShowArtifacts(false);
             }}
             className={cn("h-8 w-8", showHistory && "bg-primary/10")}
-            aria-label={t("Workforce.board.sessions", "Sessions")}
+            aria-label={t("Workforce.board.sessions", "Discussions")}
             aria-expanded={showHistory}
             data-testid="sessions-toggle"
           >
@@ -1275,8 +1298,9 @@ function WorkforceBoard() {
                   )}
                   <DiscussionInsights
                     conversation={selectedConversation}
-                    retroRecorded={isStreaming ? streamState.retroRecorded : undefined}
-                    artifactUpdates={isStreaming ? streamState.artifactUpdates : undefined}
+                    retroRecorded={streamingCurrentView ? streamState.retroRecorded : undefined}
+                    artifactUpdates={streamingCurrentView ? streamState.artifactUpdates : undefined}
+                    teamHandoffs={streamingCurrentView ? streamState.teamHandoffs : undefined}
                   />
                 </>
               }
@@ -1333,8 +1357,9 @@ function WorkforceBoard() {
                       )}
                       <DiscussionInsights
                         conversation={selectedConversation}
-                        retroRecorded={isStreaming ? streamState.retroRecorded : undefined}
-                        artifactUpdates={isStreaming ? streamState.artifactUpdates : undefined}
+                        retroRecorded={streamingCurrentView ? streamState.retroRecorded : undefined}
+                        artifactUpdates={streamingCurrentView ? streamState.artifactUpdates : undefined}
+                        teamHandoffs={streamingCurrentView ? streamState.teamHandoffs : undefined}
                       />
                     </>
                   }
@@ -1356,7 +1381,7 @@ function WorkforceBoard() {
                     <p className="text-sm text-muted-foreground">
                       {t(
                         "Workforce.board.startingDescription",
-                        "Your task force is working on it — answers appear here as they come in.",
+                        "Your agent team is working on it — answers appear here as they come in.",
                       )}
                     </p>
                   </>
@@ -1368,7 +1393,7 @@ function WorkforceBoard() {
                 <p className="text-sm text-muted-foreground">
                   {t(
                     "Workforce.board.emptyDescription",
-                    "Ask a question and your task force will discuss it.",
+                    "Ask a question and your agent team will discuss it.",
                   )}
                 </p>
                   </>
@@ -1378,11 +1403,12 @@ function WorkforceBoard() {
                     variant="ghost"
                     size="sm"
                     className="mt-3 text-primary"
+                    data-testid="board-view-past"
                     onClick={() => setShowHistory(true)}
                   >
                     {/* Opens the Sessions panel — label it as such now that the
                         separate history page is no longer linked from here. */}
-                    {t("Workforce.board.viewSessions", "View past sessions")}
+                    {t("Workforce.board.viewSessions", "View past discussions")}
                   </Button>
                 )}
               </div>
@@ -1543,7 +1569,7 @@ function WorkforceBoard() {
           <div
             ref={membersRef}
             role="dialog"
-            aria-label={t("Workforce.board.membersPanel", "Team panel")}
+            aria-label={t("Workforce.board.membersPanel", "Members panel")}
             data-testid="members-panel"
             className={cn(
               "absolute inset-y-0 end-0 z-40 w-80",
@@ -1580,7 +1606,7 @@ function WorkforceBoard() {
           <div
             ref={historyRef}
             role="dialog"
-            aria-label={t("Workforce.board.sessionsPanel", "Sessions panel")}
+            aria-label={t("Workforce.board.sessionsPanel", "Discussions panel")}
             data-testid="sessions-panel"
             className={cn(
               "absolute inset-y-0 end-0 z-40 w-80",

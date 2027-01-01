@@ -29,12 +29,33 @@ public class OrgQuotaKeys {
 
     /** The quota key of {@code org}. */
     public String keyFor(OrgId org) {
-        Objects.requireNonNull(org, "org");
-        return OrgContext.mode() == OrgMode.SINGLE ? defaultTenantId : org.value();
+        return keyFor(defaultTenantId, org);
     }
 
     /** The quota key of the bound org ({@link OrgContext#require()}). */
     public String current() {
-        return keyFor(OrgContext.require());
+        return current(defaultTenantId);
+    }
+
+    /**
+     * The quota key of the bound org, for callers that already hold the single-mode
+     * key: {@code TenantQuotaService.getDefaultTenantId()}, which reads the same
+     * {@code eddi.tenant.default-id}.
+     * <p>
+     * It reads the binding with {@link OrgContext#require()} in every mode. Single
+     * mode does not need the org to compute the key, but an unbound caller is still
+     * counted and named as a fallback, and the Phase 1 exit requires that count to
+     * be zero (plan §15). In multi mode an unbound caller fails closed.
+     *
+     * @param singleModeKey
+     *            the configured {@code eddi.tenant.default-id}
+     */
+    public static String current(String singleModeKey) {
+        return keyFor(singleModeKey, OrgContext.require());
+    }
+
+    private static String keyFor(String singleModeKey, OrgId org) {
+        Objects.requireNonNull(org, "org");
+        return OrgContext.mode() == OrgMode.SINGLE ? singleModeKey : org.value();
     }
 }

@@ -18,6 +18,7 @@ import { Badge } from "@eddi/ui";
 import { Button } from "@eddi/ui";
 import type { IngestionRun, SourceWork } from "@/lib/api/ingestion-sources";
 import { formatUpcomingTime } from "@/lib/date-format";
+import { hasMediaActivity, mediaCallsText, mediaCountsText } from "@/lib/media-status";
 
 /** How many runs the history shows before "Show more". */
 const COLLAPSED_RUNS = 5;
@@ -233,6 +234,27 @@ function RunDetails({ run, testId }: { run: IngestionRun; testId: string }) {
             testId={`${testId}-stop-reason`}
           />
         )}
+        {hasMediaActivity(run.media) && (
+          <Detail
+            label={t("ragEditor.runs.media", "Media")}
+            value={mediaCountsText(t, run.media)}
+            testId={`${testId}-media`}
+          />
+        )}
+        {hasMediaActivity(run.media) && mediaCallsText(t, run.media) && (
+          <Detail
+            label={t("ragEditor.runs.mediaCallsLabel", "Media calls")}
+            value={mediaCallsText(t, run.media) ?? ""}
+            testId={`${testId}-media-calls`}
+          />
+        )}
+        {run.changeFeed && (
+          <Detail
+            label={t("ragEditor.runs.changeFeed", "Change feed")}
+            value={changeFeedText(t, run.changeFeed, run.changesSeen ?? 0)}
+            testId={`${testId}-change-feed`}
+          />
+        )}
       </dl>
       {run.error && (
         <p
@@ -266,7 +288,11 @@ function RunCounters({ run }: { run: IngestionRun }) {
       <Counter label={t("ragEditor.runs.chunks", "Chunks stored")} value={run.segmentsStored} />
       {(run.documentsThrottled ?? 0) > 0 && (
         <Counter
-          label={t("ragEditor.runs.throttled", "Waiting (rate limit)")}
+          label={
+            run.stopReason === "BUDGET_EXHAUSTED"
+              ? t("ragEditor.runs.waitingBudget", "Waiting (budget)")
+              : t("ragEditor.runs.throttled", "Waiting (rate limit)")
+          }
           value={run.documentsThrottled ?? 0}
         />
       )}
@@ -303,14 +329,18 @@ function StatusIcon({ run }: { run: IngestionRun }) {
   if (run.status === "CANCELLED") {
     return <Ban className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
   }
-  if (run.status === "COMPLETED" && run.stopReason === "THROTTLED") {
-    // Paused by the provider, not failed: the rest waits for the next run.
-    return <PauseCircle className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />;
+  if (
+    run.status === "COMPLETED" &&
+    run.documentsFailed === 0 &&
+    (run.stopReason === "THROTTLED" || run.stopReason === "BUDGET_EXHAUSTED" || run.stopReason === "TIME_LIMIT")
+  ) {
+    // Paused by the provider, the source's budget or the time limit, not failed: the rest waits.
+    return <PauseCircle data-testid="run-status-paused" className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />;
   }
   if (run.status === "COMPLETED") {
     // A completed run that lost documents is not the same green tick as a clean one.
     return run.documentsFailed > 0 ? (
-      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />
+      <AlertCircle data-testid="run-status-incomplete" className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />
     ) : (
       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
     );
@@ -462,7 +492,7 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
     case "BYTE_LIMIT":
       return t("ragEditor.runs.stopByteLimit", "Stopped at the size limit — nothing was treated as deleted");
     case "TIME_LIMIT":
-      return t("ragEditor.runs.stopTimeLimit", "Stopped at its time budget — nothing was treated as deleted");
+      return t("ragEditor.runs.stopTimeLimit", "Stopped at its time budget. Queued documents should continue by themselves; run the source again for the rest");
     case "CANCELLED":
       return t(
         "ragEditor.runs.stopCancelled",
@@ -476,16 +506,72 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
       return Number.isFinite(resume)
         ? t(
             "ragEditor.runs.stopThrottledUntil",
-            "Paused by the provider's rate limit — it takes requests again from {{time}}. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
+            "Paused by a rate limit — the source or the embedding provider takes requests again from {{time}}. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
             { time: formatUpcomingTime(resume) },
           )
         : t(
             "ragEditor.runs.stopThrottled",
-            "Paused by the provider's quota. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
+            "Paused by a rate limit of the source or the embedding provider. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
+          );
+    }
+    case "BUDGET_EXHAUSTED": {
+      // A budget with a day's window names when it can resume; a
+      // run's own or a monthly ceiling names nothing: the next run takes the rest, or next month.
+      const resume = resumeAfter ? Date.parse(resumeAfter) : NaN;
+      return Number.isFinite(resume)
+        ? t(
+            "ragEditor.runs.stopBudgetUntil",
+            "Paused at a budget that is spent until {{time}}. Queued documents wait until then; documents not listed yet are picked up by a later listing (the schedule, or Run now). Nothing is failed for it",
+            { time: formatUpcomingTime(resume) },
+          )
+        : t(
+            "ragEditor.runs.stopBudgetExhausted",
+            "Paused — a cost ceiling was reached (the source's run or monthly one, or the tenant's); the rest waits for a later run. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
           );
     }
     default:
       return reason;
+  }
+}
+
+/** What a run did with its source's change feed, said as what it means. */
+function changeFeedText(t: TFunction, feed: string, changes: number): string {
+  switch (feed) {
+    case "STARTED":
+      return t(
+        "ragEditor.runs.feedStarted",
+        "Listed the whole source, and started reading its changes from before the listing",
+      );
+    case "NOT_STARTED":
+      return t(
+        "ragEditor.runs.feedNotStarted",
+        "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
+      );
+    case "APPLIED":
+      return t(
+        "ragEditor.runs.feedApplied",
+        "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",
+        { changes },
+      );
+    case "APPLIED_THEN_LISTED":
+      return t(
+        "ragEditor.runs.feedAppliedThenListed",
+        "Read the changes ({{changes}} in the feed), then listed the whole source: a listing was still owed, or the periodic one was due",
+        { changes },
+      );
+    case "RESET":
+      return t(
+        "ragEditor.runs.feedReset",
+        "The change cursor had expired or no longer matched the scope, so the whole source was listed from a new starting point",
+      );
+    case "STOPPED":
+      return t(
+        "ragEditor.runs.feedStopped",
+        "Stopped reading changes after {{changes}} entries; the next run reads on from there, and nothing was treated as deleted",
+        { changes },
+      );
+    default:
+      return feed;
   }
 }
 

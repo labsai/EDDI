@@ -115,14 +115,21 @@ class PdfWindowReaderReadDeadlineTest {
     @DisplayName("the raw-byte scan is inside the read deadline: a manifest that cannot meet it is refused with its message")
     void preScanInsideTheReadDeadline() {
         Path pdf = PdfFixtures.writeTo(dir.resolve("plain.pdf"), PdfFixtures.plain(3));
-        Duration readDeadline = Duration.ofNanos(1);
-
-        var refused = assertThrows(UnreadableDocumentException.class,
-                () -> extractor.manifest(pdf, "ref", null, null, reading.withReadDeadline(readDeadline), 50));
-        assertEquals(readTooLong(readDeadline), refused.getMessage());
-        var scan = assertThrows(UnreadableDocumentException.class,
-                () -> PdfStructureExtractor.preScan(pdf, null, reading.withReadDeadline(readDeadline)));
-        assertEquals(readTooLong(readDeadline), scan.getMessage());
+        Duration readDeadline = Duration.ofMinutes(5);
+        // Before the scan the read deadline is checked, which also stops an interrupted
+        // thread: the clock may not move at all while so small a file is scanned.
+        try {
+            Thread.currentThread().interrupt();
+            var refused = assertThrows(UnreadableDocumentException.class,
+                    () -> extractor.manifest(pdf, "ref", null, null, reading.withReadDeadline(readDeadline), 50));
+            assertEquals(readTooLong(readDeadline), refused.getMessage());
+            Thread.currentThread().interrupt();
+            var scan = assertThrows(UnreadableDocumentException.class,
+                    () -> PdfStructureExtractor.preScan(pdf, null, reading.withReadDeadline(readDeadline)));
+            assertEquals(readTooLong(readDeadline), scan.getMessage());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test

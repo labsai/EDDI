@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.continuation;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.continuation.ConversationContinuations.Recovery;
@@ -114,6 +115,10 @@ public class ContinuationRecoverySweep {
     @Scheduled(every = "${eddi.continuation.recovery.interval:60s}", delayed = "30s", identity = "continuation-recovery",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledSweep() {
+        OrgJobs.run("job:ContinuationRecoverySweep.scheduledSweep", () -> scheduledSweepBound());
+    }
+
+    private void scheduledSweepBound() {
         if (enabled) {
             sweep();
         }

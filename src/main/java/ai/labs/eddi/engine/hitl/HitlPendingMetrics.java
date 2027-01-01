@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.hitl;
 
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.scheduler.Scheduled;
@@ -81,6 +82,10 @@ public class HitlPendingMetrics {
     @Scheduled(every = "${eddi.hitl.metrics.refresh-interval:60s}", delayed = "15s", identity = "hitl-pending-metrics",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void refresh() {
+        OrgJobs.run("job:HitlPendingMetrics.refresh", () -> refreshBound());
+    }
+
+    private void refreshBound() {
         refresh(Instant.now());
     }
 

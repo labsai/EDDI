@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Home, MessageSquare, BarChart3 } from "lucide-react";
+import { Home, LibraryBig, Users, BarChart3 } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { WORKFORCE_SUBPAGES } from "@/components/workforce/workforce-subpages";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
@@ -14,7 +14,6 @@ export function WorkforceBottomTabs() {
   const { canAuthor } = useWorkforceAccess();
 
   const isHome = location.pathname === "/workforce";
-  const isThreads = location.pathname.includes("/thread/");
 
   /**
    * The board id in /workforce/:boardId, or null when the second segment is one
@@ -26,7 +25,7 @@ export function WorkforceBottomTabs() {
     return WORKFORCE_SUBPAGES.has(segment) ? null : segment;
   })();
 
-  /** `?version=N` from the current URL, or "" — see the Threads tab below. */
+  /** `?version=N` from the current URL, or "" — see the Team tab below. */
   const versionQuery = (() => {
     const version = new URLSearchParams(location.search).get("version");
     return version ? `?version=${encodeURIComponent(version)}` : "";
@@ -42,31 +41,33 @@ export function WorkforceBottomTabs() {
       icon: Home,
       active: isHome,
       to: "/workforce",
-      disabled: false,
+      inert: false,
     },
     {
-      // Threads live at /workforce/:boardId/thread/:memberId. There is no
-      // memberId in scope here, so this tab targets the board — which lists the
-      // members whose threads you can open. Previously it built
-      // `/workforce/<something>/thread/` with no memberId, which matched no
-      // route and bounced the user out to /welcome via the catch-all.
-      key: "threads" as const,
-      label: t("Workforce.tabThreads", "Threads"),
-      icon: MessageSquare,
-      active: isThreads,
+      // Only while a team is open: it leads back to the team's page, which lists
+      // the members whose threads can be opened. There is no member id in scope
+      // here, so it cannot target a thread itself.
+      key: "team" as const,
+      label: t("Workforce.tabThreads", "Team"),
+      icon: Users,
+      active: boardId !== null,
       // Carry ?version= through. Every other board link in the app builds
       // `/workforce/:id?version=N`, and the group endpoints require the version —
       // dropping it silently pins the board to version 1.
       to: boardId
         ? `/workforce/${boardId}${versionQuery}`
         : "/workforce",
-      // Disabled when there is no board AND when the board root is already the
-      // current page. Otherwise the tab looks like a destination but navigating
-      // resolves to the location already shown: nothing renders differently, no
-      // tab lights up, and each tap pushes another history entry so Back needs
-      // several presses. That is the same dead-control complaint that motivated
-      // fixing the "Manage Workforce" tile, so it must not be reintroduced here.
-      disabled: !boardId || isBoardRoot,
+      // On the team's page itself a tap would navigate to the location already
+      // shown and push a duplicate history entry.
+      inert: isBoardRoot,
+    },
+    {
+      key: "documents" as const,
+      label: t("documentLibrary.title"),
+      icon: LibraryBig,
+      active: location.pathname === "/workforce/documents",
+      to: "/workforce/documents",
+      inert: false,
     },
     {
       key: "insights" as const,
@@ -74,11 +75,13 @@ export function WorkforceBottomTabs() {
       icon: BarChart3,
       active: location.pathname === "/workforce/analytics",
       to: "/workforce/analytics",
-      disabled: false,
+      inert: false,
     },
   ];
   // Insights reads the authoring stores — an author-only screen.
-  const visibleTabs = canAuthor ? tabs : tabs.filter((tab) => tab.key !== "insights");
+  const visibleTabs = tabs.filter(
+    (tab) => (tab.key !== "insights" || canAuthor) && (tab.key !== "team" || boardId !== null),
+  );
 
   return (
     <nav
@@ -96,12 +99,12 @@ export function WorkforceBottomTabs() {
             key={tab.key}
             type="button"
             {...(tab.active ? { "aria-current": "page" as const } : {})}
-            disabled={tab.disabled}
-            onClick={() => navigate(tab.to)}
+            onClick={() => {
+              if (!tab.inert) navigate(tab.to);
+            }}
             className={cn(
               "flex flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-              "disabled:cursor-not-allowed disabled:opacity-40",
               tab.active
                 ? "font-medium text-primary"
                 : "text-muted-foreground",

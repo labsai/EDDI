@@ -7,6 +7,8 @@ package ai.labs.eddi.secrets.model;
 import com.fasterxml.jackson.annotation.JsonFormat;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 
@@ -112,9 +114,19 @@ public record SecretMetadata(String tenantId, String keyName, @JsonFormat(shape 
      * {@code ["*", "someAgentId"]} — which the deploy-time check already reads as
      * unrestricted: stored verbatim it reads to a human as a narrow grant that
      * happens to contain a wildcard, which is the opposite of what it does.
+     * <p>
+     * An entry that is not text (old data) is kept as {@code null}, so that a
+     * damaged list can still be shown and replaced; it matches no agent.
      */
     public static List<String> canonicalGrant(List<String> allowedAgents) {
-        return grantsAllAgents(allowedAgents) ? List.of(WILDCARD_AGENT) : List.copyOf(allowedAgents);
+        return grantsAllAgents(allowedAgents) ? List.of(WILDCARD_AGENT) : copyOf(allowedAgents);
+    }
+
+    /**
+     * {@code list} as an unmodifiable copy that, unlike List.copyOf, takes null.
+     */
+    public static List<String> copyOf(List<String> list) {
+        return Collections.unmodifiableList(new ArrayList<>(list));
     }
 
     /**

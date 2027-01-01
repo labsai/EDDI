@@ -43,7 +43,9 @@ When you export an agent, EDDI packages:
 **Every document is scrubbed**, the agent and its workflows included: a Dream job's model
 `apiKey` or a legacy channel's bot token leaves as `${vault:REDACTED}`. A query parameter
 whose name marks a credential (`key`, `sig`, `signature`, `accessKey`, …) is redacted in
-paths and URLs exactly as an editor's read redacts it.
+paths and URLs exactly as an editor's read redacts it. What a knowledge base's sources read
+(folder paths and ids, sites, filters, connection names) is kept as written, unless it has the
+shape of a known credential.
 
 **Workspaces (`eddi.workspaces.enabled=true`).** Export carries what `VIEW` on the agent
 covers: the configurations its workflow steps name, which were checked when the workflow was
@@ -107,6 +109,36 @@ Merge and Upgrade write a new version over an existing agent. That version is a 
 change unless the request says `compatible=true`; a breaking version leaves the conversations
 running on the agent where they are, a compatible one lets them follow. See
 [Promoting an agent by import or sync](deployment-management-of-agents.md#promoting-an-agent-by-import-or-sync).
+
+### Credentials on an Import
+
+An export replaces the credentials it recognizes with the placeholder `${vault:REDACTED}`. What an
+import over an existing resource does with it:
+
+| In the archive | Merge | Upgrade |
+| -------------- | ----- | ------- |
+| The placeholder | The value stored here stays | The value stored here stays |
+| A vault reference such as `${vault:openai-key}` | The archive's reference is written | The value stored here stays |
+
+With Merge this holds for every resource the import updates: the agent, its workflows and their
+configurations, prompt snippets and schedules. It has limits:
+
+- **A changed destination.** If the archive sends the request somewhere else (another host,
+  provider, port, …), a credential stored in plain text is not carried along. The placeholder is
+  written and has to be replaced. A stored value made of vault references alone (`Bearer ${vault:key}`
+  included) does stay, because the secret's `allowedHosts` decides where it may go.
+- **No counterpart.** The placeholder is also written where nothing is stored yet, or where it is
+  not clear which entry of a list belongs to which. Entries are matched by `name`, `id` or `key`;
+  entries without one, and workflow steps, only where the rest of their content shows which is which.
+- **A credential inside a longer text**, such as a URL or a prompt. The stored text stays as a
+  whole, so a change the archive made around the credential is not taken over.
+
+In the last case, and wherever a placeholder was written, `warnings` in the response names the
+resource and up to ten fields. The warning about a longer text appears whether or not the archive
+changed it: saying which would reveal something about a stored credential. Prompt snippets and the
+agent's schedules are found by name, all other resources by their origin ID.
+
+**Create** has nothing to keep, so it writes the placeholder and warns.
 
 ### Export/Import Workflow
 
@@ -414,7 +446,7 @@ raw JSON of each side. The `sourceId` values are what `selectedResources` expect
 
 - `CREATE` — No matching local resource found; will be created
 - `UPDATE` — Matching local resource found; will be updated
-- `SKIP` — Resource is unchanged; will be skipped
+- `SKIP` — Resource is unchanged; will be skipped. A resource for which the archive brings a plaintext credential of its own is always written
 - `CONFLICT` — The target's copy was changed on this instance since the last sync (or import) wrote it, and the source changed it too. Written only when named explicitly in `selectedResources`
 - `REMOVE` — The target has it and the source no longer does (a workflow step, or a whole workflow). Sync and upgrade previews can emit it; see the [Agent Sync Guide](agent-sync-guide.md)
 
@@ -508,10 +540,19 @@ Imported schedules are repointed at the agent the import just wrote, and everyth
 to the source deployment is reset: `nextFire` is recomputed from the cron expression (an
 archived one is either long past — firing during the restore — or absent, so it would never
 fire), `agentVersion` goes back to `0` ("latest"), and the tenant and persistent conversation
-are cleared. Every write goes through the ordinary schedule API, so the same rules apply as
+are cleared (the export carries the source's `persistentConversationId`, which names a conversation of the source deployment and is not transferable). Every write goes through the ordinary schedule API, so the same rules apply as
 when creating a schedule by hand: a schedule may not run as another user unless you are an
 administrator, its agent's USE gate is checked, and its cron expression is validated. A
 schedule that is refused fails the whole import with that status.
+
+**A schedule waits for its agent's deployment.** An import deploys nothing, so an enabled
+schedule it *creates* for an agent that is not deployed in the schedule's environment is stored
+disabled with `disabledReason: "agent-undeployed"`, and the first successful deploy to that
+environment enables it — exactly as after an undeploy. A schedule whose next fire time has passed
+by then fires once, right after the deploy. A schedule the archive holds disabled stays off, and a
+merge onto an already deployed agent leaves new schedules enabled. (A deployment made with
+`autoDeploy=false` is not recorded, so a merge treats that agent as not deployed: enable the
+schedule or deploy again.)
 
 **`userId` is source-deployment state too.** It is the identity every fire *acts as*, minted by
 whichever identity provider the source instance used, so it is kept only when it is already

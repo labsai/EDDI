@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.engine.audit.AuditKeyring;
+import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -226,6 +227,67 @@ class PostgresAuditStoreUnitTest {
         when(resultSet.wasNull()).thenReturn(true);
         assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv-1"),
                 "an empty chain must not look like a chain whose position 0 is taken");
+    }
+
+    /**
+     * The seed read: NULL (no row) is NO_ENTRIES, so the ledger skips the count; -1
+     * (rows that predate the sequence column) stays UNSEQUENCED, so it does not.
+     */
+    @Test
+    void maxSequenceOrNoEntries_tellsNoRowsFromLegacyRows() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+
+        when(resultSet.getLong(1)).thenReturn(0L);
+        when(resultSet.wasNull()).thenReturn(true);
+        assertEquals(IAuditStore.NO_ENTRIES, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(-1L);
+        when(resultSet.wasNull()).thenReturn(false);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(4L);
+        assertEquals(4L, store.maxSequenceOrNoEntries("conv-1"));
+    }
+
+    /**
+     * NO_ENTRIES comes from SQL NULL only, never from the value: a corrupt or
+     * hand-edited row holding -2 (the sentinel's own value) or -5 must still be
+     * counted, not read as "no rows" and re-seeded at 0.
+     */
+    @Test
+    void maxSequenceOrNoEntries_aStoredNegativeBelowMinusOneIsUnsequencedNotNoEntries() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.wasNull()).thenReturn(false);
+
+        when(resultSet.getLong(1)).thenReturn(-2L);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+
+        when(resultSet.getLong(1)).thenReturn(-5L);
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+    }
+
+    @Test
+    void firstSignedSequences_leavesOutAConversationWithoutASignedEntry() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getObject(2)).thenReturn(0L, (Object) null);
+        when(resultSet.getString(1)).thenReturn("conv-1");
+
+        assertEquals(Map.of("conv-1", 0L), store.firstSignedSequences(List.of("conv-1", "conv-2")));
+        assertTrue(store.firstSignedSequences(List.of()).isEmpty());
+        verify(preparedStatement, times(1)).executeQuery();
+        verify(resultSet).close();
+    }
+
+    /** No result row at all is a driver oddity, not "no rows": count them. */
+    @Test
+    void maxSequenceOrNoEntries_noResultRowIsUnsequenced() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
     }
 
     /**
@@ -634,12 +696,28 @@ class PostgresAuditStoreUnitTest {
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
-        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?"),
+        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"),
                 sql.getAllValues().getLast());
         verify(preparedStatement).setString(1, "ai.labs.admin");
         verify(preparedStatement).setString(2, "admin-ann");
         verify(preparedStatement).setInt(3, 20);
         verify(preparedStatement).setInt(4, 5);
+    }
+
+    @Test
+    void getEntriesByTask_withActorAndDocument_filtersInTheStatement() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        store.getEntriesByTask("ai.labs.documents.library", "ann", "00ff", 5, 20);
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? AND data->'output'->>'documentId' = ? "
+                + "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"), sql.getAllValues().getLast());
+        verify(preparedStatement).setString(3, "00ff");
+        verify(preparedStatement).setInt(4, 20);
+        verify(preparedStatement).setInt(5, 5);
     }
 
     @Test

@@ -19,7 +19,8 @@
    - A ```mermaid block is drawn as a diagram by Mermaid with
      `securityLevel: "strict"`, in its own chunk loaded the first time a reply
      holds one (never in any first load); until then, and when the source does
-     not parse, it stays the code block it is.
+     not parse, it stays the code block it is. A diagram that would load content
+     from elsewhere stays one too, with a note (mermaid-guard.ts).
    - Links open in a new tab, except same-page anchors (GFM footnotes); wide
      tables scroll inside the reply; a fenced block has its own copy button.
    ────────────────────────────────────────────── */
@@ -144,6 +145,14 @@ function isProtocolRelative(url: string | undefined): boolean {
 }
 
 /**
+ * What a link's tooltip says: where it goes, then the title the text gave it.
+ * The title alone could name a different place than the link opens.
+ */
+function linkTooltip(href: string, title: string | undefined): string {
+  return title && title !== href ? `${href} (${title})` : href;
+}
+
+/**
  * Links open in a new tab. A plain link navigated the page itself away —
  * inside the widget's iframe that is the whole chat, and the conversation was
  * lost. Same-page anchors (`#…`, GFM footnote references) stay in the page.
@@ -162,7 +171,8 @@ function MarkdownLink({ node: _node, ...props }: ComponentPropsWithoutRef<"a"> &
     const fragment = props.href.slice(1);
     return <a {...props} href={fragment ? `#${SANITIZED_ID_PREFIX}${fragment}` : props.href} />;
   }
-  return <a {...props} target="_blank" rel="noopener noreferrer" />;
+  const title = props.href && props.title ? linkTooltip(props.href, props.title) : props.title;
+  return <a {...props} title={title} target="_blank" rel="noopener noreferrer" />;
 }
 
 /**
@@ -180,7 +190,7 @@ function MarkdownImage({ src, alt, title }: ComponentPropsWithoutRef<"img"> & { 
   const label = (alt && alt.trim()) || href || "image";
   if (!href) return <span style={{ fontStyle: "italic", opacity: 0.7 }}>{label}</span>;
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" title={title ?? href} data-testid="markdown-image-link">
+    <a href={href} target="_blank" rel="noopener noreferrer" title={linkTooltip(href, title)} data-testid="markdown-image-link">
       {label}
     </a>
   );

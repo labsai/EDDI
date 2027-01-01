@@ -1,39 +1,24 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
+import { changePinned, onSavedWorkChanged, readPinned } from "@/lib/saved-work";
 
-const STORAGE_KEY = "workforce-pinned-groups";
-
-function readPinned(): Set<string> {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return new Set(raw ? JSON.parse(raw) : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function writePinned(pinned: Set<string>) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify([...pinned]));
-  } catch {
-    // localStorage may be full or unavailable
-  }
-}
-
+/** Kept per person and across sign-out. */
 export function usePinnedGroups() {
   const [pinned, setPinned] = useState<Set<string>>(readPinned);
 
-  const togglePin = useCallback((groupId: string) => {
-    setPinned((prev) => {
-      const next = new Set(prev);
-      if (next.has(groupId)) {
-        next.delete(groupId);
-      } else {
-        next.add(groupId);
-      }
-      writePinned(next);
-      return next;
-    });
-  }, []);
+  useEffect(() => onSavedWorkChanged(() => setPinned(readPinned())), []);
+
+  const togglePin = useCallback(
+    (groupId: string) => {
+      // What the click means is decided by the pin on screen.
+      const unpin = pinned.has(groupId);
+      setPinned(
+        changePinned(pinned, (list) =>
+          unpin ? new Set([...list].filter((id) => id !== groupId)) : new Set([...list, groupId]),
+        ),
+      );
+    },
+    [pinned],
+  );
 
   const isPinned = useCallback(
     (groupId: string) => pinned.has(groupId),

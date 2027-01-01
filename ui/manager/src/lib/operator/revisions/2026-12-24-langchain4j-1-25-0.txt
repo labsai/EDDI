@@ -1,0 +1,4 @@
+Knows the tool-call guardrail action require_approval, and where to read how to
+gate only an MCP server's writing tools (mcp-client).
+Shorter guidance on approval mail, Slack approval cards, the parser step and what chats show of a turn:
+the symptom and its checks, with the detail read from the docs pages.

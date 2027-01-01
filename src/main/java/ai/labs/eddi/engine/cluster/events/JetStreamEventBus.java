@@ -110,6 +110,8 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
     private final MeterRegistry meterRegistry;
 
     private final Map<String, List<Consumer<ClusterEvent>>> handlers = new ConcurrentHashMap<>();
+    /** The {@link #handlers} registered with {@link #subscribeIdempotent}. */
+    private final Map<String, List<Consumer<ClusterEvent>>> idempotentHandlers = new ConcurrentHashMap<>();
     private final List<Runnable> resyncs = new CopyOnWriteArrayList<>();
     private final ConcurrentLinkedDeque<byte[][]> outbox = new ConcurrentLinkedDeque<>();
     private final AtomicInteger outboxCount = new AtomicInteger();
@@ -279,7 +281,13 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
             return;
         }
         try {
-            connections.requireConnected().publish(subjects.transientEvent(type), data);
+            // Signed like a stream event. It was published bare, so with
+            // signing.required=true every other node refused every transient event as
+            // UNSIGNED, and with a key but required=false each one counted as unsigned and
+            // logged the "a node without a key" warning that operators are told to wait out
+            // before requiring signatures (concurrency-cluster-1).
+            String subject = subjects.transientEvent(type);
+            connections.requireConnected().publish(subject, signer.sign(subject, data, null, ClusterEvent.VERSION), data);
             meterRegistry.counter("eddi.cluster.events.transient.published", "type", type).increment();
         } catch (RuntimeException e) {
             transientDropped(type);
@@ -366,6 +374,12 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
     }
 
     @Override
+    public void subscribeIdempotent(String type, Consumer<ClusterEvent> handler) {
+        subscribe(type, handler);
+        idempotentHandlers.computeIfAbsent(type, t -> new CopyOnWriteArrayList<>()).add(handler);
+    }
+
+    @Override
     public void onResync(Runnable flush) {
         resyncs.add(flush);
     }
@@ -385,7 +399,9 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
             try {
                 // Core NATS: no stream sequence, so a transient event never counts toward
                 // (or causes) a gap.
-                connection.createDispatcher(msg -> receive(msg.getData(), 0)).subscribe(subjects.transientEventWildcard());
+                // With its subject and headers: the signature is checked over them.
+                connection.createDispatcher(msg -> receive(msg.getSubject(), msg.hasHeaders() ? msg.getHeaders() : null, msg.getData(), 0))
+                        .subscribe(subjects.transientEventWildcard());
                 transientSubscribedOn = connection;
             } catch (RuntimeException e) {
                 LOGGER.warnf("Could not subscribe to transient cluster events: %s — retried on the next connect", e.getMessage());
@@ -586,7 +602,11 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
         String signedSubject = subject != null ? subject : subjects.event(event.type());
         // An event is legitimately up to the stream retention old when a node replays
         // what it missed while disconnected; a replayed copy is refused by its nonce.
-        ClusterMessageSigner.Verdict verdict = signer.verify("event", signedSubject, headers, data, maxAge.plus(signer.maxAge()), true);
+        // A transient event is never stored, so it is never legitimately older than the
+        // signer's own window; only a stream event may be replayed after a disconnect.
+        boolean transientEvent = subject != null && subject.startsWith(subjects.transientEventWildcard().replace(">", ""));
+        Duration window = transientEvent ? signer.maxAge() : maxAge.plus(signer.maxAge());
+        ClusterMessageSigner.Verdict verdict = signer.verify("event", signedSubject, headers, data, window, true);
         if (!verdict.accepted()) {
             if (verdict.rejection() == ClusterMessageSigner.Rejection.NONCE_CAPACITY
                     || verdict.rejection() == ClusterMessageSigner.Rejection.EXPIRED) {
@@ -600,6 +620,12 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
                 // signature first and gets none; a replayed copy gets at most the
                 // rate-limited resync below, never one flush per copy.
                 resyncAfterCapacityRefusal();
+            }
+            if (verdict.rejection() == ClusterMessageSigner.Rejection.NONCE_CAPACITY) {
+                // The resync reloads caches. What an event tells a handler that keeps no
+                // cache is in no database read, so those get the event itself. Not for an
+                // expired one: a captured copy of it could be sent again for ever.
+                handleRefused(event);
             }
             return;
         }
@@ -655,13 +681,38 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
         }
     }
 
+    /**
+     * Runs the {@link #subscribeIdempotent idempotent} handlers of a genuine event
+     * whose nonce could not be remembered.
+     */
+    private void handleRefused(ClusterEvent event) {
+        List<Consumer<ClusterEvent>> idempotent = idempotentHandlers.getOrDefault(event.type(), List.of());
+        if (idempotent.isEmpty()) {
+            return;
+        }
+        try {
+            control.execute(() -> {
+                meterRegistry.counter("eddi.cluster.events.consumed", "type", event.type()).increment();
+                run(idempotent, event);
+            });
+        } catch (RejectedExecutionException full) {
+            meterRegistry.counter("eddi.cluster.events.dropped").increment();
+            LOGGER.warnf("A %s event from node %s was not handled: the replay cache and the dispatch queue are both full", event.type(),
+                    event.originNode());
+        }
+    }
+
     private void handle(ClusterEvent event) {
         meterRegistry.counter("eddi.cluster.events.consumed", "type", event.type()).increment();
         if (ClusterEvent.RESYNC_ALL.equals(event.type())) {
             resync("requested by " + event.originNode());
             return;
         }
-        for (Consumer<ClusterEvent> handler : handlers.getOrDefault(event.type(), List.of())) {
+        run(handlers.getOrDefault(event.type(), List.of()), event);
+    }
+
+    private static void run(List<Consumer<ClusterEvent>> handlers, ClusterEvent event) {
+        for (Consumer<ClusterEvent> handler : handlers) {
             try {
                 handler.accept(event);
             } catch (RuntimeException e) {

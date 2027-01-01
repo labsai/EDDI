@@ -1,0 +1,14 @@
+{
+  "name" : "graph-onedrive",
+  "description" : "Each user's own OneDrive through Microsoft Graph: delegated Files.Read, read-only",
+  "authType" : "OAUTH2_AUTHORIZATION_CODE",
+  "binding" : "PER_USER",
+  "oauth" : {
+    "authorizationUrl" : "https://login.microsoftonline.com/REPLACE-WITH-TENANT-ID/oauth2/v2.0/authorize",
+    "tokenUrl" : "https://login.microsoftonline.com/REPLACE-WITH-TENANT-ID/oauth2/v2.0/token",
+    "clientId" : "00000000-0000-0000-0000-000000000000",
+    "clientSecret" : "${vault:graph-onedrive-client-secret}",
+    "scopes" : [ "Files.Read", "offline_access" ]
+  },
+  "baseUrlAllowlist" : [ "https://graph.microsoft.com" ]
+}

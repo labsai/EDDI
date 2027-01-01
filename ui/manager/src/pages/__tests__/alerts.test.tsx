@@ -321,11 +321,144 @@ describe("AlertsPage — rules", () => {
     ]);
   });
 
+  describe("a rule changed elsewhere while it is edited", () => {
+    /** Somebody else switches the rule off through the API, which counts its version up. */
+    async function switchedOffElsewhere(id: string) {
+      const current = (await (await fetch(`http://localhost/alerts/rules/${id}`)).json()) as AlertRule;
+      const saved = await fetch(`http://localhost/alerts/rules/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...current, enabled: false }),
+      });
+      expect(saved.status).toBe(200);
+    }
+
+    it("is not overwritten: the edits stay, and loading the current rule makes it savable", async () => {
+      renderAlerts("/manage/alerts?tab=rules");
+      fireEvent.click(await screen.findByTestId("alert-rule-edit-rule-ratings"));
+      await switchedOffElsewhere("rule-ratings");
+      fireEvent.change(screen.getByTestId("alert-rule-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("alert-rule-save"));
+
+      expect(await screen.findByTestId("alert-rule-outdated")).toBeInTheDocument();
+      expect(screen.getByTestId("alert-rule-name")).toHaveValue("Renamed");
+      expect(screen.getByTestId("alert-rule-enabled")).toBeChecked();
+
+      fireEvent.click(screen.getByTestId("alert-rule-reload"));
+      await waitFor(() => expect(screen.queryByTestId("alert-rule-outdated")).toBeNull());
+      expect(screen.getByTestId("alert-rule-name")).toHaveValue("Unhappy users");
+      expect(screen.getByTestId("alert-rule-enabled")).not.toBeChecked();
+
+      fireEvent.change(screen.getByTestId("alert-rule-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("alert-rule-save"));
+      await waitFor(() => expect(screen.queryByTestId("alert-rule-editor")).toBeNull());
+      const stored = (await (await fetch("http://localhost/alerts/rules/rule-ratings")).json()) as AlertRule;
+      expect(stored).toMatchObject({ name: "Renamed", enabled: false, version: 3 });
+    });
+
+    it("says so when the current rule cannot be loaded", async () => {
+      renderAlerts("/manage/alerts?tab=rules");
+      fireEvent.click(await screen.findByTestId("alert-rule-edit-rule-ratings"));
+      await switchedOffElsewhere("rule-ratings");
+      fireEvent.click(screen.getByTestId("alert-rule-save"));
+      await screen.findByTestId("alert-rule-outdated");
+      server.use(http.get("*/alerts/rules/:ruleId", () => HttpResponse.json({ error: "RULE_NOT_FOUND", message: "gone" }, { status: 404 })));
+      vi.mocked(toast.error).mockClear();
+      fireEvent.click(screen.getByTestId("alert-rule-reload"));
+      await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+      expect(screen.getByTestId("alert-rule-outdated")).toBeInTheDocument();
+    });
+  });
+
   it("shows a stored webhook masked and says it is kept unless replaced", async () => {
     renderAlerts("/manage/alerts?tab=rules");
     fireEvent.click(await screen.findByTestId("alert-rule-edit-rule-errors"));
     expect((screen.getByTestId("alert-rule-target-url-0") as HTMLInputElement).value).toBe("https://hooks.example.com/***");
     expect(screen.getByTestId("alert-rule-target-url-kept-0")).toBeInTheDocument();
+  });
+
+  describe("HEALTH rules", () => {
+    const healthRule: AlertRule = {
+      id: "rule-health",
+      name: "Order bot health",
+      enabled: true,
+      scope: { allAgents: false, agentIds: ["agent1"] },
+      source: "HEALTH",
+      condition: { healthTriggers: ["STATUS_CHANGE", "BURN_RATE"], healthStatuses: ["NEEDS_ATTENTION"] },
+      delivery: [],
+      throttle: { windowMinutes: 60, maxPerWindow: 10 },
+      digest: "NONE",
+      version: 4,
+    };
+
+    function serveHealthRule() {
+      const sent: { put?: AlertRule } = {};
+      server.use(
+        http.get("*/alerts/rules", () => HttpResponse.json({ total: 1, index: 0, limit: 50, rules: [healthRule] })),
+        http.put("*/alerts/rules/:ruleId", async ({ request }) => {
+          sent.put = (await request.json()) as AlertRule;
+          return HttpResponse.json(sent.put);
+        }),
+      );
+      return sent;
+    }
+
+    // A HEALTH rule used to open on the failed-turn editor (no HEALTH option, error-kind checkboxes, Save blocked
+    // for "no error kinds"); ticking a kind mixed errorKinds into its condition, which the backend refuses.
+    it("opens a stored HEALTH rule on its own condition and saves it with the condition unchanged", async () => {
+      const sent = serveHealthRule();
+      renderAlerts("/manage/alerts?tab=rules");
+      expect(await screen.findByTestId("alert-rule-row-rule-health")).toHaveTextContent("Agent health");
+      fireEvent.click(screen.getByTestId("alert-rule-edit-rule-health"));
+      expect(screen.getByTestId("alert-rule-source")).toHaveValue("HEALTH");
+      expect(screen.getByTestId("alert-rule-health")).toBeInTheDocument();
+      expect(screen.queryByTestId("alert-rule-kind-TURN_ERROR")).toBeNull();
+      expect(screen.getByTestId("alert-rule-health-trigger-STATUS_CHANGE")).toBeChecked();
+      expect(screen.getByTestId("alert-rule-health-trigger-BURN_RATE")).toBeChecked();
+      expect(screen.getByTestId("alert-rule-health-trigger-CRITICAL_TREND")).not.toBeChecked();
+      expect(screen.getByTestId("alert-rule-health-status-NEEDS_ATTENTION")).toBeChecked();
+      expect(screen.getByTestId("alert-rule-health-status-WATCH")).not.toBeChecked();
+      fireEvent.click(screen.getByTestId("alert-rule-save"));
+      await waitFor(() => expect(sent.put).toBeDefined());
+      expect(sent.put!.source).toBe("HEALTH");
+      expect(sent.put!.condition).toEqual(healthRule.condition);
+      expect(sent.put!.version).toBe(4);
+    });
+
+    it("edits the triggers and statuses, and drops the status filter with STATUS_CHANGE", async () => {
+      const sent = serveHealthRule();
+      renderAlerts("/manage/alerts?tab=rules");
+      fireEvent.click(await screen.findByTestId("alert-rule-edit-rule-health"));
+      fireEvent.click(screen.getByTestId("alert-rule-health-trigger-CRITICAL_TREND"));
+      fireEvent.click(screen.getByTestId("alert-rule-health-trigger-STATUS_CHANGE"));
+      expect(screen.queryByTestId("alert-rule-health-status-WATCH")).toBeNull();
+      fireEvent.click(screen.getByTestId("alert-rule-save"));
+      await waitFor(() => expect(sent.put).toBeDefined());
+      expect(sent.put!.condition).toEqual({ healthTriggers: ["BURN_RATE", "CRITICAL_TREND"], healthStatuses: null });
+    });
+
+    it("creates a HEALTH rule from the source picker, and refuses one without a trigger", async () => {
+      let created: AlertRule | null = null;
+      server.use(
+        http.post("*/alerts/rules", async ({ request }) => {
+          created = (await request.json()) as AlertRule;
+          return HttpResponse.json({ ...created, id: "rule-h2" }, { status: 201 });
+        }),
+      );
+      renderAlerts("/manage/alerts?tab=rules");
+      fireEvent.click(await screen.findByTestId("alerts-new-rule"));
+      fireEvent.change(screen.getByTestId("alert-rule-name"), { target: { value: "Health" } });
+      fireEvent.change(screen.getByTestId("alert-rule-source"), { target: { value: "HEALTH" } });
+      fireEvent.click(screen.getByTestId("alert-rule-health-trigger-STATUS_CHANGE"));
+      fireEvent.click(screen.getByTestId("alert-rule-health-trigger-BURN_RATE"));
+      expect(screen.getByTestId("alert-rule-save")).toBeDisabled();
+      fireEvent.click(screen.getByTestId("alert-rule-health-trigger-STATUS_CHANGE"));
+      fireEvent.click(screen.getByTestId("alert-rule-health-status-WATCH"));
+      fireEvent.click(screen.getByTestId("alert-rule-save"));
+      await waitFor(() => expect(created).not.toBeNull());
+      expect(created!.source).toBe("HEALTH");
+      expect(created!.condition).toEqual({ healthTriggers: ["STATUS_CHANGE"], healthStatuses: ["WATCH"] });
+    });
   });
 
   describe("webhook targets keep their targetId", () => {

@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.userevents.UserEventPublisher;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -112,6 +113,39 @@ class GroupConversationServiceLiveDiscussionTest {
         order.verify(registry).unregister("gc-1");
         assertTrue(registry.get("gc-1").isEmpty(), "must not remain registered once the leg has finished");
         assertTrue(registry.signingGuard("gc-1").isEmpty(), "nor its signing guard");
+    }
+
+    /**
+     * A leg executes the configuration it was started with, so that is what its
+     * member turns are judged by for the caller's credentials — not whatever
+     * version of the group is current by then.
+     */
+    @Test
+    void executeDiscussion_bindsTheConfigurationItsMemberTurnsAreJudgedBy() throws Exception {
+        var policy = mock(CallerTokenChainPolicy.class);
+        service.callerTokenChainPolicy = policy;
+        var gc = gc("gc-7");
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of());
+
+        // Before any leg ran nothing vouches for a member turn.
+        assertFalse(service.releasesCallerTokens(gc));
+        verify(policy).discussionReleasesCallerTokens(eq("group-1"), isNull(), anyCollection());
+
+        service.executeDiscussion(gc, config, List.of(), "Q?", null, 0);
+
+        assertSame(config, gc.getGoverningConfig());
+        when(policy.discussionReleasesCallerTokens(eq("group-1"), same(config), anyCollection())).thenReturn(true);
+        assertTrue(service.releasesCallerTokens(gc));
+        verify(policy, never()).groupReleasesCallerTokens(anyString(), anyCollection());
+
+        // A follow-up on a discussion loaded afresh runs outside any leg: the group's
+        // current version decides.
+        when(policy.groupReleasesCallerTokens(eq("group-1"), anyCollection())).thenReturn(true);
+        assertTrue(service.releasesCallerTokensOutsideLeg(gc("gc-7")));
+        // On the object of a leg, that leg's configuration is judged as well.
+        when(policy.discussionReleasesCallerTokens(eq("group-1"), same(config), anyCollection())).thenReturn(false);
+        assertFalse(service.releasesCallerTokensOutsideLeg(gc));
     }
 
     @Test

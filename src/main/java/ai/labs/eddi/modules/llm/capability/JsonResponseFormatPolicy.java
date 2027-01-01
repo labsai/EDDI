@@ -187,13 +187,17 @@ import static ai.labs.eddi.modules.llm.bootstrap.LlmModule.LLM_TYPE_OPENAI;
  *            its own parameters — the task's, or for a cascade step the
  *            <em>step's</em>; {@code null} for every other type, which is
  *            decided by the matrix above
+ * @param modelName
+ *            the model the request goes to, or null when the parameters name
+ *            none; read for what single models refuse (see {@code AnswerTool})
  *
  * @since 6.1.0
  */
-public record JsonResponseFormatPolicy(boolean requested, String provider, Support override, String responseSchema, Capabilities endpoint) {
+public record JsonResponseFormatPolicy(boolean requested, String provider, Support override, String responseSchema, Capabilities endpoint,
+        String modelName) {
 
     /** Never applies — the request is sent exactly as it is built. */
-    public static final JsonResponseFormatPolicy DISABLED = new JsonResponseFormatPolicy(false, null, Support.AUTO, null, null);
+    public static final JsonResponseFormatPolicy DISABLED = new JsonResponseFormatPolicy(false, null, Support.AUTO, null, null, null);
 
     /** Providers whose binding honours a request-level JSON schema. */
     private static final Set<String> REQUEST_LEVEL_SCHEMA = Set.of(LLM_TYPE_OPENAI, LLM_TYPE_AZURE_OPENAI, LLM_TYPE_MISTRAL, LLM_TYPE_GEMINI);
@@ -212,12 +216,12 @@ public record JsonResponseFormatPolicy(boolean requested, String provider, Suppo
 
     /** Policy without a schema: schemaless JSON mode only. */
     public JsonResponseFormatPolicy(boolean requested, String provider, Support override) {
-        this(requested, provider, override, null, null);
+        this(requested, provider, override, null, null, null);
     }
 
     /** Policy for a type whose capabilities the matrix decides. */
     public JsonResponseFormatPolicy(boolean requested, String provider, Support override, String responseSchema) {
-        this(requested, provider, override, responseSchema, null);
+        this(requested, provider, override, responseSchema, null, null);
     }
 
     /**
@@ -244,15 +248,17 @@ public record JsonResponseFormatPolicy(boolean requested, String provider, Suppo
     /**
      * As {@link #of(boolean, String, String, String)}, also reading the
      * capabilities an {@code openai-compatible} endpoint declares in
-     * {@code parameters}. Pass the parameters of the model the request goes to: a
-     * cascade step's merged parameters, not the task's. For any other type the
-     * parameters are not read. Never throws: a flag that is not a boolean counts as
-     * {@code false} (see {@code OpenAiCompatibleEndpoint#capabilities}).
+     * {@code parameters}, and the {@code modelName} there. Pass the parameters of
+     * the model the request goes to: a cascade step's merged parameters, not the
+     * task's. For any other type only the model name is read. Never throws: a flag
+     * that is not a boolean counts as {@code false} (see
+     * {@code OpenAiCompatibleEndpoint#capabilities}).
      */
     public static JsonResponseFormatPolicy of(boolean requested, String provider, String overrideToken, String responseSchema,
                                               Map<String, String> parameters) {
         return new JsonResponseFormatPolicy(requested, provider, Support.parse(overrideToken), responseSchema,
-                OpenAiCompatibleEndpoint.capabilities(provider, parameters).orElse(null));
+                OpenAiCompatibleEndpoint.capabilities(provider, parameters).orElse(null),
+                parameters == null ? null : parameters.get("modelName"));
     }
 
     /** Whether the provider enforces a JSON schema carried on the request. */

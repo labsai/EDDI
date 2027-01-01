@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import ai.labs.eddi.utils.UnicodeText;
+
 import java.util.Collection;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,10 +35,36 @@ import java.util.regex.Pattern;
  */
 public final class SelectorText {
 
-    private static final Pattern UNIT = Pattern.compile("u[0-9]+(?:\\.[0-9]+)*");
+    // Possessive, so a long run of parts is matched in a loop, not by recursion.
+    private static final Pattern UNIT = Pattern.compile("u[0-9]++(?:\\.[0-9]++)*+");
     private static final Pattern PAGES = Pattern.compile("p([0-9]+-[0-9]+)");
 
     private SelectorText() {
+    }
+
+    /**
+     * A part name in today's spelling: a single page named {@code p.7–7}, as names
+     * were written before 6.8.0 settled on {@code p.7}, becomes
+     * {@code report.pdf — p.7} (or {@code report.pdf — u2, p.7}). A model still
+     * holding the old name from an earlier turn's history then names the same part.
+     * Any other text is returned unchanged.
+     */
+    public static String currentSpelling(String name) {
+        if (name == null) {
+            return null;
+        }
+        int dash = name.lastIndexOf('–');
+        int p = name.lastIndexOf("p.");
+        if (dash < 0 || p < 0 || p > dash || !name.contains(" — ")) {
+            return name;
+        }
+        String from = name.substring(p + 2, dash);
+        String to = name.substring(dash + 1);
+        boolean marked = name.startsWith(" — ", p - 3) || name.startsWith(", ", p - 2);
+        if (!marked || from.isEmpty() || from.length() > 9 || !from.equals(to) || !from.chars().allMatch(Character::isDigit)) {
+            return name;
+        }
+        return name.substring(0, p + 2) + from;
     }
 
     /**
@@ -68,15 +96,20 @@ public final class SelectorText {
      *            be {@code null})
      */
     public static Parsed parse(String text, Collection<String> knownNames) {
-        String trimmed = text == null ? "" : text.strip();
+        // A name written the other way Unicode allows is the same name.
+        String trimmed = UnicodeText.asKnown(knownNames, text == null ? "" : text.strip());
         if (knownNames != null && knownNames.contains(trimmed)) {
             return new Parsed(trimmed, null, null);
+        }
+        String current = UnicodeText.asKnown(knownNames, currentSpelling(trimmed));
+        if (knownNames != null && !current.equals(trimmed) && knownNames.contains(current)) {
+            return new Parsed(current, null, null);
         }
         int hash = trimmed.lastIndexOf('#');
         if (hash <= 0 || hash == trimmed.length() - 1) {
             return new Parsed(trimmed, null, null);
         }
-        String name = trimmed.substring(0, hash);
+        String name = UnicodeText.asKnown(knownNames, trimmed.substring(0, hash));
         String suffix = trimmed.substring(hash + 1);
         if (UNIT.matcher(suffix).matches()) {
             return new Parsed(name, suffix, null);

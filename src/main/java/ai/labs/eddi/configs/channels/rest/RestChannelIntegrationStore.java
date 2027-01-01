@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.integrations.slack.SlackConfig;
+import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
+import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
@@ -13,8 +16,10 @@ import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailLogView;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
+import ai.labs.eddi.configs.channels.model.EmailPolicySummary;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.channels.model.ObserveConfig;
@@ -24,6 +29,7 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalPatterns;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
@@ -36,11 +42,13 @@ import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTypeDescriptor;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
+import ai.labs.eddi.integrations.email.SenderPatterns;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.EmailSelfTest;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
@@ -49,6 +57,7 @@ import ai.labs.eddi.integrations.email.EmailHeldMailReview;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -70,10 +79,13 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -300,7 +312,14 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (decision == null || !EmailReviewState.DECISIONS.contains(decision)) {
             throw new BadRequestException("The body must be {\"decision\": \"discard\" | \"runOnce\" | \"runAndAllow\", \"note\": \"...\"}.");
         }
-        requireReviewer(id);
+        // The one version this decision reads the allowlist at and, for runAndAllow,
+        // judges and writes it at: a save landing in between is a 409, never
+        // overwritten or passed over unseen. Resolved inside the reviewer check, so a
+        // caller who may not review gets the same 403 whether or not the integration
+        // exists.
+        Reviewed reviewed = requireReviewerAt(id);
+        ChannelIntegrationConfiguration current = reviewed.configuration();
+        int readVersion = reviewed.version();
         LedgerEntry row = heldMail().heldRow(id, rowId).orElseThrow(() -> new NotFoundException("No held mail " + rowId + " on " + id + "."));
         String note = EmailHeldMailReview.cleanNote(request.note());
         Instant now = Instant.now();
@@ -316,6 +335,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                         .build();
             }
             case EmailReviewState.RUN_AND_ALLOW -> {
+                // Changing the allowlist needs an authoring role (eddi-admin, eddi-editor)
+                // as well as edit access. The write below is a call within this class,
+                // which the endpoint's role gate does not cover, and edit access alone
+                // admits every caller while workspaces are not enforced: so the role is
+                // checked here.
+                if (!hasEditorRole()) {
+                    throw new ForbiddenException("runAndAllow changes the sender allowlist, which needs the eddi-admin or eddi-editor "
+                            + "role and edit access to the integration. Use runOnce.");
+                }
                 restVersionInfo.requireEditAccess(id);
                 if (!EmailReviewState.alignedPass(row.authVerdict())) {
                     throw new BadRequestException("runAndAllow needs a sender whose DKIM and DMARC alignment passed; this mail's verdict is '"
@@ -324,21 +352,44 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 if (row.recipient() == null || row.recipient().isBlank()) {
                     throw new BadRequestException("This held mail names no sender to allow. Use runOnce.");
                 }
-                int version = currentVersion(id);
-                Response saved = updateEmailSenders(id, new EmailSenderLists.UpdateRequest(version,
-                        new EmailSenderLists.Entries(List.of(row.recipient()), List.of()), new EmailSenderLists.Entries(List.of(), List.of()),
-                        note == null ? "held mail released and its sender allowed" : note, false));
-                if (saved.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
-                    throw new WebApplicationException("The integration changed while deciding; nothing was released. Try again.",
-                            Response.status(Response.Status.CONFLICT).type(MediaType.TEXT_PLAIN)
-                                    .entity("The integration changed while deciding; nothing was released. Try again.").build());
-                }
-                if (saved.getEntity() instanceof EmailSenderLists.UpdateResult result) {
-                    allowlistVersion = result.version();
-                    warnings.addAll(result.warnings());
-                }
-                if (!heldMail().release(row, decision, note, now)) {
-                    throw decidedMeanwhile("The sender was added to the allowlist, but the mail had been decided meanwhile.");
+                // The allowlist as it is now, not as it was when the mail was held. An
+                // empty one admits every sender: adding this address would turn an
+                // integration that was opened on purpose into "only this sender". One
+                // that already matches needs no entry either. The mail is then just
+                // released.
+                List<String> allowlistNow = EmailChannelSettings.from(current).senderAllowlist();
+                if (allowlistNow.isEmpty() || SenderPatterns.matchesAny(row.recipient(), allowlistNow)) {
+                    // Nothing to write, but the judgement holds only for the version it was
+                    // made on: a save since (one that closes the allowlist, say) is the same
+                    // 409 the write would have met. Checked and released under the lock the
+                    // saves take, so none on this node lands in between; another node's can,
+                    // and then only this mail is released, as runOnce would release it.
+                    synchronized (uniquenessLock) {
+                        if (currentVersion(id) != readVersion) {
+                            throw integrationChangedWhileDeciding();
+                        }
+                        if (!heldMail().release(row, decision, note, now)) {
+                            throw decidedMeanwhile(null);
+                        }
+                    }
+                    warnings.add(allowlistNow.isEmpty() ? HELD_ALLOWLIST_OPEN : HELD_SENDER_ALREADY_ALLOWED);
+                } else {
+                    Response saved = updateEmailSenders(id, new EmailSenderLists.UpdateRequest(readVersion,
+                            new EmailSenderLists.Entries(List.of(row.recipient()), List.of()), new EmailSenderLists.Entries(List.of(), List.of()),
+                            note == null ? "held mail released and its sender allowed" : note, false));
+                    if (saved.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
+                        throw integrationChangedWhileDeciding();
+                    }
+                    if (saved.getEntity() instanceof EmailSenderLists.UpdateResult result) {
+                        allowlistVersion = result.version();
+                        warnings.addAll(result.warnings());
+                    }
+                    if (!heldMail().release(row, decision, note, now)) {
+                        throw decidedMeanwhile(allowlistVersion != null
+                                ? "The sender was added to the allowlist (version " + allowlistVersion
+                                        + "), but the mail had been decided (or had expired) meanwhile and was not released."
+                                : null);
+                    }
                 }
             }
             default -> {
@@ -349,6 +400,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         return Response.ok(new EmailHeldMailView.DecisionResult(row.id(), decision, IEmailMessageLedger.State.RECEIVED.name(), allowlistVersion,
                 warnings)).build();
+    }
+
+    private static WebApplicationException integrationChangedWhileDeciding() {
+        String message = "The integration changed while deciding; nothing was released and the allowlist was not changed. Try again.";
+        return new WebApplicationException(message, Response.status(Response.Status.CONFLICT).type(MediaType.TEXT_PLAIN).entity(message).build());
     }
 
     private static WebApplicationException decidedMeanwhile(String detail) {
@@ -364,20 +420,39 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * @return the integration's current version
      */
     ChannelIntegrationConfiguration requireReviewer(String id) {
+        return requireReviewerAt(id).configuration();
+    }
+
+    /**
+     * An integration the caller may review held mail of, and the version it was
+     * read at.
+     */
+    private record Reviewed(ChannelIntegrationConfiguration configuration, int version) {
+    }
+
+    /**
+     * {@link #requireReviewer(String)}, also answering the version read. The
+     * version is resolved inside the check, so its lookup cannot answer differently
+     * for an integration that does not exist.
+     */
+    private Reviewed requireReviewerAt(String id) {
         if (callerEdits(id)) {
             // An editor may know that the integration exists: a 404 is no leak.
-            return readEmailIntegration(id, currentVersion(id));
+            int version = currentVersion(id);
+            return new Reviewed(readEmailIntegration(id, version), version);
         }
         // Anyone else gets the same 403 for an integration that does not exist, is
         // not an email integration, or that they do not review: no existence oracle.
+        int version;
         ChannelIntegrationConfiguration current;
         try {
-            current = readEmailIntegration(id, currentVersion(id));
+            version = currentVersion(id);
+            current = readEmailIntegration(id, version);
         } catch (NotFoundException e) {
             throw notAReviewer();
         }
         if (mayReview(EmailChannelSettings.from(current).reviewers())) {
-            return current;
+            return new Reviewed(current, version);
         }
         throw notAReviewer();
     }
@@ -387,7 +462,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * Whether the caller holds EDIT on the integration (authorization off: yes).
+     * Whether the caller is an editor of the integration: an authoring role
+     * <em>and</em> EDIT on it (no guard, or authorization off: yes). The role is
+     * asked as well as the guard because the guard answers EDIT for every caller
+     * unless workspaces are enforced ({@code eddi.workspaces.enabled}, off by
+     * default), and the held-mail endpoints also admit {@code eddi-approver}:
+     * without the role an approver would count as an editor, could run-and-allow
+     * and would never be held to {@code emailControl.review.reviewers}.
      */
     private boolean callerEdits(String id) {
         return resourceAccessGuard == null || (hasEditorRole() && resourceAccessGuard.hasAccess(id, AccessLevel.EDIT));
@@ -404,7 +485,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (identity == null || identity.isAnonymous()) {
             return true;
         }
-        return identity.hasRole("eddi-admin") || identity.hasRole("eddi-editor");
+        return identity.hasRole(ADMIN_ROLE) || identity.hasRole(EDITOR_ROLE);
     }
 
     /**
@@ -459,6 +540,89 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     /** The approver role (#1396). */
     static final String APPROVER_ROLE = "eddi-approver";
 
+    /** The roles that may write an integration (the class-level gate). */
+    static final String ADMIN_ROLE = "eddi-admin";
+    static final String EDITOR_ROLE = "eddi-editor";
+
+    /**
+     * {@code runAndAllow} released the mail without touching the allowlist: it is
+     * empty now, so every sender is admitted already.
+     */
+    static final String HELD_ALLOWLIST_OPEN = "email.held-allowlist-open";
+
+    /**
+     * {@code runAndAllow} released the mail without touching the allowlist: it
+     * already admits this sender.
+     */
+    static final String HELD_SENDER_ALREADY_ALLOWED = "email.held-sender-already-allowed";
+
+    /**
+     * Warning code of a Slack integration whose workspace Slack does not confirm.
+     */
+    public static final String WARNING_SLACK_WORKSPACE_UNCONFIRMED = "slack-workspace-unconfirmed";
+
+    /**
+     * The sentence of {@link #WARNING_SLACK_WORKSPACE_UNCONFIRMED}. One text for
+     * every reason: whether a named secret exists, can be read, or is a token Slack
+     * refused is for administrators, not for everybody who may save.
+     */
+    static final String SLACK_WORKSPACE_UNCONFIRMED = "Saved, but the workspace of this Slack integration could not be determined, so it "
+            + "may not receive messages yet: it declares no workspace (platformConfig.teamId), and none was confirmed for its "
+            + "platformConfig.botToken. Enter the workspace id as teamId, or ask an administrator to check the bot token; messages are "
+            + "accepted once Slack confirms the workspace for that token.";
+
+    /**
+     * Warning code of a Slack integration without {@code teamId} that somebody
+     * other than an administrator saved: a hint, given without looking at the
+     * token.
+     */
+    public static final String WARNING_SLACK_WORKSPACE_FROM_TOKEN = "slack-workspace-from-token";
+
+    /** The sentence of {@link #WARNING_SLACK_WORKSPACE_FROM_TOKEN}. */
+    static final String SLACK_WORKSPACE_FROM_TOKEN = "Saved. This Slack integration names no workspace (platformConfig.teamId), so the "
+            + "workspace is taken from its bot token: messages are accepted once Slack confirms the workspace for that token. You can "
+            + "enter the workspace id as teamId as well (it starts with T); the bot token has to be valid either way.";
+
+    /**
+     * A saved Slack integration that declares no workspace takes the workspace of
+     * its users from its bot token. When none is confirmed for that token the
+     * integration is stored — it may be completed later, and an import must not
+     * fail on it — but it may receive no events, so the answer says so now: the
+     * code in the warnings header, the sentence in the body, both the same whatever
+     * the reason is.
+     * <p>
+     * Slack is asked only when an administrator saves, as in
+     * {@link #requireUsableWebhookSecret}: the vault is theirs to read. Everybody
+     * else gets the same hint whatever the token is.
+     */
+    private Response withSlackWorkspaceWarning(ChannelIntegrationConfiguration configuration, Response response) {
+        if (response == null || response.getStatus() >= 300 || slackWorkspaceVerifier == null || configuration.getPlatformConfig() == null
+                || !"slack".equalsIgnoreCase(configuration.getChannelType())
+                || blankToNull(configuration.getPlatformConfig().get("teamId")) != null) {
+            return response;
+        }
+        if (resourceAccessGuard != null && !resourceAccessGuard.isAdmin()) {
+            return withSlackWarning(response, WARNING_SLACK_WORKSPACE_FROM_TOKEN, SLACK_WORKSPACE_FROM_TOKEN);
+        }
+        try {
+            if (effectiveSlackWorkspace(configuration).outcome() == SlackWorkspaceVerifier.Outcome.VERIFIED) {
+                return response;
+            }
+        } catch (RuntimeException e) {
+            LOG.debugf("Slack workspace lookup failed: %s", sanitize(e.getMessage()));
+        }
+        LOG.warnf("Slack integration '%s': %s", sanitize(configuration.getName()), SLACK_WORKSPACE_UNCONFIRMED);
+        return withSlackWarning(response, WARNING_SLACK_WORKSPACE_UNCONFIRMED, SLACK_WORKSPACE_UNCONFIRMED);
+    }
+
+    private static Response withSlackWarning(Response response, String code, String sentence) {
+        Response.ResponseBuilder answered = Response.fromResponse(response).header(WARNINGS_HEADER, code);
+        if (!response.hasEntity()) {
+            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", List.of(sentence)));
+        }
+        return answered.build();
+    }
+
     private EmailChannelSupport emailSupport() {
         if (emailSupport == null || !emailSupport.isResolvable()) {
             throw new ServiceUnavailableException("Email channel support is not available on this node.");
@@ -471,7 +635,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * warnings header of an email integration.
      */
     private Response withEmailFollowUp(String id, ChannelIntegrationConfiguration configuration, Response response) {
-        if (!isEmail(configuration) || id == null || response.getStatus() >= 300) {
+        if (!isEmail(configuration)) {
+            return withSlackWorkspaceWarning(configuration, response);
+        }
+        if (id == null || response.getStatus() >= 300) {
             return response;
         }
         EmailChannelSupport support = emailSupport();
@@ -483,10 +650,78 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             LOG.debugf("Email warnings skipped: %s", e.getMessage());
             warnings = List.of();
         }
+        if (ownerCannotUseConsulted(id, configuration)) {
+            warnings = new ArrayList<>(warnings);
+            warnings.add(EmailChannelSettings.WARNING_CONSULT_OWNER_CANNOT_USE);
+        }
         if (warnings.isEmpty()) {
             return response;
         }
         return Response.fromResponse(response).header(WARNINGS_HEADER, String.join(",", warnings)).build();
+    }
+
+    /**
+     * Whether a consultation this integration allows would be refused at run time
+     * because the integration's owner may not use the consulted agent (email v2
+     * plan §10.3). Asked exactly as the delegation tool asks: the owner's own
+     * grants and published agents — no administrator bypass and no team shares,
+     * since an email turn carries neither. Best effort: anything unreadable says
+     * nothing.
+     */
+    boolean ownerCannotUseConsulted(String id, ChannelIntegrationConfiguration configuration) {
+        if (resourceAccessGuard == null || configuration.getTargets() == null) {
+            return false;
+        }
+        try {
+            String owner = resourceAccessGuard.ownerOf(id);
+            for (ChannelTarget target : configuration.getTargets()) {
+                if (target == null || target.getConsultable() == null) {
+                    continue;
+                }
+                for (String name : target.getConsultable()) {
+                    for (ChannelTarget consulted : configuration.getTargets()) {
+                        if (consulted != null && name.equalsIgnoreCase(consulted.getName()) && consulted.getTargetId() != null
+                                && (owner == null || !resourceAccessGuard.principalMayUse(consulted.getTargetId(), owner))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.debugf("Consult owner check skipped: %s", e.getMessage());
+        }
+        return false;
+    }
+
+    /**
+     * Whether the caller belongs to the spaces whose secrets and variables an
+     * integration's credentials name. Field-injected so the constructors keep their
+     * shape; null when built outside the container, where the check is skipped.
+     */
+    @Inject
+    SpaceReferenceGuard spaceReferenceGuard;
+
+    /**
+     * Saving a channel integration is using the secrets it names: the router
+     * resolves its credentials later, outside any agent grant and with no caller to
+     * ask. So whoever saves it must belong to every space whose secret or variable
+     * {@code platformConfig} names — the rule a deployment applies to an agent.
+     * <p>
+     * The document is judged as it was sent. {@code platformConfig.connection}, and
+     * any further connection its type names
+     * ({@link ChannelTypeDescriptor#additionalConnectionKeys}), is left out: a
+     * shared connection is governed by USE on the connection, and following it
+     * would hold the caller to its owner's space. Not {@code requireMayUse}: the
+     * agent grant of a secret has never governed a channel's credentials.
+     */
+    private void requireMemberOfReferencedSpaces(ChannelIntegrationConfiguration configuration) {
+        if (spaceReferenceGuard == null || configuration == null || configuration.getPlatformConfig() == null) {
+            return;
+        }
+        Map<String, String> credentials = new LinkedHashMap<>(configuration.getPlatformConfig());
+        credentials.remove(ChannelTypeDescriptor.KEY_CONNECTION);
+        channelTypes.find(configuration.getChannelType()).ifPresent(type -> credentials.keySet().removeAll(type.additionalConnectionKeys()));
+        spaceReferenceGuard.requireSpaceMember(credentials, "channel integration");
     }
 
     /**
@@ -495,11 +730,19 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * 401 to every request. A secret that is not in the vault yet (or cannot be
      * read) cannot be judged here - the vault reference alone is checked by
      * {@link WebhookChannelSettings#validate}, and the router re-checks the
-     * resolved value on every refresh.
+     * resolved value on every refresh. Only an administrator's save is judged: the
+     * vault is theirs to read.
      */
     private void requireUsableWebhookSecret(Map<String, String> platformConfig) {
         String reference = platformConfig == null ? null : platformConfig.get(WebhookChannelSettings.KEY_SIGNING_SECRET);
         if (secretResolver == null || reference == null) {
+            return;
+        }
+        // Measured only for someone who manages the vault. For anyone else the answer
+        // would say something about a secret they cannot read: that it exists, and
+        // that it is short. The router checks the resolved value on every refresh and
+        // logs a secret that is too short, whoever saved the integration.
+        if (!resourceAccessGuard.isAdmin()) {
             return;
         }
         try {
@@ -572,7 +815,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
     @Override
     public ChannelIntegrationConfiguration readChannel(String id, Integer version) {
-        ChannelIntegrationConfiguration stored = restVersionInfo.read(id, version);
+        return asCallerReads(restVersionInfo.read(id, version));
+    }
+
+    private ChannelIntegrationConfiguration asCallerReads(ChannelIntegrationConfiguration stored) {
         // An administrator sees the document as stored, so a plaintext credential can
         // be found and moved into the vault; everyone else admitted here reads a copy
         // with literals redacted (M1 of the 2026-10-17 review) - see
@@ -626,6 +872,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                                  String reason, EmailSenderLists.View before, boolean rolesEdit) {
         validateConfiguration(channelConfiguration);
         requireUseOnTargets(channelConfiguration);
+        requireMemberOfReferencedSpaces(channelConfiguration);
         synchronized (uniquenessLock) {
             // The one version this save is judged against, compared at, audited at and
             // written to: ?version=0 names the current one, and resolving it again for
@@ -634,12 +881,14 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // resolved version instead makes such a stale save the update's 409.
             Integer baseVersion = id == null || version == null ? version : restVersionInfo.validateParameters(id, version);
             validateUniqueRoutingKeys(channelConfiguration, id);
-            refuseBorrowedSlackIdentity(channelConfiguration, id);
             ChannelIntegrationConfiguration stored = storedConfiguration(id, baseVersion);
+            refuseBorrowedSlackIdentity(channelConfiguration, id, stored);
+            refuseBorrowedLegacySlackIdentity(channelConfiguration, stored);
             refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
             EmailSenderLists.Change senders = null;
             List<String> roleChanges = List.of();
+            List<String> sendOutChanges = List.of();
             if (isEmail(channelConfiguration)) {
                 // Targets the stored version already had are not inspected for guarded
                 // tools again: an edit that changes no target stays possible. Only when
@@ -668,6 +917,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                     throw new BadRequestException(ROLES_DROPPED);
                 }
                 roleChanges = EmailSenderRoles.diff(storedControl, channelConfiguration.getEmailControl());
+                sendOutChanges = EmailSendOut.diff(storedControl, channelConfiguration.getEmailControl());
             }
             Response response = restVersionInfo.update(id, baseVersion, channelConfiguration);
             syncDescriptor(id, channelConfiguration);
@@ -675,6 +925,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (!roleChanges.isEmpty() && answered.getStatus() < 300) {
                 var saved = answered.getLocation() == null ? null : RestUtilities.extractResourceId(answered.getLocation());
                 emailSupport().auditSenderRolesChange(id, baseVersion, saved == null ? null : saved.getVersion(), roleChanges, reason);
+            }
+            if (!sendOutChanges.isEmpty() && answered.getStatus() < 300) {
+                var saved = answered.getLocation() == null ? null : RestUtilities.extractResourceId(answered.getLocation());
+                emailSupport().auditSendOutChange(id, baseVersion, saved == null ? null : saved.getVersion(), sendOutChanges, reason);
             }
             if (senders == null || !senders.changed() || answered.getStatus() >= 300) {
                 return answered;
@@ -742,9 +996,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     public Response createChannel(ChannelIntegrationConfiguration channelConfiguration) {
         validateConfiguration(channelConfiguration);
         requireUseOnTargets(channelConfiguration);
+        requireMemberOfReferencedSpaces(channelConfiguration);
         synchronized (uniquenessLock) {
             validateUniqueRoutingKeys(channelConfiguration, null);
-            refuseBorrowedSlackIdentity(channelConfiguration, null);
+            refuseBorrowedSlackIdentity(channelConfiguration, null, null);
+            refuseBorrowedLegacySlackIdentity(channelConfiguration, null);
             refuseLegacyConnectorTakeover(channelConfiguration, null);
             validateUniqueName(channelConfiguration, null);
             if (isEmail(channelConfiguration)) {
@@ -774,6 +1030,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         refuseApplicationTakeoverByDuplicate(id, config);
         validateConfiguration(config);
+        // The copy carries the original's credential references, and whoever makes it
+        // is the one who saves them.
+        requireMemberOfReferencedSpaces(config);
         // A copy is a new standing route, so its targets need the same USE check a
         // create runs: duplicating an old version used to restore a route to an
         // agent the caller may not use.
@@ -782,7 +1041,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // channelId was cleared above, but a type routed by another key (an
             // application id) would otherwise duplicate straight into a collision.
             validateUniqueRoutingKeys(config, null);
-            refuseBorrowedSlackIdentity(config, null);
+            refuseBorrowedSlackIdentity(config, null, null);
+            refuseBorrowedLegacySlackIdentity(config, null);
             validateUniqueName(config, null);
             if (isEmail(config)) {
                 // Refused for an email integration: the copy would poll the same mailbox.
@@ -889,6 +1149,16 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     @Override
+    public EmailSuppressionView suppressEmailAddress(String id, EmailSuppressionView.SuppressRequest request) {
+        requireEmailIntegrationForEdit(id);
+        String address = emailSupport().suppress(id, request == null ? null : request.logRowId(), request == null ? null : request.address())
+                .orElseThrow(() -> new NotFoundException("No unproven delivery report about that address waits for a decision on that mail log row. "
+                        + "Nothing was stopped. Reload the mail log: somebody may have decided it already."));
+        String hash = IEmailSuppressionStore.hash(address);
+        return new EmailSuppressionView(hash, IEmailSuppressionStore.domainOf(address), "suppressed", null);
+    }
+
+    @Override
     public Response clearEmailSuppression(String id, EmailSuppressionView.ClearRequest request) {
         requireEmailIntegrationForEdit(id);
         if (request == null || request.address() == null || request.address().isBlank()) {
@@ -904,22 +1174,26 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                                           String limit, String after) {
         requireEmailIntegrationForEdit(id);
         var query = new IEmailMessageLedger.LedgerQuery(enumParam("direction", direction, IEmailMessageLedger.Direction.class),
-                enumParam("kind", kind, IEmailMessageLedger.Kind.class), enumParam("state", state, IEmailMessageLedger.State.class),
+                kindParam(kind), enumParam("state", state, IEmailMessageLedger.State.class),
                 reasonParam(reason), instantParam("since", since), instantParam("until", until), limitParam(limit),
                 cursorParam(after), false);
         var page = emailSupport().mailLog(id, query);
-        return new EmailLogView.Page(page.rows().stream().map(RestChannelIntegrationStore::logView).toList(), page.nextCursor());
+        return new EmailLogView.Page(logViews(page.rows()), page.nextCursor());
     }
 
     @Override
     public List<EmailLogView> lookupEmailLog(String id, EmailLogView.LookupRequest request) {
         requireEmailIntegrationForEdit(id);
-        List<EmailLogView> rows = emailSupport().lookup(id, request == null ? null : request.messageId()).stream()
-                .map(RestChannelIntegrationStore::logView).toList();
+        List<EmailLogView> rows = logViews(emailSupport().lookup(id, request == null ? null : request.messageId()));
         if (rows.isEmpty()) {
             throw new NotFoundException("The mail log has no message with that Message-ID (rows are kept for the ledger's retention).");
         }
         return rows;
+    }
+
+    private List<EmailLogView> logViews(List<IEmailMessageLedger.LedgerEntry> rows) {
+        var pending = emailSupport().pendingBounces(rows);
+        return rows.stream().map(row -> logView(row, pending.getOrDefault(row.id(), List.of()))).toList();
     }
 
     /**
@@ -930,11 +1204,12 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * The category is read from the stored text, whose prefix the redaction never
      * touches.
      */
-    static EmailLogView logView(IEmailMessageLedger.LedgerEntry row) {
-        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.messageId(), row.state().name(),
+    static EmailLogView logView(IEmailMessageLedger.LedgerEntry row, List<IEmailMessageLedger.ReplyRecipient> pendingBounces) {
+        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.wireMessageId(), row.state().name(),
                 SecretRedactionFilter.redact(row.lastError()), IEmailMessageLedger.reasonCategory(row.lastError()), row.conversationId(),
                 row.recipient(), row.attempts(),
-                row.createdAt().toString(), row.updatedAt() == null ? null : row.updatedAt().toString());
+                row.createdAt().toString(), row.updatedAt() == null ? null : row.updatedAt().toString(), row.notice(),
+                pendingBounces.stream().map(r -> new EmailLogView.Undelivered(r.address(), r.pendingBounce())).toList());
     }
 
     /**
@@ -960,6 +1235,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     private static final Pattern REASON_CATEGORY = Pattern.compile("[A-Za-z0-9_]{1,64}");
+
+    /** UNKNOWN stands for kinds this version cannot name, so no row matches it. */
+    private static IEmailMessageLedger.Kind kindParam(String value) {
+        IEmailMessageLedger.Kind kind = enumParam("kind", value, IEmailMessageLedger.Kind.class);
+        if (kind == IEmailMessageLedger.Kind.UNKNOWN) {
+            throw new BadRequestException("Unknown kind '" + sanitize(value) + "'.");
+        }
+        return kind;
+    }
 
     /** Blank and absent are the same (Quarkus hands {@code ?x=} over as null). */
     private static <E extends Enum<E>> E enumParam(String name, String value, Class<E> type) {
@@ -1169,18 +1453,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (request.expectedVersion() != version) {
                 return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON).entity(viewOf(version, before)).build();
             }
-            // Only the roles are replaced; the rest of emailControl (S/MIME) stays as
-            // stored.
-            EmailControl requested = new EmailControl(before == null ? null : before.getSmime(), before == null ? null : before.getOnRefused(),
-                    before == null ? null : before.getReview(), before == null ? null : before.getReplyReview(),
-                    before == null ? null : before.getInternalDomains(), request.senderRoles(), request.rolePolicies());
-            EmailControl normalised;
-            try {
-                normalised = EmailSenderRoles.validate(requested, current.getTargets(),
-                        EmailChannelSettings.from(current.getPlatformConfig()).maxTurnsPerSenderPerDay());
-            } catch (IllegalArgumentException e) {
-                throw new BadRequestException(e.getMessage());
-            }
+            // The send-out settings are kept as stored: this edit is the roles only.
+            EmailControl requested = (before == null ? new EmailControl() : before)
+                    .withRolesOf(new EmailControl(request.senderRoles(), request.rolePolicies()));
+            EmailControl normalised = validateEmailControl(requested, current.getTargets(), current.getPlatformConfig());
             List<String> changes = EmailSenderRoles.diff(before, normalised);
             if (changes.isEmpty()) {
                 return Response.ok(new EmailSenderRoles.UpdateResult(version, version, false, viewOf(version, before).senderRoles(),
@@ -1214,6 +1490,106 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             EmailSenderRoles.View after = viewOf(newVersion, normalised);
             var result = new EmailSenderRoles.UpdateResult(version, newVersion, true, after.senderRoles(), after.rolePolicies(), changes,
                     warnings);
+            Response.ResponseBuilder answer = Response.ok(result).type(MediaType.APPLICATION_JSON);
+            if (saved.getLocation() != null) {
+                answer.location(saved.getLocation());
+            }
+            if (!warnings.isEmpty()) {
+                answer.header(WARNINGS_HEADER, String.join(",", warnings));
+            }
+            return answer.build();
+        }
+    }
+
+    /**
+     * The policy in plain words (email plan v3 §11): derived from the current
+     * version, as the roles and send-out reads are, never stored.
+     */
+    @Override
+    public EmailPolicySummary.View readEmailPolicy(String id) {
+        restVersionInfo.requireViewAccess(id);
+        int version = currentVersion(id);
+        // Built from the copy the caller may read, so a name or pattern that carries a
+        // credential is redacted in the summary as in the document itself.
+        return EmailPolicySummary.of(version, asCallerReads(readEmailIntegration(id, version)));
+    }
+
+    @Override
+    public EmailSendOut.View readEmailSendOut(String id) {
+        restVersionInfo.requireViewAccess(id);
+        int version = currentVersion(id);
+        ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+        return sendOutViewOf(version, current.getEmailControl());
+    }
+
+    private static EmailSendOut.View sendOutViewOf(Integer version, EmailControl control) {
+        return new EmailSendOut.View(version, control == null ? null : control.getSendOut(),
+                control == null || control.getInternalDomains() == null ? List.of() : control.getInternalDomains());
+    }
+
+    /**
+     * Replaces the send-out settings and the internal domains (email plan v3
+     * §10.2), keeping the sender roles. As for the roles, the read, the version
+     * check and the write are one step under {@link #uniquenessLock}, and the write
+     * is the ordinary save with its validation and audit entry.
+     */
+    @Override
+    public Response updateEmailSendOut(String id, EmailSendOut.UpdateRequest request) {
+        if (request == null || request.expectedVersion() == null) {
+            throw new BadRequestException("The body must name the version it was read from: {\"expectedVersion\": <n>, ...}.");
+        }
+        restVersionInfo.requireEditAccess(id);
+        synchronized (uniquenessLock) {
+            int version = currentVersion(id);
+            ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+            EmailControl before = current.getEmailControl();
+            if (request.expectedVersion() != version) {
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON).entity(sendOutViewOf(version, before))
+                        .build();
+            }
+            // Merge-patch: a field the request leaves out keeps its stored value, so a
+            // partial update never falls back to a looser default; an explicit [] clears
+            // a list.
+            List<String> domains = request.internalDomains() != null
+                    ? request.internalDomains()
+                    : before == null ? null : before.getInternalDomains();
+            EmailControl requested = (before == null ? new EmailControl() : before)
+                    .withSendOut(EmailSendOut.merge(before == null ? null : before.getSendOut(), request.sendOut()), domains);
+            EmailControl normalised = validateEmailControl(requested, current.getTargets(), current.getPlatformConfig());
+            List<String> changes = EmailSendOut.diff(before, normalised);
+            if (changes.isEmpty()) {
+                EmailSendOut.View unchanged = sendOutViewOf(version, before);
+                return Response.ok(new EmailSendOut.UpdateResult(version, version, false, unchanged.sendOut(), unchanged.internalDomains(),
+                        List.of(), List.of())).type(MediaType.APPLICATION_JSON).build();
+            }
+            current.setEmailControl(normalised);
+            Response saved;
+            try {
+                saved = saveChannel(id, version, current, null, EmailSenderLists.cleanReason(request.reason()), null, false);
+            } catch (Exception e) {
+                // The store refuses a version another writer replaced after the check above
+                // (it arrives sneaky-thrown): answer like that check, with the current
+                // settings.
+                if (!(e instanceof IResourceStore.ResourceModifiedException)) {
+                    throw e;
+                }
+                int latest = currentVersion(id);
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
+                        .entity(sendOutViewOf(latest, readEmailIntegration(id, latest).getEmailControl())).build();
+            }
+            var location = saved.getLocation() == null ? null : RestUtilities.extractResourceId(saved.getLocation());
+            Integer newVersion = location == null ? null : location.getVersion();
+            List<String> warnings = new ArrayList<>();
+            String header = saved.getHeaderString(WARNINGS_HEADER);
+            if (header != null && !header.isBlank()) {
+                for (String code : header.split(",")) {
+                    if (!code.isBlank() && !warnings.contains(code.trim())) {
+                        warnings.add(code.trim());
+                    }
+                }
+            }
+            EmailSendOut.View after = sendOutViewOf(newVersion, normalised);
+            var result = new EmailSendOut.UpdateResult(version, newVersion, true, after.sendOut(), after.internalDomains(), changes, warnings);
             Response.ResponseBuilder answer = Response.ok(result).type(MediaType.APPLICATION_JSON);
             if (saved.getLocation() != null) {
                 answer.location(saved.getLocation());
@@ -1456,10 +1832,62 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
     }
 
+    /**
+     * Checks and normalises a whole {@code emailControl}: the sender roles (which
+     * only narrow) and the send-out settings, each kept when the other is edited.
+     *
+     * Every problem is reported at once, as one {@code BadRequestException} thrown
+     * by the checks this calls.
+     *
+     * @return the normalised control, or {@code null} when it holds nothing
+     */
+    static EmailControl validateEmailControl(EmailControl control, List<ChannelTarget> targets, Map<String, String> platformConfig) {
+        if (control == null) {
+            return null;
+        }
+        EmailChannelSettings settings = EmailChannelSettings.from(platformConfig);
+        EmailControl roles;
+        try {
+            roles = EmailSenderRoles.validate(control, targets, settings.maxTurnsPerSenderPerDay());
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException(e.getMessage());
+        }
+        if (roles == null) {
+            return null;
+        }
+        List<String> errors = new ArrayList<>();
+        EmailControl merged = EmailSendOut.validate(roles, targets, settings.replies(), errors);
+        if (!errors.isEmpty()) {
+            throw new BadRequestException(String.join(" ", errors));
+        }
+        return merged.isEmpty() ? null : merged;
+    }
+
+    /**
+     * {@code sendOutTarget} (email plan v3 §10): email integrations only, AGENT
+     * targets only — a group's members run their own tools, so the grant could not
+     * follow.
+     */
+    static void validateSendOutTarget(ChannelTarget target, boolean email) {
+        if (target.getSendOutTarget() == null) {
+            return;
+        }
+        if (!email) {
+            throw new BadRequestException("Target '" + target.getName() + "': sendOutTarget is only supported for email integrations.");
+        }
+        if (target.sendsOut() && target.getType() == ChannelTarget.TargetType.GROUP) {
+            throw new BadRequestException("Target '" + target.getName() + "': sendOutTarget is not supported for GROUP targets; make the "
+                    + "agent that sends the mail the target.");
+        }
+    }
+
     void validateConfiguration(ChannelIntegrationConfiguration config) {
         // A document read through the redacted view must not be stored with the
         // marker in place of the credential — see RedactionMarkerGuard.
         RedactionMarkerGuard.requireNone(config);
+        // The application proof is the server's to record: never taken from the
+        // request.
+        config.setKeyProof(null);
         if (config.getName() == null || config.getName().isBlank()) {
             throw new BadRequestException("Channel integration name is required.");
         }
@@ -1518,24 +1946,19 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         if (channelCredentials != null) {
             List<String> connectionErrors = channelCredentials.validateForSave(descriptor, config.getPlatformConfig());
-            if (connectionErrors.isEmpty() && isEmail(config)) {
-                // Email is not connection-backed, but its mailbox login is the named
-                // connection's: naming one is using it.
-                connectionErrors = channelCredentials.requireUsableConnection(config.getPlatformConfig());
-            }
+            // Email is not connection-backed, but its mailbox login is the named
+            // connection's: naming one is using it. That USE check needs the stored
+            // version (an edit that keeps the login needs no USE on it), so it is
+            // EmailChannelSupport.validateAgainstDeployment's, which every email save runs.
             if (!connectionErrors.isEmpty()) {
                 throw new BadRequestException(String.join(" ", connectionErrors));
             }
+            channelCredentials.proofOfSave(descriptor, config.getPlatformConfig()).ifPresent(config::setKeyProof);
         }
         // The typed email settings (email plan v3 §4): sender roles, which only narrow.
         // (Refused on any other type above.)
         if (config.getEmailControl() != null) {
-            try {
-                config.setEmailControl(EmailSenderRoles.validate(config.getEmailControl(), targets,
-                        EmailChannelSettings.from(config.getPlatformConfig()).maxTurnsPerSenderPerDay()));
-            } catch (IllegalArgumentException e) {
-                throw new BadRequestException(e.getMessage());
-            }
+            config.setEmailControl(validateEmailControl(config.getEmailControl(), targets, config.getPlatformConfig()));
         }
 
         // Default target must reference an existing target
@@ -1562,7 +1985,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (target.getName() == null || target.getName().isBlank()) {
                 throw new BadRequestException("Every target must have a name.");
             }
-            if (!usedNames.add(target.getName().toLowerCase(Locale.ROOT))) {
+            // Trimmed: names differing only by surrounding spaces are one name, so a
+            // consultable
+            // entry (matched trimmed) can never resolve to a different target than the one
+            // named.
+            if (!usedNames.add(target.getName().trim().toLowerCase(Locale.ROOT))) {
                 throw new BadRequestException(
                         "Duplicate target name: '" + target.getName()
                                 + "'. Each target must have a unique name.");
@@ -1575,6 +2002,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             validateEmailApprovalFields(target, email);
             validateReplyReviewTarget(target, config, email);
+            validateSendOutTarget(target, email);
             if (!descriptor.supportsObserveMode() && target.isObserveMode()) {
                 // An observer watches chat traffic it was not addressed in. A mailbox or
                 // a webhook has no such traffic — every mail and event is addressed to
@@ -1668,14 +2096,76 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             if (email) {
                 validateEmailTargetRules(target, emailSettings, usedMentions, usedAddresses);
-            } else if (hasAny(target.getMentions()) || hasAny(target.getAddresses()) || hasAny(target.getAllowedSenders())) {
+            } else if (hasAny(target.getMentions()) || hasAny(target.getAddresses()) || hasAny(target.getAllowedSenders())
+                    || hasAny(target.getConsultable())) {
                 // Mode-specific keys are refused the same way: a rule that never applies
                 // would read as if it did something.
                 throw new BadRequestException(
-                        "Target '" + target.getName() + "': mentions, addresses and allowedSenders are only supported for email "
-                                + "integrations.");
+                        "Target '" + target.getName() + "': mentions, addresses, allowedSenders and consultable are only supported "
+                                + "for email integrations.");
             }
         }
+        if (email) {
+            // A second pass: a target may name one that comes after it.
+            for (ChannelTarget target : targets) {
+                validateConsultable(target, targets);
+            }
+        }
+    }
+
+    /**
+     * An email target's {@code consultable} (email v2 plan §10.1): names of other
+     * AGENT targets of the same integration, each with a different agent. Names are
+     * stored as the targets spell them, so what is matched is what is stored.
+     */
+    static void validateConsultable(ChannelTarget target, List<ChannelTarget> targets) {
+        List<String> names = target.getConsultable();
+        if (names == null) {
+            return;
+        }
+        String name = target.getName();
+        if (names.isEmpty()) {
+            target.setConsultable(null);
+            return;
+        }
+        if (target.getType() != ChannelTarget.TargetType.AGENT) {
+            throw new BadRequestException("Target '" + name + "': consultable is only supported for AGENT targets; a group "
+                    + "discussion consults its own members.");
+        }
+        if (names.size() > ChannelTarget.MAX_CONSULTABLE) {
+            throw new BadRequestException("Target '" + name + "': at most " + ChannelTarget.MAX_CONSULTABLE + " consultable targets.");
+        }
+        List<String> resolved = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String entry : names) {
+            ChannelTarget other = entry == null
+                    ? null
+                    : targets.stream()
+                            .filter(candidate -> candidate.getName() != null && candidate.getName().trim().equalsIgnoreCase(entry.trim()))
+                            .findFirst()
+                            .orElse(null);
+            if (other == null) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is not the name of a target "
+                        + "of this integration.");
+            }
+            if (other == target || (other.getTargetId() != null && other.getTargetId().equals(target.getTargetId()))) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is this target's own agent; "
+                        + "an agent does not consult itself.");
+            }
+            if (other.getType() != ChannelTarget.TargetType.AGENT) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' must be an AGENT target; "
+                        + "converseWithAgent talks to a single agent.");
+            }
+            if (other.isObserveMode()) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is an observer; only an "
+                        + "addressable target can be consulted.");
+            }
+            if (!seen.add(other.getName().trim().toLowerCase(Locale.ROOT))) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is listed twice.");
+            }
+            resolved.add(other.getName());
+        }
+        target.setConsultable(resolved);
     }
 
     private static boolean hasAny(List<String> values) {
@@ -1805,43 +2295,317 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * Refuses a Slack integration that declares a workspace ({@code teamId}), or
-     * names a vault bot token, that another Slack integration already declares or
+     * Refuses a Slack integration that serves a workspace, or names a vault bot
+     * token or signing secret, that another Slack integration already serves or
      * names, unless the caller may edit that other integration.
      * <p>
-     * The workspace part of a Slack user's id comes from {@code teamId}, honoured
-     * only when Slack says the integration's bot token belongs to it
-     * ({@code SlackWorkspaceVerifier}). The editor chooses the token as well, and a
-     * vault reference is just a name: naming another integration's token reference
-     * made Slack vouch for that integration's workspace, and the editor could act
-     * as its users (B-d2). A team that runs several channel integrations of one
-     * Slack app edits all of them, so it is not refused; an administrator never is.
-     * The message names neither the other integration nor the value: no enumeration
-     * oracle.
+     * The workspace compared is the {@code teamId} the saved integration declares,
+     * with the effective one of the other ({@link #effectiveSlackWorkspace}): its
+     * declared {@code teamId}, else the workspace of its bot token. Saved without a
+     * {@code teamId}, the integration is not looked up at Slack, since the answer
+     * would say something about a secret the caller may not read: the save asks for
+     * the {@code teamId} instead. Not when it leaves the stored workspace settings
+     * as they are, so an ordinary edit stays possible. A declared {@code teamId}
+     * the token does not belong to is refused with every event. When Slack cannot
+     * be asked about the other integration, the save is refused for now (503).
+     * <p>
+     * These three settings identify the Slack app and its workspace, so sharing
+     * them takes edit access on both sides. A team that runs several channel
+     * integrations of one Slack app edits all of them, so it is not refused; an
+     * administrator never is. The message names neither the other integration nor
+     * the value: no enumeration oracle.
+     *
+     * @param stored
+     *            the version the save replaces, {@code null} for a new integration
+     * @see #refuseBorrowedLegacySlackIdentity the same rule for legacy connectors
      */
-    private void refuseBorrowedSlackIdentity(ChannelIntegrationConfiguration config, String excludeId) {
+    private void refuseBorrowedSlackIdentity(ChannelIntegrationConfiguration config, String excludeId, ChannelIntegrationConfiguration stored) {
         if (resourceAccessGuard == null || config.getPlatformConfig() == null || !"slack".equalsIgnoreCase(config.getChannelType())) {
             return;
         }
-        String teamId = blankToNull(config.getPlatformConfig().get("teamId"));
         Set<SecretReference> tokenReferences = vaultReferences(config.getPlatformConfig().get("botToken"));
-        if (teamId == null && tokenReferences.isEmpty()) {
+        Set<SecretReference> signingReferences = vaultReferences(config.getPlatformConfig().get("signingSecret"));
+        if (blankToNull(config.getPlatformConfig().get("teamId")) == null && blankToNull(config.getPlatformConfig().get("botToken")) == null
+                && signingReferences.isEmpty()) {
+            // No workspace, no token to take one from, no shared secret: nothing of
+            // another integration's can be borrowed.
             return;
         }
+        boolean workspaceIsNew = slackWorkspaceIsNew(config, stored);
         forEachOtherIntegration(excludeId, "Slack workspace", (descriptor, existing) -> {
-            if (existing.getPlatformConfig() == null || !"slack".equalsIgnoreCase(existing.getChannelType())) {
+            if (existing.getPlatformConfig() == null || !"slack".equalsIgnoreCase(existing.getChannelType())
+                    || resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)) {
                 return;
             }
-            boolean sameTeam = teamId != null && teamId.equals(blankToNull(existing.getPlatformConfig().get("teamId")));
-            boolean sameToken = !tokenReferences.isEmpty()
-                    && !Collections.disjoint(tokenReferences, vaultReferences(existing.getPlatformConfig().get("botToken")));
-            if ((sameTeam || sameToken) && !resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)) {
+            boolean sameToken = !Collections.disjoint(tokenReferences, vaultReferences(existing.getPlatformConfig().get("botToken")));
+            boolean sameSigning = !Collections.disjoint(signingReferences,
+                    vaultReferences(existing.getPlatformConfig().get("signingSecret")));
+            boolean sameTeam = !sameToken && !sameSigning && servesTheWorkspaceOf(existing, config, workspaceIsNew);
+            if (sameTeam || sameToken || sameSigning) {
                 channelTypes.recordRejected("slack", "workspace_not_yours");
-                throw new BadRequestException("Another Slack integration you may not edit already declares this platformConfig.teamId or "
-                        + "uses this platformConfig.botToken reference. Ask its owner to share it with you for editing, or an "
-                        + "administrator to save it.");
+                throw slackRefusal(CODE_SLACK_IDENTITY_NOT_YOURS,
+                        "Another Slack integration you may not edit already serves this Slack workspace (its "
+                                + "platformConfig.teamId, or the workspace of its bot token) or uses this platformConfig.botToken or "
+                                + "platformConfig.signingSecret reference. Ask its owner to share it with you for editing, or an administrator "
+                                + "to save it.");
             }
         });
+    }
+
+    /**
+     * Whether the integration being saved declares the workspace the users of
+     * {@code other} are named in.
+     *
+     * @param workspaceIsNew
+     *            whether the save sets the integration's workspace; one that leaves
+     *            it as stored is not asked for it again, and is compared with the
+     *            workspace the other one declares only
+     * @throws BadRequestException
+     *             if the declared {@code teamId} is needed and missing
+     */
+    private boolean servesTheWorkspaceOf(ChannelIntegrationConfiguration other, ChannelIntegrationConfiguration config,
+                                         boolean workspaceIsNew) {
+        if (blankToNull(other.getPlatformConfig().get("teamId")) == null && blankToNull(other.getPlatformConfig().get("botToken")) == null) {
+            return false;
+        }
+        String declared = blankToNull(config.getPlatformConfig().get("teamId"));
+        if (declared == null) {
+            // Without a token there is no workspace that could be the other's.
+            if (!workspaceIsNew || blankToNull(config.getPlatformConfig().get("botToken")) == null) {
+                return false;
+            }
+            channelTypes.recordRejected("slack", "workspace_not_declared");
+            throw slackRefusal(CODE_SLACK_TEAM_ID_NEEDED, SLACK_TEAM_ID_NEEDED);
+        }
+        if (!workspaceIsNew && blankToNull(other.getPlatformConfig().get("teamId")) == null) {
+            // Judged when it was set; an ordinary edit does not need the other's token.
+            return false;
+        }
+        SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(other);
+        requireSlackAnswered(theirs);
+        return declared.equals(theirs.team());
+    }
+
+    /**
+     * {@code error} of the 400 that asks for the workspace id of a Slack
+     * integration.
+     */
+    public static final String CODE_SLACK_TEAM_ID_NEEDED = "SLACK_TEAM_ID_NEEDED";
+
+    /**
+     * {@code error} of the 400 for a workspace or credential of a Slack connection
+     * the caller may not edit.
+     */
+    public static final String CODE_SLACK_IDENTITY_NOT_YOURS = "SLACK_IDENTITY_NOT_YOURS";
+
+    /** A 400 with a code beside its sentence, so a form can say it at its field. */
+    private static BadRequestException slackRefusal(String code, String message) {
+        return new BadRequestException(message, Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of("error", code, "message", message)).build());
+    }
+
+    static final String SLACK_TEAM_ID_NEEDED = "Please enter the Slack workspace id as platformConfig.teamId. It is needed here because "
+            + "there are other Slack integrations or connectors that you may not edit, and this one must not serve the same workspace. The "
+            + "id starts with T: open Slack in a browser, it is the part of the address after app.slack.com/client/. To copy an "
+            + "integration, enter it in the original first.";
+
+    /**
+     * Whether a save sets the workspace of a Slack integration: the integration is
+     * new, was another channel type until now, or its {@code teamId},
+     * {@code botToken} or {@code signingSecret} changes. The signing secret counts
+     * because whoever holds it can name the users of that workspace.
+     */
+    private static boolean slackWorkspaceIsNew(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
+        return stored == null || stored.getPlatformConfig() == null || !"slack".equalsIgnoreCase(stored.getChannelType())
+                || !Objects.equals(blankToNull(config.getPlatformConfig().get("teamId")), blankToNull(stored.getPlatformConfig().get("teamId")))
+                || !Objects.equals(canonicalCredential(config, "botToken"), canonicalCredential(stored, "botToken"))
+                || !Objects.equals(canonicalCredential(config, "signingSecret"), canonicalCredential(stored, "signingSecret"));
+    }
+
+    /**
+     * The credential under {@code key} with each vault reference in one spelling
+     * (see {@link #vaultReferences}) and the text around them kept.
+     */
+    private static String canonicalCredential(ChannelIntegrationConfiguration config, String key) {
+        return SecretReference.scanner().replaceAll(blankToNull(config.getPlatformConfig().get(key)),
+                match -> SecretReference.of(match).toReferenceString());
+    }
+
+    /** A legacy connector as an integration that declares no workspace. */
+    private static ChannelIntegrationConfiguration asIntegration(Map<String, String> legacyConnector) {
+        var connector = new ChannelIntegrationConfiguration();
+        Map<String, String> token = new HashMap<>();
+        token.put("botToken", legacyConnector.get("botToken"));
+        connector.setPlatformConfig(token);
+        return connector;
+    }
+
+    /**
+     * The workspace rule cannot be judged without the token and Slack's answer: the
+     * save is refused for now rather than stored unjudged.
+     */
+    private static void requireSlackAnswered(SlackWorkspaceVerifier.Workspace workspace) {
+        if (workspace.outcome() == SlackWorkspaceVerifier.Outcome.UNAVAILABLE) {
+            throw new ServiceUnavailableException("It could not be determined which workspace the bot token of another Slack "
+                    + "integration belongs to, which is needed to check this one against it: the vault or Slack did not answer. Nothing "
+                    + "was saved; please retry in a moment. If it stays this way, ask an administrator to check the bot tokens.");
+        }
+    }
+
+    /**
+     * Asks Slack which workspace a bot token belongs to. Field-injected so the
+     * constructors keep their shape; null when built outside the container, where
+     * only declared workspaces are compared.
+     */
+    @Inject
+    SlackWorkspaceVerifier slackWorkspaceVerifier;
+
+    /**
+     * Which hosts a vault secret may be sent to, and the Slack Web API base URL the
+     * token would go to: the check the router makes before it uses a bot token.
+     * Field-injected like {@link #slackWorkspaceVerifier}, null outside the
+     * container.
+     */
+    @Inject
+    VaultHostAllowlist vaultHostAllowlist;
+
+    @Inject
+    SlackConfig slackConfig;
+
+    /**
+     * The workspace the users of a Slack integration are named in: the one it
+     * declares ({@code platformConfig.teamId}), else the one Slack names for its
+     * bot token — what the webhook uses for an integration that declares none. A
+     * token whose secret does not exist or may not be sent to Slack
+     * ({@code allowedHosts}), or that Slack refuses, gives no workspace
+     * ({@code REFUSED}); such an integration receives no events either. A secret or
+     * allow list that cannot be read now is no answer ({@code UNAVAILABLE}).
+     */
+    private SlackWorkspaceVerifier.Workspace effectiveSlackWorkspace(ChannelIntegrationConfiguration config) {
+        String declared = blankToNull(config.getPlatformConfig().get("teamId"));
+        if (declared != null) {
+            return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, declared);
+        }
+        String token;
+        try {
+            token = resolvedSlackBotToken(config);
+        } catch (VaultHostAllowlist.HostNotAllowedException e) {
+            LOG.warnf("The hosts a Slack bot token may be sent to could not be read: %s", sanitize(e.getMessage()));
+            return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null);
+        } catch (RuntimeException e) {
+            LOG.warnf("A Slack bot token could not be read from the vault: %s", sanitize(e.getMessage()));
+            return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null);
+        }
+        if (slackWorkspaceVerifier == null || token == null) {
+            return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null);
+        }
+        return slackWorkspaceVerifier.workspaceOf(token);
+    }
+
+    /**
+     * The integration's bot token as the router would resolve it, or null. The
+     * hosts a secret may be sent to are checked on the very record its value is
+     * read from, before that is decrypted, so a secret not meant for Slack is
+     * neither resolved nor sent.
+     *
+     * @throws VaultHostAllowlist.HostNotAllowedException
+     *             if those hosts could not be read (a refusal gives null)
+     * @throws RuntimeException
+     *             if the vault could not read a secret the token names; one that
+     *             does not exist, a reserved one, one whose value is a reference
+     *             itself and a deployment without a vault give null
+     */
+    private String resolvedSlackBotToken(ChannelIntegrationConfiguration config) {
+        String configured = blankToNull(config.getPlatformConfig().get("botToken"));
+        if (configured == null) {
+            return null;
+        }
+        String resolved;
+        try {
+            // A channel integration is not an agent and the agent grant has never
+            // governed its credentials; the value is only handed to Slack's auth.test.
+            resolved = secretResolver == null
+                    ? configured
+                    : SecretReference.scanner().replaceAll(configured,
+                            match -> secretResolver.resolveWithBinding(match.text(), CHANNEL_SECRET_ACCESS, slackHostCheck(match.text())).value());
+        } catch (VaultHostAllowlist.HostRefusedException e) {
+            return null;
+        }
+        // What still holds a reference (no vault here, no such secret, or a value that
+        // is one) is no token.
+        return resolved == null || resolved.isBlank() || !vaultReferences(resolved).isEmpty() ? null : resolved;
+    }
+
+    /**
+     * Refuses a secret that may not be sent to Slack; null outside the container.
+     */
+    private Consumer<SecretMetadata> slackHostCheck(String reference) {
+        return vaultHostAllowlist == null || slackConfig == null
+                ? null
+                : metadata -> vaultHostAllowlist.requireAllowed(reference, metadata, slackConfig.getApiBaseUrl(), "Slack integration bot token");
+    }
+
+    /**
+     * {@link #refuseBorrowedSlackIdentity} for the legacy Slack connectors of
+     * deployed agents: a vault bot token or signing secret such a connector names
+     * needs edit access to its agent. A reference the stored Slack integration
+     * already has is not judged again, so an edit that leaves it alone stays
+     * possible, as with a channel that {@link #refuseLegacyConnectorTakeover} finds
+     * unchanged.
+     *
+     * @param stored
+     *            the version the save replaces, {@code null} for a new integration
+     */
+    private void refuseBorrowedLegacySlackIdentity(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
+        if (channelTargetRouter == null || resourceAccessGuard == null || resourceAccessGuard.seesEverything()
+                || config.getPlatformConfig() == null || !"slack".equalsIgnoreCase(config.getChannelType())) {
+            return;
+        }
+        Set<SecretReference> tokenReferences = newSlackReferences(config, stored, "botToken");
+        Set<SecretReference> signingReferences = newSlackReferences(config, stored, "signingSecret");
+        // The workspace too, as between two integrations: a legacy connector declares
+        // none, so its users are named in the workspace of its bot token, and an
+        // integration that serves that workspace names the same people. Judged when
+        // the integration is new, was another channel type until now, or its workspace
+        // settings changed, like a reference.
+        boolean workspaceIsNew = slackWorkspaceIsNew(config, stored);
+        if (tokenReferences.isEmpty() && signingReferences.isEmpty() && !workspaceIsNew) {
+            return;
+        }
+        Set<String> agentIds;
+        try {
+            agentIds = channelTargetRouter.agentsWithLegacySlackConnector(
+                    // Edit access first: an agent the caller may edit is not compared, so its
+                    // connector's token is not sent to Slack and cannot fail the save.
+                    (agentId, connector) -> !resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT)
+                            && (!Collections.disjoint(tokenReferences, vaultReferences(connector.get("botToken")))
+                                    || !Collections.disjoint(signingReferences, vaultReferences(connector.get("signingSecret")))
+                                    || (workspaceIsNew && servesTheWorkspaceOf(asIntegration(connector), config, true))));
+        } catch (IllegalStateException e) {
+            LOG.warn("Could not compare the deployed agents' legacy channel connectors - refusing save", e);
+            throw new ServiceUnavailableException("Could not verify that no deployed agent's channel connector uses this "
+                    + "platformConfig.botToken or platformConfig.signingSecret reference. Please retry.");
+        }
+        if (!agentIds.isEmpty()) {
+            channelTypes.recordRejected("slack", "workspace_not_yours");
+            throw slackRefusal(CODE_SLACK_IDENTITY_NOT_YOURS, "The legacy channel connector of a deployed agent you may not edit already uses this "
+                    + "platformConfig.botToken or platformConfig.signingSecret reference, or serves the same Slack workspace. Ask the "
+                    + "agent's owner to share it with you for editing, or an administrator to save the integration.");
+        }
+    }
+
+    /**
+     * The secrets {@code config} names under {@code key} and the stored Slack
+     * integration does not. Settings stored for another channel type were not
+     * judged by the Slack rules, so they do not count as already there.
+     */
+    private static Set<SecretReference> newSlackReferences(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored,
+                                                           String key) {
+        Set<SecretReference> references = vaultReferences(config.getPlatformConfig().get(key));
+        if (stored != null && stored.getPlatformConfig() != null && "slack".equalsIgnoreCase(stored.getChannelType())) {
+            references.removeAll(vaultReferences(stored.getPlatformConfig().get(key)));
+        }
+        return references;
     }
 
     private static String blankToNull(String value) {
@@ -2090,8 +2854,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     /**
      * Creates or updates the descriptor of {@code resourceId} at {@code version}
      * (or at {@code version - 1}, where an update's descriptor still lives until
-     * the descriptor filter promotes it). Throws on failure; the caller decides
-     * whether that is fatal.
+     * the descriptor filter promotes it, or further back when an earlier save never
+     * moved it). Throws on failure; the caller decides whether that is fatal.
      */
     private void writeDescriptor(String resourceId, int version, ChannelIntegrationConfiguration config)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
@@ -2111,6 +2875,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (descriptor == null && version > 1) {
             descriptor = readDescriptorOrNull(resourceId, version - 1);
             descriptorVersion = version - 1;
+        }
+        if (descriptor == null && version > 2) {
+            IResourceStore.IResourceId lagging = currentDescriptorIdOrNull(resourceId);
+            if (lagging != null) {
+                descriptor = readDescriptorOrNull(resourceId, lagging.getVersion());
+                descriptorVersion = lagging.getVersion();
+            }
         }
 
         if (descriptor == null) {
@@ -2175,6 +2946,14 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         try {
             return documentDescriptorStore.readDescriptor(resourceId, version);
         } catch (IResourceStore.ResourceNotFoundException notYet) {
+            return null;
+        }
+    }
+
+    private IResourceStore.IResourceId currentDescriptorIdOrNull(String resourceId) {
+        try {
+            return documentDescriptorStore.getCurrentResourceId(resourceId);
+        } catch (IResourceStore.ResourceNotFoundException none) {
             return null;
         }
     }

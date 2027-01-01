@@ -8,7 +8,7 @@ test.describe("Agent Wizard", () => {
   });
 
   test("renders wizard heading", async ({ page }) => {
-    await expectHeading(page, /wizard|setup|create/i);
+    await expectHeading(page, /new agent/i);
   });
 
   test("shows wizard step indicators", async ({ page }) => {

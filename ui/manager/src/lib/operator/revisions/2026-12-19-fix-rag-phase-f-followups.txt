@@ -1,0 +1,2 @@
+Says that a BUDGET_EXHAUSTED run is not a failure and that its queued work resumes by itself
+when the UTC month turns, or on a cron or manual run once the ceiling is raised.

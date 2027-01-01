@@ -844,6 +844,23 @@ class TeamCadenceNonBlockingApprovalsTest {
         }
 
         @Test
+        @DisplayName("on: a run stopped after it lost its email approval gate keeps nothing")
+        void lostEmailGateKeepsNothing() throws Exception {
+            configure(null, true, true);
+            // what the timeout of a PHASE pause leaves: cancelled, not rejected
+            var gc = ended(GroupConversationState.CANCELLED, HitlPauseType.PHASE);
+            gc.setSchemaVersion(GroupConversation.EMAIL_GATE_SCHEMA_VERSION);
+
+            assertTrue(service.reconcile(workspace));
+
+            assertEquals(TaskStatus.PENDING, statusOf(verifiedTask));
+            assertEquals(TaskStatus.PENDING, statusOf(approvedTask));
+            assertEquals(TaskStatus.PENDING, statusOf(undecidedTask));
+            assertEquals(0, workspace.getMetrics().getTasksVerified());
+            assertEquals(0, workspace.getMetrics().getTasksApproved());
+        }
+
+        @Test
         @DisplayName("on: a cancelled run (an ABORT timeout) keeps its finished tasks")
         void cancelledKeepsFinished() throws Exception {
             configure(null, true, true);

@@ -1,0 +1,2 @@
+Can read the audit checkpoint endpoints (`GET /auditstore/checkpoints/status` and
+`/verify`) and explain whether the ledger is still what was signed.

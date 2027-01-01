@@ -23,12 +23,10 @@ import java.util.List;
  * disagree. The deliberate differences: {@link #CONVERSE} also admits
  * {@code eddi-viewer}, the MCP read-and-converse role that REST has no
  * counterpart for (every tool in that tier is ownership-guarded, so the viewer
- * only ever reaches its own conversations and memories), and its memory reads
- * admit {@code eddi-editor}, which the REST memory store does not (again only
- * for the caller's own userId); {@link #OBSERVE} admits {@code eddi-viewer}
- * next to the admin; and the {@link #ADMIN_ONLY} schedule and memory-write
- * tools are narrower than the REST stores they touch. The full matrix is
- * documented in {@code docs/mcp-server.md} (Role Mapping).
+ * only ever reaches its own conversations and memories); {@link #OBSERVE}
+ * admits {@code eddi-viewer} next to the admin; and the {@link #ADMIN_ONLY}
+ * schedule and memory-write tools are narrower than the REST stores they touch.
+ * The full matrix is documented in {@code docs/mcp-server.md} (Role Mapping).
  */
 final class McpRoles {
 
@@ -127,6 +125,16 @@ final class McpRoles {
      * ratings rule.
      */
     static final List<String> HEALTH_READ = List.of(ADMIN, EDITOR, VIEWER);
+
+    /**
+     * The document library — the caller's personal library and the team libraries
+     * they belong to: the {@code @RolesAllowed} of {@code IRestDocumentLibrary}.
+     * {@code eddi-viewer} is deliberately absent, as it is from REST: adding and
+     * removing documents are writes, and a viewer has no library over REST to read
+     * either. Whose library, and which team, is decided per call by the same checks
+     * REST runs ({@code RestDocumentLibrary}, {@code LibraryAccessCheck}).
+     */
+    static final List<String> LIBRARY = List.of(ADMIN, EDITOR, USER);
 
     private McpRoles() {
     }

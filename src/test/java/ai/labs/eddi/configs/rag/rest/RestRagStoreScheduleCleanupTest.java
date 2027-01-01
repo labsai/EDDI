@@ -102,7 +102,7 @@ class RestRagStoreScheduleCleanupTest {
 
         restRagStore.deleteRag(KB_ID, 1, false);
 
-        verify(sourceIngestionService).removeSchedules(eq(KB_ID), any(RagConfiguration.class));
+        verify(sourceIngestionService).removeSchedules(eq(KB_ID), any(RagConfiguration.class), any());
     }
 
     @Test
@@ -116,10 +116,10 @@ class RestRagStoreScheduleCleanupTest {
         when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion(3));
 
         restRagStore.deleteRag(KB_ID, 1, false);
-        verify(sourceIngestionService, never()).removeSchedules(any(), any());
+        verify(sourceIngestionService, never()).removeSchedules(any(), any(), any());
 
         assertThrows(WebApplicationException.class, () -> restRagStore.deleteRag(KB_ID, 1, true));
-        verify(sourceIngestionService, never()).removeSchedules(any(), any());
+        verify(sourceIngestionService, never()).removeSchedules(any(), any(), any());
     }
 
     @Test

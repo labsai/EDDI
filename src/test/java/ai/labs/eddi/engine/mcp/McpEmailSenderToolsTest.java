@@ -15,6 +15,8 @@ import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
 import ai.labs.eddi.engine.schedule.IRestScheduleStore;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.ws.rs.ClientErrorException;
+import jakarta.ws.rs.ProcessingException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -137,5 +139,34 @@ class McpEmailSenderToolsTest {
 
         assertTrue(tools.decideHeldEmail(ID, null, "discard", null).contains("rowId is required"));
         assertTrue(tools.decideHeldEmail(ID, "row-1", " ", null).contains("decision is required"));
+    }
+    @Test
+    @DisplayName("a client-side 409 (loopback): the text is read as text, even when the entity cannot be read as a Map")
+    void heldDecisionClientConflictText() throws Exception {
+        String message = "Nothing was released: the sender was allowed, the mail was decided meanwhile.";
+        Response clientResponse = mock(Response.class);
+        when(clientResponse.getStatus()).thenReturn(409);
+        when(clientResponse.hasEntity()).thenReturn(true);
+        when(clientResponse.readEntity(String.class)).thenReturn(message);
+        when(clientResponse.readEntity(Map.class)).thenThrow(new ProcessingException("not a map"));
+        when(clientResponse.getEntity()).thenThrow(new IllegalStateException("stream"));
+        when(store.decideHeldEmail(eq(ID), eq("row-1"), any())).thenThrow(new WebApplicationException(message, clientResponse));
+
+        String result = tools.decideHeldEmail(ID, "row-1", "runAndAllow", null);
+
+        assertTrue(result.contains("the sender was allowed"), result);
+    }
+
+    @Test
+    @DisplayName("a conflict on a held-mail decision reaches the MCP caller with the store's message, not as a generic failure")
+    void heldDecisionConflictIsReported() throws Exception {
+        String message = "Nothing was released: the sender was allowed, the mail was decided meanwhile.";
+        when(store.decideHeldEmail(eq(ID), eq("row-1"), any())).thenThrow(
+                new WebApplicationException(message, Response.status(409).type("text/plain").entity(message).build()));
+
+        String result = tools.decideHeldEmail(ID, "row-1", "runAndAllow", null);
+
+        assertTrue(result.contains("CONFLICT"), result);
+        assertTrue(result.contains("the sender was allowed"), result);
     }
 }

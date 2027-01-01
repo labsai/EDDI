@@ -681,7 +681,9 @@ public class GroupHitlCoordinator {
 
     /**
      * The caller a resumed discussion runs as: the approver when they started the
-     * discussion, otherwise nobody (H5).
+     * discussion, otherwise nobody (H5). Callers pass
+     * {@link CallerIdentityContext#callerForStartedTurn()}: a decision made by a
+     * tool call somebody else approved resumes the discussion with no caller.
      */
     static CallerIdentity resumeCallerFor(CallerIdentity approver, GroupConversation gc) {
         return CallerIdentityContext.isSameUser(approver, gc.getUserId()) ? approver : null;
@@ -1196,7 +1198,7 @@ public class GroupHitlCoordinator {
             // than going out with the approver's token (same rule as a conversation
             // resume, ConversationHitlService).
             executorService.submit(callerIdentityContext.withIdentity(
-                    resumeCallerFor(callerIdentityContext.captureOrCurrent(), gc), resumeWork));
+                    resumeCallerFor(callerIdentityContext.callerForStartedTurn(), gc), resumeWork));
         } catch (RuntimeException e) {
             // Executor saturated/shut down — no thread will run the resume. The CAS
             // above already consumed the pause; restore it so the approval remains
@@ -1772,7 +1774,7 @@ public class GroupHitlCoordinator {
             // or an admin). Their bearer token must not ride along into the rest of
             // the owner's discussion — the same rule as the approval resume.
             executorService.submit(callerIdentityContext.withIdentity(
-                    resumeCallerFor(callerIdentityContext.captureOrCurrent(), gc), resumeWork));
+                    resumeCallerFor(callerIdentityContext.callerForStartedTurn(), gc), resumeWork));
         } catch (RuntimeException e) {
             // No thread will run the resume — roll the append back and restore the
             // pause, so the member's turn is not silently swallowed.

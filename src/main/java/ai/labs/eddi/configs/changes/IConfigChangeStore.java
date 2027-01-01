@@ -40,6 +40,21 @@ public interface IConfigChangeStore {
     ConfigChange append(ConfigChange change);
 
     /**
+     * {@link #append} under an id the caller chose, unless a row with that id
+     * exists. One atomic insert against the primary key, so of concurrent callers,
+     * on any node, one stores the row.
+     * <p>
+     * A chosen id says nothing about when the row was stored: among rows of the
+     * same millisecond such a row does not sort by insertion in {@link #history}
+     * and {@link #latestFor}.
+     *
+     * @param id
+     *            24 hexadecimal characters
+     * @return the stored row, or {@code null} when the id was taken
+     */
+    ConfigChange appendIfAbsent(String id, ConfigChange change);
+
+    /**
      * One resource's rows, newest first.
      *
      * @param offset

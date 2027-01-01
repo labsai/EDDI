@@ -1,6 +1,7 @@
 import { api } from "../api-client";
 import type { AgentDescriptor } from "./agents";
 import { getDescriptorVersions } from "./descriptors";
+import { changeHeaders, type ChangeInfo } from "./change-note";
 import { seg } from "./path-segment";
 
 export { parseResourceUri } from "./agents";
@@ -16,7 +17,7 @@ export interface ResourceTypeConfig {
   labelKey: string;
   /** `false` when the store has no `POST /{id}` duplicate operation (test suites). */
   duplicable?: false;
-  /** `false` when the store serves no `GET /jsonSchema` (test suites). */
+  /** `false` when the store serves no `GET /jsonSchema` (test suites, parsers). */
   jsonSchema?: false;
   // No icon here: resolve it with getResourceTypeIcon(slug) from
   // lib/resource-type-icons.ts, the one table every surface shares.
@@ -93,6 +94,9 @@ export const RESOURCE_TYPES: ResourceTypeConfig[] = [
     plural: "parsers",
     extension: "ai.labs.parser",
     labelKey: "resources.types.parser",
+    // IRestParserStore has no /jsonSchema: asking read it as a parser id and
+    // answered 400 "Argument must not be null (version)" on every open.
+    jsonSchema: false,
   },
   {
     slug: "testsuite",
@@ -160,9 +164,10 @@ export function updateResource(
   rt: ResourceTypeConfig,
   id: string,
   version: number,
-  body: unknown
+  body: unknown,
+  change?: ChangeInfo
 ): Promise<{ location: string; warnings?: unknown }> {
-  return api.put(`${basePath(rt)}/${seg(id)}?version=${version}`, body);
+  return api.put(`${basePath(rt)}/${seg(id)}?version=${version}`, body, changeHeaders(change));
 }
 
 export function deleteResource(
@@ -170,10 +175,27 @@ export function deleteResource(
   id: string,
   version: number,
   options?: { permanent?: boolean }
-): Promise<void> {
+): Promise<DeleteResult | undefined> {
   const params = new URLSearchParams({ version: String(version) });
   if (options?.permanent) params.set("permanent", "true");
-  return api.delete(`${basePath(rt)}/${seg(id)}?${params}`);
+  return api.delete<DeleteResult | undefined>(`${basePath(rt)}/${seg(id)}?${params}`);
+}
+
+/**
+ * What a delete may answer with. Most answer nothing. A knowledge base whose
+ * vectors could not be removed from its store answers
+ * `{"warnings":[…],"code":"VECTORS_LEFT_BEHIND"}`: it is deleted, and each
+ * sentence says what was left where and what to do about it.
+ */
+export interface DeleteResult {
+  warnings?: unknown;
+  code?: string;
+}
+
+/** The sentences of a {@link DeleteResult}, or none. */
+export function deleteWarningsOf(result: DeleteResult | null | undefined): string[] {
+  const raw = result?.warnings;
+  return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === "string" && entry.length > 0) : [];
 }
 
 export function duplicateResource(

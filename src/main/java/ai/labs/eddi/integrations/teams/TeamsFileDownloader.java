@@ -68,7 +68,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * </ul>
  * Executables are refused by name before the download and by content after it.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsFileDownloader {
@@ -276,7 +276,7 @@ public class TeamsFileDownloader {
             // A token of the bot's tenant is worthless for another tenant's OneDrive.
             return Optional.empty();
         }
-        if (host.get().endsWith("-my.sharepoint.com") && (uri.getRawPath() == null || !uri.getRawPath().startsWith("/personal/"))) {
+        if (!isPersonalPath(uri)) {
             // A file sent in a chat lives in the sender's OneDrive (/personal/<user>/).
             // An app-only token must not fetch anything else on the host, should the
             // app registration hold wider permissions than the file RSC.
@@ -307,6 +307,23 @@ public class TeamsFileDownloader {
     static boolean allowedTarget(URI uri) {
         return uri != null && "https".equalsIgnoreCase(uri.getScheme()) && uri.getRawUserInfo() == null
                 && (uri.getPort() == -1 || uri.getPort() == 443) && TeamsChannelType.isSharePointHost(uri.getHost());
+    }
+
+    /**
+     * Whether the path is below {@code /personal/} and stays there: a {@code .} or
+     * {@code ..} segment, encoded or not, is refused rather than resolved.
+     */
+    static boolean isPersonalPath(URI uri) {
+        String path = uri.getPath();
+        if (path == null || !path.startsWith("/personal/")) {
+            return false;
+        }
+        for (String segment : path.split("[/\\\\]")) {
+            if (segment.equals(".") || segment.equals("..")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether the query has a {@code tempauth} parameter, ignoring case. */

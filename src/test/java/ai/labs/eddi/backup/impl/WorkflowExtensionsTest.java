@@ -258,6 +258,18 @@ class WorkflowExtensionsTest {
         assertTrue(WorkflowExtensions.scan(config).isEmpty());
     }
 
+    @Test
+    @DisplayName("a path names its step; an index no workflow has, however large, leaves the path as it is")
+    void namingStepWithAnyIndex() {
+        var config = workflow(step("eddi://ai.labs.parser", Map.of(), Map.of()));
+
+        assertEquals("workflowSteps[0].config (step 1, eddi://ai.labs.parser)", WorkflowExtensions.namingStep("workflowSteps[0].config", config));
+        for (String index : List.of("1", "999999999", "2147483648", "99999999999999999999")) {
+            String path = "workflowSteps[" + index + "].config";
+            assertEquals(path, WorkflowExtensions.namingStep(path, config));
+        }
+    }
+
     // ==================== Helpers ====================
 
     private static WorkflowConfiguration.WorkflowStep step(String type,

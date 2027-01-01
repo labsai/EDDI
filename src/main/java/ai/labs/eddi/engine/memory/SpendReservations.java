@@ -4,9 +4,12 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
 
@@ -45,11 +48,87 @@ public final class SpendReservations {
 
     private double heldUsd;
     private int open;
+    /** The part of {@link #heldUsd} that delegations hold. */
+    private double heldForDelegationsUsd;
+    private int openDelegations;
+    private OutstandingDelegations outstandingDelegations;
+    /**
+     * Delegations this turn has charged in full; see {@link #delegationCharged}.
+     */
+    private final Set<String> chargedDelegations = new HashSet<>();
+    /** Until when a failed read of them is not repeated; null: none failed. */
+    private Instant outstandingPausedUntil;
     /**
      * What running tool loops have spent and not yet recorded; see
      * {@link #trackUnrecorded}.
      */
     private final List<DoubleSupplier> unrecorded = new ArrayList<>();
+
+    /**
+     * What delegations of earlier turns may still cost the conversation
+     * ({@code DelegationLedger}), read once per loaded conversation.
+     *
+     * @param beforeThisTurnUsd
+     *            made before the current step
+     * @param thisTurnUsd
+     *            made by the current step before it paused and was loaded again
+     */
+    public record OutstandingDelegations(double beforeThisTurnUsd, double thisTurnUsd) {
+        public static final OutstandingDelegations NONE = new OutstandingDelegations(0.0, 0.0);
+        /** They could not be read: more than any ceiling allows. */
+        public static final OutstandingDelegations UNKNOWN = new OutstandingDelegations(Double.POSITIVE_INFINITY, 0.0);
+
+        public boolean known() {
+            return Double.isFinite(totalUsd());
+        }
+
+        public double totalUsd() {
+            return beforeThisTurnUsd + thisTurnUsd;
+        }
+    }
+
+    /** As remembered, or null before the first read. */
+    public synchronized OutstandingDelegations outstandingDelegations() {
+        return outstandingDelegations;
+    }
+
+    /**
+     * Notes that a read failed and need not be tried again before {@code until}.
+     */
+    public synchronized void pauseOutstandingReads(Instant until) {
+        outstandingPausedUntil = until;
+    }
+
+    public synchronized boolean outstandingReadsPaused(Instant now) {
+        return outstandingPausedUntil != null && now.isBefore(outstandingPausedUntil);
+    }
+
+    /**
+     * Notes that nothing of delegation {@code id} is left to count once the
+     * conversation is stored with its charge.
+     */
+    public synchronized void delegationCharged(String id) {
+        chargedDelegations.add(id);
+    }
+
+    /** Takes those of {@code stored} noted by {@link #delegationCharged}. */
+    public synchronized List<String> takeChargedDelegations(Set<String> stored) {
+        List<String> taken = chargedDelegations.stream().filter(stored::contains).toList();
+        taken.forEach(chargedDelegations::remove);
+        return taken;
+    }
+
+    public synchronized boolean hasChargedDelegations() {
+        return !chargedDelegations.isEmpty();
+    }
+
+    /** Remembers {@code found} unless a read finished before; returns the first. */
+    public synchronized OutstandingDelegations rememberOutstanding(OutstandingDelegations found) {
+        if (outstandingDelegations == null) {
+            outstandingDelegations = found;
+        }
+        return outstandingDelegations;
+    }
 
     /**
      * Registers what a running task has spent and not yet recorded in
@@ -141,9 +220,9 @@ public final class SpendReservations {
     }
 
     /**
-     * Reserves all the headroom left — {@code ceilingUsd} less {@code spentUsd}
-     * less what is already held — in one step, so nothing reserved in between can
-     * push the total above the ceiling.
+     * Reserves for a delegation all the headroom left — {@code ceilingUsd} less
+     * {@code spentUsd} less what is already held — in one step, so nothing reserved
+     * in between can push the total above the ceiling.
      *
      * @return the reservation, holding the headroom it took; empty when there is
      *         none
@@ -159,13 +238,35 @@ public final class SpendReservations {
      * or wholly after the reservation, never between them.
      */
     public synchronized Optional<Reservation> reserveHeadroom(DoubleSupplier spentUsd, double ceilingUsd) {
-        double headroom = ceilingUsd - spentUsd.getAsDouble() - heldUsd;
+        return reserveHeadroom(spentUsd, ceilingUsd, 1.0);
+    }
+
+    /** As above, reserving only {@code share} (0 to 1) of the headroom. */
+    public synchronized Optional<Reservation> reserveHeadroom(DoubleSupplier spentUsd, double ceilingUsd, double share) {
+        double headroom = (ceilingUsd - spentUsd.getAsDouble() - heldUsd) * share;
         if (!Double.isFinite(headroom) || !(headroom > 0.0)) {
             return Optional.empty();
         }
-        heldUsd += headroom;
+        return Optional.of(holdForDelegation(headroom));
+    }
+
+    /** Holds {@code usd} for a delegation, whatever is left. */
+    public synchronized Reservation holdForDelegation(double usd) {
+        double amount = sanitize(usd);
+        heldUsd += amount;
+        heldForDelegationsUsd += amount;
         open++;
-        return Optional.of(new Reservation(headroom));
+        openDelegations++;
+        return new Reservation(amount, true);
+    }
+
+    /**
+     * What delegations hold: those running, and those the turn stopped waiting for.
+     * Unlike {@link #heldUsd} it leaves out what a paid call in flight holds for
+     * itself, so that call can count it against the ceiling.
+     */
+    public synchronized double heldForDelegationsUsd() {
+        return heldForDelegationsUsd;
     }
 
     /**
@@ -196,6 +297,13 @@ public final class SpendReservations {
         return open;
     }
 
+    private synchronized void adjustDelegations(double delta, boolean closing) {
+        if (closing) {
+            openDelegations--;
+        }
+        heldForDelegationsUsd = openDelegations == 0 ? 0.0 : Math.max(0.0, heldForDelegationsUsd + delta);
+    }
+
     private synchronized void adjust(double delta, boolean closing) {
         heldUsd += delta;
         if (closing) {
@@ -217,10 +325,25 @@ public final class SpendReservations {
      */
     public final class Reservation implements AutoCloseable {
         private double amount;
+        private final boolean delegation;
         private boolean closed;
 
         private Reservation(double amount) {
+            this(amount, false);
+        }
+
+        private Reservation(double amount, boolean delegation) {
             this.amount = amount;
+            this.delegation = delegation;
+        }
+
+        private void change(double delta, boolean closing) {
+            synchronized (SpendReservations.this) {
+                adjust(delta, closing);
+                if (delegation) {
+                    adjustDelegations(delta, closing);
+                }
+            }
         }
 
         /** What this reservation holds right now; 0 once closed. */
@@ -237,7 +360,7 @@ public final class SpendReservations {
                 return;
             }
             double actual = sanitize(actualUsd);
-            adjust(actual - amount, false);
+            change(actual - amount, false);
             amount = actual;
         }
 
@@ -248,7 +371,7 @@ public final class SpendReservations {
                 return;
             }
             closed = true;
-            adjust(-amount, true);
+            change(-amount, true);
             amount = 0.0;
         }
     }

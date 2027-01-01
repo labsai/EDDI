@@ -4,11 +4,14 @@
  */
 package ai.labs.eddi.engine.security.spaces;
 
+import ai.labs.eddi.configs.changes.ChangeNotePolicy;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import ai.labs.eddi.engine.security.spaces.rest.RestWorkspaces;
 import ai.labs.eddi.engine.security.spaces.rest.model.SpaceInfo;
+import ai.labs.eddi.engine.security.spaces.rest.model.WorkspaceInfo;
+import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import io.quarkus.security.identity.SecurityIdentity;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

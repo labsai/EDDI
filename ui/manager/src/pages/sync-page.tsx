@@ -311,7 +311,7 @@ export function SyncPage() {
       {/* Page header */}
       <div>
         <h1 className="text-3xl font-bold text-foreground">
-          {t("syncPage.title", "Agent Sync")}
+          {t("syncPage.title", "Sync agents")}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {t("syncPage.subtitle", "Synchronize agents between {{productName}} instances")}

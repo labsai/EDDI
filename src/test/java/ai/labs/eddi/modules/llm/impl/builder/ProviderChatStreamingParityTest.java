@@ -283,7 +283,8 @@ class ProviderChatStreamingParityTest {
                 "timeout", "12345", "logRequests", "true", "logResponses", "true", "temperature", "0.4", "maxTokens", "800",
                 "topP", "0.6", "seed", "99", "safePrompt", "true", "stopSequences", "X,Y", "frequencyPenalty", "0.3",
                 "presencePenalty", "0.4", "strictJsonSchema", "true", "returnThinking", "true", "sendThinking", "true",
-                "customHeaders", "{\"X-Trace\":\"abc\"}");
+                "customHeaders", "{\"X-Trace\":\"abc\"}", "reasoningEffort", "high",
+                "customParameters", "{\"service_tier\":\"auto\"}");
     }
 
     private static Map<String, String> ollamaParameters() {

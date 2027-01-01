@@ -105,6 +105,17 @@ interface IAgentOrchestrator {
     }
 
     /**
+     * A short paragraph for the system prompt of a turn that answers into a group
+     * discussion other people take part in, when that keeps something of the user's
+     * own from the agent (their document library, their personal memories): what is
+     * unavailable, why, and what to suggest instead, so the agent can say so
+     * instead of looking for a tool it does not have. Empty for every other turn.
+     */
+    default String sharedDiscussionNotice(LlmConfiguration.Task task, IConversationMemory memory) {
+        return "";
+    }
+
+    /**
      * Asks the model for its final answer once more over a transcript that already
      * holds the tool results (system, history, the loop's tool exchange, and
      * usually a corrective user message) — the format re-ask of

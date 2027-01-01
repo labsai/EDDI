@@ -663,13 +663,16 @@ class ConversationServiceHitlCoverage2Test {
         void raiseFailureRestoresThePause() throws Exception {
             ILeaseAwareTask task = acceptedResume();
             doThrow(new ResourceStoreException("db down")).when(conversationMemoryStore).raiseFence(CONVERSATION_ID, 9L);
-            doReturn(true).when(conversationMemoryStore).compareAndSetState(
-                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+            // The stored fence never moved, so the store admits a write under the lease's.
+            doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN, 9L);
 
             task.call();
 
             verify(runtime, never()).submitCallable(any(), any(), any());
-            verify(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+            verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.AWAITING_HUMAN, 9L);
+            verify(conversationMemoryStore, never()).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
                     ConversationState.AWAITING_HUMAN);
         }
     }

@@ -129,6 +129,23 @@ public final class PdfWindowReader {
 
     static final String ENCRYPTED = "This PDF is encrypted. Upload a copy without a password.";
 
+    /**
+     * For a PDF that opens without a password and is encrypted all the same (an
+     * owner password that restricts copying or printing): its structure is not
+     * read, but its text is, by the attachment text reader.
+     */
+    static final String PROTECTED = "This PDF is protected: it opens without a password, but an owner password restricts its use, so its "
+            + "tables, figures and audio cannot be read. In a conversation its text can still be read, page by page. Upload a copy without "
+            + "the protection to use all of it.";
+
+    /**
+     * {@link #PROTECTED} for a file read window by window: usually one too large to
+     * be read in a conversation either, so its text is not promised.
+     */
+    static final String PROTECTED_WINDOWS = "This PDF is protected: it opens without a password, but an owner password restricts its use, "
+            + "so it cannot be read in the background. Upload a copy without the protection. Only a file small enough to be read at once "
+            + "still gives its text in a conversation.";
+
     static final String NOT_A_PDF = "This file could not be read as a PDF.";
 
     static final String BROKEN_INDEX = "This large PDF's internal index (its cross-reference table) is damaged, and "
@@ -355,7 +372,7 @@ public final class PdfWindowReader {
         try (document) {
             document.setResourceCache(new WindowResourceCache());
             if (document.isEncrypted()) {
-                throw new UnreadableDocumentException(ENCRYPTED);
+                throw new UnreadableDocumentException(PROTECTED_WINDOWS);
             }
             PdfStructureExtractor.requireReadablePageTree(document, window.deadline(), options.maxPages());
             T result = op.apply(document, window);

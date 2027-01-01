@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.MemorySearchTerms;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
@@ -130,6 +131,8 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 ON usermemories (user_id, key, source_agent_id) WHERE visibility != 'global';
             CREATE INDEX IF NOT EXISTS idx_um_user_access_count
                 ON usermemories (user_id, access_count DESC);
+            CREATE INDEX IF NOT EXISTS idx_um_document_cards
+                ON usermemories (id) WHERE category = 'document';
             """;
 
     /**
@@ -141,6 +144,12 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 (visibility = 'self' AND source_agent_id = ?)
                 OR (visibility = 'global')
             """;
+
+    /** Appended to a recall's visibility query: memory cards are loaded apart. */
+    static final String NOT_A_DOCUMENT_CARD = " AND category <> '" + UserMemoryWriteRules.DOCUMENT_CATEGORY + "'";
+
+    /** Leaves out the rows whose ids are bound as one array. */
+    private static final String NOT_YET_RECALLED = " AND id <> ALL (?)";
 
     private static final String ORDER_BY_ACCESS_COUNT = " ORDER BY access_count DESC";
     private static final String ORDER_BY_RECENCY = " ORDER BY updated_at DESC";
@@ -273,8 +282,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     public void deleteProperties(String userId) throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // GDPR bookkeeping keys are kept: only the admin unrestrict path and the
-        // erasure cascade may remove them.
-        String sql = "DELETE FROM usermemories WHERE user_id = ? AND visibility = 'global' AND " + NOT_RESERVED_KEY;
+        // erasure cascade may remove them. So are a document library's memory cards,
+        // which go with their documents.
+        String sql = "DELETE FROM usermemories WHERE user_id = ? AND visibility = 'global' AND " + NOT_RESERVED_KEY + NOT_A_DOCUMENT_CARD;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, userId);
             ps.executeUpdate();
@@ -301,8 +311,10 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
 
     private static final String INSERT_IF_ABSENT_GLOBAL = """
             INSERT INTO usermemories (user_id, key, value, category, visibility, source_agent_id,
-                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin)
-            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin,
+                access_count, created_at, updated_at)
+            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?, ?,
+                COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
             ON CONFLICT (user_id, key) WHERE visibility = 'global'
             DO NOTHING
             RETURNING id
@@ -310,8 +322,10 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
 
     private static final String INSERT_IF_ABSENT_SCOPED = """
             INSERT INTO usermemories (user_id, key, value, category, visibility, source_agent_id,
-                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin)
-            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin,
+                access_count, created_at, updated_at)
+            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?, ?,
+                COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
             ON CONFLICT (user_id, key, source_agent_id) WHERE visibility != 'global'
             DO NOTHING
             RETURNING id
@@ -325,7 +339,19 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     @Override
     public String insertIfAbsent(UserMemoryEntry entry) throws IResourceStore.ResourceStoreException {
         IUserMemoryStore.rejectReservedKey(entry.key());
-        entry = entry.asStatement();
+        return insertIfAbsent(entry.asStatement(), 0, null, null);
+    }
+
+    @Override
+    public String insertCopyIfAbsent(UserMemoryEntry entry) throws IResourceStore.ResourceStoreException {
+        IUserMemoryStore.rejectReservedKey(entry.key());
+        return insertIfAbsent(entry.withAssessment(entry.assessment(), entry.supersededBy()), entry.accessCount(), entry.createdAt(),
+                entry.updatedAt());
+    }
+
+    /** A {@code null} time is the time of the insert. */
+    private String insertIfAbsent(UserMemoryEntry entry, int accessCount, Instant createdAt, Instant updatedAt)
+            throws IResourceStore.ResourceStoreException {
         ensureSchema();
         String sql = entry.visibility() == Visibility.global ? INSERT_IF_ABSENT_GLOBAL : INSERT_IF_ABSENT_SCOPED;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -343,6 +369,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             ps.setString(12, PostgresText.json(MAPPER.writeValueAsString(entry.sourceEntryIds())));
             ps.setString(13, writerOf(entry));
             ps.setString(14, entry.origin());
+            ps.setInt(15, accessCount);
+            ps.setTimestamp(16, createdAt != null ? Timestamp.from(createdAt) : null);
+            ps.setTimestamp(17, updatedAt != null ? Timestamp.from(updatedAt) : null);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getString("id") : null;
             }
@@ -428,7 +457,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                         source_conversation_id = EXCLUDED.source_conversation_id,
                         conflicted = EXCLUDED.conflicted, assessment = EXCLUDED.assessment,
                         superseded_by = EXCLUDED.superseded_by, source_entry_ids = EXCLUDED.source_entry_ids,
-                        last_writer_agent_id = EXCLUDED.last_writer_agent_id, origin = EXCLUDED.origin,
+                        last_writer_agent_id = EXCLUDED.last_writer_agent_id,
+                        origin = CASE WHEN EXCLUDED.category = 'document'
+                            THEN COALESCE(EXCLUDED.origin, usermemories.origin) ELSE EXCLUDED.origin END,
                         updated_at = CURRENT_TIMESTAMP
                     RETURNING id
                     """;
@@ -443,7 +474,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                         source_conversation_id = EXCLUDED.source_conversation_id,
                         conflicted = EXCLUDED.conflicted, assessment = EXCLUDED.assessment,
                         superseded_by = EXCLUDED.superseded_by, source_entry_ids = EXCLUDED.source_entry_ids,
-                        last_writer_agent_id = EXCLUDED.last_writer_agent_id, origin = EXCLUDED.origin,
+                        last_writer_agent_id = EXCLUDED.last_writer_agent_id,
+                        origin = CASE WHEN EXCLUDED.category = 'document'
+                            THEN COALESCE(EXCLUDED.origin, usermemories.origin) ELSE EXCLUDED.origin END,
                         updated_at = CURRENT_TIMESTAMP
                     RETURNING id
                     """;
@@ -582,28 +615,89 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     @Override
     public List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, false);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, false, false);
     }
 
     @Override
     public List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
                                                    boolean includeTainted)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, includeTainted);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, includeTainted, false);
     }
 
     @Override
     public List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
                                                                      int maxEntries)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, false);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, false, false);
     }
 
     @Override
     public List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
                                                                      int maxEntries, boolean includeTainted)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, includeTainted);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, includeTainted, false);
+    }
+
+    @Override
+    public List<UserMemoryEntry> getGroupEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
+                                                 boolean includeTainted, boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, verifyingReader, includeTainted, true);
+    }
+
+    @Override
+    public List<UserMemoryEntry> searchGroupEntries(String userId, String agentId, List<String> groupIds, String query, boolean includeTainted,
+                                                    boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        if (groupIds == null || groupIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        boolean everything = query == null || query.isBlank();
+        List<String> terms = everything ? List.of() : MemorySearchTerms.tokenize(query);
+        if (!everything && terms.isEmpty()) {
+            return new ArrayList<>();
+        }
+        // A plain select: a search raises no access count. One page, also for a blank
+        // query: what a model is handed stays bounded.
+        String sql = groupEntriesQuery(groupIds, verifyingReader, includeTainted) + (" AND " + TERM_MATCH).repeat(terms.size()) + ORDER_BY_RECENCY
+                + " LIMIT " + MAX_FILTER_RESULTS;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            int parameterIndex = bindVisibility(ps, 1, userId, agentId, groupIds, verifyingReader);
+            for (String term : terms) {
+                String pattern = "%" + term + "%";
+                for (int i = 0; i < TERM_MATCH_PARAMETERS; i++) {
+                    ps.setString(parameterIndex++, pattern);
+                }
+            }
+            List<UserMemoryEntry> entries = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    entries.add(resultSetToEntry(rs));
+                }
+            }
+            return entries;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to search group entries", e);
+        }
+    }
+
+    /** Keeps only the rows the groups share; binds nothing. */
+    static final String GROUP_ENTRIES_ONLY = " AND visibility = 'group'";
+
+    /**
+     * The recall query of {@link #buildVisibilityQuery} narrowed to the rows the
+     * groups share: the user's own {@code group} rows and the team's lessons,
+     * without document cards. Part of the query, so every {@code LIMIT} after it
+     * counts those alone. Binds what {@link #buildVisibilityQuery} binds.
+     * Package-private static so the SQL shape is directly assertable.
+     */
+    static String groupEntriesQuery(List<String> groupIds, boolean verifyingReader, boolean includeTainted) {
+        return withOriginClause(buildVisibilityQuery(groupIds, verifyingReader) + NOT_A_DOCUMENT_CARD + GROUP_ENTRIES_ONLY, includeTainted);
     }
 
     /**
@@ -617,10 +711,16 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     }
 
     private List<UserMemoryEntry> visibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
-                                                 boolean verifyingReader, boolean includeTainted)
+                                                 boolean verifyingReader, boolean includeTainted, boolean groupEntriesOnly)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
-        String visibilityQuery = withOriginClause(buildVisibilityQuery(groupIds, verifyingReader), includeTainted);
+        // A document library's memory cards are not recalled as memories: they would
+        // take places in the recall window, and Conversation loads them on their own,
+        // capped, through getEntriesByCategory (WP-5a.3). Same rule as the MongoDB
+        // store. The origin clause still applies on top.
+        String visibilityQuery = groupEntriesOnly
+                ? groupEntriesQuery(groupIds, verifyingReader, includeTainted)
+                : withOriginClause(buildVisibilityQuery(groupIds, verifyingReader) + NOT_A_DOCUMENT_CARD, includeTainted);
 
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             if (!RECALL_ORDER_MOST_ACCESSED.equals(recallOrder)) {
@@ -700,7 +800,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
      * The reserved recency slice stops {@code most_accessed} from being
      * self-reinforcing: without it only entries already inside the window ever get
      * incremented, so a freshly written entry (count 0) could never climb in once
-     * the window is full. Mirrors
+     * the window is full. The recency query leaves out what the access query
+     * already recalled (see {@code collectInto}), so an entry that tops both
+     * rankings does not cost the window a slot. Mirrors
      * {@code MongoUserMemoryStore.mostAccessedWithRecencyReservation}.
      */
     private List<UserMemoryEntry> mostAccessedWithRecencyReservation(Connection conn, String visibilityQuery, String userId, String agentId,
@@ -735,8 +837,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     }
 
     /**
-     * Drains one sorted query into {@code ordered}, de-duplicating against
-     * {@code seen} (keyed by row id).
+     * Drains one sorted query into {@code ordered}, leaving out the rows already in
+     * {@code seen} (keyed by row id). They are left out in the query, so the
+     * {@code LIMIT} counts only rows that are added.
      *
      * @param limit
      *            {@code < 0} means "no limit" — the {@code LIMIT} clause is left
@@ -752,31 +855,11 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
         if (limit == 0) {
             return;
         }
-        String sql = visibilityQuery + orderBy + (limit > 0 ? " LIMIT ?" : "");
+        String sql = visibilityQuery + (seen.isEmpty() ? "" : NOT_YET_RECALLED) + orderBy + (limit > 0 ? " LIMIT ?" : "");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            int paramIndex = 1;
-            ps.setString(paramIndex++, userId);
-            ps.setString(paramIndex++, agentId);
-            boolean hasGroups = groupIds != null && !groupIds.isEmpty();
-            // Bind order must mirror buildVisibilityQuery exactly: the user scope's
-            // group overlap, the writer clause of a verifying reader, then the
-            // derived team owners (I8) and the team scope's group overlap.
-            if (hasGroups) {
-                for (String gid : groupIds) {
-                    ps.setString(paramIndex++, gid);
-                }
-            }
-            if (verifyingReader) {
-                ps.setString(paramIndex++, agentId);
-                ps.setString(paramIndex++, agentId);
-            }
-            if (hasGroups) {
-                for (String gid : groupIds) {
-                    ps.setString(paramIndex++, IUserMemoryStore.TEAM_OWNER_PREFIX + gid);
-                }
-                for (String gid : groupIds) {
-                    ps.setString(paramIndex++, gid);
-                }
+            int paramIndex = bindVisibility(ps, 1, userId, agentId, groupIds, verifyingReader);
+            if (!seen.isEmpty()) {
+                ps.setArray(paramIndex++, conn.createArrayOf("varchar", seen.toArray(new String[0])));
             }
             if (limit > 0) {
                 ps.setInt(paramIndex, limit);
@@ -790,6 +873,39 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 }
             }
         }
+    }
+
+    /**
+     * Binds what {@link #buildVisibilityQuery} leaves open, from {@code paramIndex}
+     * on, and returns the index after the last one.
+     */
+    private static int bindVisibility(PreparedStatement ps, int paramIndex, String userId, String agentId, List<String> groupIds,
+                                      boolean verifyingReader)
+            throws SQLException {
+        ps.setString(paramIndex++, userId);
+        ps.setString(paramIndex++, agentId);
+        boolean hasGroups = groupIds != null && !groupIds.isEmpty();
+        // Bind order must mirror buildVisibilityQuery exactly: the user scope's
+        // group overlap, the writer clause of a verifying reader, then the
+        // derived team owners (I8) and the team scope's group overlap.
+        if (hasGroups) {
+            for (String gid : groupIds) {
+                ps.setString(paramIndex++, gid);
+            }
+        }
+        if (verifyingReader) {
+            ps.setString(paramIndex++, agentId);
+            ps.setString(paramIndex++, agentId);
+        }
+        if (hasGroups) {
+            for (String gid : groupIds) {
+                ps.setString(paramIndex++, IUserMemoryStore.TEAM_OWNER_PREFIX + gid);
+            }
+            for (String gid : groupIds) {
+                ps.setString(paramIndex++, gid);
+            }
+        }
+        return paramIndex;
     }
 
     /**
@@ -864,6 +980,27 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             return entries;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to get entries by category", e);
+        }
+    }
+
+    @Override
+    public List<UserMemoryEntry> pageOfDocumentCards(String afterEntryIdOrNull, int limit) throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        // The category as a literal, so that the partial index idx_um_document_cards
+        // serves the query.
+        String sql = "SELECT * FROM usermemories WHERE category = '" + UserMemoryWriteRules.DOCUMENT_CATEGORY + "' AND id > ? ORDER BY id LIMIT ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, afterEntryIdOrNull == null ? "" : afterEntryIdOrNull);
+            ps.setInt(2, limit);
+            List<UserMemoryEntry> entries = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    entries.add(resultSetToEntry(rs));
+                }
+            }
+            return entries;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to page through the document cards", e);
         }
     }
 

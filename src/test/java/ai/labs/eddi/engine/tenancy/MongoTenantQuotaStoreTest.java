@@ -12,6 +12,7 @@ import com.mongodb.MongoException;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.UpdateOptions;
@@ -245,6 +246,25 @@ class MongoTenantQuotaStoreTest {
             assertEquals("t1", result.get(0).tenantId());
             assertEquals("t2", result.get(1).tenantId());
         }
+    }
+
+    @Test
+    @DisplayName("a database that does not answer is reported by the reads, the reset and the deletion")
+    void administrationReportsAnOutage() {
+        var outage = new MongoException("connection reset");
+        when(quotasCollection.find()).thenThrow(outage);
+        when(usageCollection.find(any(Bson.class))).thenThrow(outage);
+        when(usageCollection.updateMany(any(Bson.class), any(Bson.class))).thenThrow(outage);
+        when(quotasCollection.deleteOne(any(Bson.class))).thenThrow(outage);
+
+        assertEquals(ITenantQuotaStore.NOT_READ,
+                assertThrows(QuotaAccountingUnavailableException.class, () -> sut.listQuotas()).getMessage());
+        assertEquals(ITenantQuotaStore.NOT_READ,
+                assertThrows(QuotaAccountingUnavailableException.class, () -> sut.getUsage(TENANT_ID)).getMessage());
+        assertEquals(ITenantQuotaStore.NOT_CHANGED,
+                assertThrows(QuotaAccountingUnavailableException.class, () -> sut.resetUsage(TENANT_ID)).getMessage());
+        assertEquals(ITenantQuotaStore.NOT_CHANGED,
+                assertThrows(QuotaAccountingUnavailableException.class, () -> sut.deleteQuota(TENANT_ID)).getMessage());
     }
 
     // ─── deleteQuota ───────────────────────────────────────────────────────────
@@ -634,6 +654,7 @@ class MongoTenantQuotaStoreTest {
                     .append("costMonth", costMonth);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             UsageSnapshot snapshot = sut.getUsage(TENANT_ID);
@@ -649,6 +670,7 @@ class MongoTenantQuotaStoreTest {
         @DisplayName("should return empty snapshot when no usage document")
         void notFound() {
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(null);
 
             UsageSnapshot snapshot = sut.getUsage(TENANT_ID);
@@ -684,6 +706,7 @@ class MongoTenantQuotaStoreTest {
                     .append("costMonth", "2026-02");
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             UsageSnapshot snapshot = pinned.getUsage(TENANT_ID);
@@ -705,6 +728,7 @@ class MongoTenantQuotaStoreTest {
             // No minuteStart, dayStart, costMonth, monthlyCostUsd
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             UsageSnapshot snapshot = sut.getUsage(TENANT_ID);
@@ -733,6 +757,7 @@ class MongoTenantQuotaStoreTest {
                     .append("monthlyCostUsd", 123.45);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             double cost = sut.getMonthlyCost(TENANT_ID);
@@ -748,6 +773,7 @@ class MongoTenantQuotaStoreTest {
                     .append("monthlyCostUsd", 99.0);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             double cost = sut.getMonthlyCost(TENANT_ID);
@@ -761,6 +787,7 @@ class MongoTenantQuotaStoreTest {
             Document doc = new Document().append("costMonth", null);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             double cost = sut.getMonthlyCost(TENANT_ID);
@@ -772,6 +799,7 @@ class MongoTenantQuotaStoreTest {
         @DisplayName("should return 0.0 when no document found")
         void noDoc() {
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(null);
 
             double cost = sut.getMonthlyCost(TENANT_ID);
@@ -798,6 +826,7 @@ class MongoTenantQuotaStoreTest {
                     .append("monthlyCostUsd", null);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             double cost = sut.getMonthlyCost(TENANT_ID);
@@ -813,11 +842,12 @@ class MongoTenantQuotaStoreTest {
     class ResetUsage {
 
         @Test
-        @DisplayName("should delete usage document")
+        @DisplayName("sets the counters to 0 and keeps the document, which holds the charge ids")
         void success() {
             sut.resetUsage(TENANT_ID);
 
-            verify(usageCollection).deleteOne(any(Bson.class));
+            verify(usageCollection).updateMany(any(Bson.class), any(Bson.class));
+            verify(usageCollection, never()).deleteOne(any(Bson.class));
         }
     }
 

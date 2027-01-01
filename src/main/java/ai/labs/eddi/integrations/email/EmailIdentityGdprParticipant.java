@@ -5,13 +5,13 @@
 package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.gdpr.GdprDeletionResult;
 import ai.labs.eddi.engine.gdpr.IGdprParticipant;
-import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -32,7 +32,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -49,6 +48,12 @@ import java.util.UUID;
  * integrations deleted since, within the ledger's retention). The inbound
  * ledger rows themselves (the address is their {@code recipient}) are erased by
  * {@code EmailLedgerGdprParticipant}.
+ * <p>
+ * The agents a mail consulted ran as
+ * {@code email-consult:<integrationId>:<hash of the address>}, which is derived
+ * from the address the same way, so their conversations are erased and exported
+ * too — no conversation needs reading first, so the order of the cascades does
+ * not matter.
  * <p>
  * Nothing is expanded for an id that already is an email identity, so the
  * nested cascades do not recurse, nor for an address-shaped id that a user
@@ -126,8 +131,19 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
 
     @Override
     public long erase(String userId) {
+        return eraseReporting(userId).removed();
+    }
+
+    /**
+     * What the nested erasure of an email identity left outstanding is outstanding
+     * in this one too: the outer result must not read complete before it is gone.
+     */
+    @Override
+    public Erased eraseReporting(String userId) {
         long removed = 0;
         int incomplete = 0;
+        RuntimeException failure = null;
+        Set<String> outstanding = new LinkedHashSet<>();
         // The shared thread conversations first: the ledger step of the nested
         // erasures below refuses to delete an address's rows while a thread
         // conversation they lead to still exists, so purging after them would fail
@@ -148,18 +164,31 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             auditErased(conversation.getKey(), conversation.getValue());
         }
         for (String emailUserId : emailUserIdsOf(userId)) {
-            GdprDeletionResult result = gdpr.get().deleteUserData(emailUserId);
+            GdprDeletionResult result;
+            try {
+                result = gdpr.get().deleteUserData(emailUserId);
+            } catch (RuntimeException e) {
+                // The other identities are erased all the same, and what they leave
+                // outstanding is still said.
+                incomplete++;
+                failure = e;
+                continue;
+            }
             removed += result == null ? 0 : total(result);
             if (result != null && result.failedSteps() != null && !result.failedSteps().isEmpty()) {
                 incomplete++;
+            }
+            if (result != null && result.outstanding() != null) {
+                outstanding.addAll(result.outstanding());
             }
         }
         if (incomplete > 0) {
             // Surfaces as this step's failure in the outer result, so the erasure is not
             // reported complete while an email identity's data is still there.
-            throw new IllegalStateException("The erasure of " + incomplete + " email identities of this address was incomplete");
+            throw new PartlyErasedException("The erasure of " + incomplete + " email identities of this address was incomplete", outstanding,
+                    failure);
         }
-        return removed;
+        return new Erased(removed, List.copyOf(outstanding));
     }
 
     @Override
@@ -188,21 +217,35 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
      */
     Set<String> emailUserIdsOf(String userId) {
         Set<String> ids = new LinkedHashSet<>();
-        Optional<String> address = addressOf(userId);
-        if (address.isEmpty()) {
+        if (!isOwnAddress(userId)) {
             return ids;
         }
+        // Every id is a full cascade: a spelling in quotes counts when the request uses
+        // quotes itself, or when mail came in under it.
+        boolean quoted = userId.strip().startsWith("\"");
+        Set<String> spellings = new LinkedHashSet<>();
         Set<String> integrations = new LinkedHashSet<>();
         for (EmailIntegration integration : directory.scan()) {
             integrations.add(integration.id());
         }
-        for (LedgerEntry row : ledger.findByRecipient(address.get())) {
-            if (row.direction() == IEmailMessageLedger.Direction.IN) {
-                integrations.add(row.integrationId());
+        for (String address : ownedAddressesOf(userId)) {
+            if (quoted || !address.startsWith("\"")) {
+                spellings.add(address);
+            }
+            for (LedgerEntry row : ledger.findByRecipient(address)) {
+                if (row.direction() == IEmailMessageLedger.Direction.IN) {
+                    integrations.add(row.integrationId());
+                    spellings.add(address);
+                }
             }
         }
         for (String integrationId : integrations) {
-            ids.add(EmailUserIdentity.perSender(integrationId, address.get()));
+            for (String address : spellings) {
+                ids.add(EmailUserIdentity.perSender(integrationId, address));
+                // The conversations of agents this address's mail consulted (email v2 plan
+                // §10.3): memory-less, but they hold what the consulting agent told them.
+                ids.add(EmailUserIdentity.consult(integrationId, address));
+            }
         }
         return ids;
     }
@@ -238,14 +281,13 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
         return addresses.ownedAddresses(userId);
     }
 
-    private Optional<String> addressOf(String userId) {
-        if (userId == null || EmailUserIdentity.isEmailIdentity(userId) || gdpr == null || !gdpr.isResolvable()) {
-            return Optional.empty();
-        }
-        Optional<String> address = AddressNormalizer.tryNormalize(userId);
-        // An address a user account holds without being verified for it is not that
-        // address's owner.
-        return address.isPresent() && addresses != null && addresses.ownsUserIdAddress(userId) ? address : Optional.empty();
+    /**
+     * Whether {@code userId} is an address, and not one a user account holds
+     * without being verified for it.
+     */
+    private boolean isOwnAddress(String userId) {
+        return userId != null && !EmailUserIdentity.isEmailIdentity(userId) && gdpr != null && gdpr.isResolvable() && addresses != null
+                && addresses.ownsUserIdAddress(userId);
     }
 
     /**
@@ -274,7 +316,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             if (row.direction() == IEmailMessageLedger.Direction.IN && row.kind() == IEmailMessageLedger.Kind.TRIGGER) {
                 int step = EmailReplyThread.mailStep(outputs, row.messageId());
                 Map<String, Object> mail = new LinkedHashMap<>();
-                mail.put("messageId", row.messageId());
+                mail.put("messageId", row.wireMessageId());
                 mail.put("receivedAt", row.createdAt().toString());
                 mail.put("input", step < 0 ? null : outputs.get(step).get("input"));
                 mails.add(mail);
@@ -293,7 +335,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             ledger.findById(rowId).filter(row -> deliveredTo(row, address) && stillCopied(row, address)).ifPresent(row -> {
                 Map<String, Object> reply = new LinkedHashMap<>();
                 reply.put("messageId", row.messageId());
-                reply.put("role", address.equals(row.recipient()) ? "TO" : "CC");
+                reply.put("role", AddressNormalizer.isSame(row.recipient(), address) ? "TO" : "CC");
                 reply.put("sentAt", row.updatedAt() == null ? null : row.updatedAt().toString());
                 reply.put("text", replyText(outputs, row.sourceRef()));
                 replies.add(reply);
@@ -314,7 +356,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
      * and then the reply must not be exported for it.
      */
     private boolean stillCopied(LedgerEntry row, String address) {
-        return address.equals(row.recipient()) || ledger.findReplyRecipients(row.id()).stream()
+        return AddressNormalizer.isSame(row.recipient(), address) || ledger.findReplyRecipients(row.id()).stream()
                 .anyMatch(r -> address.equals(r.address()) && r.role() != IEmailMessageLedger.RecipientRole.BOUNCED);
     }
 
@@ -330,7 +372,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             return true;
         }
         return row.state() == IEmailMessageLedger.State.FAILED && row.lastError() != null && row.lastError().startsWith("BOUNCED:")
-                && !address.equals(row.recipient());
+                && !AddressNormalizer.isSame(row.recipient(), address);
     }
 
     /**

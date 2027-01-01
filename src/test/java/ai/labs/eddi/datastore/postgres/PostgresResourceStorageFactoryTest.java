@@ -40,6 +40,7 @@ class PostgresResourceStorageFactoryTest {
 
         when(dataSource.getConnection()).thenReturn(connection);
         when(connection.createStatement()).thenReturn(statement);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
 
         PostgresResourceStorageFactory factory = new PostgresResourceStorageFactory(dataSourceInstance, jsonSerialization);
 
@@ -60,6 +61,7 @@ class PostgresResourceStorageFactoryTest {
 
         when(dataSource.getConnection()).thenReturn(connection);
         when(connection.createStatement()).thenReturn(statement);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
 
         PostgresResourceStorageFactory factory = new PostgresResourceStorageFactory(dataSourceInstance, jsonSerialization);
 
@@ -83,6 +85,7 @@ class PostgresResourceStorageFactoryTest {
 
         when(dataSource.getConnection()).thenReturn(connection);
         when(connection.createStatement()).thenReturn(statement);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
         // The catalogue knows no earlier release's index: a fresh database.
         PreparedStatement lookup = mock(PreparedStatement.class);
         when(connection.prepareStatement(anyString())).thenReturn(lookup);

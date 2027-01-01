@@ -6,19 +6,22 @@ import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { AgentPicker } from "@eddi/app-kit/components/shared/agent-picker";
 import { OutputMatchBuilder } from "./output-match-builder";
-import { alertErrorCode, useSaveAlertRule, useTestAlertRule } from "@/hooks/use-alerts";
+import { alertErrorCode, useReloadAlertRule, useSaveAlertRule, useTestAlertRule } from "@/hooks/use-alerts";
 import { isApiError } from "@eddi/app-kit/lib/api-client";
 import { ruleProblems, throttleProblems } from "@/lib/alert-rules";
 import {
   ALERT_LIMITS,
   defaultCondition,
   ERROR_KINDS,
+  HEALTH_ALERT_STATUSES,
+  HEALTH_TRIGGERS,
   MASKED_URL_SUFFIX,
   type AlertRule,
   type AlertSource,
   type DeliveryTarget,
   type DigestMode,
   type ErrorKind,
+  type HealthTrigger,
   type TestDelivery,
 } from "@eddi/app-kit/lib/api/alerts";
 
@@ -42,6 +45,9 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
   const [rule, setRule] = useState<AlertRule>(initial);
   const save = useSaveAlertRule();
   const test = useTestAlertRule();
+  const reload = useReloadAlertRule();
+  /** The server holds a newer version than the one being edited. */
+  const [outdated, setOutdated] = useState(false);
   const [testResults, setTestResults] = useState<TestDelivery[] | null>(null);
   const problems = ruleProblems(rule);
   const throttleInvalid = throttleProblems(rule.throttle);
@@ -73,6 +79,24 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
     setCondition({ errorKinds: ERROR_KINDS.filter((k) => kinds.has(k)) });
   };
 
+  /** Adds or removes a health trigger, kept in the documented order. Leaving STATUS_CHANGE drops its status filter. */
+  const toggleTrigger = (trigger: HealthTrigger) => {
+    const on = new Set(rule.condition.healthTriggers ?? []);
+    if (on.has(trigger)) on.delete(trigger);
+    else on.add(trigger);
+    const healthTriggers = HEALTH_TRIGGERS.filter((x) => on.has(x));
+    setCondition(healthTriggers.includes("STATUS_CHANGE") ? { healthTriggers } : { healthTriggers, healthStatuses: null });
+  };
+
+  /** Adds or removes a status STATUS_CHANGE reports. None chosen is sent as no filter: the backend then reports both. */
+  const toggleHealthStatus = (status: string) => {
+    const on = new Set(rule.condition.healthStatuses ?? []);
+    if (on.has(status)) on.delete(status);
+    else on.add(status);
+    const healthStatuses = HEALTH_ALERT_STATUSES.filter((x) => on.has(x));
+    setCondition({ healthStatuses: healthStatuses.length ? healthStatuses : null });
+  };
+
   const explain = (err: unknown) => {
     const code = alertErrorCode(err);
     if (code === "ADMIN_SCOPE_REQUIRED") return t("alerts.errorAdminScope", "Only an administrator can watch every agent or several agents.");
@@ -88,7 +112,20 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
       toast.success(t("alerts.saved", "Alert rule saved."));
       onDone();
     } catch (err) {
-      toast.error(explain(err));
+      // The edits stay on screen until the user asks for the current rule.
+      if (alertErrorCode(err) === "RULE_MODIFIED") setOutdated(true);
+      else toast.error(explain(err));
+    }
+  };
+
+  const doReload = async () => {
+    if (!rule.id) return;
+    try {
+      setRule(await reload.mutateAsync(rule.id));
+      setTestResults(null);
+      setOutdated(false);
+    } catch {
+      toast.error(t("alerts.reloadFailed", "The current rule could not be loaded. It may have been deleted."));
     }
   };
 
@@ -125,6 +162,7 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
             <option value="RATING">{t("alerts.sourceRating", "A rating is given or changed")}</option>
             <option value="CONVERSATION_ERROR">{t("alerts.sourceError", "A turn fails")}</option>
             <option value="OUTPUT_MATCH">{t("alerts.sourceOutput", "A turn's result matches")}</option>
+            <option value="HEALTH">{t("alerts.sourceHealth", "An agent's health gets worse")}</option>
           </select>
         </label>
       </div>
@@ -198,6 +236,43 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
                 data-testid="alert-rule-tags"
               />
             </label>
+          </div>
+        ) : rule.source === "HEALTH" ? (
+          // The rule's own fields, edited in place: setCondition merges, so nothing else in the condition is dropped.
+          <div className="space-y-3" data-testid="alert-rule-health">
+            <div className="flex flex-wrap gap-4">
+              {HEALTH_TRIGGERS.map((trigger) => (
+                <label key={trigger} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-primary"
+                    checked={rule.condition.healthTriggers?.includes(trigger) ?? false}
+                    onChange={() => toggleTrigger(trigger)}
+                    data-testid={`alert-rule-health-trigger-${trigger}`}
+                  />
+                  {t(`alerts.healthTrigger.${trigger}`, trigger)}
+                </label>
+              ))}
+            </div>
+            {rule.condition.healthTriggers?.includes("STATUS_CHANGE") && (
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">{t("alerts.healthStatusesHint", "Report a status change into (none chosen: both)")}</p>
+                <div className="flex flex-wrap gap-4">
+                  {HEALTH_ALERT_STATUSES.map((status) => (
+                    <label key={status} className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-primary"
+                        checked={rule.condition.healthStatuses?.includes(status) ?? false}
+                        onChange={() => toggleHealthStatus(status)}
+                        data-testid={`alert-rule-health-status-${status}`}
+                      />
+                      {status === "WATCH" ? t("health.status.watch", "Watch") : t("health.status.needsAttention", "Needs attention")}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex flex-wrap gap-4">
@@ -382,6 +457,20 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
             </li>
           ))}
         </ul>
+      )}
+
+      {outdated && (
+        <div role="alert" className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm" data-testid="alert-rule-outdated">
+          <p>
+            {t(
+              "alerts.outdated",
+              "This rule was changed by someone else while you were editing it, so your version was not saved. Loading the current rule replaces your changes here.",
+            )}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => void doReload()} disabled={reload.isPending} data-testid="alert-rule-reload">
+            {t("alerts.loadCurrent", "Load the current rule")}
+          </Button>
+        </div>
       )}
 
       <div className="flex flex-wrap justify-end gap-2">

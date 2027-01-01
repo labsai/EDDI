@@ -6,6 +6,7 @@ import { server } from "@eddi/app-kit/test/mocks/server";
 import { OperatorActivation } from "../operator-activation";
 import { extractVaultKeyName } from "@/lib/operator/vault-ref";
 import { defaultOperatorConfig } from "@/lib/api/operator";
+import { seedConfig } from "@/lib/operator/operator-instructions";
 import { LLM_PROVIDERS } from "@eddi/app-kit/lib/api/agent-setup";
 
 const authState = { method: "none" as "none" | "keycloak" };
@@ -20,6 +21,7 @@ vi.mock("@eddi/app-kit/hooks/use-auth", () => ({
     logout: () => {},
   }),
   useHasRole: () => true,
+  useCan: () => true,
 }));
 
 function renderActivation(overrides: Partial<Parameters<typeof OperatorActivation>[0]> = {}) {
@@ -432,10 +434,19 @@ describe("OperatorActivation", () => {
       authState.method = "keycloak";
       renderActivation();
       await userEvent.type(screen.getByTestId("operator-api-key-input"), "sk-test-key");
+      await userEvent.click(screen.getByTestId("operator-auth-none"));
 
       expect(await screen.findByTestId("operator-auth-blocked")).toBeInTheDocument();
       await userEvent.click(screen.getByTestId("operator-next"));
       expect(await screen.findByTestId("operator-activate")).toBeDisabled();
+    });
+
+    // The form opened on "No credentials" and then warned against it.
+    it("preselects caller-identity when OIDC is enabled", () => {
+      authState.method = "keycloak";
+      renderActivation();
+      expect(screen.getByTestId("operator-auth-caller-identity")).toBeChecked();
+      expect(screen.queryByTestId("operator-auth-blocked")).not.toBeInTheDocument();
     });
 
     it("unblocks once caller-identity is chosen", async () => {
@@ -538,7 +549,7 @@ describe("OperatorActivation", () => {
       // "Body." literal — the "untouched, so swap it" comparison this test
       // exercises only ever matches a real default, never a fixture stub.
       await toReviewStep({
-        initial: { ...defaultOperatorConfig(), agentId: "op-1", version: 1 },
+        initial: { ...seedConfig(null), agentId: "op-1", version: 1 },
       });
 
       const promptBody = () => (screen.getByTestId("operator-prompt-body") as HTMLTextAreaElement).value;

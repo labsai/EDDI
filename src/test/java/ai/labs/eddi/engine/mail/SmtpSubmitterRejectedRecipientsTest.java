@@ -35,6 +35,16 @@ class SmtpSubmitterRejectedRecipientsTest {
     }
 
     @Test
+    @DisplayName("a refused address is named in the form the recipients are compared in")
+    void sameAddress() throws Exception {
+        String kelvinSign = Character.toString(0x212A);
+        String refused = kelvinSign + "IM@Supplier.com";
+        SendFailedException failed = new SendFailedException("relay refused", refusal(refused, 550), new Address[0], new Address[0],
+                new Address[]{new InternetAddress(refused)});
+        assertEquals(List.of(kelvinSign + "im@supplier.com"), SmtpSubmitter.rejectedRecipients(failed));
+    }
+
+    @Test
     @DisplayName("invalid addresses are still read, a 4xx is not a refusal, and nobody is listed twice")
     void invalidAndTransient() throws Exception {
         SendFailedException failed = new SendFailedException("relay refused", refusal("carol@supplier.com", 450), new Address[0], new Address[0],

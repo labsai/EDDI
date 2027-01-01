@@ -107,6 +107,52 @@ class SenderAuthenticatorTest {
         }
 
         @Test
+        @DisplayName("each signature whose key was read is counted by algorithm, bucketed key size and outcome")
+        void signaturesAreCountedByKey() {
+            authenticate(keys(), sign(standardMessage(), new Options()));
+
+            var counter = registry.find(SenderAuthenticator.METER_DKIM_SIGNATURES).tag("algorithm", "rsa-sha256").tag("key_bits", "2048-3071")
+                    .tag("outcome", "pass").counter();
+            assertNotNull(counter, registry.getMeters().toString());
+            assertEquals(1, counter.count());
+        }
+
+        @Test
+        @DisplayName("a signature whose key was never read (no key record) is not counted")
+        void unreadKeysAreNotCounted() {
+            authenticate(new FakeDns(), sign(standardMessage(), new Options()));
+
+            assertTrue(registry.find(SenderAuthenticator.METER_DKIM_SIGNATURES).counters().isEmpty(), registry.getMeters().toString());
+        }
+
+        @Test
+        @DisplayName("key sizes fall into fixed buckets")
+        void keySizeBuckets() {
+            assertEquals("256", SenderAuthenticator.keyBitsBucket("ed25519-sha256", 256));
+            assertEquals("1024-2047", SenderAuthenticator.keyBitsBucket("rsa-sha256", 1024));
+            assertEquals("2048-3071", SenderAuthenticator.keyBitsBucket("rsa-sha256", 2048));
+            assertEquals("2048-3071", SenderAuthenticator.keyBitsBucket("rsa-sha256", 3071));
+            assertEquals("3072-4095", SenderAuthenticator.keyBitsBucket("rsa-sha256", 3072));
+            assertEquals("4096+", SenderAuthenticator.keyBitsBucket("rsa-sha256", 4096));
+            assertEquals("4096+", SenderAuthenticator.keyBitsBucket("rsa-sha256", 8192));
+            assertEquals("4096+", SenderAuthenticator.keyBitsBucket("rsa-sha256", 16384));
+            assertEquals("<1024", SenderAuthenticator.keyBitsBucket("rsa-sha256", 512));
+            assertEquals("<1024", SenderAuthenticator.keyBitsBucket("rsa-sha256", 256), "a tiny RSA key is not reported as Ed25519");
+        }
+
+        @Test
+        @DisplayName("a refused RSA key below 1024 bits is still counted, in the <1024 bucket")
+        void refusedShortKeysAreCounted() {
+            DkimTestSigner.TestKey weak = DkimTestSigner.rsa(512);
+            authenticate(new FakeDns().txt("sel._domainkey.example.com", weak.record()), sign(standardMessage(), new Options().key(weak)));
+
+            var counter = registry.find(SenderAuthenticator.METER_DKIM_SIGNATURES).tag("algorithm", "rsa-sha256").tag("key_bits", "<1024")
+                    .tag("outcome", "fail").counter();
+            assertNotNull(counter, registry.getMeters().toString());
+            assertEquals(1, counter.count());
+        }
+
+        @Test
         @DisplayName("the RFC 8463 vector is an aligned pass for football.example.com")
         void rfc8463() {
             byte[] raw = MailFixtures.bytes("dkim/rfc8463.eml");
@@ -519,6 +565,142 @@ class SenderAuthenticatorTest {
             assertEquals(Outcome.PASS, auth.signatures().get(0).outcome(), "the signature itself still verifies");
             assertEquals(Verdict.FAIL, auth.verdict());
             assertTrue(auth.reason().contains("boundary"), auth.reason());
+        }
+
+        @Test
+        @DisplayName("the same Gmail mail with its unsigned multipart Content-Type swapped for a single type: no aligned pass, strict too")
+        void gmailRelabelledAsSinglePart() {
+            byte[] raw = sign(gmailMessage(), new Options().headers(gmailSigned));
+            for (String single : List.of("text/html; charset=UTF-8", "text/plain", "garbage;;")) {
+                byte[] swapped = bytes(text(raw).replace("multipart/alternative; boundary=\"000000000000a1b2c3d4e5\"", single));
+
+                MailAuthentication auth = authenticator(keys()).authenticate(swapped, parse(swapped));
+                assertEquals(Outcome.PASS, auth.signatures().get(0).outcome(), "the signature itself still verifies");
+                assertEquals(Verdict.FAIL, auth.verdict(), single);
+                assertTrue(auth.reason().contains("delimiter"), auth.reason());
+                assertEquals(Verdict.FAIL, configured(keys(), Duration.ofDays(7), true).authenticate(swapped, parse(swapped)).verdict(),
+                        "the strict rule refuses it as well: " + single);
+            }
+        }
+
+        @Test
+        @DisplayName("a multipart with a preamble relabelled as a single type: no aligned pass")
+        void preambleMultipartRelabelledAsSinglePart() {
+            String plain = text(gmailMessage());
+            String withPreamble = plain.replace(CRLF + CRLF + "--000000000000a1b2c3d4e5" + CRLF + "Content-Type: text/plain",
+                    CRLF + CRLF + "This is a multi-part message in MIME format." + CRLF + CRLF + "--000000000000a1b2c3d4e5" + CRLF
+                            + "Content-Type: text/plain");
+            assertNotEquals(plain, withPreamble, "the fixture gained a preamble");
+            byte[] raw = sign(bytes(withPreamble), new Options().headers(gmailSigned));
+
+            byte[] swapped = bytes(text(raw).replace("multipart/alternative; boundary=\"000000000000a1b2c3d4e5\"", "text/html; charset=UTF-8"));
+            MailAuthentication auth = authenticator(keys()).authenticate(swapped, parse(swapped));
+
+            assertEquals(Outcome.PASS, auth.signatures().get(0).outcome(), "the signature itself still verifies");
+            assertEquals(Verdict.FAIL, auth.verdict());
+            assertTrue(auth.reason().contains("MIME part"), auth.reason());
+        }
+
+        @Test
+        @DisplayName("a genuine multipart with a preamble (Content-Type not signed) is refused under its own reason")
+        void preambleUnderItsOwnMultipartTypeHasItsOwnReason() {
+            String plain = text(gmailMessage());
+            String withPreamble = plain.replace(CRLF + CRLF + "--000000000000a1b2c3d4e5" + CRLF + "Content-Type: text/plain",
+                    CRLF + CRLF + "This is a multi-part message in MIME format." + CRLF + CRLF + "--000000000000a1b2c3d4e5" + CRLF
+                            + "Content-Type: text/plain");
+            assertNotEquals(plain, withPreamble, "the fixture gained a preamble");
+            byte[] raw = sign(bytes(withPreamble), new Options().headers(gmailSigned));
+
+            MailAuthentication auth = authenticator(keys()).authenticate(raw, parse(raw));
+
+            assertEquals(Outcome.PASS, auth.signatures().get(0).outcome(), "the signature itself verifies");
+            assertEquals(Verdict.FAIL, auth.verdict(), "still no aligned pass: the boundary cannot be checked against the first line");
+            assertEquals(SenderAuthenticator.REFUSAL_MULTIPART_PREAMBLE, auth.reason());
+
+            // A swapped boundary is not a preamble: it keeps the generic reason.
+            byte[] swapped = bytes(text(sign(gmailMessage(), new Options().headers(gmailSigned)))
+                    .replace("boundary=\"000000000000a1b2c3d4e5\"", "boundary=evil"));
+            assertNotEquals(SenderAuthenticator.REFUSAL_MULTIPART_PREAMBLE,
+                    authenticator(keys()).authenticate(swapped, parse(swapped)).reason());
+        }
+
+        @Test
+        @DisplayName("a single-part mail whose unsigned Content-Type is a text type still passes; the strict rule refuses it")
+        void singlePartUnsignedContentType() {
+            byte[] raw = sign(message("From: Alice <alice@example.com>", "To: bob@example.org", "Subject: Fwd: order",
+                    "Date: Fri, 23 Oct 2026 10:00:00 +0000", "Message-ID: <fwd-1@example.com>", "MIME-Version: 1.0",
+                    "Content-Type: text/plain; charset=UTF-8", "", "---------- Forwarded message ---------", "From: Carol", "",
+                    "-----Original Message-----", "Order 4711 ships Monday."), new Options().headers(gmailSigned));
+
+            assertEquals(Verdict.ALIGNED_PASS, authenticate(keys(), raw).verdict(), "a separator line is no MIME delimiter");
+            assertEquals(Verdict.FAIL, configured(keys(), Duration.ofDays(7), true).authenticate(raw, parse(raw)).verdict());
+        }
+
+        @Test
+        @DisplayName("a single-part mail whose first line is a dash-only separator passes")
+        void dashOnlySeparatorIsNoDelimiter() {
+            for (String separator : List.of("---", "----------", "--")) {
+                byte[] raw = sign(message("From: Alice <alice@example.com>", "To: bob@example.org", "Subject: order",
+                        "Date: Fri, 23 Oct 2026 10:00:00 +0000", "Message-ID: <dash-1@example.com>", "MIME-Version: 1.0",
+                        "Content-Type: text/plain; charset=UTF-8", "", separator, "Order 4711 ships Monday.", "----------",
+                        "Content-Type of the attachment: PDF"), new Options().headers(gmailSigned));
+
+                assertEquals(Verdict.ALIGNED_PASS, authenticate(keys(), raw).verdict(), separator + " is a separator, not a MIME delimiter");
+            }
+        }
+
+        @Test
+        @DisplayName("a delimiter line is recognised by its shape, whatever its length; a dash-only line is not one")
+        void delimiterShape() {
+            assertTrue(SenderAuthenticator.MIME_DELIMITER.matcher("--" + "a".repeat(70)).matches());
+            assertTrue(SenderAuthenticator.MIME_DELIMITER.matcher("--" + "a".repeat(71)).matches(), "an over-long boundary still counts");
+            assertTrue(SenderAuthenticator.MIME_DELIMITER.matcher("--" + "a".repeat(DkimVerifier.MAX_FIRST_LINE - 2)).matches(),
+                    "as long as the longest body line read");
+            assertTrue(SenderAuthenticator.MIME_DELIMITER.matcher("--" + "b1-".repeat(300)).matches());
+            assertTrue(SenderAuthenticator.MIME_DELIMITER.matcher("----=_Part_1").matches());
+            assertTrue(SenderAuthenticator.MIME_DELIMITER.matcher("--a-").matches());
+            for (String dashes : List.of("--", "---", "-".repeat(72))) {
+                assertFalse(SenderAuthenticator.MIME_DELIMITER.matcher(dashes).matches(), dashes);
+            }
+            assertFalse(SenderAuthenticator.MIME_DELIMITER.matcher("---------- Forwarded message ---------").matches());
+        }
+
+        /**
+         * A boundary over the 70 characters RFC 2046 allows; parsers accept it all the
+         * same.
+         */
+        private static final String LONG_BOUNDARY = "0123456789abcdefghij".repeat(4);
+
+        /**
+         * A Gmail-shaped two-part multipart/alternative with no quoted MIME text in it,
+         * so that only its own delimiters can give it away.
+         */
+        private byte[] cleanMultipart(String boundary, boolean preamble) {
+            List<String> lines = new ArrayList<>(List.of("MIME-Version: 1.0", "Date: Fri, 23 Oct 2026 10:00:00 +0000",
+                    "Message-ID: <CAF=clean1@mail.gmail.com>", "Subject: order 4711", "From: Alice <alice@example.com>", "To: bob@example.org",
+                    "Content-Type: multipart/alternative; boundary=\"" + boundary + "\"", ""));
+            if (preamble) {
+                lines.addAll(List.of("This is a multi-part message in MIME format.", ""));
+            }
+            lines.addAll(List.of("--" + boundary, "Content-Type: text/plain; charset=\"UTF-8\"", "", "Order 4711 ships Monday.", "", "--" + boundary,
+                    "Content-Type: text/html; charset=\"UTF-8\"", "", "<div>Order 4711 ships Monday.</div>", "", "--" + boundary + "--"));
+            return message(lines.toArray(String[]::new));
+        }
+
+        @Test
+        @DisplayName("a multipart with an over-long boundary relabelled as a single type: no aligned pass, with or without a preamble")
+        void overLongBoundaryRelabelledAsSinglePart() {
+            byte[] genuine = sign(cleanMultipart(LONG_BOUNDARY, false), new Options().headers(gmailSigned));
+            assertEquals(Verdict.ALIGNED_PASS, authenticate(keys(), genuine).verdict(), "the genuine mail, under its own type, passes");
+            for (boolean preamble : List.of(false, true)) {
+                byte[] raw = sign(cleanMultipart(LONG_BOUNDARY, preamble), new Options().headers(gmailSigned));
+                byte[] swapped = bytes(text(raw).replace("multipart/alternative; boundary=\"" + LONG_BOUNDARY + "\"", "text/plain"));
+                assertNotEquals(text(raw), text(swapped), "the fixture was relabelled");
+
+                MailAuthentication auth = authenticator(keys()).authenticate(swapped, parse(swapped));
+                assertEquals(Outcome.PASS, auth.signatures().get(0).outcome(), "the signature itself still verifies");
+                assertEquals(Verdict.FAIL, auth.verdict(), "preamble: " + preamble);
+            }
         }
 
         @Test

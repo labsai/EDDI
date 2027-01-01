@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -855,6 +856,62 @@ class McpConnectionCredentialTest {
             manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED));
 
             assertEquals(1, manager.recentFailureCount(config), "queried on the variable expression, the entry discovery made was not found");
+        }
+
+        @Test
+        @DisplayName("a call carries the variable its connection came from, also when the variable changed after the tools were assembled")
+        void callKeepsTheVariableItsConnectionCameFrom() {
+            register(serviceConnection());
+            when(globalVariableResolver.resolveValueWithin(eq("${vars:mcpKey}"), anyInt())).thenReturn("${connection:crm}");
+            var seen = new ArrayList<InvocationContext>();
+            ToolExecutor remote = new ToolExecutor() {
+                @Override
+                public String execute(ToolExecutionRequest request, Object memoryId) {
+                    throw new AssertionError("the context-free overload drops the agent");
+                }
+
+                @Override
+                public ToolExecutionResult executeWithContext(ToolExecutionRequest request, InvocationContext context) {
+                    seen.add(context);
+                    return ToolExecutionResult.builder().resultText("ok").build();
+                }
+            };
+            McpToolProviderManager manager = spy(manager());
+            doReturn(new ToolProviderResult(Map.of(ToolSpecification.builder().name("lookup").build(), remote))).when(manager)
+                    .fetchToolsFromServer(any());
+            var config = config("${vars:mcpKey}");
+            // Listed from the server, then from the tool cache.
+            var assembled = List.of(manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED)),
+                    manager.discoverTools(List.of(config), SecretAccess.agent(GRANTED)));
+            when(globalVariableResolver.resolveValueWithin(eq("${vars:mcpKey}"), anyInt())).thenReturn("https://api.example");
+
+            assembled.forEach(tools -> tools.executors().get("lookup").execute(ToolExecutionRequest.builder().name("lookup").arguments("{}").build(),
+                    "memory-1"));
+
+            verify(manager).fetchToolsFromServer(any());
+            assertEquals(2, seen.size());
+            for (InvocationContext context : seen) {
+                assertEquals(Set.of("${vars:mcpKey}"),
+                        McpToolProviderManager.callerAccess(new McpCallContext(context, null)).configuredVariables());
+            }
+        }
+
+        @Test
+        @DisplayName("a call of a server's resource tools carries it too")
+        void resourceCallKeepsTheVariableItsConnectionCameFrom() throws Exception {
+            register(serviceConnection());
+            when(globalVariableResolver.resolveValueWithin(eq("${vars:mcpKey}"), anyInt())).thenReturn("${connection:crm}");
+            var client = mock(McpClient.class);
+            when(client.listResources(any(InvocationContext.class))).thenReturn(List.of());
+            McpToolProviderManager manager = spy(manager());
+            doReturn(client).when(manager).getOrCreateClient(any());
+
+            var tools = manager.resourceBridgeTools(config("${vars:mcpKey}"), SecretAccess.agent(GRANTED)).executors();
+            String list = tools.keySet().stream().filter(name -> name.endsWith("list_resources")).findFirst().orElseThrow();
+            tools.get(list).execute(ToolExecutionRequest.builder().name(list).arguments("{}").build(), "memory-1");
+
+            verify(client).listResources((InvocationContext) argThat(context -> Set.of("${vars:mcpKey}").equals(
+                    McpToolProviderManager.callerAccess(new McpCallContext((InvocationContext) context, null)).configuredVariables())));
         }
 
         @Test

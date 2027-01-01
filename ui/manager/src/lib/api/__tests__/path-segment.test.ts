@@ -4,6 +4,7 @@ import {
   nameSeg,
   isSafePathSegment,
   pathSegmentProblem,
+  userIdNeedsBodyRoute,
   InvalidPathSegmentError,
 } from "@eddi/app-kit/lib/api/path-segment";
 
@@ -82,5 +83,36 @@ describe("request paths built from ids", () => {
     expect(() => chat.endConversation("x/y")).toThrow(/Refusing to use an id/);
     expect(del).not.toHaveBeenCalled();
     vi.doUnmock("@eddi/app-kit/lib/api-client");
+  });
+});
+
+describe("userIdNeedsBodyRoute", () => {
+  it("sends ids the path check would 400 to the body-addressed routes", () => {
+    for (const id of [
+      "DOMAIN\\user",
+      "a\u0000b",
+      "a;b",
+      "x;y",
+      "100%",
+      "a..b",
+      "a/./b",
+      "./user",
+      "user/.",
+      ".",
+      "..",
+      "a/b",
+      "a/../b",
+      "Sales Support",
+      "jürgen",
+      "",
+    ]) {
+      expect(userIdNeedsBodyRoute(id), id).toBe(true);
+    }
+  });
+
+  it("keeps plain ids and emails on the path routes", () => {
+    for (const id of ["user-1", "jane.doe@example.com", "a.b", ".hidden", "anonymous-1f", "u_1+tag@x.io"]) {
+      expect(userIdNeedsBodyRoute(id), id).toBe(false);
+    }
   });
 });

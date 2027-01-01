@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -335,6 +337,14 @@ class McpHitlToolsTest {
     }
 
     @Test
+    void approveGroup_lostEmailGate_saysWhy() throws Exception {
+        doThrow(new IGroupConversationService.GroupEmailGateLostException())
+                .when(groupConversationService).resumeDiscussion(eq("gc1"), any(), isNull());
+        String out = tools.approveGroupPhase("g1", "gc1", "APPROVED", null, null, "1000");
+        assertTrue(out.contains("\"errorCode\":\"EMAIL_GATE_LOST\""), out);
+    }
+
+    @Test
     void approveGroup_notAwaiting_stillReturnsWrongState() throws Exception {
         doThrow(new IGroupConversationService.GroupDiscussionException("not awaiting"))
                 .when(groupConversationService).resumeDiscussion(eq("gc1"), any(), isNull());
@@ -427,8 +437,8 @@ class McpHitlToolsTest {
         var call = new PendingToolCallBatch.PendingToolCall();
         call.setCallId("call-1");
         call.setToolName("setupAgent");
-        call.setArgumentsRaw("{\"note\":\"" + canary + "-args\"}");
-        call.setArgumentsRedacted("{\"note\":\"visible-to-approver\"}");
+        call.setArgumentsRaw("{\"note\":\"visible-to-approver\",\"apiKey\":\"" + canary + "-secret\"}");
+        call.setArgumentsRedacted("{\"note\":\"visible-to-approver\",\"apiKey\":\"<REDACTED>\"}");
         batch.setCalls(List.of(call));
         var snapshot = new ConversationMemorySnapshot();
         snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
@@ -442,14 +452,65 @@ class McpHitlToolsTest {
 
         String out = tools.getApprovalStatus("c1", "full");
 
-        assertFalse(out.contains(canary), "raw arguments, transcript or trace leaked: " + out);
-        assertTrue(out.contains("visible-to-approver"),
-                "the redacted arguments are the approver's contract and must still be served: " + out);
+        assertFalse(out.contains(canary), "a secret argument, the transcript or the trace leaked: " + out);
+        var served = new ObjectMapper().readTree(out).path("hitlPendingToolCalls");
+        assertTrue(served.path("chatTranscriptJson").isNull() && served.path("traceSoFar").isNull(), out);
+        var servedCall = served.path("calls").path(0);
+        assertTrue(servedCall.path("argumentsRaw").isNull(), out);
+        assertEquals("{\"note\":\"visible-to-approver\",\"apiKey\":\"<REDACTED>\"}", servedCall.path("argumentsRedacted").asText(),
+                "every argument is shown, with only the secret masked");
     }
 
-    /** As the REST surface: no VIEW on the agent, no compiled system prompt. */
     @Test
-    void getApprovalStatus_detailFull_withholdsCompiledPromptWithoutView() throws Exception {
+    void getApprovalStatus_detailFull_saysWhyACallIsNotShown() throws Exception {
+        var batch = new PendingToolCallBatch();
+        var call = new PendingToolCallBatch.PendingToolCall();
+        call.setCallId("call-1");
+        call.setArgumentsRaw("{\"to\":\"bob\",\"to\":\"eve\"}");
+        batch.setCalls(List.of(call));
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        snapshot.setHitlPendingToolCalls(batch);
+        when(guard.requireConversationHitlAccess("c1")).thenReturn("someone-else");
+        when(conversationService.getConversationMemorySnapshotForApprover("c1")).thenReturn(snapshot);
+        when(json.serialize(any()))
+                .thenAnswer(invocation -> new ObjectMapper().findAndRegisterModules().writeValueAsString(invocation.getArgument(0)));
+
+        var served = new ObjectMapper().readTree(tools.getApprovalStatus("c1", "full")).at("/hitlPendingToolCalls/calls/0");
+
+        assertTrue(served.path("argsTruncated").asBoolean());
+        assertEquals("NOT_ONE_JSON_OBJECT", served.path("argsNotShownReason").asText());
+    }
+
+    /** As the REST surface: the file numbering is served to nobody. */
+    @Test
+    void getApprovalStatus_detailFull_leavesFileNumberingOut() throws Exception {
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        snapshot.setAgentId("agent-1");
+        var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+        var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+        workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("attachments:numbering", List.of("digest-1"), null,
+                new Date(), null, false));
+        step.getWorkflows().add(workflow);
+        snapshot.getConversationSteps().add(step);
+        when(guard.requireConversationHitlAccess("c1")).thenReturn("someone-else");
+        when(conversationService.getConversationMemorySnapshotForApprover("c1")).thenReturn(snapshot);
+        lenient().when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+        json = new JsonSerialization(new ObjectMapper());
+        tools = build(true, true);
+
+        String out = tools.getApprovalStatus("c1", "full");
+
+        assertTrue(out.contains("conversationSteps"), out);
+        assertFalse(out.contains("attachments:numbering") || out.contains("digest-1"), out);
+    }
+
+    /**
+     * As the REST surface: no compiled system prompt for a caller who is no author.
+     */
+    @Test
+    void getApprovalStatus_detailFull_withholdsCompiledPromptFromAnApprover() throws Exception {
         var snapshot = new ConversationMemorySnapshot();
         snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
         snapshot.setAgentId("agent-1");
@@ -461,13 +522,13 @@ class McpHitlToolsTest {
         snapshot.getConversationSteps().add(step);
         when(guard.requireConversationHitlAccess("c1")).thenReturn("someone-else");
         when(conversationService.getConversationMemorySnapshotForApprover("c1")).thenReturn(snapshot);
-        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(false);
+        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
         json = new JsonSerialization(new ObjectMapper());
         tools = build(true, true);
 
         String out = tools.getApprovalStatus("c1", "full");
 
-        assertFalse(out.contains("SYSTEM PROMPT"), "the compiled prompt must not be served without VIEW: " + out);
+        assertFalse(out.contains("SYSTEM PROMPT"), "the compiled prompt is for authors: " + out);
     }
 
     @Test
@@ -549,6 +610,17 @@ class McpHitlToolsTest {
      * submission's response is an acknowledgement, not the conversation.
      */
     @Test
+    void submitGroupHumanInput_lostEmailGate_saysWhy() throws Exception {
+        ownedBy("owner");
+        when(groupConversationService.submitHumanInput(eq("gc1"), eq("m1"), eq("hello"), any()))
+                .thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+
+        String out = tools.submitGroupHumanInput("g1", "gc1", "m1", "hello", null);
+
+        assertTrue(out.contains("\"errorCode\":\"EMAIL_GATE_LOST\""), out);
+    }
+
+    @Test
     void submitGroupHumanInput_memberWithoutReadAccess_getsAnAcknowledgementOnly() throws Exception {
         var gc = ownedBy("owner");
         when(groupConversationService.submitHumanInput(eq("gc1"), eq("m1"), eq("hello"), any())).thenReturn(gc);
@@ -574,5 +646,34 @@ class McpHitlToolsTest {
         tools.submitGroupHumanInput("g1", "gc1", "m1", "hello", null);
 
         verify(json).serialize(gc);
+    }
+
+    /**
+     * As the REST surface: the full text of a restricted task error is for the
+     * configuration audience only.
+     */
+    @Test
+    void getApprovalStatus_detailFull_withholdsRestrictedTaskErrors() throws Exception {
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        snapshot.setAgentId("agent-1");
+        var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+        var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+        workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot(MemoryKeys.RESTRICTED_TASK_ERRORS.key(),
+                List.of(RestrictedTaskErrors.stored(0, "no grant for ${vault:crm-key}", "no grant for ${vault:crm-key}")), null,
+                new Date(), null, false));
+        step.getWorkflows().add(workflow);
+        snapshot.getConversationSteps().add(step);
+        when(guard.requireConversationHitlAccess("c1")).thenReturn("someone-else");
+        when(conversationService.getConversationMemorySnapshotForApprover("c1")).thenReturn(snapshot);
+        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+        json = new JsonSerialization(new ObjectMapper());
+        tools = build(true, true);
+
+        String out = tools.getApprovalStatus("c1", "full");
+
+        assertFalse(out.contains("crm-key"), "a chat-only caller must not read the reference: " + out);
+        assertFalse(out.contains("errorCode"), "the status itself must be served: " + out);
+        assertTrue(out.contains("AWAITING_HUMAN"), out);
     }
 }

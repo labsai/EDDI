@@ -15,7 +15,7 @@ how to see spend that has no price, and how to refuse it.
 - **One price resolution** prices every call: the config's own prices first, then its
   optional `pricing` object, then the deployment's **price catalog**, then fallbacks.
 - **The catalog** is one document per deployment, edited in the Manager under
-  *Model Prices* (or `PUT /administration/model-prices`). It starts **empty**: an
+  *Model prices* (or `PUT /administration/model-prices`). It starts **empty**: an
   empty catalog prices exactly as EDDI did before it existed.
 - **Unpriced calls are visible** — deployment warnings, a per-step `audit:pricing`
   record, the `eddi.llm.calls.unpriced` metric and an *Unpriced models seen* panel.
@@ -122,7 +122,8 @@ between 0 and 10 000; anything else fails the deployment.
 | Guardrail classifier and judge | the guardrail's `inputPricePer1M`/`outputPricePer1M` parameters |
 | Group window and stance summaries | their config's prices — and now **charged to the tenant** (see [Spend attribution](#for-other-features-spend-attribution)) |
 | Dream consolidation | the Dream config's prices, else the catalog |
-| Embeddings (RAG, ingestion) | not priced (next gap) |
+| Embeddings written by source ingestion | the source's `costPerMillionTokens`, else the catalog's input price for the knowledge base's embedding model. Tokens come from the provider when it reports them, otherwise characters ÷ 4. The tenant's budget is checked before each document is embedded, even when the model has no price, and charged after it; see [rag.md](rag.md#ingestion-sources) for the source's own monthly ceiling |
+| Embeddings at query time (RAG retrieval) | not priced (next gap) |
 
 ## The deployment price catalog
 
@@ -150,9 +151,15 @@ The prices above illustrate the shape; take real prices from the provider.
 - **One document per deployment**, stored in MongoDB (`modelpricecatalog`) or
   PostgreSQL (`model_price_catalog`). It is operational settings, not a versioned
   resource, and it is **not** part of an agent ZIP: prices belong to the deployment.
-  Move it between environments with the Manager's JSON export and import.
+  Move it between environments with the Manager's JSON export and import. A file that
+  holds only `entries` leaves `unpricedPolicy` as it is; when a file names a looser
+  policy than the one on the page, the Manager says so before you save and offers to
+  keep yours. An unknown policy name is refused and nothing is imported.
 - **Writes are compare-and-set** on `revision`: send the revision you read (as
   `If-Match` or in the body); a stale one answers `409` with `currentRevision`.
+- **A `PUT` replaces the whole catalog**, so `unpricedPolicy` and `entries` are both
+  required. A body that leaves one out is refused with a `400` naming it, and nothing
+  is stored; send `"entries": []` to empty the catalog on purpose.
 - **Only `eddi-admin` writes.** The catalog is a budget lever — lowering a price to $0
   is raising a budget. Over MCP, `update_model_prices` applies only changes that make
   spending stricter; anything that could lower what a call costs waits for an
@@ -237,7 +244,7 @@ catalog is still used.
 - **Metrics** — `eddi.llm.calls.unpriced{provider, model, site}`,
   `eddi.llm.cost.usd{provider, model, source}`, `eddi.llm.tokens{type=cache_read|cache_write|reasoning}`
   and `eddi.llm.pricing.refused{site, reason}`; see [Metrics](metrics.md).
-- **Manager** — *Model Prices → Unpriced models seen*: provider, model, site, count
+- **Manager** — *Model prices → Unpriced models seen*: provider, model, site, count
   and last seen on the node that served the page since it started (at most 200
   rows), with an *Add price* shortcut.
 
@@ -315,7 +322,9 @@ unpriced `site` `document`.
 `onSpend(SpendEvent)` is called synchronously after every charge the tenant counter
 accepted: settled turns (`TURN`, from `TurnCostMeter`: one per accepted charge, so a step
 that pauses and resumes can produce two), Dream runs (`DREAM`), group machinery (`GROUP_SYSTEM`),
-model-written conversation titles (`CONVERSATION_TITLE`) and document work charged to an owner (`DOCUMENT`).
+model-written conversation titles (`CONVERSATION_TITLE`), document work charged to an owner (`DOCUMENT`)
+and knowledge-base ingestion (`INGESTION`, detail `rag:<knowledge base id>:<source id>` — see
+[rag.md](rag.md#budgets)).
 A `SpendEvent` carries `tenantId, conversationId, agentId, agentVersion, userId,
 groupId, groupConversationId, kind, detail, usd` (the delta just charged),
 `unpricedCalls, inputTokens, outputTokens` (a turn's are the increase since that
@@ -329,7 +338,7 @@ exception is logged and swallowed.
 | Method | Path | Role | |
 |---|---|---|---|
 | GET | `/administration/model-prices` | admin, editor | catalog, effective and floor policy, known model types |
-| PUT | `/administration/model-prices` | admin | replace (`If-Match: <revision>`); 400 with `violations`, 409 with `currentRevision` |
+| PUT | `/administration/model-prices` | admin | replace (`If-Match: <revision>`; `unpricedPolicy` and `entries` required); 400 with `violations`, 409 with `currentRevision` |
 | GET | `/administration/model-prices/resolve?provider=&model=` | admin, editor | the entry that prices a model |
 | GET | `/administration/model-prices/reference` | admin | the bundled reference prices |
 | GET | `/administration/model-prices/unpriced` | admin, editor | unpriced sightings on this node |

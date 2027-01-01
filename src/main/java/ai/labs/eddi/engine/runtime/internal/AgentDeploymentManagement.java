@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.org.OrgJobs;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import java.util.Set;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -416,7 +418,9 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             return;
         }
         try {
-            runtime.getExecutorService().submit(() -> {
+            // asked for by a request: the deployment runs in the requester's org (plan
+            // §6.3)
+            runtime.getExecutorService().submit(OrgPropagation.wrap((Runnable) () -> {
                 try {
                     LOGGER.debugf("Deploying agent %s version %d in %s on demand on this node", sanitize(agentId), version, environment);
                     agentFactory.deployAgent(environment, agentId, version, null);
@@ -425,7 +429,7 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                 } finally {
                     onDemandDeploys.remove(key);
                 }
-            });
+            }));
         } catch (RuntimeException e) {
             onDemandDeploys.remove(key);
             LOGGER.debugf("Could not submit the on-demand deployment of %s: %s", sanitize(agentId), e.getMessage());
@@ -493,11 +497,17 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
 
     void subscribeToCluster(@Observes
     @Priority(60) StartupEvent ev) {
-        if (!clustered() || clusterEvents == null) {
-            return;
-        }
-        clusterEvents.subscribe(ClusterEvent.DEPLOYMENT_CHANGED, this::onRemoteDeploymentChange);
-        clusterEvents.onResync(() -> runtime.getExecutorService().submit(this::checkDeployments));
+        OrgJobs.run("startup:AgentDeploymentManagement.subscribeToCluster", () -> {
+            if (!clustered() || clusterEvents == null) {
+                return;
+            }
+            // These run on NATS threads, unbound until the event carries its org (plan
+            // §8.9). A resync and a deploy event hand off to checkDeployments and
+            // deployTransient, which bind as jobs. The undeploy branch and the staleness
+            // check of onRemoteDeploymentChange still run inline, unbound.
+            clusterEvents.subscribe(ClusterEvent.DEPLOYMENT_CHANGED, this::onRemoteDeploymentChange);
+            clusterEvents.onResync(() -> runtime.getExecutorService().submit(this::checkDeployments));
+        });
     }
 
     /**
@@ -612,7 +622,9 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             Environment environment = Environment.valueOf(env);
             Integer agentVersion = Integer.valueOf(String.valueOf(version));
             noteUnrecordedDeployment(environment, agentId, agentVersion);
-            runtime.getExecutorService().submit(() -> {
+            // another node's deployment event, on a NATS thread: a background deploy until
+            // the event carries its org (plan §8.9)
+            runtime.getExecutorService().submit(() -> OrgJobs.run("job:AgentDeploymentManagement.deployTransient", () -> {
                 try {
                     IAgent existing = agentFactory.getAgent(environment, agentId, agentVersion);
                     if (existing == null) {
@@ -623,7 +635,7 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                 } catch (Exception e) {
                     LOGGER.warnf("Could not deploy agent %s version %s locally: %s", agentId, agentVersion, e.getMessage());
                 }
-            });
+            }));
         } catch (IllegalArgumentException e) {
             LOGGER.debugf("Ignoring a transient deployment event with env=%s version=%s", env, version);
         }
@@ -976,13 +988,17 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
     }
 
     void onStart(@Observes StartupEvent ev) {
-        if (!idleEndingEnabled()) {
-            LOGGER.infof("Idle conversations are never ended: eddi.conversations.maximumLifeTimeOfIdleConversationsInDays=%d "
-                    + "(below 1 disables it). Old agent versions with no active conversation are still undeployed.",
-                    maximumLifeTimeOfIdleConversationsInDays);
-        }
+        OrgJobs.run("startup:AgentDeploymentManagement.onStart", () -> {
+            if (!idleEndingEnabled()) {
+                LOGGER.infof("Idle conversations are never ended: eddi.conversations.maximumLifeTimeOfIdleConversationsInDays=%d "
+                        + "(below 1 disables it). Old agent versions with no active conversation are still undeployed.",
+                        maximumLifeTimeOfIdleConversationsInDays);
+            }
+        });
+        // the startup deployment runs later on the scheduler thread, which binds it
+        // itself
         runtime.getScheduledExecutorService().schedule(() -> {
-            autoDeployAgents();
+            OrgJobs.run("startup:AgentDeploymentManagement.autoDeployAgents", this::autoDeployAgents);
 
             return null;
         }, 1000, TimeUnit.MILLISECONDS);
@@ -1227,9 +1243,11 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
     // SKIP because a slow pass must not overlap the next tick and double-deploy.
     @Scheduled(every = "10s", delayed = "10s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     public void checkDeployments() {
-        synchronized (sweepLock) {
-            sweep();
-        }
+        OrgJobs.run("job:AgentDeploymentManagement.checkDeployments", () -> {
+            synchronized (sweepLock) {
+                sweep();
+            }
+        });
     }
 
     @Override
@@ -1619,6 +1637,10 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
     // superseded agent versions deployed and idle conversations never ended.
     @Scheduled(every = "24h", delayed = "5m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     public void manageAgentDeployments() {
+        OrgJobs.run("job:AgentDeploymentManagement.manageAgentDeployments", this::manageAgentDeploymentsBound);
+    }
+
+    private void manageAgentDeploymentsBound() {
         try {
             var oneHourAgo = Instant.now().minus(1, ChronoUnit.HOURS);
             if (lastDeploymentCheck == null || lastDeploymentCheck.isBefore(oneHourAgo)) {

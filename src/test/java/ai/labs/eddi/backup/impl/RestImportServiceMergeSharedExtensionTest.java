@@ -30,11 +30,13 @@ import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.ws.rs.InternalServerErrorException;
@@ -68,6 +70,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -448,6 +451,68 @@ class RestImportServiceMergeSharedExtensionTest {
         var descriptor = new DocumentDescriptor();
         descriptor.setResource(URI.create("eddi://ai.labs.apicalls/apicallstore/apicalls/" + LOCAL_API_CALLS_ID + "?version=" + version));
         return descriptor;
+    }
+
+    @Test
+    @DisplayName("a merged httpcalls document with the export placeholder is warned about by its local id")
+    void mergedPlaceholderWarningNamesTheDocument() throws Exception {
+        List<ApiCallsConfiguration> written = new ArrayList<>();
+
+        String warnings = mergeApiCallsCarryingThePlaceholder(new ApiCallsConfiguration(), written);
+
+        assertTrue(warnings.contains("(" + IRestApiCallsStore.resourceURI + LOCAL_API_CALLS_ID + ")"), warnings);
+        assertEquals("${vault:REDACTED}", written.getFirst().getTargetServerUrl());
+    }
+
+    @Test
+    @DisplayName("a merged httpcalls document keeps the stored value where the archive has the export placeholder")
+    void mergeKeepsTheStoredValue() throws Exception {
+        var stored = new ApiCallsConfiguration();
+        stored.setTargetServerUrl("https://user:stored-value@api.example.com");
+        List<ApiCallsConfiguration> written = new ArrayList<>();
+
+        String warnings = mergeApiCallsCarryingThePlaceholder(stored, written);
+
+        assertEquals(stored.getTargetServerUrl(), written.getFirst().getTargetServerUrl());
+        assertEquals("[]", warnings);
+    }
+
+    private String mergeApiCallsCarryingThePlaceholder(ApiCallsConfiguration stored, List<ApiCallsConfiguration> written) throws Exception {
+        stubArchiveWithOneApiCalls();
+        var carrying = new ApiCallsConfiguration();
+        carrying.setTargetServerUrl("${vault:REDACTED}");
+        when(jsonSerialization.deserialize(eq("APICALLSJSON"), eq(ApiCallsConfiguration.class))).thenReturn(carrying);
+        var real = new JsonSerialization(new ObjectMapper());
+        when(jsonSerialization.serialize(any(ApiCallsConfiguration.class))).thenAnswer(i -> real.serialize(i.getArgument(0)));
+        when(jsonSerialization.serialize(any(Map.class))).thenAnswer(i -> real.serialize(i.getArgument(0)));
+        when(jsonSerialization.deserialize(startsWith("{"))).thenAnswer(i -> real.deserialize(i.getArgument(0)));
+        when(jsonSerialization.deserialize(startsWith("{"), eq(ApiCallsConfiguration.class)))
+                .thenAnswer(i -> real.deserialize(i.getArgument(0), ApiCallsConfiguration.class));
+        var apiCallsStore = mock(IApiCallsStore.class);
+        when(apiCallsStore.read(LOCAL_API_CALLS_ID, 1)).thenReturn(stored);
+        var restApiCallsStore = mock(IRestApiCallsStore.class);
+        when(restApiCallsStore.updateApiCalls(eq(LOCAL_API_CALLS_ID), eq(1), any())).thenAnswer(i -> {
+            written.add(i.getArgument(2));
+            return Response.ok().build();
+        });
+        var workflowStore = mock(IWorkflowStore.class);
+        when(workflowStore.create(any())).thenReturn(resourceId("cccc11112222333344445551", 1));
+        var agentStore = mock(IAgentStore.class);
+        when(agentStore.create(any())).thenReturn(resourceId("cccc11112222333344445559", 1));
+
+        try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+            CDI cdi = mock(CDI.class);
+            cdiMock.when(CDI::current).thenReturn(cdi);
+            stubBean(cdi, IWorkflowStore.class, workflowStore);
+            stubBean(cdi, IAgentStore.class, agentStore);
+            stubBean(cdi, IApiCallsStore.class, apiCallsStore);
+            stubBean(cdi, IRestApiCallsStore.class, restApiCallsStore);
+            stubBean(cdi, CapabilityRegistryService.class, mock(CapabilityRegistryService.class));
+
+            Response response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null);
+
+            return response.getEntity() instanceof Map<?, ?> body && body.get("warnings") != null ? body.get("warnings").toString() : "[]";
+        }
     }
 
     /**

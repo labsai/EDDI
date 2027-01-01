@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.TaskId;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.jboss.logging.Logger;
 
@@ -555,6 +556,12 @@ final class LiveAnswerStream {
         @Override
         public void onTaskFailed(TaskId id, String taskType, long durationMs, String errorType, String errorSummary) {
             sink.onTaskFailed(id, taskType, durationMs, errorType, errorSummary);
+        }
+
+        @Override
+        public void onTaskFailed(TaskId id, String taskType, long durationMs, String errorType, String errorSummary,
+                                 RestrictedTaskErrors.Failure restricted) {
+            sink.onTaskFailed(id, taskType, durationMs, errorType, errorSummary, restricted);
         }
 
         @Override

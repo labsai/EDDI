@@ -83,6 +83,10 @@ discussions. Schedules with no recorded creator or no access snapshot (rows crea
 check existed, including cadences created before it), ingestion and HITL timeouts are not re-checked
 this way.
 
+A ZIP import treats a schedule of an agent that is not deployed the same way: it is created
+disabled with `disabledReason: "agent-undeployed"`, and the first successful deploy enables it (see
+[import-export-an-agent.md](import-export-an-agent.md#what-happens-to-schedules-on-import)).
+
 **Upgrading:** a schedule that a release before this one disabled on undeploy carries no
 `disabledReason`, so it is indistinguishable from one you switched off yourself and is **not**
 re-enabled by the next deploy — enable it once by hand (`POST .../schedules/{id}/enable`); schedules
@@ -380,14 +384,24 @@ check-back booked with target `agent` (metadata `followupTarget: agent`) records
 `persistent`, the conversation its fire creates is its own, under the same rules.
 
 Only `schedule_followup` writes check-back markers. A `POST /schedulestore/schedules` (and so
-an MCP `create_schedule` or a ZIP import) drops `followupType`, `followupTarget` and
-`bookedByAgentId` from the body and creates the plain schedule that is left, and a `PUT` cannot
+an MCP `create_schedule` or a ZIP import) drops `followupType`, `followupTarget`,
+`bookedByAgentId` and `bookedInConversationId` from the body and creates the plain schedule that is left, and a `PUT` cannot
 add them to a schedule that is not already a check-back: otherwise a schedule writer could make
 the conversation the scheduler created for that schedule pass for a borrowed one, and a delete
 or reset would leave it open. A `PUT` to a check-back keeps the stored markers —
-`followupType`, `followupTarget`, `bookedByAgentId`, `conversationId` and the email origin taint
+`followupType`, `followupTarget`, `bookedByAgentId`, `bookedInConversationId`, `conversationId` and the email origin taint
 `turnOrigin` — whatever the body says about them: an edit can neither drop the taint of a
 check-back a mail-started turn booked, and a body cannot add one; the only way an edit adds it is being made from a mail-started turn, which taints the schedule by its own origin.
+
+`emailApprovalGate` — the email approval gate a mail-tainted schedule fires under — is EDDI's
+too. A body never sets it: a create drops it, and an edit keeps the stored one. A schedule a
+mail-tainted request creates (REST, MCP `create_schedule`, an httpcall, or a ZIP import whose
+schedule is tainted) gets the fail-closed gate, and so does one such a request edits while it has
+no armed gate; a `persistent` schedule whose conversation does not record its gate moves to a
+new conversation under it. See
+[Email Integration → the approval gate of a target](email-integration.md#the-approval-gate-of-a-target).
+A team cadence a mail-tainted request adds or edits carries the same gate, and hands it to every
+discussion it starts: their members' tool calls and rule-driven calls do not run.
 
 ### Who Can See and Manage a Schedule
 
@@ -438,7 +452,7 @@ Dream Consolidation is a specialized schedule that performs **background memory 
 ### What It Does
 
 1. **Stale entry pruning** — Removes outdated facts that are no longer relevant
-2. **Contradiction detection** — Identifies conflicting memories (e.g., "user likes coffee" vs "user hates coffee") and logs them for review. Resolution is planned for a future version.
+2. **Contradiction detection** — Identifies conflicting memories (e.g., "user likes coffee" vs "user hates coffee") and logs them. What happens to them is `contradictionResolution`: `keep_newest` (the default) only counts and logs, `mark_contested` flags both sides `CONTESTED`, `supersede_older` retires the older side as `SUPERSEDED` only when the newest entry reaches every reader of the older one (otherwise the disagreement stays contested); no value deletes an entry. See [User Memory → Contradiction resolution](user-memory.md#contradiction-resolution).
 3. **Fact summarization** — Consolidates verbose entries into concise summaries
 
 ### Configuration
@@ -503,7 +517,7 @@ Dream cycles consume LLM tokens. Use `maxCostPerRun` (in the **Agent Configurati
 
 When the budget is exceeded, the agent stops processing. This prevents runaway costs on large memory stores.
 
-> **Tip:** Use a cheaper model (e.g., `claude-sonnet-4-6` or `gpt-4o-mini`) for dream consolidation — the task doesn't require top-tier reasoning.
+> **Tip:** Use a cheaper model (e.g., `claude-sonnet-4-6` or `gpt-6-luna`) for dream consolidation — the task doesn't require top-tier reasoning.
 
 ## Fire Logging
 
@@ -647,9 +661,18 @@ target must be written:
   waits for them. A fire that runs for minutes therefore does not delay the next
   poll, and a schedule that falls due meanwhile (a HITL approval deadline, say) is
   claimed near its due time. Each fire is bounded on its own by `fire-timeout` plus
-  the grace. On shutdown the instance stops claiming, gives in-flight fires a few
-  seconds to finish and then interrupts them; a fire that never reports is
-  recovered through its lease like any other.
+  the grace. On shutdown the instance stops claiming as soon as the shutdown is
+  signalled, gives in-flight fires a few seconds to finish and then interrupts
+  them. A fire that fails because the instance is stopping is released without
+  counting a failed attempt: it is recorded `FAILED`, `failCount` stays, and it
+  is retried after `eddi.schedule.backoff-base-seconds`, by this or another
+  instance. A fire that never reports is recovered through its lease like any
+  other.
+- **After a start, nothing is claimed until the startup agent deployment has
+  finished**, so that a due schedule does not fail against an agent that is not
+  deployed yet. An instance that is still deploying leaves its due schedules to
+  the others. The wait ends after 10 minutes even if the deployment has not, so
+  that a hanging deployment cannot stop all schedules.
 - Instances identify themselves by `eddi.schedule.instance-id`, which is
   auto-derived from the hostname when left empty. In an environment where
   hostnames are recycled or duplicated (some container schedulers), set it
@@ -829,12 +852,12 @@ pending one; dead-lettered, undeploy-disabled and hand-disabled rows are never p
 
 ## Document job sweeper
 
-Background processing of a large document (its outline, then its structure window by window, later
-its index and summary) runs as a **document job**: one record per piece of work in the
+Background processing of a large document (its outline, then its structure window by window, its
+semantic index, its summaries) runs as a **document job**: one record per piece of work in the
 `document_jobs` collection or table. The record is both the queue and the authority for the job's
 state — `QUEUED`, `RUNNING`, `READY`, `PARTIAL` (some windows failed twice), `FAILED` or
-`CANCELLED`. **Nothing requests a job in this release**: the machinery ships ahead of the stages that
-use it.
+`CANCELLED`. Jobs are requested by a large upload, by the document card and by the document tools
+([document-handover.md → Background jobs](document-handover.md#background-jobs-for-large-documents)).
 
 The engine mints one recurring system schedule for it, `document-job-sweeper` (a heartbeat every
 60 seconds, marked `documentJobType: sweeper`), and ensures it at startup and whenever a job is
@@ -842,9 +865,9 @@ requested, so a deleted one comes back. Like `alerts-maintenance` it cannot be c
 disabled or deleted over REST (`400` for a body that claims the name or the marker, `409
 SYSTEM_SCHEDULE` for the stored row); it can be fired by hand, and an idle pass writes no fire log.
 A pass that fails (the database unreachable) is retried with the normal backoff; like any schedule
-it dead-letters after `eddi.schedule.max-retries` failed fires, and then the queue and the recovery of
-stale jobs wait until an administrator re-arms it with `POST /schedulestore/schedules/{id}/retry`
-(the startup check counts a dead-lettered sweeper as present and does not replace it).
+it dead-letters after `eddi.schedule.max-retries` failed fires, and then the recovery of stale
+jobs waits until an administrator re-arms it with `POST /schedulestore/schedules/{id}/retry`; waiting
+jobs still start, by each node's own look at the queue (the startup check counts a dead-lettered sweeper as present and does not replace it).
 
 Each fire, on whichever node holds the schedule's claim:
 
@@ -857,24 +880,125 @@ Each fire, on whichever node holds the schedule's claim:
 2. **Claims.** Queued jobs are read round-robin across owners (each owner's oldest first) and claimed
    by compare-and-set on the record (`QUEUED → RUNNING`, attempts + 1), so two nodes can never run one
    job. A job stays queued while this node runs `.max-concurrent` (2) jobs, while its user runs
-   `.max-concurrent-per-user` (1) anywhere, or while its team library runs `.max-concurrent-per-team`
-   (2). A job whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
-   cancelled instead.
-3. **Hands over** each claimed job to the runner. Every write a runner makes — heartbeat, finish — is
+   `.max-concurrent-per-user` (1) anywhere, while its team library runs `.max-concurrent-per-team`
+   (2), or while its user's jobs have read `.max-pages-per-user-per-day` (20,000) pages today; then its status says that it continues after midnight UTC. A job
+   whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
+   cancelled instead. A node that is shutting down claims none, and a drained one no index job; another
+   node finds it with its own look at the queue (below).
+   The per-user and per-team limits are part of the claim: a claimed job takes one of its user's and one of
+   its team's numbered places, and a unique index gives each place to one running job. So nodes that claim
+   at the same moment do not pass a limit together, and the one that finds no place leaves the job queued
+   without using an attempt. A limit can be passed for a while in two cases: a running job whose document
+   moves into a team library does not stop for that team's limit; and while MongoDB cannot build the unique
+   indexes `idx_document_jobs_userPlace` and `idx_document_jobs_teamPlace`, a claim takes no place and the
+   running jobs are only counted. The log warns about it, at most once a minute, whenever a node has tried
+   again to build them. Jobs are accepted and started meanwhile. A job gives its places up whenever it stops
+   running. A node built before that does not do this: a job it takes out of `RUNNING`, during a rolling
+   upgrade, keeps them on its record. If such a node starts it again while another job holds one of those
+   places, the index refuses the write, the job stays queued and that node's queue pass ends early. An
+   updated node claims it as usual.
+3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
+   `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
+   A job just requested is also offered to the requesting node's runner at once, through the same
+   checks and the same claim. When a job ends, the node looks for the next waiting ones at once, in the same
+   order, under the same limits and with the same claim, so a full queue drains as fast as its jobs run and not
+   at `.max-concurrent` jobs per minute. That look passes over a job that went back to the queue for a limit (a
+   daily limit, a full work directory) and over the jobs that need a store or provider a run could not reach,
+   until the next sweep; a job with an attempt behind it is not tried again within 45 seconds. Fresh jobs and
+   those due for another attempt start in turn, so neither holds up the other. Every node
+   also takes that look once a minute by itself, whichever node holds the sweep, so an idle node starts what
+   the sweeping one is too busy for, or, being drained, may not run. A node that shuts down starts nothing more. The sweep is what
+   correctness rests on. Every write a runner makes — heartbeat, finish, a return to the queue — is
    conditional on it still holding that claim (state, claiming node and claim number — a counter that is
    never reset, so not even a job cancelled, re-opened and claimed again on the same node lets an old
    runner write), and first
    re-checks that the document exists and the user is not restricted; otherwise the job is cancelled
-   and the runner stops.
+   and the runner stops. An index job asks once more before it removes the document's previous chunks,
+   after it got the lock on them: waiting for that lock can take so long that the job was recovered and run
+   again meanwhile, and the later run's chunks must stay. What the check cannot cover is a process that
+   stalls between it and the removal for longer than the lock lasts (without
+   `eddi.messaging.type=nats` the lock holds on one instance only).
+4. **Reconciles.** The next 100 job records and the next 25 document memory cards are compared with their
+   documents, and the walk starts over after the last (each node keeps its own position, in memory). A
+   job whose document is gone is cancelled, the document's chunks are deleted from every document index,
+   and only when every index confirmed that are its job records deleted: with an index busy or
+   unreachable the records stay, and the next pass over them tries again. An index whose vector store
+   cannot delete by metadata counts as confirmed: its chunks of the document stay, a warning names the
+   index, and the job records go, because no later pass could remove them either. An index that failed, or
+   a list of indexes that could not be read, is not tried again in the same pass; the other jobs of the
+   pass are repaired first, and one warning and the gauge `eddi_document_jobs_cleanup_owed` give the number
+   of deleted or moved documents still owed a cleanup. A job still under an earlier
+   owner is moved to the document's current one, once every index confirmed that the chunks written under the
+   earlier owner are gone; until then it stays, and the next pass over it tries again. A card whose document is no longer in the user's library
+   is deleted, and so is the card of a removed document that can still be restored, unless the card carries
+   the taint of a [mail-started conversation](email-integration.md#a-mail-cannot-change-its-own-rules):
+   the sweep leaves that one until the document is deleted, because nothing else records the taint, and it
+   is not recalled while the document is removed. (An agent's `removeFromLibrary` deletes the card itself,
+   tainted or not; the next open of the restored document writes a new one, which has only the taint of
+   that conversation.) The document is read from the primary, a failed read changes nothing, and a record that
+   changed since it was read is left alone. After 30 seconds no further job is started, and the next pass
+   goes on behind the last one handled. A failure here is logged and does not fail the pass.
+
+A job record with an owner scope or state this release does not know (written by a later one) is passed
+over by the whole sweep: it is not started, requeued or failed, step 4 does not delete it with the readable
+jobs of the same document, and the sweep goes on with the others. (Deleting the document itself, or erasing
+the user, deletes such a record too.) It still counts towards the limits below. One left running by a node that died therefore uses up its user's
+`.max-concurrent-per-user` (1), and that user's other jobs wait until the later release runs again or the
+job is cancelled or deleted.
 
 A request is idempotent on `(owner, document, stages, configuration hash)`: asking twice returns the
 same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share
-a job. A request is refused, with the limit named, beyond `.max-queued-per-user` (3) or `.max-queued`
-(50) waiting jobs; the document stays readable page by page. When a document moves to a library, its
-jobs move with it; when it is deleted, its jobs are deleted. A user's jobs are cancelled and deleted
+a job. A request is refused, with the limit named, when the user already has `.max-queued-per-user`
+(3) documents waiting, or beyond `.max-queued` (50) waiting jobs. Reading and indexing one document take one
+place together; each summary takes its own. No reading job is asked for while an index job, which reads the
+document first, is queued or running. The document stays readable page by page. When a document moves to a library, its
+jobs move with it; when it is deleted, its jobs are cancelled at once and deleted as soon as its index chunks are gone. Both follow the change at once; when the node
+stops in between, the job store fails or two moves are announced out of order, step 4 puts the job
+records right on a later pass. A user's jobs are cancelled and deleted
 when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)). Settings:
 [configuration-reference.md](configuration-reference.md#documents-background-jobs); meters:
 [metrics.md](metrics.md#document-job-metrics).
+
+## Document library reaper
+
+A document saved to a user's **personal library** ([document-handover.md](document-handover.md#the-personal-library))
+is kept until its retention runs out or until it is purged after a removal. The engine mints one
+recurring system schedule for both, `document-library-reaper` (a heartbeat every hour, marked
+`documentLibraryType: reaper`), and ensures it at startup. Like `document-job-sweeper` it cannot be
+created, changed, disabled or deleted over REST (`400` for a body that claims the name or the marker,
+`409 SYSTEM_SCHEDULE` for the stored row); `eddi-admin` can fire it by hand, and a pass that found nothing
+writes no fire log.
+
+Each fire, on whichever node holds the schedule's claim, runs four independent steps:
+
+1. **Retention.** Deletes the users' documents whose retention ran out: `eddi.documents.library.retention-days`
+   (365) days after the document was last opened, or the shorter `documents.library.retentionDays` of
+   the agent that saved it. `0` keeps a document until it is removed — an agent may set it only when
+   `eddi.documents.library.retention.allow-unlimited=true`. A soft-removed document is not deleted by
+   retention: the grace period decides for it.
+2. **Purge.** Deletes the documents, team documents included, removed (soft) more than `eddi.documents.library.removal-grace-days`
+   (30) days ago. Until then a removed document can be restored.
+3. **Teams**, with the [team library](workspaces.md#team-document-libraries) on. For each team library:
+   deletes the active documents nobody opened for the shorter of `eddi.documents.library.retention-days` and the
+   team's `retentionDays` (not while the team is gone); and checks that the team still exists. The library of a team that is gone is closed
+   to every conversation, the start of its grace period is stored, and after
+   `eddi.documents.team-library.orphan-grace-days` (90) its documents are deleted. Only a positive answer
+   that the team is gone counts, asked again before every batch of deletions: when the user directory is off,
+   fails or knows no team at all, nothing changes. A pass looks at up to 500 libraries, those checked
+   longest ago first, with one budget of 10 batches for all of them; a library with nothing due uses none of it.
+4. **Pending bytes.** Retries the due blob deletions: a document whose bytes its blob backend could not
+   delete leaves a tombstone, and this step finishes it even when nothing else is due and no file is
+   written or deleted. A tombstone that fails again backs off, by at most an hour, so it can skip a pass.
+
+Each step handles at most 10 batches of 100 per pass. Every document is read again just before
+it is deleted, and one opened, restored or removed again since it was listed is left alone. A deletion
+takes the document's derived views, the grants on it and its bytes, and then removes its background jobs
+and memory card (what a failure leaves behind, the [document job sweeper](#document-job-sweeper) removes). A deletion that fails is logged and retried at the next pass, and the pass goes on to
+the documents behind it; a step that fails does not stop the others. A pass with a failed deletion or
+step is logged as a `FAILED` fire, and the schedule is re-armed for its next hour: it is never
+dead-lettered. Deleted documents are counted as `eddi.document.library.reaped{reason=expired|removed}`.
+A user's whole library is deleted when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)).
+Settings: [configuration-reference.md](configuration-reference.md).
 
 ## Best Practices
 

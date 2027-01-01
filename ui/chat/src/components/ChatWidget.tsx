@@ -27,23 +27,27 @@ import {
   offersQuickReplies,
   resolveComposerMode,
   useLeaveGuard,
+  type ConversationMessage,
 } from "@eddi/conversation";
 
 import {
   fetchAgentProfile,
   defaultHttp,
   setBaseUrl,
+  attachmentLimitsAreFor,
   setAuthToken,
   parseRatingProfile,
   parseConversationControls,
+  parseAgentAppearance,
   ratableSteps,
   isPausedState,
   type ApprovalStatus,
   type ConversationSnapshot,
 } from "@eddi/core";
 import { parseAllowedTokenOrigins, startEmbedAuth } from "@/api/embed-auth";
+import { agentAccent, shownAgentName } from "@/api/brand";
 import { readUrlToken } from "@/api/chat-config";
-import { isDemoMode, createDemoTransport, demoRatingClient, DEMO_RATING_PROFILE } from "@/api/demo-api";
+import type * as DemoApi from "@/api/demo-api";
 import { httpRatingClient } from "@/api/rating-api";
 import { useRatings } from "@/hooks/useRatings";
 import { useHitlPolling } from "@/hooks/useHitlPolling";
@@ -112,16 +116,32 @@ export function isSafeFontFamily(value: string): boolean {
   return !!v && v.length <= 200 && /^[a-z0-9 ,'"_-]+$/i.test(v);
 }
 
+/** Every CSS variable applyAccentColor sets. */
+const ACCENT_VARS = [
+  ...COLOR_PARAM_MAP.accentColor,
+  "--chat-accent-soft",
+  "--chat-qr-border",
+  "--chat-qr-bg",
+  "--chat-qr-text",
+  "--chat-qr-hover",
+];
+
 /**
  * Apply one accent colour as CSS custom properties: the accent itself, the
  * user bubble and the input focus ring (as COLOR_PARAM_MAP maps
  * `?accentColor=`), plus the soft and quick-reply variants derived from it.
- * Ignored unless it passes isSafeCssColor. The one path every accent source
- * takes — `?accentColor=`, `ChatConfig.accentColor`, the deployment brand.
+ * No accent (or an unsafe one) CLEARS what an earlier call set, so the
+ * stylesheet's own accent applies again: the widget follows a new target
+ * without reloading, and returning early left the previous agent's colour on
+ * the next one. The one path every accent source takes — `?accentColor=`,
+ * `ChatConfig.accentColor`, the agent's appearance, the deployment brand.
  */
 export function applyAccentColor(value: string | null | undefined): void {
-  if (!value || !isSafeCssColor(value)) return;
   const root = document.documentElement;
+  if (!value || !isSafeCssColor(value)) {
+    for (const cssVar of ACCENT_VARS) root.style.removeProperty(cssVar);
+    return;
+  }
   const color = value.trim();
   for (const cssVar of COLOR_PARAM_MAP.accentColor) {
     root.style.setProperty(cssVar, color);
@@ -237,7 +257,13 @@ export function parseConfigFromQuery(params: URLSearchParams): Partial<ChatConfi
   return cfg;
 }
 
-export function ChatWidget() {
+/** `demo`: the showcase script to play instead of a server (ChatRoute). */
+/** The agent's turn before anything of it has arrived. */
+function isBlankStreamingReply(msg: ConversationMessage): boolean {
+  return !!msg.isStreaming && msg.role !== "user" && !msg.content && !msg.images?.length && !msg.guardrails?.length;
+}
+
+export function ChatWidget({ demo }: { demo?: typeof DemoApi } = {}) {
   const state = useChatState();
   const dispatch = useChatDispatch();
   const controller = useChatController();
@@ -284,7 +310,7 @@ export function ChatWidget() {
     userIdParam ?? searchParams.get("userId") ?? undefined;
   const apiServer = searchParams.get("apiServer");
   const isManagedAgent = !!intent;
-  const isDemo = isDemoMode(environment, agentId);
+  const isDemo = !!demo;
 
   const initializedRef = useRef(false);
   /** Inline "start a new conversation?" confirmation is showing. */
@@ -305,14 +331,19 @@ export function ChatWidget() {
   // (which SET_CONFIG above put there) — precedence in src/api/brand.ts. The
   // URL's colour params go on last, so a `?userBg=` still beats the
   // user-bubble colour the accent derives.
+  // The agent's own accent (its profile's `appearance`) applies when neither the
+  // URL nor the embedder set one (agentAccent).
+  const accent = agentAccent(state.config.accentColor, state.accentOverridden, state.agentAppearance);
   useEffect(() => {
-    applyAccentColor(state.config.accentColor);
+    applyAccentColor(accent);
     applyColorOverrides(searchParams);
-  }, [state.config.accentColor, searchParams]);
+  }, [accent, searchParams]);
 
   /* ─── Set base URL + auth on mount ──────────── */
   useEffect(() => {
-    setBaseUrl(sanitizeApiServer(apiServer) ?? state.config.apiBaseUrl ?? "");
+    const server = sanitizeApiServer(apiServer) ?? state.config.apiBaseUrl ?? "";
+    setBaseUrl(server);
+    attachmentLimitsAreFor(server);
     defaultHttp.setIdempotencyKeys(state.config.idempotencyKeys === true);
   }, [apiServer, state.config.apiBaseUrl, state.config.idempotencyKeys]);
 
@@ -389,7 +420,8 @@ export function ChatWidget() {
     // A new target starts without the previous one's notice, and a slower answer
     // for the previous target cannot overwrite the new one's.
     dispatch({ type: "SET_REVIEW_NOTICE", notice: null });
-    dispatch({ type: "SET_RATING_PROFILE", profile: isDemo ? DEMO_RATING_PROFILE : null });
+    dispatch({ type: "SET_RATING_PROFILE", profile: demo?.DEMO_RATING_PROFILE ?? null });
+    dispatch({ type: "SET_AGENT_APPEARANCE", appearance: null });
     setControls(DEFAULT_CONTROLS);
     if (!tokenReady) {
       // The lookup is authenticated; asked before the token arrived it would
@@ -416,6 +448,8 @@ export function ChatWidget() {
         // ratings: no rating control is shown.
         dispatch({ type: "SET_RATING_PROFILE", profile: parseRatingProfile(profile?.rating) });
         setControls(parseConversationControls(profile?.conversationControls));
+        // Name, accent and starters (B4): what the widget shows for this agent.
+        dispatch({ type: "SET_AGENT_APPEARANCE", appearance: parseAgentAppearance(profile?.appearance) });
         // In the same batch as the notice, so both land in one commit: settling a
         // microtask later (in a finally) let the notice show while clicks were
         // still refused.
@@ -428,12 +462,12 @@ export function ChatWidget() {
     return () => {
       cancelled = true;
     };
-  }, [profileAgentId, environment, isDemo, dispatch, tokenReady]);
+  }, [profileAgentId, environment, demo, isDemo, dispatch, tokenReady]);
 
   /* ─── Ratings ───────────────────────────────── */
   // Nothing renders unless the agent's profile asks for ratings.
   const ratings = useRatings({
-    client: isDemo ? demoRatingClient : httpRatingClient,
+    client: demo?.demoRatingClient ?? httpRatingClient,
     conversationId: state.conversationId,
     profile: controls.rating ? state.ratingProfile : null,
     messages: state.messages,
@@ -460,11 +494,11 @@ export function ChatWidget() {
 
   /* ─── The route, as the controller's transport ─ */
   const transport = useMemo(() => {
-    if (isDemo) return createDemoTransport();
+    if (demo) return demo.createDemoTransport();
     if (isManagedAgent && intent && userId) return createManagedTransport({ intent, userId });
     if (environment && agentId) return createConversationTransport({ environment, agentId, userId });
     return null;
-  }, [isDemo, isManagedAgent, intent, userId, environment, agentId]);
+  }, [demo, isManagedAgent, intent, userId, environment, agentId]);
 
   // Before any effect below can open, send or poll: a layout effect runs ahead
   // of every passive one.
@@ -601,6 +635,11 @@ export function ChatWidget() {
   const lastMessage = state.messages[state.messages.length - 1];
   const replyIsStreaming =
     !!lastMessage?.isStreaming && lastMessage.role !== "user" && !!lastMessage.content;
+  // The indicator below the transcript: thinking/tool/reconnecting, or the dots.
+  const indicatorShown =
+    !isPaused &&
+    (state.isThinking || state.isEscalating || !!state.activeTool || state.reconnecting ||
+      (state.isProcessing && !historyBusy && !replyIsStreaming));
   // A guardrail fired on the reply being written: the wait is it at work.
   const guardrailOnReply = guardrailActive(state.messages, state.isProcessing);
   const isEnded = state.conversationState === "ENDED";
@@ -609,6 +648,14 @@ export function ChatWidget() {
   const showInput =
     !isEnded && (state.quickReplies.length === 0 || state.messages.length > 0);
   const showStartRetry = state.startFailed && !state.conversationId && !isEnded;
+  // In the transcript, right under the notice that says why the start failed.
+  const startRetry = showStartRetry && (
+    <div className="chat-start-retry" data-testid="start-failed">
+      <button className="recovery-banner__btn" onClick={() => void controller.retryStart()} data-testid="start-retry">
+        {t("start.retry")}
+      </button>
+    </div>
+  );
   const sentCount = useMemo(() => state.messages.filter((m) => m.role === "user").length, [state.messages]);
   // Shown in the empty state too: an agent with no greeting has no messages yet,
   // and the header's "Rate this conversation" has to open the card for it.
@@ -689,11 +736,15 @@ export function ChatWidget() {
                   : t("transcript.starting")}
               </p>
             </div>
+            {startRetry}
             {ratingCard}
           </>
         ) : (
           <>
             {state.messages.map((msg, i) => {
+              // A reply with nothing in it yet is the indicator's to show: its
+              // own "…" bubble beside the dots read as two replies.
+              if (indicatorShown && isBlankStreamingReply(msg)) return null;
               const ratingStep = ratings.profile?.messageRating ? ratableByPosition[i] : null;
               return (
                 <Message
@@ -703,7 +754,7 @@ export function ChatWidget() {
                   enableMath={state.config.enableMath !== false}
                   enableCodeHighlight={state.config.enableCodeHighlight !== false}
                   enableRawHtml={controls.rawHtml}
-                  agentName={state.agentName}
+                  agentName={state.config.showAgentName === false ? state.agentName : shownAgentName(state.agentName, state.agentAppearance)}
                   ratingStep={ratingStep}
                   rating={ratingStep !== null ? ratings.stepRatings[ratingStep] : undefined}
                   ratingProfile={ratings.profile}
@@ -712,6 +763,7 @@ export function ChatWidget() {
               );
             })}
 
+            {startRetry}
             {ratingCard}
 
             {isPaused ? (
@@ -756,6 +808,22 @@ export function ChatWidget() {
           />
         )}
 
+      {/* The agent's conversation starters (appearance.starters), until the person
+          has said something: sent as their message exactly as written. */}
+      {!isEnded && !isPaused && offersQuickReplies(composerMode) &&
+        state.config.enableQuickReplies !== false && controls.quickReplies &&
+        state.conversationId && state.quickReplies.length === 0 &&
+        (state.agentAppearance?.starters.length ?? 0) > 0 &&
+        !state.messages.some((m) => m.role === "user") && (
+          <div data-testid="conversation-starters">
+            <QuickReplies
+              replies={(state.agentAppearance?.starters ?? []).map((value) => ({ value }))}
+              onSelect={handleQuickReply}
+              disabled={state.isProcessing || !profileSettled}
+            />
+          </div>
+        )}
+
       {isStuck && (
         <div className="recovery-banner" role="status" data-testid="recovery-banner">
           <span className="recovery-banner__text">
@@ -779,20 +847,6 @@ export function ChatWidget() {
               data-testid="recovery-restart"
             >
               {t("recovery.restart")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {showStartRetry && (
-        <div className="recovery-banner" data-testid="start-failed">
-          <div className="recovery-banner__actions">
-            <button
-              className="recovery-banner__btn"
-              onClick={() => void controller.retryStart()}
-              data-testid="start-retry"
-            >
-              {t("start.retry")}
             </button>
           </div>
         </div>

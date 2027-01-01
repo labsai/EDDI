@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.List;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -109,11 +110,15 @@ class DocumentDescriptorStoreTest {
         return descriptor;
     }
 
+    private static UnaryOperator<DocumentDescriptor> anyChange() {
+        return any();
+    }
+
     @Test
     @DisplayName("updateDescriptor delegates, returns the new version and records the update against the version before")
     void updateDescriptor() throws Exception {
         DocumentDescriptor descriptor = describing(AGENT_V2);
-        doReturn(2).when(internalStore).updateDescriptor("res-1", 1, descriptor);
+        doReturn(2).when(internalStore).updateDescriptor(eq("res-1"), eq(1), anyChange());
 
         Integer version = store.updateDescriptor("res-1", 1, descriptor, ChangeKind.UPDATE);
 
@@ -138,7 +143,7 @@ class DocumentDescriptorStoreTest {
 
         store.setDescriptor("res-1", 1, descriptor, ChangeKind.RENAME);
 
-        verify(internalStore).setDescriptor("res-1", 1, descriptor);
+        verify(internalStore).rewriteDescriptor(eq("res-1"), eq(1), anyChange());
         verify(recorder).record(ChangeKind.RENAME, AGENT_V2, null);
     }
 
@@ -150,8 +155,7 @@ class DocumentDescriptorStoreTest {
 
         assertThrows(IResourceStore.ResourceStoreException.class, () -> store.setDescriptor("conv-1", 0, conversation, ChangeKind.UPDATE));
         assertThrows(IResourceStore.ResourceStoreException.class, () -> store.updateDescriptor("conv-1", 0, conversation, ChangeKind.UPDATE));
-        verify(internalStore, never()).setDescriptor(anyString(), anyInt(), any());
-        verify(internalStore, never()).updateDescriptor(anyString(), anyInt(), any());
+        verifyNoInteractions(internalStore);
         verifyNoInteractions(recorder);
     }
 
@@ -159,7 +163,7 @@ class DocumentDescriptorStoreTest {
     @DisplayName("a refused write records nothing")
     void aRefusedWriteRecordsNothing() throws Exception {
         DocumentDescriptor descriptor = describing(AGENT_V2);
-        doThrow(new IResourceStore.ResourceModifiedException("stale")).when(internalStore).updateDescriptor("res-1", 1, descriptor);
+        doThrow(new IResourceStore.ResourceModifiedException("stale")).when(internalStore).updateDescriptor(eq("res-1"), eq(1), anyChange());
 
         assertThrows(IResourceStore.ResourceModifiedException.class, () -> store.updateDescriptor("res-1", 1, descriptor, ChangeKind.UPDATE));
 

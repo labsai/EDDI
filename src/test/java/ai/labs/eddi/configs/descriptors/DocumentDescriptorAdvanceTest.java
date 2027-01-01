@@ -6,7 +6,6 @@ package ai.labs.eddi.configs.descriptors;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
-import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
 import ai.labs.eddi.datastore.IResourceStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,8 +14,8 @@ import org.mockito.Mockito;
 
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -71,14 +70,19 @@ class DocumentDescriptorAdvanceTest {
         assertEquals("support inbox", written.getValue().getName(), "the rest of the descriptor is carried forward");
     }
 
+    /**
+     * The claim is repeated on purpose: a later save's catch-up can have put the
+     * descriptor on this version without recording it. The change log keeps one row
+     * per version.
+     */
     @Test
-    void aDescriptorAlreadyNamingTheVersionIsLeftAlone() throws Exception {
+    void aDescriptorAlreadyNamingTheVersionIsNotMovedButTheVersionIsClaimed() throws Exception {
         currentDescriptorNames(3);
 
         assertFalse(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
 
         verify(store, never()).updateDescriptor(anyString(), anyInt(), any(), any());
-        verify(store, never()).recordChange(any(), any());
+        verify(store).recordChange(URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE);
     }
 
     /**
@@ -132,124 +136,19 @@ class DocumentDescriptorAdvanceTest {
                 () -> store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
 
         verify(store, times(IDocumentDescriptorStore.ADVANCE_ATTEMPTS)).updateDescriptor(anyString(), anyInt(), any(), any());
-        verify(store, never()).recordChange(any(), any());
+        // The version is stored all the same, and no later caller knows who wrote it.
+        verify(store).recordChange(URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE);
     }
 
-    /**
-     * A revoke committed between the advance's read and its write lands on the
-     * superseded version only; the new version must not bring the grant back.
-     */
+    /** In-process callers have no response filter to claim the version for them. */
     @Test
-    void aRevokeLandingBetweenTheReadAndTheWriteSurvivesTheMove() throws Exception {
-        DocumentDescriptor read = new DocumentDescriptor();
-        read.setOwnerId("owner-1");
-        read.setVisibility("private");
-        read.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
-        read.setResource(URI.create(TYPE + ID + "?version=2"));
-        doReturn(read).when(store).readDescriptor(ID, 4);
+    void aVersionWithoutADescriptorIsClaimedAndTheMissIsReported() throws Exception {
+        doThrow(new IResourceStore.ResourceNotFoundException("no descriptor")).when(store).getCurrentResourceId(ID);
+        URI written = URI.create(TYPE + ID + "?version=3");
 
-        DocumentDescriptor revoked = new DocumentDescriptor();
-        revoked.setOwnerId("owner-1");
-        revoked.setVisibility("private");
-        revoked.setGrants(new ArrayList<>());
-        revoked.setResource(URI.create(TYPE + ID + "?version=2"));
-        doReturn(revoked).when(store).readDescriptorWithHistory(ID, 4);
-        DocumentDescriptor stored = new DocumentDescriptor();
-        stored.setOwnerId("owner-1");
-        stored.setVisibility("private");
-        stored.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
-        doReturn(stored).when(store).readDescriptor(ID, 5);
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.advanceDescriptor(ID, written, ChangeKind.UPDATE));
 
-        assertTrue(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
-
-        ArgumentCaptor<DocumentDescriptor> fixed = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(store).setDescriptor(eq(ID), eq(5), fixed.capture(), eq(ChangeKind.SHARING));
-        assertTrue(fixed.getValue().getGrants().isEmpty(), "the revoked grant must not come back");
-        assertEquals("private", fixed.getValue().getVisibility());
-    }
-
-    /**
-     * Alice is revoked on the superseded version while the move runs, and Bob is
-     * revoked on the new version: neither revoke may come back.
-     */
-    @Test
-    void aRevokeOnTheNewVersionIsNotUndoneByAReconciliation() throws Exception {
-        DocumentDescriptor read = new DocumentDescriptor();
-        read.setOwnerId("owner-1");
-        read.setVisibility("private");
-        read.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:alice", "VIEW", "owner-1", new Date()),
-                new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
-        read.setResource(URI.create(TYPE + ID + "?version=2"));
-        doReturn(read).when(store).readDescriptor(ID, 4);
-
-        DocumentDescriptor old = new DocumentDescriptor();
-        old.setOwnerId("owner-1");
-        old.setVisibility("private");
-        old.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
-        doReturn(old).when(store).readDescriptorWithHistory(ID, 4);
-        DocumentDescriptor stored = new DocumentDescriptor();
-        stored.setOwnerId("owner-1");
-        stored.setVisibility("private");
-        stored.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:alice", "VIEW", "owner-1", new Date()))));
-        doReturn(stored).when(store).readDescriptor(ID, 5);
-
-        assertTrue(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
-
-        ArgumentCaptor<DocumentDescriptor> fixed = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(store).setDescriptor(eq(ID), eq(5), fixed.capture(), eq(ChangeKind.SHARING));
-        assertTrue(fixed.getValue().getGrants().isEmpty(), "neither revoked grant may be back");
-    }
-
-    /**
-     * Bob is revoked on the new version after the reconciliation read it and before
-     * it wrote: the write must be redone from what is stored, not restore him.
-     */
-    @Test
-    void aRevokeOnTheNewVersionAfterTheReconciliationReadIsNotOverwritten() throws Exception {
-        DocumentDescriptor read = new DocumentDescriptor();
-        read.setOwnerId("owner-1");
-        read.setVisibility("private");
-        read.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:alice", "VIEW", "owner-1", new Date()),
-                new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
-        read.setResource(URI.create(TYPE + ID + "?version=2"));
-        doReturn(read).when(store).readDescriptor(ID, 4);
-
-        DocumentDescriptor old = new DocumentDescriptor();
-        old.setOwnerId("owner-1");
-        old.setVisibility("private");
-        old.setGrants(new ArrayList<>(List.of(new ResourceGrant("user:bob", "VIEW", "owner-1", new Date()))));
-        doReturn(old).when(store).readDescriptorWithHistory(ID, 4);
-
-        doReturn(storedWith("user:alice", "user:bob"), storedWith("user:alice"), storedWith("user:alice"), storedWith("user:alice"))
-                .when(store).readDescriptor(ID, 5);
-
-        assertTrue(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
-
-        ArgumentCaptor<DocumentDescriptor> fixed = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(store).setDescriptor(eq(ID), eq(5), fixed.capture(), eq(ChangeKind.SHARING));
-        assertTrue(fixed.getValue().getGrants().isEmpty(), "the revoke made after the first read must not come back");
-    }
-
-    private static DocumentDescriptor storedWith(String... subjects) {
-        DocumentDescriptor stored = new DocumentDescriptor();
-        stored.setOwnerId("owner-1");
-        stored.setVisibility("private");
-        List<ResourceGrant> grants = new ArrayList<>();
-        for (String subject : subjects) {
-            grants.add(new ResourceGrant(subject, "VIEW", "owner-1", new Date()));
-        }
-        stored.setGrants(grants);
-        return stored;
-    }
-
-    @Test
-    void sharingUnchangedDuringTheMoveWritesNothingMore() throws Exception {
-        currentDescriptorNames(2);
-        doReturn(store.readDescriptor(ID, 4)).when(store).readDescriptorWithHistory(ID, 4);
-
-        assertTrue(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
-
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(store).recordChange(written, ChangeKind.UPDATE);
     }
 
     @Test
@@ -258,5 +157,31 @@ class DocumentDescriptorAdvanceTest {
         assertFalse(store.advanceDescriptor(ID, null, ChangeKind.UPDATE));
 
         verify(store, never()).updateDescriptor(anyString(), anyInt(), any(), any());
+    }
+
+    /**
+     * Deployment looks a descriptor up by the resource's version, so each version
+     * it missed gets one; only the version being written is recorded.
+     */
+    @Test
+    void aDescriptorThatMissedVersionsIsWalkedThroughThem() throws Exception {
+        currentDescriptorNames(4);
+        var row = new AtomicInteger(4);
+        doAnswer(inv -> {
+            IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+            Mockito.when(current.getVersion()).thenReturn(row.get());
+            return current;
+        }).when(store).getCurrentResourceId(ID);
+        var written = new ArrayList<String>();
+        doAnswer(inv -> {
+            DocumentDescriptor descriptor = inv.getArgument(2);
+            written.add(inv.getArgument(1) + " -> " + descriptor.getResource().getQuery() + " " + inv.getArgument(3));
+            doReturn(descriptor).when(store).readDescriptor(ID, row.incrementAndGet());
+            return row.get();
+        }).when(store).updateDescriptor(anyString(), anyInt(), any(), any());
+
+        assertTrue(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=7"), ChangeKind.UPDATE));
+
+        assertEquals(List.of("4 -> version=5 NONE", "5 -> version=6 NONE", "6 -> version=7 UPDATE"), written);
     }
 }

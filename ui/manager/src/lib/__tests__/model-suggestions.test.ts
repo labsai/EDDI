@@ -5,8 +5,12 @@ import {
   groupModelSuggestions,
   acceptsOptionalToken,
   isBaseUrlRequired,
+  isHttpUrl,
   isProvisionableBySetup,
-  isProvisionableByTeamSetup,
+  isTeamBaseUrlRequired,
+  llmSetupProblem,
+  requestBaseUrl,
+  teamEndpointKind,
   offeredWithoutBaseUrl,
   supportsBaseUrl,
 } from "@eddi/app-kit/lib/model-suggestions";
@@ -58,8 +62,10 @@ describe("model suggestions", () => {
     });
   });
 
-  it("requires a base URL only for providers that talk to a model server", () => {
+  it("requires a base URL only for providers that talk to a server the deployment names", () => {
     expect(isBaseUrlRequired("ollama")).toBe(true);
+    // The Azure client cannot be built without the resource endpoint.
+    expect(isBaseUrlRequired("azure-openai")).toBe(true);
     // A self-hosted OpenAI-compatible server has no default URL at all.
     expect(isBaseUrlRequired("openai-compatible")).toBe(true);
     expect(isBaseUrlRequired("anthropic")).toBe(false);
@@ -112,6 +118,12 @@ describe("retired and invalid model ids", () => {
     "devstral-small-latest": "Devstral was retired by 2026-07-31",
     "magistral-medium-latest": "Magistral's targets were retired on 2026-07-31",
     "magistral-small-latest": "Magistral's targets were retired on 2026-07-31",
+    "grok-build-0.1": "retired by xAI on 2026-11-19",
+    "codestral-2508": "retires on 2026-12-31",
+    "codestral-latest": "retires on 2026-12-31",
+    "kimi-k2.6": "all Kimi K2 models retire by the end of December 2026",
+    "kimi-k2.7-code": "all Kimi K2 models retire by the end of December 2026",
+    "kimi-k2.7-code-highspeed": "all Kimi K2 models retire by the end of December 2026",
     "cohere.command-latest": "never an OCI model name",
     "cohere.command-plus-latest": "never an OCI model name",
     "cohere.command-r-plus": "retired on OCI",
@@ -135,6 +147,14 @@ describe("retired and invalid model ids", () => {
   });
 });
 
+describe("models a provider's builder cannot serve with tools", () => {
+  // Azure answers function tools for gpt-6.3-astra on the Responses API only,
+  // and the Azure builder has no Responses route.
+  it("does not suggest gpt-6.3-astra for Azure OpenAI", () => {
+    expect(MODEL_SUGGESTIONS["azure-openai"]).not.toContain("gpt-6.3-astra");
+  });
+});
+
 describe("setup-provisionable providers", () => {
   // gemini-vertex needs projectId and location; neither setup request can carry
   // them, so an agent created on it failed on its first message.
@@ -151,11 +171,49 @@ describe("setup-provisionable providers", () => {
     expect(acceptsOptionalApiKey("jlama")).toBe(false);
   });
 
-  it("keeps the self-hosted type out of the team builder, which has no base URL field", () => {
-    expect(isProvisionableBySetup("openai-compatible")).toBe(true);
-    expect(isProvisionableByTeamSetup("openai-compatible")).toBe(false);
-    expect(isProvisionableByTeamSetup("gemini-vertex")).toBe(false);
-    expect(isProvisionableByTeamSetup("ollama")).toBe(true);
+  it("keeps Ollama's URL optional in the team wizards only", () => {
+    expect(isTeamBaseUrlRequired("ollama")).toBe(false);
+    expect(isTeamBaseUrlRequired("azure-openai")).toBe(true);
+    expect(isTeamBaseUrlRequired("openai-compatible")).toBe(true);
+    expect(isTeamBaseUrlRequired("openai")).toBe(false);
+  });
+
+  it("names what a team wizard must refuse about a model or base URL", () => {
+    expect(llmSetupProblem("openai-compatible", " ", "http://vllm:8000/v1")).toBe("model");
+    expect(llmSetupProblem("openai-compatible", "m", " ")).toBe("baseUrl");
+    expect(llmSetupProblem("azure-openai", "gpt", "")).toBe("baseUrl");
+    expect(llmSetupProblem("azure-openai", "gpt", "my-resource.openai.azure.com")).toBe("baseUrlInvalid");
+    expect(llmSetupProblem("openai", "", "file:///etc/passwd")).toBe("baseUrlInvalid");
+    expect(llmSetupProblem("ollama", "", "")).toBeNull();
+    expect(llmSetupProblem("openai-compatible", "m", " http://vllm:8000/v1 ")).toBeNull();
+    // No endpoint, so whatever is left in the field is not sent and not judged.
+    expect(llmSetupProblem("jlama", "m", "nonsense")).toBeNull();
+  });
+
+  it("asks a team wizard for an endpoint only where setup writes one", () => {
+    const kinds = {
+      "azure-openai": "required",
+      "openai-compatible": "required",
+      ollama: "optional",
+      qwen: "region",
+      openai: "custom",
+      jlama: "none",
+      bedrock: "none",
+      "oracle-genai": "none",
+      huggingface: "none",
+    };
+    for (const [provider, kind] of Object.entries(kinds)) {
+      expect(teamEndpointKind(provider), provider).toBe(kind);
+    }
+    for (const provider of ["jlama", "bedrock", "oracle-genai", "huggingface"]) {
+      expect(requestBaseUrl(provider, "https://proxy.example"), provider).toBeUndefined();
+    }
+  });
+
+  it("sends a trimmed base URL, and none when blank or unsupported", () => {
+    expect(requestBaseUrl("openai", " https://proxy.example/v1 ")).toBe("https://proxy.example/v1");
+    expect(requestBaseUrl("openai", "  ")).toBeUndefined();
+    expect(requestBaseUrl("jlama", "https://proxy.example")).toBeUndefined();
   });
 
   it("hides the self-hosted type where there is no base URL, unless kept", () => {
@@ -206,4 +264,17 @@ describe("catalog hygiene", () => {
       expect(new Set(list).size, `${provider} has a duplicate suggestion`).toBe(list.length);
     }
   });
+});
+
+describe("isHttpUrl", () => {
+  it.each(["http://vllm:8000/v1", " https://r.openai.azure.com ", "http://[::1]:8000/v1", "http://host/a%20b"])(
+    "accepts %s",
+    (url) => expect(isHttpUrl(url)).toBe(true),
+  );
+
+  // Each of these is refused by the backend's java.net.URI check.
+  it.each(["", "vllm:8000/v1", "ftp://host", "http://", "http://vllm:8000/my model/v1", "http://vllm_service:8000/v1", "http://host/{x}"])(
+    "refuses %j",
+    (url) => expect(isHttpUrl(url)).toBe(false),
+  );
 });

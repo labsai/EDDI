@@ -29,12 +29,8 @@ describeI18nQuality({
     ar: 12, hi: 13, ja: 13, ko: 13, pt: 15, th: 13, zh: 13,
   },
   deliberatelyIdentical: {
-    // "Task Force" is standard German business vocabulary; "Arbeitsgruppe"
-    // means something softer, and the rest of the German UI uses the loanword.
-    de: ["Workforce.board.title", "Workforce.boardsLabel", "knowledgeHealth.taskForces"],
-    // "expert(s)" is the same word in French, and the surrounding French strings
-    // already use it ("Aucun expert").
-    fr: ["Workforce.card.advisorCount", "workforce.count"],
+    // "expert(s)" is the same word in French.
+    fr: ["workforce.count"],
   },
 });
 

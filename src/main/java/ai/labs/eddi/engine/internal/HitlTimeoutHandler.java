@@ -149,6 +149,12 @@ public class HitlTimeoutHandler {
             }
             groupConversationService.skipHumanTurnOnTimeout(gcId, pauseId);
         } catch (Exception e) {
+            // The skip reports its failure wrapped (GroupHitlCoordinator).
+            if (e.getCause() instanceof IGroupConversationService.GroupEmailGateLostException) {
+                endUndecidableGroupPause(gcId, HitlSchedules.SURFACE_GROUP_HUMAN,
+                        GroupConversation.GroupConversationState.AWAITING_HUMAN_INPUT, pauseId);
+                return;
+            }
             if (!groupPauseStillWaiting(gcId, GroupConversation.GroupConversationState.AWAITING_HUMAN_INPUT)) {
                 LOGGER.infof("Human-turn timeout for group conversation %s skipped — it is no longer awaiting input (%s)", gcId,
                         e.getMessage());
@@ -203,6 +209,10 @@ public class HitlTimeoutHandler {
     static final String REASON_PLAN_CHANGED = "plan_changed";
     /** The timeout row names no pause, so it may not end one. */
     static final String REASON_UNBOUND = "unbound_plan_changed";
+    /** The discussion lost its email approval gate, so it may never go on. */
+    static final String REASON_EMAIL_GATE_LOST = "email_gate_lost";
+    /** As {@link #REASON_EMAIL_GATE_LOST}, but the timeout row names no pause. */
+    static final String REASON_UNBOUND_EMAIL_GATE_LOST = "unbound_email_gate_lost";
 
     /**
      * The regular resume refused the timeout's decision because the plan stored
@@ -213,9 +223,9 @@ public class HitlTimeoutHandler {
      * {@code EXECUTION_INTERRUPTED}) so it ends with an explicit outcome instead of
      * waiting forever.
      * <p>
-     * Only this verdict leads here. The group surface has no equivalent:
-     * {@code HitlPlanBinding.check} accepts a {@code system:*} decision without a
-     * plan hash, so a group timeout never meets a plan mismatch.
+     * Only this verdict leads here. A group timeout never meets a plan mismatch
+     * ({@code HitlPlanBinding.check} accepts a {@code system:*} decision without a
+     * plan hash); what ends a group pause is {@link #endUndecidableGroupPause}.
      * <p>
      * A cancel that does not apply while the pause still waits is retried, by the
      * same rule as {@link #cancelRegular}: a decision on the pause still in flight
@@ -279,6 +289,39 @@ public class HitlTimeoutHandler {
         }
     }
 
+    /**
+     * The group counterpart of {@link #endUndecidableRegularPause}, by the same
+     * rules: the discussion lost its email approval gate, so every timeout of this
+     * pause would be refused for good. The pause the timeout was armed for is
+     * cancelled; retrying it, or completing it for recovery to re-arm, would fire
+     * forever.
+     */
+    private void endUndecidableGroupPause(String gcId, String surface, GroupConversation.GroupConversationState waitingState,
+                                          String pauseId) {
+        if (pauseId == null) {
+            LOGGER.errorf("HITL timeout for group conversation %s can never apply (it lost its email approval gate) but it names "
+                    + "no pause — not cancelling the current pause; cancel the discussion", gcId);
+            countUndecidable(surface, REASON_UNBOUND_EMAIL_GATE_LOST);
+            return;
+        }
+        boolean cancelled;
+        try {
+            cancelled = groupConversationService.cancelPausedDiscussion(gcId, ControlSignal.CANCEL_GRACEFUL, pauseId);
+        } catch (Exception e) {
+            if (!groupStillOnPause(gcId, waitingState, pauseId)) {
+                return;
+            }
+            throw new RetryLaterException("Undecidable group pause could not be cancelled yet: " + e.getMessage(), e);
+        }
+        if (cancelled) {
+            countUndecidable(surface, REASON_EMAIL_GATE_LOST);
+            LOGGER.errorf("HITL timeout for group conversation %s can never apply: the discussion lost its email approval gate — "
+                    + "it was cancelled", gcId);
+        } else if (groupStillOnPause(gcId, waitingState, pauseId)) {
+            throw new RetryLaterException("Undecidable group pause could not be cancelled yet: the pause is still waiting", null);
+        }
+    }
+
     private void countUndecidable(String surface, String reason) {
         Counter.builder(METRIC_UNDECIDABLE).tag("surface", surface).tag("reason", reason).register(meterRegistry).increment();
     }
@@ -328,6 +371,9 @@ public class HitlTimeoutHandler {
             LOGGER.infof("HITL timeout auto-%s for group conversation %s", decision.getVerdict(), gcId);
         } catch (IGroupConversationService.GroupPauseMismatchException e) {
             LOGGER.infof("HITL timeout for group conversation %s skipped — it was armed for an earlier pause", gcId);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            endUndecidableGroupPause(gcId, HitlSchedules.SURFACE_GROUP, GroupConversation.GroupConversationState.AWAITING_APPROVAL,
+                    decision.getPauseId());
         } catch (Exception e) {
             if (!groupPauseStillWaiting(gcId, GroupConversation.GroupConversationState.AWAITING_APPROVAL)) {
                 LOGGER.infof("HITL timeout for group conversation %s skipped — it is no longer awaiting approval (%s)", gcId,

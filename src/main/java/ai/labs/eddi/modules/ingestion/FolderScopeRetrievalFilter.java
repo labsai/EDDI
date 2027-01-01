@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.IngestionSource.DriveFolder;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.drive.DriveRetrievalScope;
@@ -14,12 +15,14 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
- * Applies the current folder scope of a knowledge base's Google Drive sources
- * at retrieval time.
+ * Applies the current folder scope of a knowledge base's Google Drive and
+ * SharePoint sources at retrieval time.
  *
  * <p>
  * Taking a folder out of a source's scope, or excluding one, removes its
@@ -56,8 +59,7 @@ public class FolderScopeRetrievalFilter {
             return new Scopes(scopes);
         }
         for (IngestionSource source : knowledgeBase.getSources()) {
-            if (source == null || !IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.getType())
-                    || source.getGoogleDrive() == null) {
+            if (!hasFolders(source)) {
                 continue;
             }
             String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
@@ -65,17 +67,49 @@ public class FolderScopeRetrievalFilter {
             try {
                 recorded = stateStore.resolvedScope(sourceKey).orElse(null);
             } catch (RuntimeException e) {
-                // Without the resolved paths only the scope's ids apply; better than
-                // failing the turn.
+                if (namesAPath(source)) {
+                    // What the path resolved to cannot be told, and a restriction that was
+                    // applied a moment ago must not be dropped: nothing of this source is
+                    // returned until the state can be read again.
+                    LOGGER.warnf(e, "Could not read the resolved folder scope of source '%s'; nothing of it is retrieved",
+                            LogSanitizer.sanitize(source.getName()));
+                    scopes.put(sourceKey, DriveRetrievalScope.nothing());
+                    continue;
+                }
+                // A scope of folder ids needs no state.
                 LOGGER.warnf(e, "Could not read the resolved folder scope of source '%s'",
                         LogSanitizer.sanitize(source.getName()));
             }
-            DriveRetrievalScope scope = DriveRetrievalScope.of(source.getGoogleDrive(), recorded);
+            DriveRetrievalScope scope = source.getGoogleDrive() != null && IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.getType())
+                    ? DriveRetrievalScope.of(source.getGoogleDrive(), recorded)
+                    : DriveRetrievalScope.of(source.getMicrosoft365Files(), recorded);
             if (scope.restricts()) {
                 scopes.put(sourceKey, scope);
             }
         }
         return new Scopes(scopes);
+    }
+
+    /** Whether the scope rests on a folder named by its path. */
+    private static boolean namesAPath(IngestionSource source) {
+        boolean drive = IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.getType());
+        List<DriveFolder> folders = new ArrayList<>(drive
+                ? source.getGoogleDrive().includedFolders()
+                : source.getMicrosoft365Files().getFolders());
+        folders.addAll(drive ? source.getGoogleDrive().getExcludeFolders() : source.getMicrosoft365Files().getExcludeFolders());
+        return folders.stream().anyMatch(folder -> (folder.getId() == null || folder.getId().isBlank()) && folder.getPath() != null);
+    }
+
+    /** Whether a source is of a type that has a folder scope to apply. */
+    private static boolean hasFolders(IngestionSource source) {
+        if (source == null) {
+            return false;
+        }
+        if (IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.getType())) {
+            return source.getGoogleDrive() != null;
+        }
+        return IngestionSource.TYPE_MICROSOFT_365_FILES.equals(source.getType()) && source.getMicrosoft365Files() != null
+                && source.getMicrosoft365Files().hasFolderScope();
     }
 
     /** The folder scopes of one knowledge base. */

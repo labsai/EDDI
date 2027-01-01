@@ -259,7 +259,7 @@ public class WeatherTool {
 
         } catch (Exception e) {
             LOGGER.error("Error formatting weather response", e);
-            return "Weather data retrieved but could not be formatted: " + e.getMessage();
+            throw unreadableAnswer(e);
         }
     }
 
@@ -269,7 +269,7 @@ public class WeatherTool {
             JsonNode list = root.get("list");
 
             if (list == null || !list.isArray()) {
-                return "No forecast data available";
+                throw new IllegalStateException("No forecast data available");
             }
 
             StringBuilder result = new StringBuilder();
@@ -309,7 +309,14 @@ public class WeatherTool {
 
         } catch (Exception e) {
             LOGGER.error("Error formatting forecast response", e);
-            return "Forecast data retrieved but could not be formatted: " + e.getMessage();
+            throw unreadableAnswer(e);
         }
+    }
+
+    /**
+     * For the calling tool method, which reports it as a failure: nothing to cache.
+     */
+    private static IllegalStateException unreadableAnswer(Exception e) {
+        return new IllegalStateException("the data was retrieved but could not be formatted: " + e.getMessage());
     }
 }

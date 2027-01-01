@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.a2a;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.a2a.A2AModels.FilePart;
 import ai.labs.eddi.engine.a2a.A2AModels.InboundFileMode;
 import ai.labs.eddi.engine.a2a.A2AModels.InvalidA2ARequestException;
@@ -152,6 +153,10 @@ public class A2AInboundFiles {
      * of every A2A send and Agent Card request at run time.
      */
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:A2AInboundFiles.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         LOGGER.debugf("A2A inbound file parts: %s", mode);
     }
 

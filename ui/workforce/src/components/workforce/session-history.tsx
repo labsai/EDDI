@@ -88,7 +88,7 @@ function SessionHistory({
       {/* Header */}
       <div className="flex items-center justify-between ps-4 pe-4 py-3 border-b border-border">
         <h3 className="text-sm font-semibold text-foreground">
-          {t("Workforce.board.sessions", "Sessions")}
+          {t("Workforce.board.sessions", "Discussions")}
         </h3>
         {onClose && (
           <Button variant="ghost" size="icon" onClick={onClose} className="h-8 w-8" aria-label={t("Workforce.board.close", "Close")}>
@@ -113,7 +113,7 @@ function SessionHistory({
         {!isLoading && (!conversations || conversations.length === 0) && (
           <div className="p-8 text-center">
             <p className="text-sm text-muted-foreground">
-              {t("Workforce.board.noSessions", "No sessions yet")}
+              {t("Workforce.board.noSessions", "No discussions yet")}
             </p>
           </div>
         )}

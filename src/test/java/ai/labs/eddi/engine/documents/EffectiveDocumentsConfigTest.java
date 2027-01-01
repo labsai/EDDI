@@ -88,7 +88,7 @@ class EffectiveDocumentsConfigTest {
     private static Set<String> allKeysLive() {
         Set<String> live = new HashSet<>(DocumentsDesignJson.LEAF_KEYS);
         DocumentsDesignJson.NULL_IN_DESIGN.forEach(k -> live.add(k.get(0)));
-        live.add("bridge");
+        live.addAll(DocumentsDesignJson.BRIDGE_KEYS);
         return live;
     }
 
@@ -159,35 +159,60 @@ class EffectiveDocumentsConfigTest {
         @Test
         @DisplayName("a stored key that is not live resolves to off, with one warning naming it")
         void storedNonLiveKeyIsIgnored() throws Exception {
-            var e = EffectiveDocumentsConfig.resolve(parse("{\"sharing\":{\"handoff\":true}}"), DocumentSettings.none());
-            assertFalse(e.sharing().handoff());
-            assertEquals(List.of("documents.sharing.handoff is not available in this version and is ignored"), e.clampWarnings());
+            var e = EffectiveDocumentsConfig.resolve(parse("{\"embeddedFiles\":{\"mimeTypes\":[\"application/xml\"]}}"), DocumentSettings.none());
+            assertTrue(e.embeddedFiles().mimeTypes().isEmpty());
+            assertEquals(List.of("documents.embeddedFiles.mimeTypes is not available in this version and is ignored"), e.clampWarnings());
         }
 
         @Test
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"tables":{"maxInlineRows":1},"library":{"memoryCard":false,"scopes":["team"]},
-                     "index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
+                    {"embeddedFiles":{"mimeTypes":["application/xml"]},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
-            // structure=AUTO_EXPAND and unitForm are live since WP-2b.3.
-            assertEquals(7, e.clampWarnings().size(), e.clampWarnings().toString());
+            // structure=AUTO_EXPAND and unitForm are live since WP-2b.3, library.memoryCard
+            // since WP-5a.3, tables.format and tables.maxInlineRows since WP-8.3,
+            // library.scopes=team since WP-5b.2, library.retentionDays since WP-5a.4; an
+            // empty bridge block sets nothing
+            // since WP-8.2. index.rag is live since WP-6.2 (indexRagLive).
+            assertEquals(1, e.clampWarnings().size(), e.clampWarnings().toString());
+        }
+
+        @Test
+        @DisplayName("index.rag is live since WP-6.2: it resolves without a warning, beside keys that are still ignored")
+        void indexRagLive() throws Exception {
+            var e = EffectiveDocumentsConfig.resolve(parse("{\"index\":{\"rag\":\"x\"}}"), DocumentSettings.none());
+            assertEquals("x", e.index().rag());
+            assertEquals(List.of(), e.clampWarnings());
+
+            var mixed = EffectiveDocumentsConfig.resolve(parse("""
+                    {"index":{"rag":"x"},"embeddedFiles":{"mimeTypes":["application/xml"]}}
+                    """), DocumentSettings.none());
+            assertEquals("x", mixed.index().rag());
+            assertEquals(1, mixed.clampWarnings().size(), mixed.clampWarnings().toString());
+        }
+
+        @Test
+        @DisplayName("tables.format and tables.maxInlineRows are live since WP-8.3")
+        void tableKeysLive() throws Exception {
+            var e = EffectiveDocumentsConfig.resolve(parse("{\"tables\":{\"format\":\"JSON\",\"maxInlineRows\":5}}"), DocumentSettings.none());
+            assertEquals(new EffectiveDocumentsConfig.Tables(TableImage.NEVER, TableFormat.JSON, 5), e.tables());
+            assertTrue(e.clampWarnings().isEmpty(), e.clampWarnings().toString());
         }
 
         @Test
         @DisplayName("an operator default for a key that is not live is ignored too")
         void operatorDefaultForNonLiveKey() {
-            var settings = DocumentSettings.of(Map.of("sharing.handoff", "true"), DocumentBounds.none());
+            var settings = DocumentSettings.of(Map.of("embeddedFiles.mimeTypes", "application/xml"), DocumentBounds.none());
             var e = EffectiveDocumentsConfig.resolve(null, settings);
-            assertFalse(e.sharing().handoff());
-            assertEquals(List.of("eddi.documents.defaults.sharing.handoff configures a key that is not available in this version"
+            assertTrue(e.embeddedFiles().mimeTypes().isEmpty());
+            assertEquals(List.of("eddi.documents.defaults.embeddedFiles.mimeTypes configures a key that is not available in this version"
                     + " and is ignored"), e.clampWarnings());
         }
 
         @Test
-        @DisplayName("WP-5a.2: library.enabled, promote and the scopes self and global resolve; team and the card keys do not")
+        @DisplayName("WP-5a.2/5a.3/5b.2: library.enabled, promote, the scopes self, global and team, teams and the card keys resolve")
         void libraryKeys() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
                     {"library":{"enabled":true,"promote":"NEVER","scopes":["self","global"]}}
@@ -199,11 +224,10 @@ class EffectiveDocumentsConfigTest {
             var withTeam = EffectiveDocumentsConfig.resolve(parse("""
                     {"library":{"enabled":true,"scopes":["self","team"],"memoryCard":false,"maxCardsRecalled":2,"retentionDays":30}}
                     """), DocumentSettings.none());
-            // A list with one element that is not live is ignored whole: the built-in
-            // ["self"].
-            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self"), List.of(), true, 5, null),
+            // The team scope is live since WP-5b.2, retentionDays since WP-5a.4.
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self", "team"), List.of(), false, 2, 30),
                     withTeam.library());
-            assertEquals(4, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
+            assertEquals(0, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
         }
 
         @Test
@@ -294,6 +318,21 @@ class EffectiveDocumentsConfigTest {
             var e = EffectiveDocumentsConfig.resolve(null, DocumentSettings.of(Map.of(), DocumentBounds.of(Map.of("split.maxUnitTokens", 6000))),
                     LIVE);
             assertEquals(6000, e.split().maxUnitTokens());
+        }
+
+        @Test
+        @DisplayName("WP-4b.2: the summary's operator bounds are its defaults, raised or lowered, without a clamp warning")
+        void summaryBoundsAreDefaults() {
+            var settings = DocumentSettings.of(Map.of(), DocumentBounds.of(Map.of("large.summary.maxCostPerDocument", 2.5,
+                    "large.summary.reduceFanIn", 20, "large.summary.leafOutputTokens", 150, "large.summary.maxLevels", 3,
+                    "large.summary.maxParallelUnits", 8)));
+            var e = EffectiveDocumentsConfig.resolve(null, settings);
+            assertEquals(2.5, e.large().summary().maxCostPerDocument());
+            assertEquals(20, e.large().summary().reduceFanIn());
+            assertEquals(150, e.large().summary().leafOutputTokens());
+            assertEquals(3, e.large().summary().maxLevels());
+            assertEquals(8, e.large().summary().maxParallelUnits());
+            assertTrue(e.clampWarnings().isEmpty(), e.clampWarnings().toString());
         }
 
         @Test
@@ -420,6 +459,17 @@ class EffectiveDocumentsConfigTest {
             var e = EffectiveDocumentsConfig.resolve(null, settings, Set.of("split.maxUnitTokens"));
             assertEquals(0, e.split().maxUnitTokens());
             assertEquals(1, e.clampWarnings().size(), e.clampWarnings().toString());
+        }
+
+        @Test
+        @DisplayName("a bound above the range of double does not break resolution")
+        void boundAboveDoubleRange() throws Exception {
+            var settings = DocumentSettings.of(Map.of(),
+                    DocumentBounds.of(Map.of("large.summary.maxCostPerDocument", new BigDecimal("1E309"))));
+            var e = EffectiveDocumentsConfig.resolve(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":12.5}}}"), settings,
+                    Set.of("large.summary.maxCostPerDocument"));
+
+            assertEquals(12.5, e.large().summary().maxCostPerDocument());
         }
 
         @Test

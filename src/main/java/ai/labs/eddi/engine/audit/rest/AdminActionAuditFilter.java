@@ -26,6 +26,7 @@ import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -124,6 +125,13 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
     @Inject
     ConfigChangeContext changeContext;
 
+    /**
+     * The person a body-addressed route is about; {@code null} in tests built with
+     * {@code new}.
+     */
+    @Inject
+    AdminActionSubject subject;
+
     @Inject
     public AdminActionAuditFilter(AdminActionRecorder recorder, OrgRequest orgRequest) {
         this.recorder = recorder;
@@ -162,8 +170,18 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
             String changeNote = configurationChange ? change.note() : null;
             // a response filter runs after the resource method, outside its org binding
             // (plan §6.2)
-            orgRequest.runBound(() -> recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), recorded,
-                    response.getStatus(), response.getHeaderString(HttpHeaders.LOCATION), changesetId, changeNote));
+            String bodySubject = subject == null ? null : subject.get();
+            String recordedPath = bodySubject == null ? path : path + "/" + bodySubject;
+            Map<String, List<String>> pathParameters = request.getUriInfo().getPathParameters();
+            if (bodySubject != null) {
+                // the subject travelled in the body; record it as a path route's {userId}
+                // would be, so the ledger pseudonymises it (never the raw id)
+                pathParameters = new HashMap<>(pathParameters);
+                pathParameters.put("userId", List.of(bodySubject));
+            }
+            Map<String, List<String>> recordedParameters = pathParameters;
+            orgRequest.runBound(() -> recorder.record(request.getMethod(), recordedPath, recordedParameters, recorded, response.getStatus(),
+                    response.getHeaderString(HttpHeaders.LOCATION), changesetId, changeNote));
         } catch (Exception e) {
             // Recording an action must never change its outcome. The recorder never
             // throws; this guards the request-side lookups above.

@@ -20,6 +20,7 @@ vi.mock("@eddi/app-kit/hooks/use-auth", () => ({
     logout: () => {},
   }),
   useHasRole: () => true,
+  useCan: () => true,
 }));
 
 const VAR_URL = `*/variablestore/variables/default/${OPERATOR_VARIABLE_KEY}`;

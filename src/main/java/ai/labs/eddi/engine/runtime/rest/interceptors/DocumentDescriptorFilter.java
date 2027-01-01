@@ -7,14 +7,12 @@ package ai.labs.eddi.engine.runtime.rest.interceptors;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.datastore.IResourceStore;
-import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceDescriptor;
 import ai.labs.eddi.engine.org.OrgRequest;
 import ai.labs.eddi.engine.org.OrgResolutionException;
-import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.utils.RestUtilities;
 import jakarta.inject.Inject;
@@ -23,11 +21,10 @@ import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
-import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.UriInfo;
-import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
+import org.jboss.resteasy.reactive.server.ServerResponseFilter;
 
 import java.net.URI;
 import java.util.Date;
@@ -38,11 +35,18 @@ import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
+ * Keeps the descriptors in step with what a configuration request stored.
+ * <p>
+ * Declared with {@link ServerResponseFilter} rather than as a {@code @Provider}
+ * {@code ContainerResponseFilter} for {@code cancellable = false}: Quarkus
+ * skips a cancellable response filter, the default and the only choice for a
+ * provider, once the client has closed the connection. The configuration is
+ * stored by then, so a client that gave up on a slow save left its descriptor a
+ * version behind.
+ *
  * @author ginccc
  */
-
-@Provider
-public class DocumentDescriptorFilter implements ContainerResponseFilter {
+public class DocumentDescriptorFilter {
 
     /**
      * Root of every export/import/sync endpoint — see {@link #isBackupEndpoint}.
@@ -68,7 +72,7 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
         this.orgRequest = orgRequest;
     }
 
-    @Override
+    @ServerResponseFilter(cancellable = false)
     public void filter(ContainerRequestContext contextRequest, ContainerResponseContext contextResponse) {
         int httpStatus = contextResponse.getStatus();
         var method = contextRequest.getMethod();
@@ -140,43 +144,21 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
                         }
 
                         if ((isPUT(invokedHttpMethod) || isPATCH(invokedHttpMethod)) && !isDescriptorStore(uriInfo.getPath())
-                                && isResourceIdValid(resourceId) && !alreadyAdvanced(resourceLocationUri, resourceId)) {
-                            var descriptorStore = getDescriptorStore(resourceLocationUri);
-                            var resourceDescriptor = (ResourceDescriptor) descriptorStore.readDescriptor(resourceId.getId(),
-                                    resourceId.getVersion() - 1);
-                            resourceDescriptor.setLastModifiedOn(new Date(System.currentTimeMillis()));
-                            resourceDescriptor.setResource(createNewVersionOfResource(resourceDescriptor.getResource(), resourceId.getVersion()));
-                            // Carrying the descriptor object forward already carries ownership with it. The
-                            // index is rebuilt anyway so that a descriptor written before this feature
-                            // acquires one the first time it is touched, letting an existing deployment
-                            // converge without waiting for the backfill migration.
-                            if (resourceDescriptor instanceof DocumentDescriptor documentDescriptor) {
-                                DescriptorAccess.rebuildIndex(documentDescriptor);
+                                && isResourceIdValid(resourceId)) {
+                            if (isConversationResource(resourceLocationUri)) {
+                                updateConversationDescriptor(resourceId);
+                            } else {
+                                advanceDescriptor(resourceId.getId(), createdResourceURI);
                             }
-                            updateDescriptor(resourceLocationUri, resourceId.getId(), resourceId.getVersion() - 1, resourceDescriptor);
                         }
                     }
                 }
 
                 if (isDELETE(invokedHttpMethod) && addressesResourceItself(uriInfo.getPath())) {
                     URI deletedResource = pathAndVersionOnly(uriInfo.getRequestUri());
-                    var descriptorStore = getDescriptorStore(deletedResource.getPath());
                     IResourceStore.IResourceId resourceId = RestUtilities.extractResourceId(deletedResource);
                     if (isResourceIdValid(resourceId)) {
-                        ResourceDescriptor resourceDescriptor = (ResourceDescriptor) descriptorStore.readDescriptor(resourceId.getId(),
-                                resourceId.getVersion());
-                        // Only the descriptor of the resource this DELETE addressed. Path depth
-                        // alone also matches DELETE /spacestore/variables/{key}, and a key spelled
-                        // like another owner's configuration id marked THAT descriptor deleted.
-                        URI described = resourceDescriptor.getResource();
-                        if (described == null || described.getPath() == null || deletedResource.getPath().endsWith(described.getPath())) {
-                            // RestVersionInfo has normally flagged it already and recorded the
-                            // delete; repeating the write must not record a second one.
-                            boolean alreadyDeleted = resourceDescriptor.isDeleted();
-                            resourceDescriptor.setDeleted(true);
-                            markDeleted(deletedResource.getPath(), resourceId.getId(), resourceId.getVersion(), resourceDescriptor,
-                                    alreadyDeleted ? ChangeKind.NONE : ChangeKind.DELETE);
-                        }
+                        markDeleted(deletedResource.getPath(), resourceId);
                     }
                 }
             }
@@ -217,64 +199,84 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
     }
 
     /**
-     * Whether the store already moved the descriptor on to this version
-     * ({@link IDocumentDescriptorStore#advanceDescriptor}), as one that records its
-     * update for in-process callers too does. Moving it again would fail on the
-     * stale version and record the update twice.
+     * Moves a configuration's descriptor on to the version this request stored,
+     * from wherever it is: one that missed earlier versions catches up. A store
+     * that already moved it ({@link IDocumentDescriptorStore#advanceDescriptor}
+     * too) is not followed by a second move or a second change-log row.
+     * <p>
+     * The configuration is stored by the time this runs, so a descriptor that is
+     * missing, or that other writers kept moving, is logged and does not turn the
+     * answer into a 404 or 400: the next save moves it. None is created here, as
+     * that would make whoever edits an unowned configuration its owner.
      */
-    private boolean alreadyAdvanced(String resourceLocationUri, IResourceStore.IResourceId resourceId)
-            throws IResourceStore.ResourceStoreException {
-        if (isConversationResource(resourceLocationUri)) {
-            return false;
+    private void advanceDescriptor(String id, URI stored) throws IResourceStore.ResourceStoreException {
+        try {
+            documentDescriptorStore.advanceDescriptor(id, stored, ChangeKind.UPDATE);
+        } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceModifiedException e) {
+            log.warnf("Stored %s, but its descriptor could not be moved to that version: %s", sanitize(stored.toString()),
+                    sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * The conversation counterpart, one version at a time. No conversation endpoint
+     * answers a PUT or PATCH with a versioned Location today (a conversation
+     * descriptor stays at version 0), so this only serves one that will.
+     */
+    private void updateConversationDescriptor(IResourceStore.IResourceId resourceId)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
+        int fromVersion = resourceId.getVersion() - 1;
+        ConversationDescriptor descriptor = conversationDescriptorStore.readDescriptor(resourceId.getId(), fromVersion);
+        descriptor.setLastModifiedOn(new Date(System.currentTimeMillis()));
+        descriptor.setResource(createNewVersionOfResource(descriptor.getResource(), resourceId.getVersion()));
+        conversationDescriptorStore.updateDescriptor(resourceId.getId(), fromVersion, descriptor);
+    }
+
+    /**
+     * Flags the descriptor of the resource this DELETE addressed.
+     * <p>
+     * A configuration's is flagged at the descriptor's own current version: it can
+     * lag the resource, and looking it up at the resource's version answered a
+     * completed delete with a 404. One that does not exist has nothing to flag.
+     */
+    private void markDeleted(String deletedPath, IResourceStore.IResourceId deleted)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        String id = deleted.getId();
+        if (isConversationResource(deletedPath)) {
+            ConversationDescriptor descriptor = conversationDescriptorStore.readDescriptor(id, deleted.getVersion());
+            if (describes(descriptor, deletedPath)) {
+                descriptor.setDeleted(true);
+                conversationDescriptorStore.setDescriptor(id, deleted.getVersion(), descriptor);
+            }
+            return;
         }
         try {
-            return IDocumentDescriptorStore.describesAtLeast(documentDescriptorStore.readCurrentDescriptor(resourceId.getId()),
-                    resourceId.getVersion());
+            Integer version = documentDescriptorStore.getCurrentResourceId(id).getVersion();
+            DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(id, version);
+            if (describes(descriptor, deletedPath)) {
+                // RestVersionInfo has normally flagged it already and recorded the
+                // delete; repeating the write must not record a second one.
+                ChangeKind kind = descriptor.isDeleted() ? ChangeKind.NONE : ChangeKind.DELETE;
+                descriptor.setDeleted(true);
+                documentDescriptorStore.setDescriptor(id, version, descriptor, kind);
+            }
         } catch (IResourceStore.ResourceNotFoundException e) {
-            return false;
-        }
-    }
-
-    @SuppressWarnings("rawtypes")
-    /**
-     * Writes the next descriptor version through the store that owns it: a
-     * configuration descriptor write records an {@link ChangeKind#UPDATE} in the
-     * change log, a conversation descriptor write records nothing.
-     */
-    private void updateDescriptor(String resourceUri, String id, Integer fromVersion, ResourceDescriptor descriptor)
-            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
-        if (isConversationResource(resourceUri)) {
-            conversationDescriptorStore.updateDescriptor(id, fromVersion, (ConversationDescriptor) descriptor);
-        } else {
-            documentDescriptorStore.updateDescriptor(id, fromVersion, (DocumentDescriptor) descriptor, ChangeKind.UPDATE);
+            log.debugf("Deleted %s, which has no descriptor to flag: %s", sanitize(deletedPath), sanitize(e.getMessage()));
         }
     }
 
     /**
-     * {@link #updateDescriptor} for the deleted flag, rewritten in place, recording
-     * {@code kind}.
+     * Whether {@code descriptor} is of the resource at {@code deletedPath}. Path
+     * depth alone also matches DELETE /spacestore/variables/{key}, and a key
+     * spelled like another owner's configuration id marked THAT descriptor deleted.
      */
-    private void markDeleted(String resourceUri, String id, Integer version, ResourceDescriptor descriptor, ChangeKind kind)
-            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
-        if (isConversationResource(resourceUri)) {
-            conversationDescriptorStore.setDescriptor(id, version, (ConversationDescriptor) descriptor);
-        } else {
-            documentDescriptorStore.setDescriptor(id, version, (DocumentDescriptor) descriptor, kind);
-        }
+    private static boolean describes(ResourceDescriptor descriptor, String deletedPath) {
+        URI described = descriptor.getResource();
+        return described == null || described.getPath() == null || deletedPath.endsWith(described.getPath());
     }
 
     private static boolean isConversationResource(String uri) {
         return uri.contains("conversation");
-    }
-
-    private IDescriptorStore getDescriptorStore(String createdResourceURIString) {
-        IDescriptorStore descriptorStore;
-        if (isConversationResource(createdResourceURIString)) {
-            descriptorStore = conversationDescriptorStore;
-        } else {
-            descriptorStore = documentDescriptorStore;
-        }
-        return descriptorStore;
     }
 
     private static URI createNewVersionOfResource(final URI resource, Integer version) {

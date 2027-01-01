@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.datastore.mongo;
 
+import com.mongodb.client.result.UpdateResult;
+import java.time.Instant;
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
@@ -14,6 +16,7 @@ import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.QuotaMode;
 import com.mongodb.MongoException;
 import com.mongodb.MongoOperationTimeoutException;
@@ -1349,5 +1352,72 @@ class GridFsAttachmentStoreTest {
         }
 
         assertEquals(2, checks[0]);
+    }
+
+    @Test
+    @DisplayName("a move whose locks lapsed before its writes is refused: neither the lineage nor the root is rewritten")
+    @SuppressWarnings("unchecked")
+    void moveOwner_refusesToWriteOnceItsLeaseIsLost() throws Exception {
+        MongoCollection<Document> locks = mock(MongoCollection.class);
+        FindIterable<Document> lost = mock(FindIterable.class);
+        // The lock document now carries another writer's token (or none at all).
+        when(lost.first()).thenReturn(null);
+        when(locks.find(any(Bson.class))).thenReturn(lost);
+        setField("locksCollection", locks);
+
+        GridFSFile root = mock(GridFSFile.class);
+        when(root.getObjectId()).thenReturn(new ObjectId());
+        when(root.getLength()).thenReturn(10L);
+        when(root.getMetadata()).thenReturn(new Document("storageRef", "doc-1").append("librarySlug", "handbook"));
+        GridFSFindIterable it = mock(GridFSFindIterable.class);
+        // the lookup, the re-read under the locks, then no slug taken
+        when(it.first()).thenReturn(root, root, (GridFSFile) null);
+        MongoCursor<GridFSFile> none = mock(MongoCursor.class);
+        when(none.hasNext()).thenReturn(false);
+        doReturn(none).when(it).iterator();
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(it);
+
+        var newOwner = new IAttachmentStore.OwnerRef(OwnerScope.TEAM, "team:sales", "alice");
+        AttachmentStoreException refused = assertThrows(AttachmentStoreException.class, () -> sut.moveOwner("doc-1", "team:engineering", newOwner));
+
+        assertTrue(refused.getMessage().contains("retry"), refused.getMessage());
+        verify(filesCollection, never()).updateMany(any(Bson.class), any(Bson.class));
+        verify(filesCollection, never()).updateOne(any(Bson.class), any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("a purge that lost its lock's lease deletes nothing")
+    @SuppressWarnings("unchecked")
+    void orphanPurge_lostLease_deletesNothing() throws Exception {
+        MongoCollection<Document> locks = mock(MongoCollection.class);
+        FindIterable<Document> lost = mock(FindIterable.class);
+        when(locks.find(any(Bson.class))).thenReturn(lost);
+        setField("locksCollection", locks);
+        ObjectId id = new ObjectId();
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(id);
+        when(file.getMetadata()).thenReturn(new Document("storageRef", "uuid-1").append("ownerKey", "team-key"));
+        whenFindIterate(file);
+        GridFSFindIterable listed = gridFSBucket.find(Filters.empty());
+        // the re-read under the lock
+        when(listed.first()).thenReturn(file);
+
+        assertThrows(RuntimeException.class, () -> sut.deleteLibraryDocumentSavedBy("team-key", "uuid-1", Instant.now()));
+
+        verifyDocumentNotDeleted(id);
+    }
+
+    @Test
+    @DisplayName("a withdrawal leaves the grants of a document that moved to a kept team since it was listed")
+    void revokeTeamGrants_movedMeanwhile_keepsTheRows() {
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(new ObjectId());
+        when(file.getMetadata()).thenReturn(new Document("storageRef", "uuid-1"));
+        whenFindIterate(file);
+        when(filesCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(UpdateResult.acknowledged(0, 0L, null));
+
+        assertEquals(0, sut.revokeTeamGrants("conv-1", List.of("kept")));
+
+        verify(grantsCollection, never()).deleteOne(any(Bson.class));
     }
 }

@@ -17,7 +17,7 @@ package ai.labs.eddi.engine.hitl.audit;
  * @since 6.7.0
  */
 public enum HitlChannel {
-    REST, MANAGER, MCP, SLACK, TIMEOUT, SYSTEM;
+    REST, MANAGER, MCP, SLACK, DISCORD, TIMEOUT, SYSTEM;
 
     /** Request header a client sends to say which client it is. */
     public static final String CLIENT_HEADER = "X-EDDI-Client";
@@ -34,6 +34,9 @@ public enum HitlChannel {
         if (decidedBy != null) {
             if (decidedBy.startsWith("slack:")) {
                 return SLACK;
+            }
+            if (decidedBy.startsWith("discord:")) {
+                return DISCORD;
             }
             if (decidedBy.startsWith("mcp:")) {
                 return MCP;

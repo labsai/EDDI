@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.templating;
 
 import java.util.Map;
+import java.util.Set;
 
 /**
  * @author ginccc
@@ -20,6 +21,15 @@ public interface ITemplatingEngine {
      */
     default String validateTemplate(String template) {
         return null;
+    }
+
+    /**
+     * Whether rendering {@code template} reads, or may read, template data under a
+     * top-level name that is not in {@code names}. Judged by the parser that
+     * renders it; what does not parse or is not understood reads something else.
+     */
+    default boolean readsOtherThan(String template, Set<String> names) {
+        return true;
     }
 
     String processTemplate(String template, Map<String, Object> dynamicAttributesMap, TemplateMode templateMode) throws TemplateEngineException;

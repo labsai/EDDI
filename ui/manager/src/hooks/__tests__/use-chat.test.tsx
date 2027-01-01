@@ -339,6 +339,7 @@ describe("useConversationHistory", () => {
     );
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(requested.map((url) => url.searchParams.get("mine"))).toEqual(["true"]);
+    expect(requested.map((url) => url.searchParams.get("excludeGroupMembers"))).toEqual(["true"]);
   });
 });
 
@@ -458,6 +459,31 @@ describe("useLoadConversation", () => {
           m.content.includes("Can I change the delivery address?"),
       ),
     ).toBe(true);
+  });
+
+  // A reloaded chat showed every message at the time of the read.
+  it("stamps restored messages with the time their step was stored", async () => {
+    server.use(
+      http.get("*/agents/conv-ts", () =>
+        HttpResponse.json({
+          agentId: "agent1",
+          conversationState: "READY",
+          conversationSteps: [
+            { conversationStep: [{ key: "input:initial", value: "first" }], timestamp: 1_797_671_837_853 },
+            { conversationStep: [{ key: "input:initial", value: "second" }], timestamp: 1_797_671_900_000 },
+          ],
+          conversationOutputs: [
+            { input: "first", output: [{ type: "text", text: "one" }] },
+            { input: "second", output: [{ type: "text", text: "two" }] },
+          ],
+        }),
+      ),
+    );
+    const { result } = renderHook(() => useLoadConversation(), { wrapper: createWrapper() });
+    result.current.mutate({ agentId: "agent1", conversationId: "conv-ts" });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const stamps = useChatStore.getState().messages.map((m) => m.timestamp);
+    expect(stamps).toEqual([1_797_671_837_853, 1_797_671_837_853, 1_797_671_900_000, 1_797_671_900_000]);
   });
 
   it("sets undo/redo availability from snapshot", async () => {
@@ -1132,6 +1158,58 @@ describe("useSendMessage", () => {
       expect(requested.map((url) => url.searchParams.get("mine"))).toEqual(["true"]);
       expect(useChatStore.getState().conversationId).toBe("own-1");
       expect(useChatStore.getState().messages.some((m) => m.content === "alice's answer")).toBe(false);
+    });
+
+    // An agent that sat on a team holds one conversation per team session,
+    // started by the same user. "Open Chat" resumed the newest of them and the
+    // user's next message went into the team discussion's member thread.
+    it("never resumes a team member's conversation", async () => {
+      const requested: URL[] = [];
+      server.use(
+        http.get("*/conversationstore/conversations", ({ request }) => {
+          const url = new URL(request.url);
+          requested.push(url);
+          const own = {
+            resource: "eddi://ai.labs.conversation/conversationstore/conversations/own-chat",
+            createdOn: Date.now() - 600_000,
+            lastModifiedOn: Date.now() - 600_000,
+            agentId: "agent1",
+            agentVersion: 1,
+            conversationState: "READY",
+            environment: "production",
+          };
+          const member = {
+            ...own,
+            resource: "eddi://ai.labs.conversation/conversationstore/conversations/member-1",
+            lastModifiedOn: Date.now(),
+            groupConversationId: "group-conv-1",
+          };
+          if (url.searchParams.get("excludeGroupMembers") === "true") return HttpResponse.json([own]);
+          return HttpResponse.json([member, own]);
+        }),
+        http.get("*/agents/member-1", () =>
+          HttpResponse.json({
+            conversationSteps: [{ conversationStep: [{ key: "input:initial", value: "As Risk Reviewer, discuss" }] }],
+            conversationOutputs: [{ output: [{ type: "text", text: "member view" }] }],
+          }),
+        ),
+        http.get("*/agents/own-chat", () =>
+          HttpResponse.json({
+            conversationSteps: [{ conversationStep: [{ key: "input:initial", value: "my question" }] }],
+            conversationOutputs: [{ output: [{ type: "text", text: "my answer" }] }],
+          }),
+        ),
+      );
+
+      const { result } = renderHook(() => useResumeOrStartConversation(), {
+        wrapper: createWrapper(),
+      });
+      result.current.mutate({ agentId: "agent1", environment: "production" });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(requested.map((url) => url.searchParams.get("excludeGroupMembers"))).toEqual(["true"]);
+      expect(useChatStore.getState().conversationId).toBe("own-chat");
+      expect(useChatStore.getState().messages.some((m) => m.content === "member view")).toBe(false);
     });
 
     it("starts a new conversation when the history request fails", async () => {

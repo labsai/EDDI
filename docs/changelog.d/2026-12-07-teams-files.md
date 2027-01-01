@@ -73,3 +73,12 @@ tenant test: downloading needs a Teams tenant and a bot with a certificate.
 ### Next
 
 On or after 2027-01-15, regenerate and update installed app packages. Live-test against a tenant before 2027-03-01.
+
+### Updated to `main` (2027-01-01)
+
+- Saving an integration requires membership of the spaces its credentials name. `fileConnection` is left out of that
+  check, like `connection`: a shared connection is governed by the use check, which the save already makes.
+- Files of a message the conversation did not take (it waits for an approval, or the turn never started) are removed
+  again. They stayed stored, counted against the quotas, and were stored once more when the message was sent again.
+- The download token is refused for a path that leaves `/personal/` through `.` or `..`, encoded or not, and `fileHost`
+  must be a OneDrive host (`<tenant>-my.sharepoint.com`).

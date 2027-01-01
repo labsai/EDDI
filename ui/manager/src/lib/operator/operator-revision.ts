@@ -1,16 +1,5 @@
 import revisionFile from "./operator-revision.json";
-import {
-  buildToolApprovals,
-  endpointsForScope,
-  type OperatorScope,
-} from "./tool-scopes";
-import {
-  buildOperatorSystemPrompt,
-  defaultOperatorPromptBody,
-  safetyPreambleForScope,
-} from "./system-prompt";
-import { toVaultRef } from "./vault-ref";
-import { DEFAULT_BRAND } from "@eddi/app-kit/lib/brand";
+import { endpointsForScope } from "./tool-scopes";
 import { getProviderConfig } from "@eddi/app-kit/lib/api/agent-setup";
 import { isBaseUrlRequired, isProvisionableBySetup } from "@eddi/app-kit/lib/model-suggestions";
 import type { OperatorConfig } from "@/lib/api/operator";
@@ -23,71 +12,50 @@ import type { OperatorConfig } from "@/lib/api/operator";
  * safety preamble, the default instructions, the endpoint allow-list, the
  * approval gate) is a SNAPSHOT: it is written onto the agent and never changes
  * again by itself. A Manager release that teaches the operator something new
- * therefore reached nobody who had already activated one — the knowledge-base
- * section added on 2026-09-17 was invisible to every operator activated before
- * it, and so was every model added to the catalogue since.
+ * therefore reaches no operator activated before it unless this number goes up.
  *
- * The number lives in `operator-revision.json` so that BOTH halves of EDDI can
- * read it: this module, and the backend's `OperatorRevisionCheck`, which gets the
- * file on its classpath from the Maven build and logs a startup warning when the
- * deployed operator is older. One file, no second copy to forget.
+ * The number is `baseRevision` from `operator-revision.json` plus the number of
+ * revision notes (`.txt` files) in `revisions/` — one file per change, under a name no other
+ * branch picks. It used to be a single integer every operator PR incremented,
+ * next to a fingerprint of the whole provisioning source: two open operator PRs
+ * then always conflicted on the same two lines, and every merge re-conflicted
+ * the rest. Two new files never conflict, and two merged notes count as two
+ * revisions, which is exactly right for the combined change.
  *
- * The fingerprint is what keeps the number honest. `operator-revision.test.ts`
- * hashes {@link operatorProvisioningSource} and fails when it no longer matches
- * the stored fingerprint — so changing the prompt, the allow-list or the gate
- * without bumping the revision fails the build instead of silently shipping a
- * change no existing operator will ever receive.
+ * The backend's `OperatorRevisionCheck` computes the same sum: Maven copies the
+ * JSON and writes the list of notes onto the classpath. The `Operator revision note`
+ * step of CI's `UI Manager Checks` (`scripts/check-operator-revision.mjs`) keeps the count honest by failing
+ * a PR that changes `operatorProvisioningSource` (`provisioning-source.ts`) without adding a note.
+ *
+ * This module is in the Manager's first load (the header drawer shows whether an
+ * upgrade is due), so it must not import the prompt text. What an upgrade does to
+ * the instructions is in `operator-instructions.ts`, which only the operator page loads.
  */
-export const OPERATOR_REVISION: number = revisionFile.revision;
-
-/** Stored fingerprint of the revision above — see `operator-revision.test.ts`. */
-export const OPERATOR_REVISION_FINGERPRINT: string = revisionFile.fingerprint;
-
-const SCOPES: readonly OperatorScope[] = ["read_only", "read_write"];
+export const OPERATOR_BASE_REVISION: number = revisionFile.baseRevision;
 
 /**
- * The canonical text the revision fingerprint is computed over: everything
- * provisioning derives from Manager code rather than from the admin's choices.
- *
- * Deliberately excluded: the model, provider, credential, environment, base URL
- * and auth mode (admin choices, carried across an upgrade unchanged), the
- * tool-iteration budget (a backend-ceiling constant, not operator knowledge) and
- * the deployment's brand. The preamble names the product, so it is hashed with
- * the EDDI default: a rebrand is a deployment's own choice, not a change to what
- * this Manager provisions, and it must not make the fingerprint depend on
- * whichever brand the test (or the browser) happens to run under.
+ * Whether a file under `revisions/` is a revision note: every `.txt` file. Not
+ * Markdown: CI's backend path filter matches every `.md` under `ui/` (for the
+ * documentation link test), so a Markdown note would run the whole Java suite on
+ * every operator PR. The README is the directory's only `.md`. The backend's Maven
+ * step and the CI check apply the same rule; `operator-revision.test.ts` holds
+ * this one to the files on disk.
  */
-export function operatorProvisioningSource(): string {
-  return JSON.stringify({
-    gate: buildToolApprovals(),
-    scopes: SCOPES.map((scope) => ({
-      scope,
-      endpoints: endpointsForScope(scope),
-      preamble: safetyPreambleForScope(scope, DEFAULT_BRAND.productName),
-      defaultBody: defaultOperatorPromptBody(scope),
-      // The text provisioning actually sends: the same prompt after literal braces
-      // are escaped for Qute, so a change to that escaping reaches existing operators.
-      sentPrompt: buildOperatorSystemPrompt(
-        defaultOperatorPromptBody(scope),
-        scope,
-        DEFAULT_BRAND.productName,
-      ),
-    })),
-  });
+export function isRevisionNote(fileName: string): boolean {
+  const name = fileName.slice(fileName.lastIndexOf("/") + 1);
+  return name.endsWith(".txt");
 }
 
-/**
- * What an upgrade would do to the operator's instructions (the editable body).
- *
- * - `default` — the admin never edited them; the upgrade installs the new
- *   default. Nothing of theirs is lost.
- * - `customized` — they did; the upgrade keeps their text unless they choose the
- *   new default.
- * - `unknown` — a config written before this was tracked, whose text differs
- *   from today's default. It is either an older default or the admin's own
- *   edit, and nothing stored can tell the two apart, so the admin chooses.
- */
-export type InstructionsState = "default" | "customized" | "unknown";
+/** The revision notes this build carries, by path (the glob is resolved at build time). */
+// Eager and raw: a lazy glob would make every note a dynamic import of a text file,
+// which vitest never loads but the production build would try to bundle.
+export const OPERATOR_REVISION_NOTES: readonly string[] = Object.keys(
+  import.meta.glob("./revisions/*.txt", { query: "?raw", import: "default", eager: true }),
+)
+  .filter(isRevisionNote)
+  .sort();
+
+export const OPERATOR_REVISION: number = OPERATOR_BASE_REVISION + OPERATOR_REVISION_NOTES.length;
 
 /** Why an upgrade cannot run in one click and needs the full form instead. */
 export type UpgradeBlocker = "provider" | "credential" | "llmBaseUrl";
@@ -102,7 +70,6 @@ export interface OperatorUpgradeAssessment {
   addedEndpoints: string[] | null;
   /** Tools the upgrade removes. `null` when the old grant was not recorded. */
   removedEndpoints: string[] | null;
-  instructions: InstructionsState;
   /** Set when the one-click upgrade cannot reproduce the current settings. */
   blocker: UpgradeBlocker | null;
 }
@@ -110,17 +77,6 @@ export interface OperatorUpgradeAssessment {
 /** Whether a stored config is running an operator that could be upgraded at all. */
 function isLiveOperator(config: OperatorConfig | null | undefined): config is OperatorConfig {
   return Boolean(config?.enabled && config.agentId);
-}
-
-/**
- * Whether the operator's stored instructions are an untouched default, an edit,
- * or — on a config written before `promptBodyIsDefault` existed — unknowable.
- */
-export function instructionsState(config: OperatorConfig): InstructionsState {
-  if (config.promptBodyIsDefault === true) return "default";
-  if (config.promptBodyIsDefault === false) return "customized";
-  // Legacy config: equality with today's default is the only evidence there is.
-  return config.promptBody === defaultOperatorPromptBody(config.scope) ? "default" : "unknown";
 }
 
 /**
@@ -159,44 +115,7 @@ export function assessOperatorUpgrade(
     currentRevision: OPERATOR_REVISION,
     addedEndpoints: previous ? current.filter((e) => !previous.includes(e)) : null,
     removedEndpoints: previous ? previous.filter((e) => !current.includes(e)) : null,
-    instructions: instructionsState(config),
     blocker: upgradeBlocker(config),
-  };
-}
-
-/** What the admin chose to do with the instructions during an upgrade. */
-export type InstructionsChoice = "use-new-default" | "keep-current";
-
-export interface UpgradeRequest {
-  config: OperatorConfig;
-  apiKey: string;
-  baseUrl?: string;
-}
-
-/**
- * The activation request that upgrades this operator in one click: every admin
- * choice carried over, only the Manager-derived parts rebuilt.
- *
- * An upgrade is a REPLACEMENT, exactly like Reconfigure — `setup-api` only ever
- * creates, so the new operator gets a new agent id, passes every activation
- * check (spec, gate read-back, gate dry-run, background probes), and only then
- * retires the old one. That is deliberate: it reuses the one path that already
- * proves a new operator safe, rather than a second path that edits a live one.
- *
- * `null` when {@link upgradeBlocker} says the stored config cannot reproduce the
- * settings; the caller then opens the full form.
- */
-export function buildUpgradeRequest(
-  config: OperatorConfig,
-  choice: InstructionsChoice,
-): UpgradeRequest | null {
-  if (upgradeBlocker(config)) return null;
-  const promptBody =
-    choice === "use-new-default" ? defaultOperatorPromptBody(config.scope) : config.promptBody;
-  return {
-    config: { ...config, promptBody },
-    apiKey: config.credentialKey ? toVaultRef(config.credentialKey) : "",
-    baseUrl: config.llmBaseUrl?.trim() || undefined,
   };
 }
 

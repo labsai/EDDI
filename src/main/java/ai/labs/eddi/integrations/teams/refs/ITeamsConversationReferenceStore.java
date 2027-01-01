@@ -20,7 +20,7 @@ import java.util.Optional;
  * Connector itself vouched for. One row per (application, conversation); a
  * personal chat's row names its user, and is erased with that user's data.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 public interface ITeamsConversationReferenceStore {
 

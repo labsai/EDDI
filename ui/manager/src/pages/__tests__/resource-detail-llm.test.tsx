@@ -12,13 +12,29 @@ function renderLlmPage(id = "res1") {
   );
 }
 
+/** Expands the named group rows once the page has loaded them. */
+async function openGroups(user: ReturnType<typeof userEvent.setup>, ...groups: string[]) {
+  for (const group of groups) {
+    const toggle = await screen.findByTestId(`llm-group-${group}-toggle`);
+    if (toggle.getAttribute("aria-expanded") !== "true") await user.click(toggle);
+  }
+}
+
+/** Opens a section by its header; one that holds a value is open already. */
+async function openSection(user: ReturnType<typeof userEvent.setup>, section: "toolResponses" | "budget") {
+  await openGroups(user, section === "budget" ? "cost" : "tools");
+  const header = screen.getByTestId(`llm-section-${section}-toggle`);
+  if (header.getAttribute("aria-expanded") !== "true") await user.click(header);
+  expect(header).toHaveAttribute("aria-expanded", "true");
+}
+
 describe("LangChain Editor", () => {
   // ─── Basic Rendering ─────────────────────────────────────────
 
   it("renders LLM editor with tasks", async () => {
     renderLlmPage();
     await waitFor(() => {
-      expect(screen.getByTestId("llm-editor")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-editor")).toBeVisible();
     });
   });
 
@@ -56,6 +72,7 @@ describe("LangChain Editor", () => {
 
   it("renders enable built-in tools checkbox (checked)", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "tools", "context");
     await waitFor(() => {
       const checkboxes = screen.getAllByTestId("enable-builtin-tools");
       expect(checkboxes.length).toBeGreaterThan(0);
@@ -66,65 +83,78 @@ describe("LangChain Editor", () => {
   it("renders add task button", async () => {
     renderLlmPage();
     await waitFor(() => {
-      expect(screen.getByTestId("add-task-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("add-task-btn")).toBeVisible();
     });
   });
 
   it("renders form tab as default", async () => {
     renderLlmPage();
     await waitFor(() => {
-      expect(screen.getByTestId("form-view")).toBeInTheDocument();
+      expect(screen.getByTestId("form-view")).toBeVisible();
     });
   });
 
   it("renders add A2A agent button", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "tools");
     await waitFor(() => {
-      expect(screen.getByTestId("add-a2a-agent")).toBeInTheDocument();
+      expect(screen.getByTestId("add-a2a-agent")).toBeVisible();
     });
   });
 
   it("renders A2A agent config from mock data", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "tools");
     await waitFor(() => {
-      expect(screen.getByTestId("a2a-agent-0")).toBeInTheDocument();
+      expect(screen.getByTestId("a2a-agent-0")).toBeVisible();
     });
   });
 
   it("shows A2A Agents section header", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "tools");
     await waitFor(() => {
-      expect(screen.getByText("A2A Agents")).toBeInTheDocument();
+      expect(screen.getByText("A2A Agents")).toBeVisible();
     });
   });
 
   it("renders A2A agent URL from mock data", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "tools");
     await waitFor(() => {
       const urlInput = screen.getByDisplayValue("https://remote.example.com/a2a/agents/support");
-      expect(urlInput).toBeInTheDocument();
+      expect(urlInput).toBeVisible();
     });
   });
 
   it("renders A2A agent name from mock data", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "tools");
     await waitFor(() => {
       const nameInput = screen.getByDisplayValue("Support Agent");
-      expect(nameInput).toBeInTheDocument();
+      expect(nameInput).toBeVisible();
     });
   });
 
   it("renders model cascade section header", async () => {
     renderLlmPage();
+    // The collapsed group row names what it holds; opening it shows the section.
     await waitFor(() => {
-      expect(screen.getByText("Model Cascade")).toBeInTheDocument();
+      const summary = screen.getByTestId("llm-group-reliability-summary");
+      expect(summary).toBeVisible();
+      expect(summary).toHaveTextContent("Cheap model first (cascade)");
     });
+    await openGroups(userEvent.setup(), "reliability");
+    const header = screen.getByTestId("llm-section-cascade-toggle");
+    expect(header).toBeVisible();
+    expect(header).toHaveTextContent("Cheap model first (cascade)");
   });
 
   it("renders cascade enable toggle checked", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "reliability");
     await waitFor(() => {
-      expect(screen.getByTestId("cascade-enable")).toBeInTheDocument();
+      expect(screen.getByTestId("cascade-enable")).toBeVisible();
     });
     const toggle = screen.getByTestId("cascade-enable") as HTMLInputElement;
     expect(toggle.checked).toBe(true);
@@ -132,36 +162,55 @@ describe("LangChain Editor", () => {
 
   it("renders cascade step from mock data", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "reliability");
     await waitFor(() => {
-      expect(screen.getByDisplayValue("gpt-5.4-mini")).toBeInTheDocument();
+      const model = screen.getByTestId("cascade-step-model-0");
+      expect(model).toBeVisible();
+      expect(model).toHaveValue("gpt-5.4-mini");
     });
   });
 
   it("renders budget and costs section header", async () => {
     renderLlmPage();
+    // The collapsed group row names what it holds; opening it shows the section.
     await waitFor(() => {
-      expect(screen.getByText("Budget & Costs")).toBeInTheDocument();
+      const summary = screen.getByTestId("llm-group-cost-summary");
+      expect(summary).toBeVisible();
+      expect(summary).toHaveTextContent("Budget & Costs");
     });
+    await openGroups(userEvent.setup(), "cost");
+    const header = screen.getByTestId("llm-section-budget-toggle");
+    expect(header).toBeVisible();
+    expect(header).toHaveTextContent("Budget & Costs");
   });
 
   it("renders execution section header", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "cost");
     await waitFor(() => {
-      expect(screen.getByText("Execution")).toBeInTheDocument();
+      const header = screen.getByTestId("llm-section-toolLimits-toggle");
+      expect(header).toBeVisible();
+      expect(header).toHaveTextContent("Tool-call limits");
     });
   });
 
   it("renders retry section header", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "reliability");
     await waitFor(() => {
-      expect(screen.getByText("Retry Configuration")).toBeInTheDocument();
+      const header = screen.getByTestId("llm-section-retry-toggle");
+      expect(header).toBeVisible();
+      expect(header).toHaveTextContent("Retries");
     });
   });
 
   it("renders RAG section header", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "context");
     await waitFor(() => {
-      expect(screen.getByText("RAG (Knowledge Retrieval)")).toBeInTheDocument();
+      const header = screen.getByTestId("llm-section-rag-toggle");
+      expect(header).toBeVisible();
+      expect(header).toHaveTextContent("Knowledge lookup (RAG)");
     });
   });
 
@@ -170,14 +219,17 @@ describe("LangChain Editor", () => {
   it("renders Prompt Safety section header", async () => {
     renderLlmPage();
     await waitFor(() => {
-      expect(screen.getByText("Prompt Safety")).toBeInTheDocument();
+      const summary = screen.getByTestId("llm-group-safety-summary");
+      expect(summary).toBeVisible();
+      expect(summary).toHaveTextContent("Prompt Safety");
     });
   });
 
   it("renders counterweight toggle from mock data (enabled)", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "safety");
     await waitFor(() => {
-      expect(screen.getByTestId("counterweight-enabled")).toBeInTheDocument();
+      expect(screen.getByTestId("counterweight-enabled")).toBeVisible();
     });
     const toggle = screen.getByTestId("counterweight-enabled") as HTMLInputElement;
     expect(toggle.checked).toBe(true);
@@ -185,8 +237,9 @@ describe("LangChain Editor", () => {
 
   it("renders counterweight level dropdown with cautious selected", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "safety");
     await waitFor(() => {
-      expect(screen.getByTestId("counterweight-level")).toBeInTheDocument();
+      expect(screen.getByTestId("counterweight-level")).toBeVisible();
     });
     const select = screen.getByTestId("counterweight-level") as HTMLSelectElement;
     expect(select.value).toBe("cautious");
@@ -194,8 +247,9 @@ describe("LangChain Editor", () => {
 
   it("renders identity masking toggle (disabled by default)", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "safety");
     await waitFor(() => {
-      expect(screen.getByTestId("identity-masking-enabled")).toBeInTheDocument();
+      expect(screen.getByTestId("identity-masking-enabled")).toBeVisible();
     });
     const toggle = screen.getByTestId("identity-masking-enabled") as HTMLInputElement;
     expect(toggle.checked).toBe(false);
@@ -204,12 +258,13 @@ describe("LangChain Editor", () => {
   it("renders tool response strategy dropdown with truncate", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByText("Execution")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-toolResponses-toggle")).toBeVisible();
     });
-    await user.click(screen.getByText("Execution"));
+    await openSection(user, "toolResponses");
     await waitFor(() => {
-      expect(screen.getByTestId("tool-response-strategy")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-response-strategy")).toBeVisible();
     });
     const select = screen.getByTestId("tool-response-strategy") as HTMLSelectElement;
     expect(select.value).toBe("truncate");
@@ -220,62 +275,66 @@ describe("LangChain Editor", () => {
   it("renders httpCall RAG input when RAG section is expanded", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools", "context");
     await waitFor(() => {
-      expect(screen.getByText("RAG (Knowledge Retrieval)")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-rag-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByTestId("llm-section-rag-toggle"));
 
     await waitFor(() => {
-      expect(screen.getByTestId("httpcall-rag")).toBeInTheDocument();
+      expect(screen.getByTestId("httpcall-rag")).toBeVisible();
     });
   });
 
   it("renders enable-workflow-rag checkbox when RAG section is expanded", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "context");
     await waitFor(() => {
-      expect(screen.getByText("RAG (Knowledge Retrieval)")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-rag-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByTestId("llm-section-rag-toggle"));
 
     await waitFor(() => {
-      expect(screen.getByTestId("enable-workflow-rag")).toBeInTheDocument();
+      expect(screen.getByTestId("enable-workflow-rag")).toBeVisible();
     });
   });
 
   it("renders add KB reference button", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "context");
     await waitFor(() => {
-      expect(screen.getByText("RAG (Knowledge Retrieval)")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-rag-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByTestId("llm-section-rag-toggle"));
 
     await waitFor(() => {
-      expect(screen.getByTestId("add-kb-ref")).toBeInTheDocument();
+      expect(screen.getByTestId("add-kb-ref")).toBeVisible();
     });
   });
 
   it("adds a KB reference when button is clicked", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "context");
     await waitFor(() => {
-      expect(screen.getByText("RAG (Knowledge Retrieval)")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-rag-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByTestId("llm-section-rag-toggle"));
 
     await waitFor(() => {
-      expect(screen.getByTestId("add-kb-ref")).toBeInTheDocument();
+      expect(screen.getByTestId("add-kb-ref")).toBeVisible();
     });
 
     await user.click(screen.getByTestId("add-kb-ref"));
 
     await waitFor(() => {
-      expect(screen.getByTestId("kb-name-0")).toBeInTheDocument();
+      expect(screen.getByTestId("kb-name-0")).toBeVisible();
     });
   });
 
@@ -285,7 +344,7 @@ describe("LangChain Editor", () => {
     const user = userEvent.setup();
     renderLlmPage();
     await waitFor(() => {
-      expect(screen.getByTestId("add-task-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("add-task-btn")).toBeVisible();
     });
 
     const initialTasks = screen.getAllByTestId("llm-task-editor").length;
@@ -317,21 +376,22 @@ describe("LangChain Editor", () => {
     const user = userEvent.setup();
     renderLlmPage();
     await waitFor(() => {
-      expect(screen.getByTestId("tab-json")).toBeInTheDocument();
+      expect(screen.getByTestId("tab-json")).toBeVisible();
     });
 
     await user.click(screen.getByTestId("tab-json"));
 
     await waitFor(() => {
-      expect(screen.getByTestId("json-view")).toBeInTheDocument();
+      expect(screen.getByTestId("json-view")).toBeVisible();
     });
   });
 
   it("changing counterweight level dropdown to strict", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "safety");
     await waitFor(() => {
-      expect(screen.getByTestId("counterweight-level")).toBeInTheDocument();
+      expect(screen.getByTestId("counterweight-level")).toBeVisible();
     });
 
     const select = screen.getByTestId("counterweight-level") as HTMLSelectElement;
@@ -345,8 +405,9 @@ describe("LangChain Editor", () => {
   it("toggling identity masking enables it", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "safety");
     await waitFor(() => {
-      expect(screen.getByTestId("identity-masking-enabled")).toBeInTheDocument();
+      expect(screen.getByTestId("identity-masking-enabled")).toBeVisible();
     });
 
     const toggle = screen.getByTestId("identity-masking-enabled") as HTMLInputElement;
@@ -362,8 +423,9 @@ describe("LangChain Editor", () => {
   it("toggling counterweight to disabled", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "safety");
     await waitFor(() => {
-      expect(screen.getByTestId("counterweight-enabled")).toBeInTheDocument();
+      expect(screen.getByTestId("counterweight-enabled")).toBeVisible();
     });
 
     const toggle = screen.getByTestId("counterweight-enabled") as HTMLInputElement;
@@ -389,15 +451,16 @@ describe("LangChain Editor", () => {
     await user.type(descInput, "Changed description");
 
     await waitFor(() => {
-      expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument();
+      expect(screen.getByTestId("dirty-indicator")).toBeVisible();
     });
   });
 
   it("renders add A2A agent button and clicking it adds an agent row", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByTestId("add-a2a-agent")).toBeInTheDocument();
+      expect(screen.getByTestId("add-a2a-agent")).toBeVisible();
     });
 
     const initialAgents = screen.getAllByTestId(/^a2a-agent-/).length;
@@ -411,12 +474,13 @@ describe("LangChain Editor", () => {
   it("changing tool response strategy to paginate", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByText("Execution")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-toolResponses-toggle")).toBeVisible();
     });
-    await user.click(screen.getByText("Execution"));
+    await openSection(user, "toolResponses");
     await waitFor(() => {
-      expect(screen.getByTestId("tool-response-strategy")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-response-strategy")).toBeVisible();
     });
 
     const select = screen.getByTestId("tool-response-strategy") as HTMLSelectElement;
@@ -432,6 +496,7 @@ describe("LangChain Editor", () => {
   it("disables built-in tools checkbox and hides tool selection", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools", "context");
     await waitFor(() => {
       const checkboxes = screen.getAllByTestId("enable-builtin-tools");
       expect((checkboxes[0] as HTMLInputElement).checked).toBe(true);
@@ -449,8 +514,9 @@ describe("LangChain Editor", () => {
   it("switches to Select Specific tool mode and shows tool chips", async () => {
     userEvent.setup();
     renderLlmPage();
+    await openGroups(userEvent.setup(), "tools");
     await waitFor(() => {
-      expect(screen.getByTestId("tool-mode-specific")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-mode-specific")).toBeVisible();
     });
 
     // Mock data has builtInToolsWhitelist: ["calculator", "datetime"]
@@ -459,30 +525,32 @@ describe("LangChain Editor", () => {
     expect(specificBtn.getAttribute("aria-checked")).toBe("true");
 
     // The tool chip for "calculator" should be visible and pressed
-    expect(screen.getByTestId("tool-chip-calculator")).toBeInTheDocument();
+    expect(screen.getByTestId("tool-chip-calculator")).toBeVisible();
     expect(screen.getByTestId("tool-chip-calculator").getAttribute("aria-pressed")).toBe("true");
   });
 
   it("clicking All Tools mode clears built-in tool whitelist", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByTestId("tool-mode-all")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-mode-all")).toBeVisible();
     });
 
     await user.click(screen.getByTestId("tool-mode-all"));
 
     await waitFor(() => {
       // All tools info callout should now be visible
-      expect(screen.getByTestId("all-tools-info")).toBeInTheDocument();
+      expect(screen.getByTestId("all-tools-info")).toBeVisible();
     });
   });
 
   it("toggles a tool chip off and on in specific mode", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByTestId("tool-chip-calculator")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-chip-calculator")).toBeVisible();
     });
 
     // Calculator should be selected (aria-pressed=true)
@@ -502,8 +570,9 @@ describe("LangChain Editor", () => {
   it("cannot deselect the last whitelisted tool", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByTestId("tool-chip-calculator")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-chip-calculator")).toBeVisible();
     });
 
     // Mock whitelist is ["calculator", "datetime"]; drop datetime first.
@@ -524,8 +593,9 @@ describe("LangChain Editor", () => {
   it("unchecks enable-httpcall-tools checkbox", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools", "context");
     await waitFor(() => {
-      expect(screen.getByTestId("enable-httpcall-tools")).toBeInTheDocument();
+      expect(screen.getByTestId("enable-httpcall-tools")).toBeVisible();
     });
 
     const checkbox = screen.getByTestId("enable-httpcall-tools") as HTMLInputElement;
@@ -541,8 +611,9 @@ describe("LangChain Editor", () => {
   it("unchecks enable-mcpcall-tools checkbox", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools", "context");
     await waitFor(() => {
-      expect(screen.getByTestId("enable-mcpcall-tools")).toBeInTheDocument();
+      expect(screen.getByTestId("enable-mcpcall-tools")).toBeVisible();
     });
 
     const checkbox = screen.getByTestId("enable-mcpcall-tools") as HTMLInputElement;
@@ -559,7 +630,7 @@ describe("LangChain Editor", () => {
     const user = userEvent.setup();
     renderLlmPage();
     await waitFor(() => {
-      expect(screen.getByTestId("system-prompt-preview-toggle")).toBeInTheDocument();
+      expect(screen.getByTestId("system-prompt-preview-toggle")).toBeVisible();
     });
 
     // Initially in edit mode
@@ -575,30 +646,32 @@ describe("LangChain Editor", () => {
   it("expands Budget & Costs section and shows cost tracking fields", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "cost");
     await waitFor(() => {
-      expect(screen.getByText("Budget & Costs")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-budget-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("Budget & Costs"));
+    await openSection(user, "budget");
 
     await waitFor(() => {
       // Verify cost tracking and tool caching labels are visible
-      expect(screen.getByText("Cost Tracking")).toBeInTheDocument();
-      expect(screen.getByText("Tool Caching")).toBeInTheDocument();
+      expect(screen.getByText("Cost Tracking")).toBeVisible();
+      expect(screen.getByText("Tool Caching")).toBeVisible();
     });
   });
 
   it("expands Execution section without the removed parallel execution control", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "cost");
     await waitFor(() => {
-      expect(screen.getByText("Execution")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-toolLimits-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("Execution"));
+    await user.click(screen.getByTestId("llm-section-toolLimits-toggle"));
 
     await waitFor(() => {
-      expect(screen.getByText("Max Tool Iterations")).toBeInTheDocument();
+      expect(screen.getByText("Max Tool Iterations")).toBeVisible();
     });
     // enableParallelExecution / parallelExecutionTimeoutMs were removed from
     // LlmConfiguration.Task and are read by nothing, so no control is offered.
@@ -609,22 +682,24 @@ describe("LangChain Editor", () => {
   it("sets counterweight level to strict and shows strict info note", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "safety");
     await waitFor(() => {
-      expect(screen.getByTestId("counterweight-level")).toBeInTheDocument();
+      expect(screen.getByTestId("counterweight-level")).toBeVisible();
     });
 
     await user.selectOptions(screen.getByTestId("counterweight-level"), "strict");
 
     await waitFor(() => {
       // Strict mode should show the info warning about batch execution downgrade
-      expect(screen.getByText(/automatically downgraded to Cautious/)).toBeInTheDocument();
+      expect(screen.getByText(/automatically downgraded to Cautious/)).toBeVisible();
     });
   });
 
   it("renders counterweight placement dropdown with suffix selected", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "safety");
     await waitFor(() => {
-      expect(screen.getByTestId("counterweight-placement")).toBeInTheDocument();
+      expect(screen.getByTestId("counterweight-placement")).toBeVisible();
     });
     const select = screen.getByTestId("counterweight-placement") as HTMLSelectElement;
     expect(select.value).toBe("suffix");
@@ -633,8 +708,9 @@ describe("LangChain Editor", () => {
   it("changes counterweight placement to prefix", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "safety");
     await waitFor(() => {
-      expect(screen.getByTestId("counterweight-placement")).toBeInTheDocument();
+      expect(screen.getByTestId("counterweight-placement")).toBeVisible();
     });
 
     await user.selectOptions(screen.getByTestId("counterweight-placement"), "prefix");
@@ -646,22 +722,24 @@ describe("LangChain Editor", () => {
 
   it("renders pre/post instructions section", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "advanced");
     await waitFor(() => {
-      expect(screen.getByText("Pre/Post Instructions")).toBeInTheDocument();
+      expect(screen.getByText("Before and after each reply")).toBeVisible();
     });
   });
 
   it("renders tool response default chars input", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByText("Execution")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-toolResponses-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("Execution"));
+    await openSection(user, "toolResponses");
 
     await waitFor(() => {
-      expect(screen.getByTestId("tool-response-default-chars")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-response-default-chars")).toBeVisible();
     });
     const input = screen.getByTestId("tool-response-default-chars") as HTMLInputElement;
     expect(input.value).toBe("50000");
@@ -669,8 +747,9 @@ describe("LangChain Editor", () => {
 
   it("renders tool sources info callout when both sources enabled", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "tools");
     await waitFor(() => {
-      expect(screen.getByTestId("tool-sources-info")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-sources-info")).toBeVisible();
     });
   });
 
@@ -707,42 +786,47 @@ describe("LangChain Editor", () => {
   it("renders action tags from mock data (help, chat)", async () => {
     renderLlmPage();
     await waitFor(() => {
-      expect(screen.getByText("help")).toBeInTheDocument();
-      expect(screen.getByText("chat")).toBeInTheDocument();
+      expect(screen.getByText("help")).toBeVisible();
+      expect(screen.getByText("chat")).toBeVisible();
     });
   });
 
   it("renders tool URI from mock data", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "tools");
     await waitFor(() => {
-      expect(screen.getByDisplayValue("eddi://ai.labs.apicalls/apicallstore/apicalls/weather?version=1")).toBeInTheDocument();
+      expect(screen.getByDisplayValue("eddi://ai.labs.apicalls/apicallstore/apicalls/weather?version=1")).toBeVisible();
     });
   });
 
   it("selecting summarize strategy shows summarizer model input", async () => {
     const user = userEvent.setup();
     renderLlmPage();
+    await openGroups(user, "tools");
     await waitFor(() => {
-      expect(screen.getByText("Execution")).toBeInTheDocument();
+      expect(screen.getByTestId("llm-section-toolResponses-toggle")).toBeVisible();
     });
 
-    await user.click(screen.getByText("Execution"));
+    await openSection(user, "toolResponses");
 
     await waitFor(() => {
-      expect(screen.getByTestId("tool-response-strategy")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-response-strategy")).toBeVisible();
     });
 
     await user.selectOptions(screen.getByTestId("tool-response-strategy"), "summarize");
 
     await waitFor(() => {
-      expect(screen.getByText("Summarizer Model")).toBeInTheDocument();
+      expect(screen.getByText("Summarizer Model")).toBeVisible();
     });
   });
 
   it("renders memory section header", async () => {
     renderLlmPage();
+    await openGroups(userEvent.setup(), "context");
     await waitFor(() => {
-      expect(screen.getByText("Conversation Memory")).toBeInTheDocument();
+      const header = screen.getByTestId("llm-section-summary-toggle");
+      expect(header).toBeVisible();
+      expect(header).toHaveTextContent("Summarize older turns");
     });
   });
 });

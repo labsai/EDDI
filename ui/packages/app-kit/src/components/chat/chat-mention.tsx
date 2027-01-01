@@ -51,7 +51,7 @@ export function MentionListbox({
               {option.name}
             </span>
             <span className="shrink-0 text-[10px] uppercase tracking-wide">
-              {option.kind === "team" ? t("chat.mention.team", "Team") : t("chat.mention.agent", "Agent")}
+              {option.kind === "team" ? t("chat.mention.team", "Agent team") : t("chat.mention.agent", "Agent")}
             </span>
           </li>
         );
@@ -81,7 +81,7 @@ export function MentionTargetChip({
         <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
         <span className="truncate" dir="auto">
           {target.kind === "team"
-            ? t("chat.mention.handOffToTeam", "Hand over to the team {{name}}", { name: target.name })
+            ? t("chat.mention.handOffToTeam", "Hand over to the agent team {{name}}", { name: target.name })
             : t("chat.mention.handOffToAgent", "Hand over to {{name}}", { name: target.name })}
         </span>
       </span>

@@ -74,6 +74,39 @@ class SourceConnectionAccessTest {
         return source;
     }
 
+    static IngestionSource sharePointSource(String connection) {
+        var library = new IngestionSource.Microsoft365FilesSource();
+        library.setConnection(connection);
+        library.setSite("contoso.sharepoint.com:/sites/HR");
+        var source = new IngestionSource();
+        source.setId("src-sharepoint");
+        source.setName("policies");
+        source.setType(IngestionSource.TYPE_MICROSOFT_365_FILES);
+        source.setMicrosoft365Files(library);
+        return source;
+    }
+
+    @Test
+    @DisplayName("a SharePoint source needs USE on its connection, and the refusal names its own field")
+    void sharePointConnectionIsChecked() {
+        assertEquals(Optional.empty(), access.refusalFor(sharePointSource(ALLOWED)));
+        verify(accessGuard).requireUseAccess(ALLOWED_ID, "connection");
+
+        String refusal = access.refusalFor(sharePointSource(FORBIDDEN)).orElseThrow();
+        assertTrue(refusal.startsWith("microsoft365Files.connection of source 'policies'"), refusal);
+        assertThrows(ForbiddenException.class, () -> access.requireMayUse(sharePointSource(FORBIDDEN)));
+    }
+
+    @Test
+    @DisplayName("a source switched away from SharePoint does not need the connection its old block names")
+    void leftoverSharePointBlockOnAnotherTypeIsIgnored() throws Exception {
+        IngestionSource source = sharePointSource(FORBIDDEN);
+        source.setType(IngestionSource.TYPE_UPLOAD);
+
+        assertEquals(Optional.empty(), access.refusalFor(source));
+        verify(connectionStore, never()).idOfName(anyString(), anyString());
+    }
+
     @Test
     @DisplayName("a connection the caller may use passes")
     void usableConnectionPasses() {
@@ -88,6 +121,7 @@ class SourceConnectionAccessTest {
 
         assertTrue(refusal.isPresent());
         assertTrue(refusal.get().contains(FORBIDDEN), refusal.get());
+        assertTrue(refusal.get().startsWith("googleDrive.connection of source 'handbook'"), refusal.get());
         assertThrows(ForbiddenException.class, () -> access.requireMayUse(driveSource(FORBIDDEN)));
     }
 

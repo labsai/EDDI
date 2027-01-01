@@ -79,7 +79,7 @@ describe("useCommandPalette", () => {
     act(() => {
       useCommandPalette.getState().addRecentPage("/agents", "Agents");
     });
-    const stored = localStorage.getItem("eddi-recent-pages");
+    const stored = localStorage.getItem("eddi-recent-pages:anonymous");
     expect(stored).toBeTruthy();
     const parsed = JSON.parse(stored!);
     expect(parsed).toHaveLength(1);

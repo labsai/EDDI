@@ -10,23 +10,33 @@ import ai.labs.eddi.engine.audit.AuditVerificationStatus;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.audit.model.AuditVerificationReport.ChainStatus;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
+import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * Unit tests for {@link RestAuditStore} — verifies correct delegation to
@@ -46,6 +56,9 @@ class RestAuditStoreTest {
     @BeforeEach
     void setUp() {
         auditStore = mock(IAuditStore.class);
+        // Chain verification reads in chain order; the interface's default delegates to
+        // getEntries, which the tests below stub.
+        when(auditStore.getEntriesInChainOrder(anyString(), anyInt(), anyInt())).thenCallRealMethod();
         auditLedgerService = mock(AuditLedgerService.class);
         when(auditLedgerService.isSigningEnabled()).thenReturn(true);
         // The sweep asks the service for one budget and passes it to every entry.
@@ -158,6 +171,163 @@ class RestAuditStoreTest {
                 "a pre-v4 INVALID is usually unrecoverable legacy payload, not tampering");
         assertEquals("v4", report.problems().get(1).hmacVersion(),
                 "a v4 INVALID is the alarm — something touched a row this release wrote");
+    }
+
+    private static AuditEntry unsignedAt(String id, long sequence, Instant timestamp) {
+        return new AuditEntry(id, "conv-1", "agent-1", 1, "user-1", "production", 0, "task-1", "test-type", 0, 42L, null, null, null, null,
+                List.of("greet"), 0.0, timestamp, null, null, sequence);
+    }
+
+    /** The service's verdict on a row by whether it carries a signature. */
+    private void verifyBySignature() {
+        when(auditLedgerService.verifyEntry(any(), any())).thenAnswer(call -> call.<AuditEntry>getArgument(0).hmac() == null
+                ? AuditVerificationStatus.UNSIGNED
+                : AuditVerificationStatus.VALID);
+    }
+
+    @Test
+    @DisplayName("an entry without a signature after a signed one of its conversation is reported as tampering")
+    void unsignedAfterSigned() {
+        verifyBySignature();
+        when(auditStore.getEntries("conv-1", 0, 1000))
+                .thenReturn(List.of(entryAt("id-0", 0), unsignedAt("id-1", 1, Instant.EPOCH), entryAt("id-2", 2)));
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertTrue(report.tamperingSuspected());
+        assertEquals(1, report.invalid());
+        assertEquals(0, report.unsigned());
+        assertEquals("SIGNATURE_REMOVED", report.problems().getFirst().status().name());
+    }
+
+    @Test
+    @DisplayName("a signed row with a sequence number that is never given out does not make older rows suspicious")
+    void impossibleSequenceNumberSaysNothing() {
+        verifyBySignature();
+        when(auditStore.getEntries("conv-1", 0, 1000))
+                .thenReturn(List.of(entryAt("id-odd", -5), unsignedAt("id-old", AuditEntry.UNSEQUENCED, Instant.EPOCH)));
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertEquals(1, report.unsigned());
+        assertEquals(0, report.invalid());
+    }
+
+    @Test
+    @DisplayName("an entry without a signature written after signing began is reported, an older one is not")
+    void unsignedAfterSigningBegan() {
+        verifyBySignature();
+        Instant began = Instant.parse("2026-01-01T00:00:00Z");
+        when(auditLedgerService.signingSince()).thenReturn(Optional.of(began));
+        when(auditStore.getEntries("conv-1", 0, 1000))
+                .thenReturn(List.of(unsignedAt("id-0", 0, began.minusSeconds(1)), unsignedAt("id-1", 1, began.plusSeconds(1))));
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertEquals(1, report.unsigned());
+        assertEquals(1, report.invalid());
+        assertTrue(report.tamperingSuspected());
+    }
+
+    @Test
+    @DisplayName("entries written before the first signed one stay unsigned, a redacted one included")
+    void unsignedBeforeSigned() {
+        verifyBySignature();
+        var redacted = unsignedAt("id-1", 1, Instant.EPOCH)
+                .withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, Map.of("integrityBeforeRedaction", "UNSIGNED")), null, null, null);
+        when(auditStore.getEntries("conv-1", 0, 1000))
+                .thenReturn(List.of(unsignedAt("id-0", 0, Instant.EPOCH), redacted, entryAt("id-2", 2)));
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertFalse(report.tamperingSuspected());
+        assertEquals(2, report.unsigned());
+    }
+
+    @Test
+    @DisplayName("the signed entry before one without a signature is found outside the page, too, with one question per conversation")
+    void signedBeforeThePage() {
+        verifyBySignature();
+        when(auditStore.firstSignedSequences(List.of("conv-1"))).thenReturn(Map.of("conv-1", 3L));
+        when(auditStore.getEntries("conv-1", 0, 3))
+                .thenReturn(List.of(unsignedAt("id-9", 9, Instant.EPOCH), entryAt("id-8", 8), unsignedAt("id-7", 7, Instant.EPOCH)));
+        when(auditStore.getEntriesByAgent("agent-1", null, 0, 3))
+                .thenReturn(
+                        List.of(unsignedAt("id-4", 4, Instant.EPOCH), unsignedAt("id-3", 3, Instant.EPOCH), unsignedAt("id-2", 2, Instant.EPOCH)));
+
+        var page = restAuditStore.verifyConversation("conv-1", 0, 3);
+        assertEquals(2, page.invalid());
+        assertEquals(0, page.unsigned());
+        verify(auditStore, times(1)).firstSignedSequences(any());
+
+        var agent = restAuditStore.verifyAgent("agent-1", null, 0, 3);
+        assertEquals(1, agent.invalid());
+        assertEquals("id-4", agent.problems().getFirst().entryId());
+        assertEquals(2, agent.unsigned());
+        verify(auditStore, times(2)).firstSignedSequences(any());
+    }
+
+    @Test
+    @DisplayName("a sweep over many conversations asks for their first signed entries in batches, and every one is judged")
+    void firstSignedEntriesInBatches() {
+        verifyBySignature();
+        int conversations = 2 * RestAuditStore.FIRST_SIGNED_BATCH + 1;
+        List<AuditEntry> entries = new ArrayList<>();
+        for (int i = 0; i < conversations; i++) {
+            entries.add(unsignedIn("conv-" + i, 6));
+            entries.add(unsignedIn("conv-" + i, 5));
+        }
+        when(auditStore.getEntriesByAgent("agent-1", null, 0, 1000)).thenReturn(entries);
+        // Every second conversation has a signed entry at 5: only what follows it
+        // counts.
+        when(auditStore.firstSignedSequences(any())).thenAnswer(call -> call.<Collection<String>>getArgument(0).stream()
+                .filter(id -> Integer.parseInt(id.substring(5)) % 2 == 0).collect(Collectors.toMap(id -> id, id -> 5L)));
+
+        var report = restAuditStore.verifyAgent("agent-1", null, 0, 1000);
+
+        assertEquals(RestAuditStore.FIRST_SIGNED_BATCH + 1, report.invalid());
+        assertEquals(2 * conversations - report.invalid(), report.unsigned());
+        ArgumentCaptor<Collection<String>> asked = ArgumentCaptor.captor();
+        verify(auditStore, times(3)).firstSignedSequences(asked.capture());
+        assertEquals(List.of(100, 100, 1), asked.getAllValues().stream().map(Collection::size).toList());
+        assertEquals(conversations, asked.getAllValues().stream().flatMap(Collection::stream).distinct().count());
+    }
+
+    private static AuditEntry unsignedIn(String conversationId, long sequence) {
+        return new AuditEntry(conversationId + "-" + sequence, conversationId, "agent-1", 1, "user-1", "production", 0, "task-1", "test-type", 0,
+                42L, null, null, null, null, List.of("greet"), 0.0, Instant.EPOCH, null, null, sequence);
+    }
+
+    @Test
+    @DisplayName("the store is not asked for a signed entry when the page decides")
+    void pageDecides() {
+        verifyBySignature();
+        when(auditStore.getEntries("conv-1", 0, 3)).thenReturn(List.of(unsignedAt("id-1", 1, Instant.EPOCH), entryAt("id-0", 0)));
+        when(auditStore.getEntries("conv-1", 1, 3))
+                .thenReturn(List.of(unsignedAt("id-0", 0, Instant.EPOCH), unsignedAt("id-x", AuditEntry.UNSEQUENCED, Instant.EPOCH)));
+
+        assertEquals(1, restAuditStore.verifyConversation("conv-1", 0, 3).invalid());
+        assertEquals(2, restAuditStore.verifyConversation("conv-1", 1, 3).unsigned());
+        verify(auditStore, never()).firstSignedSequences(any());
+    }
+
+    /**
+     * scheduling-alerts-audit-2: chain verification pages in sequence order. With
+     * the interface default stubbed through to getEntries, reverting the store call
+     * to timestamp-ordered getEntries failed no test.
+     */
+    @Test
+    @DisplayName("conversation verification reads in chain order, never in timestamp order")
+    void verificationReadsInChainOrder() {
+        var entry = entryAt("id-1", 0);
+        reset(auditStore);
+        when(auditStore.getEntriesInChainOrder("conv-1", 0, 1000)).thenReturn(List.of(entry));
+        when(auditStore.countByConversation("conv-1")).thenReturn(1L);
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertEquals(1, report.entriesChecked());
+        verify(auditStore, never()).getEntries(anyString(), anyInt(), anyInt());
     }
 
     /**
@@ -655,5 +825,57 @@ class RestAuditStoreTest {
         restAuditStore.getAdminActions("", 0, 0);
 
         verify(auditStore).getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, null, 0, 100);
+    }
+
+    @Test
+    @DisplayName("the team-library listing selects by actor and document in the store: a reference is hashed, a documentId taken as given")
+    void documentLibraryRecords_filters() {
+        String reference = "6560a1b2c3d4e5f6a7b8c9d0";
+        String documentId = DocumentLibraryAudit.documentId(reference);
+        var expected = List.of(sampleEntry());
+        when(auditStore.getEntriesByTask(DocumentLibraryAudit.TASK_ID, "ann", documentId, 0, 1_000)).thenReturn(expected);
+
+        assertEquals(expected, restAuditStore.getDocumentLibraryRecords(" ann ", " " + reference + " ", " ", -5, 5_000));
+        assertEquals(expected, restAuditStore.getDocumentLibraryRecords("ann", null, documentId.toUpperCase(Locale.ROOT), 0, 1_000));
+        assertEquals(expected, restAuditStore.getDocumentLibraryRecords("ann", reference, documentId, 0, 1_000));
+        restAuditStore.getDocumentLibraryRecords("", "", null, 3, 0);
+
+        verify(auditStore).getEntriesByTask(DocumentLibraryAudit.TASK_ID, null, null, 3, 100);
+    }
+
+    @Test
+    @DisplayName("a documentId that is none, or one that contradicts the reference, is a 400 and reads nothing")
+    void documentLibraryRecords_badFilter() {
+        String other = DocumentLibraryAudit.documentId("another");
+        for (String bad : List.of("6560a1b2c3d4e5f6a7b8c9d0", "z".repeat(32), "0".repeat(33))) {
+            assertThrows(BadRequestException.class, () -> restAuditStore.getDocumentLibraryRecords(null, null, bad, 0, 10), bad);
+            assertThrows(BadRequestException.class, () -> restAuditStore.verifyDocumentLibraryRecords(null, null, bad, 0, 10), bad);
+        }
+        assertThrows(BadRequestException.class, () -> restAuditStore.getDocumentLibraryRecords(null, "ref", other, 0, 10));
+        verifyNoInteractions(auditStore);
+    }
+
+    @Test
+    @DisplayName("records without a conversation are verified one by one, with no chain verdict, under the listing's filters")
+    void verifyRecordsWithoutConversation() {
+        when(auditLedgerService.isSigningEnabled()).thenReturn(true);
+        var entry = sampleEntry();
+        String documentId = DocumentLibraryAudit.documentId("ref");
+        when(auditStore.getEntriesByTask(DocumentLibraryAudit.TASK_ID, "ann", documentId, 0, 1_000)).thenReturn(List.of(entry));
+        when(auditStore.getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, "root", 0, 10_000)).thenReturn(List.of(entry, entry));
+        when(auditLedgerService.verifyEntry(any(), any())).thenReturn(AuditVerificationStatus.VALID, AuditVerificationStatus.VALID,
+                AuditVerificationStatus.INVALID);
+
+        var library = restAuditStore.verifyDocumentLibraryRecords("ann", "ref", null, -1, 0);
+        var admin = restAuditStore.verifyAdminActions("root", 0, 1_000_000);
+
+        assertEquals(1, library.valid());
+        assertEquals(ChainStatus.NOT_APPLICABLE, library.chainStatus());
+        assertEquals("ai.labs.documents.library", library.scopeId());
+        assertTrue(library.intact());
+        assertEquals(2, admin.entriesChecked());
+        assertEquals(1, admin.invalid());
+        assertEquals("ai.labs.admin", admin.scopeId());
+        assertTrue(admin.tamperingSuspected());
     }
 }

@@ -1,12 +1,15 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bell, BellOff, Hand } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { AppLink } from "@eddi/app-kit/components/shared/app-link";
-import { cn } from "@eddi/app-kit/lib/utils";
+import { cn, formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import { useWorkforceApprovals } from "@/hooks/use-workforce-approvals";
 import { useBrowserNotices } from "@/hooks/use-browser-notices";
 import { MANAGER_APPROVALS_HREF, type ApprovalItem } from "@/lib/workforce-approvals";
+
+// Loaded with the panel, not with the topbar (bundle budget).
+const ApprovalSubject = lazy(() => import("./approval-subject").then((m) => ({ default: m.ApprovalSubject })));
 
 /**
  * The topbar's "waiting on a human" control (T2.3), on every viewport: a count
@@ -158,6 +161,12 @@ function ApprovalSection({
               data-testid={`workforce-approval-${item.conversationId}`}
             >
               <span className="text-foreground">{itemTitle(item, t)}</span>
+              {/* Which one: rows of the same kind read identically without it. */}
+              <span className="truncate text-xs text-foreground/80" data-testid="workforce-approval-subject">
+                <Suspense fallback={formatRelativeTime(item.pausedAt)}>
+                  <ApprovalSubject item={item} />
+                </Suspense>
+              </span>
               <span className="text-xs text-muted-foreground">{deadlineText(item, locale, t)}</span>
             </AppLink>
           </li>
@@ -170,9 +179,9 @@ function ApprovalSection({
 type Translate = ReturnType<typeof useTranslation>["t"];
 
 function itemTitle(item: ApprovalItem, t: Translate): string {
-  if (item.humanTurn) return t("Workforce.approvals.humanTurn", "Team session waiting for a human member");
+  if (item.humanTurn) return t("Workforce.approvals.humanTurn", "Team discussion waiting for a human member");
   return item.surface === "group"
-    ? t("Workforce.approvals.team", "Team session waiting for approval")
+    ? t("Workforce.approvals.team", "Team discussion waiting for approval")
     : t("Workforce.approvals.chat", "Chat waiting for approval");
 }
 
@@ -209,10 +218,10 @@ function BrowserNoticesToggle() {
       {state === "on" ? <Bell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <BellOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
       <span className="flex-1">
         {state === "on"
-          ? t("Workforce.notices.browserOn", "Browser notifications are on for finished jobs and teams.")
+          ? t("Workforce.notices.browserOn", "Browser notifications are on for finished jobs and team discussions.")
           : state === "blocked"
             ? t("Workforce.notices.browserBlocked", "Your browser blocks notifications from this site.")
-            : t("Workforce.notices.browserOff", "Get a browser notification when a job or team finishes.")}
+            : t("Workforce.notices.browserOff", "Get a browser notification when a job or team discussion finishes.")}
       </span>
       {state === "on" && (
         <Button variant="ghost" size="sm" onClick={disable} data-testid="workforce-browser-notices-off">

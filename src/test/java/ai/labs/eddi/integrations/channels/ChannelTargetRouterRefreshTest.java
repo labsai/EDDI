@@ -7,8 +7,10 @@ package ai.labs.eddi.integrations.channels;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
+import ai.labs.eddi.configs.channels.ChannelIntegrationsChanged;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelKeyProof;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -30,6 +32,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -109,6 +112,21 @@ class ChannelTargetRouterRefreshTest {
         }).when(descriptorStore).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
 
         router.resolveTarget("slack", CHANNEL_ID, "hello");
+        router.resolveTarget("slack", CHANNEL_ID, "hello");
+
+        verify(descriptorStore, times(2)).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("a channel integration saved on this node is served at once, not after the 60 s refresh (rt681 channels L2)")
+    void integrationChangeMarksTheCacheStale() throws Exception {
+        setupNewStyleConfig(CHANNEL_ID, "xoxb-original", "signing-original");
+
+        router.resolveTarget("slack", CHANNEL_ID, "hello");
+        router.resolveTarget("slack", CHANNEL_ID, "hello");
+        verify(descriptorStore, times(1)).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
+
+        router.onIntegrationsChanged(new ChannelIntegrationsChanged(CHANNEL_CONFIG_ID));
         router.resolveTarget("slack", CHANNEL_ID, "hello");
 
         verify(descriptorStore, times(2)).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
@@ -568,6 +586,17 @@ class ChannelTargetRouterRefreshTest {
         }
 
         @Test
+        @DisplayName("the copy keeps the proof a save recorded, so a saved binding is accepted with an empty cache")
+        void copiesKeyProof() throws Exception {
+            var original = setupNewStyleConfig(CHANNEL_ID, "token", "secret");
+            original.setKeyProof(new ChannelKeyProof("digest", Instant.EPOCH));
+
+            ChannelIntegrationConfiguration copy = router.getIntegration("slack", CHANNEL_ID).orElseThrow();
+
+            assertEquals(original.getKeyProof(), copy.getKeyProof());
+        }
+
+        @Test
         @DisplayName("the copy keeps emailControl, as its own object")
         void copiesEmailControl() throws Exception {
             var original = setupNewStyleConfig(CHANNEL_ID, "token", "secret");
@@ -823,6 +852,11 @@ class ChannelTargetRouterRefreshTest {
             assertEquals("locked-target", result.target().getName());
             assertEquals("xoxb-leg", result.legacyBotToken());
             assertEquals("sign-leg", result.legacySigningSecret());
+
+            // What the adoption of an older thread mapping goes by, in a channel only a
+            // legacy connector serves.
+            assertTrue(router.isChannelOwned("slack", CHANNEL_ID));
+            assertEquals("legacy:" + CHANNEL_ID, router.signerKeyOf(router.threadRoute("slack", CHANNEL_ID, target)));
         }
 
         @Test
@@ -1250,6 +1284,18 @@ class ChannelTargetRouterRefreshTest {
             when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production)).thenThrow(new RuntimeException("down"));
 
             assertThrows(IllegalStateException.class, () -> router.isServedByLegacyConnector("slack", "C0ANY"));
+            assertThrows(IllegalStateException.class, () -> router.agentsWithLegacySlackConnector((agentId, settings) -> true));
+        }
+
+        @Test
+        @DisplayName("agentsWithLegacySlackConnector names every agent whose connector matches, by the settings as stored")
+        void agentsByConnectorSettings() throws Exception {
+            setupLegacyAgent("aabbccddeeff112233445501", "C0ONE", "${vault:bot}", "${vault:sign}", null);
+
+            assertEquals(Set.of("aabbccddeeff112233445501"),
+                    router.agentsWithLegacySlackConnector((agentId, settings) -> "aabbccddeeff112233445501".equals(agentId)
+                            && "${vault:sign}".equals(settings.get("signingSecret"))));
+            assertEquals(Set.of(), router.agentsWithLegacySlackConnector((agentId, settings) -> "other".equals(settings.get("signingSecret"))));
         }
     }
 }

@@ -12,6 +12,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Builds indexes that arrive after a table already holds rows with
@@ -26,36 +28,88 @@ public final class PostgresLateIndexes {
 
     private static final Logger LOGGER = Logger.getLogger(PostgresLateIndexes.class);
 
-    /** Delays before the retries of a build that failed transiently. */
+    /**
+     * Delays before the first retries of a build that failed; later ones are
+     * {@link #delayMillis slow}.
+     */
     static final long[] RETRY_DELAYS_MILLIS = {30_000L, 120_000L, 600_000L};
+    /** The first delay after {@link #RETRY_DELAYS_MILLIS}; it doubles from here. */
+    static final long SLOW_RETRY_MILLIS = 1_800_000L;
+    /** The longest delay between two retries: four attempts a day. */
+    static final long MAX_RETRY_MILLIS = 21_600_000L;
 
     @FunctionalInterface
     public interface ConnectionSource {
         Connection get() throws SQLException;
     }
 
+    /**
+     * Waits before a retry; a test counts the waits instead of sitting them out.
+     */
+    @FunctionalInterface
+    interface Pause {
+        /** @return true when the application is stopping: no further attempt */
+        boolean stoppedDuring(long millis) throws InterruptedException;
+    }
+
     private PostgresLateIndexes() {
     }
 
     /**
-     * Builds every {@code {name, "table (columns)"}} entry, retrying with back-off;
-     * logs and gives up after the last retry (the next restart tries again).
+     * Builds every {@code {name, "table (columns)"}} entry and keeps retrying until
+     * it succeeds or {@code stop} opens: a few times soon, then ever more slowly,
+     * at most every {@link #MAX_RETRY_MILLIS}. One WARN says that the build has
+     * become slow to retry; each later failure is one INFO line, so an index that
+     * cannot be built costs a handful of lines a day.
+     *
+     * @param stop
+     *            opened when the application stops ({@code @PreDestroy})
      */
-    public static void buildWithRetries(ConnectionSource connections, int lockClass, List<String[]> indexes, String what, String withoutThem) {
+    public static void buildWithRetries(ConnectionSource connections, int lockClass, List<String[]> indexes, String what, String withoutThem,
+                                        CountDownLatch stop) {
+        buildWithRetries(connections, lockClass, indexes, what, withoutThem, millis -> stop.await(millis, TimeUnit.MILLISECONDS));
+    }
+
+    /**
+     * How long to wait after the failed attempt with this index, counted from 0.
+     */
+    static long delayMillis(int attempt) {
+        if (attempt < RETRY_DELAYS_MILLIS.length) {
+            return RETRY_DELAYS_MILLIS[attempt];
+        }
+        // Capped before the shift, so no number of attempts can overflow it.
+        int doublings = Math.min(attempt - RETRY_DELAYS_MILLIS.length, 10);
+        return Math.min(SLOW_RETRY_MILLIS << doublings, MAX_RETRY_MILLIS);
+    }
+
+    static void buildWithRetries(ConnectionSource connections, int lockClass, List<String[]> indexes, String what, String withoutThem,
+                                 Pause pause) {
         for (int attempt = 0;; attempt++) {
             try {
                 build(connections, lockClass, indexes);
-                return;
-            } catch (SQLException e) {
-                if (attempt >= RETRY_DELAYS_MILLIS.length) {
-                    LOGGER.warnf("Could not build the %s indexes %s (%s). %s; the next restart retries.", what,
-                            indexes.stream().map(index -> index[0]).toList(), e.getMessage(), withoutThem);
-                    return;
+                if (attempt > RETRY_DELAYS_MILLIS.length) {
+                    LOGGER.infof("Built the %s indexes at attempt %d", what, attempt + 1);
                 }
-                LOGGER.infof("%s index build failed (%s, SQLState %s); retrying in %d s", what, e.getMessage(), e.getSQLState(),
-                        RETRY_DELAYS_MILLIS[attempt] / 1000);
+                return;
+            } catch (SQLException | RuntimeException e) {
+                long delay = delayMillis(attempt);
+                String state = e instanceof SQLException sql ? sql.getSQLState() : null;
                 try {
-                    Thread.sleep(RETRY_DELAYS_MILLIS[attempt]);
+                    // Asked before the failure is logged: a build cut off by the shutdown is no
+                    // failure worth a line.
+                    if (pause.stoppedDuring(0)) {
+                        return;
+                    }
+                    if (attempt == RETRY_DELAYS_MILLIS.length) {
+                        LOGGER.warnf("Could not build the %s indexes %s (%s, SQLState %s). %s; retrying in %d minutes, then up to every %d hours.",
+                                what, indexes.stream().map(index -> index[0]).toList(), e.getMessage(), state, withoutThem,
+                                TimeUnit.MILLISECONDS.toMinutes(delay), TimeUnit.MILLISECONDS.toHours(MAX_RETRY_MILLIS));
+                    } else {
+                        LOGGER.infof("%s index build failed (%s, SQLState %s); retrying in %d s", what, e.getMessage(), state, delay / 1000);
+                    }
+                    if (pause.stoppedDuring(delay)) {
+                        return;
+                    }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;

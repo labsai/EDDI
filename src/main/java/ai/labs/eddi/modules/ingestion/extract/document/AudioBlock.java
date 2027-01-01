@@ -14,9 +14,11 @@ package ai.labs.eddi.modules.ingestion.extract.document;
  * @param bytes
  *            its size
  * @param seconds
- *            its duration, or null when it could not be read
+ *            its duration as its headers give it, or null when it could not be
+ *            read (the extractor takes no audio whose duration it cannot read)
  * @param label
- *            the description the document gives it, as data, or null
+ *            the file name the document gives it, cleaned and without a folder
+ *            part: data, never instructions, never a path
  */
 public record AudioBlock(int page, float y, int order, String audioId, String mimeType, long bytes, Double seconds,
         String label) implements Block {

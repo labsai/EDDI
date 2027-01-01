@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
 import ai.labs.eddi.configs.migration.IMigrationLogStore;
@@ -19,6 +22,7 @@ import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentGrantMigration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDamagedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.PdfLikeStream;
@@ -26,6 +30,7 @@ import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservation;
 import ai.labs.eddi.engine.attachments.QuotaReservationContract;
 import ai.labs.eddi.engine.attachments.StreamingAttachmentStoreContract;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.blob.FaultInjectingBlobBackend;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
@@ -38,6 +43,8 @@ import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 
 import javax.sql.DataSource;
+import jakarta.enterprise.inject.Instance;
+
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -53,13 +60,17 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -92,6 +103,8 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
         ownerChanged = new RecordingEvent<>();
         store.ownerChangedEvent = ownerChanged;
         setLibraryLimits(LibraryStoreSupport.Limits.defaults());
+        setTeamLibraryLimits(LibraryStoreSupport.DEFAULT_MAX_PER_TEAM, LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM);
+        setTeamLibraryPolicy(null);
         // The first calls create the schemas; then start from empty tables.
         store.listByConversation(OWNER);
         store.ensureGrantIndexes();
@@ -144,6 +157,21 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
     private RecordingEvent<AttachmentOwnerChanged> ownerChanged;
 
     @Override
+    @SuppressWarnings("unchecked")
+    public void setTeamLibraryPolicy(TeamLibraryPolicy policy) {
+        Instance<TeamLibraryPolicy> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(policy != null);
+        when(instance.get()).thenReturn(policy);
+        store.teamLibraryPolicy = instance;
+    }
+
+    @Override
+    public void setTeamLibraryLimits(long maxPerTeam, long maxTotalBytesPerTeam) {
+        store.teamLibraryMaxPerTeam = maxPerTeam;
+        store.teamLibraryMaxTotalBytesPerTeam = maxTotalBytesPerTeam;
+    }
+
+    @Override
     public void setLibraryLimits(LibraryStoreSupport.Limits limits) {
         store.libraryMaxPerUser = limits.maxPerOwner();
         store.libraryMaxTotalBytesPerUser = limits.maxTotalBytesPerOwner();
@@ -154,6 +182,20 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
     @Override
     public List<AttachmentOwnerChanged> ownerChanges() {
         return ownerChanged.fired();
+    }
+
+    @Override
+    public String storedUploader(String storageRef) {
+        try (Connection conn = DATA_SOURCE.getConnection();
+                PreparedStatement ps = conn.prepareStatement("SELECT user_id FROM attachments WHERE storage_ref = ?")) {
+            ps.setString(1, storageRef);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next(), "no row " + storageRef);
+                return rs.getString(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Override
@@ -468,6 +510,27 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
         });
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"substring(data FROM 1 FOR 3)", "''::bytea", "NULL"})
+    @DisplayName("a small file that has lost its bytes, or a part of them, is reported as damaged, never handed on short")
+    void inlineBytesLost(String left) throws Exception {
+        String root = store.store("the annual report".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        assertEquals("annual", new String(store.openRange(root, OWNER, 4, 6).readAllBytes(), StandardCharsets.UTF_8));
+        execute("UPDATE attachments SET data = " + left + " WHERE storage_ref = ?", root);
+
+        assertThrows(AttachmentDamagedException.class, () -> store.load(root, OWNER));
+        assertThrows(AttachmentDamagedException.class, () -> store.open(root, OWNER));
+        assertThrows(AttachmentDamagedException.class, () -> store.openRange(root, OWNER, 0, 2));
+        store.maxSizeBytes = 5;
+        assertThrows(AttachmentDamagedException.class, () -> store.open(root, OWNER), "above a guard lowered since");
+        assertThrows(AttachmentDamagedException.class, () -> store.openRange(root, OWNER, 0, 2));
+        store.maxSizeBytes = 1_048_576;
+
+        execute("UPDATE attachments SET owner_scope = 'USER', owner_key = 'space-lost', library_slug = 'lost' WHERE storage_ref = ?", root);
+        assertThrows(AttachmentDamagedException.class, () -> store.openLibraryRange("space-lost", root, 0, 2));
+        assertThrows(AttachmentDamagedException.class, () -> store.openLibraryRange("space-lost", root, 0, 1_000));
+    }
+
     @Test
     void deletingAConversationWaitsForAViewBeingStoredAndRemovesIt() throws Exception {
         String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
@@ -695,5 +758,113 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
                 return rs.getString(1);
             }
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("a grant committed while a withdrawal waits for its document does not survive it")
+    void aGrantCommittedWhileAWithdrawalWaits(boolean wholeTeam) throws Exception {
+        String ref = store.store("team doc".getBytes(StandardCharsets.UTF_8), "text/plain", "a.txt", "conv-owner", "default", null).storageRef();
+        try (Connection conn = DATA_SOURCE.getConnection(); Statement st = conn.createStatement()) {
+            st.executeUpdate("UPDATE attachments SET owner_scope = 'TEAM', owner_key = 'team-key', grants = ARRAY['conv-1'] "
+                    + "WHERE storage_ref = '" + ref + "'");
+            conn.setAutoCommit(false);
+            // What grant() does, not yet committed: the root's row, then the grant's.
+            st.executeUpdate("UPDATE attachments SET grants = grants WHERE storage_ref = '" + ref + "'");
+            st.executeUpdate("INSERT INTO attachment_grants (storage_ref, conversation_id) VALUES ('" + ref + "', 'conv-1')");
+            var withdrawal = CompletableFuture
+                    .supplyAsync(() -> wholeTeam ? store.revokeGrantsOfTeam("team-key") : store.revokeTeamGrants("conv-1", List.of()));
+            Thread.sleep(1500);
+            assertFalse(withdrawal.isDone(), "waits for the document");
+            conn.commit();
+            assertEquals(1L, withdrawal.get(30, TimeUnit.SECONDS));
+            try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM attachment_grants WHERE storage_ref = '" + ref + "'")) {
+                rs.next();
+                assertEquals(0, rs.getInt(1), "no grant row survives the withdrawal");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("pruning a deleted conversation's legacy grants locks the rows in storage_ref order")
+    void theLegacyGrantPruneDoesNotDeadlockWithAnOrderedLocker() throws Exception {
+        String[] refs = twoRootsStoredBackwards("grants = ARRAY['conv-gone']");
+
+        assertEquals(0L, (long) runAgainstAnOrderedLocker(refs, () -> store.deleteByConversation("conv-gone")));
+
+        assertEquals(0, countAll("SELECT COUNT(*) FROM attachments WHERE cardinality(grants) > 0"));
+    }
+
+    @Test
+    @DisplayName("erasing a library locks its documents in storage_ref order")
+    void aLibraryErasureDoesNotDeadlockWithAnOrderedLocker() throws Exception {
+        String[] refs = twoRootsStoredBackwards("owner_scope = 'USER', owner_key = 'library-owner', saved_at = NOW()");
+
+        assertEquals(2L, (long) runAgainstAnOrderedLocker(refs, () -> store.deleteByOwner("library-owner")));
+    }
+
+    @Test
+    @DisplayName("pseudonymising team references locks the documents in storage_ref order")
+    void pseudonymisingDoesNotDeadlockWithAnOrderedLocker() throws Exception {
+        for (String column : List.of("approved_by", "on_behalf_of", "user_id", "contributed_by")) {
+            truncateTables(DATA_SOURCE, "attachments");
+            String[] refs = twoRootsStoredBackwards("owner_scope = 'TEAM', owner_key = 'team-key', " + column + " = 'leaver'");
+
+            runAgainstAnOrderedLocker(refs, () -> store.pseudonymizeTeamReferences("leaver", "gdpr-erased:0123456789abcdef", true));
+
+            assertEquals(0, count("SELECT COUNT(*) FROM attachments WHERE " + column + " = ?", "leaver"), column);
+        }
+    }
+
+    /**
+     * Two uploaded files with {@code assignments} applied, returned in storage_ref
+     * order and stored the other way round, so that a statement which locks rows as
+     * it scans them takes the second one first.
+     */
+    private String[] twoRootsStoredBackwards(String assignments) throws Exception {
+        String[] refs = new String[2];
+        for (int i = 0; i < 2; i++) {
+            refs[i] = store.store(("doc " + i).getBytes(StandardCharsets.UTF_8), "text/plain", "a.txt", "conv-owner", "default", null)
+                    .storageRef();
+        }
+        Arrays.sort(refs);
+        execute("UPDATE attachments SET " + assignments + " WHERE storage_ref = ?", refs[1]);
+        execute("UPDATE attachments SET " + assignments + " WHERE storage_ref = ?", refs[0]);
+        try (Connection conn = DATA_SOURCE.getConnection();
+                Statement st = conn.createStatement();
+                ResultSet rs = st.executeQuery("SELECT storage_ref FROM attachments ORDER BY ctid")) {
+            assertTrue(rs.next());
+            assertEquals(refs[1], rs.getString(1), "precondition: the second ref is stored first");
+        }
+        return refs;
+    }
+
+    /**
+     * Runs {@code action} while another transaction locks the two rows one after
+     * the other in storage_ref order, as a conversation's deletion does: the first
+     * before {@code action} starts, the second once {@code action} waits.
+     * PostgreSQL ends a lock cycle between the two by failing one of them.
+     */
+    private static <T> T runAgainstAnOrderedLocker(String[] refs, Callable<T> action) throws Exception {
+        String lock = "SELECT 1 FROM attachments WHERE storage_ref = ? FOR UPDATE";
+        FutureTask<T> task = new FutureTask<>(action);
+        try (Connection conn = DATA_SOURCE.getConnection(); PreparedStatement ps = conn.prepareStatement(lock)) {
+            conn.setAutoCommit(false);
+            ps.setString(1, refs[0]);
+            ps.execute();
+            Thread thread = new Thread(task);
+            thread.setDaemon(true);
+            thread.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (countAll("SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") == 0) {
+                assertFalse(task.isDone(), "the action must wait for the locked row");
+                assertTrue(System.nanoTime() < deadline, "the action never waited for the locked row");
+                Thread.sleep(20);
+            }
+            ps.setString(1, refs[1]);
+            ps.execute();
+            conn.commit();
+        }
+        return task.get(30, TimeUnit.SECONDS);
     }
 }

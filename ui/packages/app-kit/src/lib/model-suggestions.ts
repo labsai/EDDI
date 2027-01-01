@@ -5,19 +5,24 @@
  * the agent wizard offer the same suggestions from one source.
  */
 
-import { COMPATIBLE_PROVIDERS, SELF_HOSTED_PROVIDER_ID } from "./llm-provider-catalog";
+import { COMPATIBLE_PROVIDERS, getProviderRegions, SELF_HOSTED_PROVIDER_ID } from "./llm-provider-catalog";
+
+const AZURE_PROVIDER_ID = "azure-openai";
 
 /** Popular model suggestions per provider — users can still type any custom model */
 export const MODEL_SUGGESTIONS: Record<string, string[]> = {
   // Named OpenAI-compatible providers, from the mirror of the backend catalog.
   ...Object.fromEntries(COMPATIBLE_PROVIDERS.map((p) => [p.id, [...p.suggestions]])),
   // Catalog checked against each provider's model and deprecation pages on
-  // 2026-10-17. Ordered newest/flagship first; the provider default is badged in
+  // 2026-12-22. Ordered newest/flagship first; the provider default is badged in
   // the picker wherever it sits.
   anthropic: [
     // Anthropic API uses dashes in version numbers (e.g. sonnet-4-6 = v4.6).
     // claude-sonnet-5-5 leads because it is the app-wide default model.
+    // claude-opus-5-6 needs 30-day data retention on the Anthropic account.
     "claude-sonnet-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-opus-5-5",
     "claude-haiku-5-5",
     "claude-fable-5-2",
@@ -41,6 +46,7 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     // o3-mini (shut down 2026-10-23), gpt-5.4-nano (deprecated) and the gpt-5
     // family (snapshots retire 2026-12-11) were dropped; gpt-5.4-thinking was
     // never an API model id.
+    "gpt-6.3-astra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
     "gpt-6.1-terra",
@@ -63,10 +69,12 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     // 3.1 preview, and the API documents no bare "gemini-3.1-pro".
     // gemini-2.5-pro and gemini-2.5-flash are deprecated: from 2026-12-01 they
     // route to gemini-3.8-flash and gemini-3.5-flash-lite (breaking changes).
+    // gemini-4-argon routes to gemini-4-carbon since 2026-12-15 and new projects
+    // cannot call it. Vertex still serves it.
+    "gemini-helium",
     "gemini-4-neon",
     "gemini-4-hydrogen",
     "gemini-4-carbon",
-    "gemini-4-argon",
     "gemini-3.8-flash",
     "gemini-3.1-pro-preview",
     "gemini-3.1-pro-preview-customtools",
@@ -78,18 +86,22 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
   "gemini-vertex": [
     // Vertex retires models on its own schedule: gemini-2.5-* retire there on
     // 2026-10-20 and gemini-3.6-flash on 2026-11-19, while gemini-3.5-flash is
-    // not deprecated on Vertex at all.
+    // not deprecated on Vertex at all. gemini-3.7-flash retires on 2027-01-28.
+    "gemini-helium",
+    "gemini-4-neon",
     "gemini-4-hydrogen",
+    "gemini-4-carbon",
     "gemini-4-argon",
     "gemini-3.8-flash",
     "gemini-3.1-pro-preview",
     "gemini-3.1-pro-preview-customtools",
-    "gemini-3.7-flash",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     // Vertex serves current-generation Claude under the bare first-party id.
     "claude-sonnet-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-opus-5-5",
     "claude-haiku-5-5",
     "claude-fable-5-2",
@@ -141,7 +153,7 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     // The dated ids are the ones Mistral's model pages document; the -latest
     // aliases still resolve. Devstral was retired and Magistral deprecated by
     // 2026-07-31: reasoning now comes from reasoning_effort on Small and Medium.
-    // Mistral Large 4 has been in public preview since 2026-10-06.
+    // Codestral retires on 2026-12-31.
     "mistral-large-4",
     "mistral-large-latest",
     "mistral-medium-latest",
@@ -151,8 +163,6 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     "ministral-14b-latest",
     "ministral-8b-latest",
     "ministral-3b-latest",
-    "codestral-2508",
-    "codestral-latest",
   ],
   // Azure uses your own deployment names — these are the standard model names
   // on Azure AI Foundry. gpt-4o, gpt-4.1 and gpt-4o-mini are deprecated there
@@ -180,6 +190,8 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     // past end of life.
     // Anthropic
     "global.anthropic.claude-sonnet-5-5",
+    "global.anthropic.claude-opus-5-6",
+    "global.anthropic.claude-sonnet-5-6",
     "global.anthropic.claude-opus-5-5",
     "global.anthropic.claude-haiku-5-5",
     "global.anthropic.claude-fable-5-2",
@@ -190,6 +202,7 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     "global.anthropic.claude-sonnet-4-6",
     "global.anthropic.claude-haiku-4-5-20251001-v1:0",
     // OpenAI
+    "global.openai.gpt-6.3-astra",
     "global.openai.gpt-6.2-astra",
     "global.openai.gpt-6.2-sol",
     "global.openai.gpt-6.1-sol",
@@ -201,7 +214,8 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
     "global.amazon.nova-2-lite-v1:0",
     "amazon.nova-pro-v1:0",
     // Other
-    "global.moonshotai.kimi-k3",
+    // Kimi K3 is Legacy on Bedrock, end of life 2027-01-30.
+    "global.moonshotai.kimi-k3.1",
     "global.xai.grok-4.7",
     "deepseek.v3.2",
     "qwen.qwen3-235b-a22b-2507-v1:0",
@@ -256,8 +270,9 @@ export function supportsBaseUrl(providerId: string): boolean {
 }
 
 /**
- * Whether a provider requires a base URL — true for a local provider that talks
- * to a model *server* the deployment has to name.
+ * Whether a provider requires a base URL — true for a provider that talks to a
+ * server only the deployment can name: a local model server, or an Azure OpenAI
+ * resource (the Azure client cannot be built without its endpoint).
  *
  * Jlama used to be on this list and must not come back: it has no server, so
  * requiring a URL blocked operator activation behind a field whose value was
@@ -265,7 +280,74 @@ export function supportsBaseUrl(providerId: string): boolean {
  */
 export function isBaseUrlRequired(providerId: string): boolean {
   // openai-compatible: a self-hosted server has no default URL at all.
-  return providerId === "ollama" || providerId === SELF_HOSTED_PROVIDER_ID;
+  return providerId === "ollama" || providerId === AZURE_PROVIDER_ID || providerId === SELF_HOSTED_PROVIDER_ID;
+}
+
+/** Shown as the placeholder and in the hint of an Azure OpenAI base URL. */
+export const AZURE_EXAMPLE_BASE_URL = "https://my-resource.openai.azure.com";
+
+/**
+ * {@link isBaseUrlRequired} for the team wizards (group wizard, Workforce team
+ * builder). Ollama's URL stays optional there: a blank one makes the backend use
+ * `eddi.ollama.default-base-url`, so a team can be built without knowing it.
+ */
+export function isTeamBaseUrlRequired(providerId: string): boolean {
+  return isBaseUrlRequired(providerId) && providerId !== "ollama";
+}
+
+/**
+ * Whether a value is an absolute http(s) URL the backend accepts. Its
+ * `java.net.URI` is stricter than `URL`: no unescaped blanks or `"<>\^{|}` and
+ * backticks, and no underscore in the host name.
+ */
+export function isHttpUrl(value: string): boolean {
+  const url = value.trim();
+  if (!/^https?:\/\/[^/\s"<>\\^`{|}][^\s"<>\\^`{|}]*$/i.test(url)) return false;
+  try {
+    return !new URL(url).hostname.includes("_");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Providers for which `AgentSetupService` writes no endpoint into the LLM config,
+ * whatever `baseUrl` the setup request carries (its per-provider parameter
+ * switch). The team wizards offer them no endpoint field and send none.
+ */
+const SETUP_IGNORES_BASE_URL = new Set(["jlama", "bedrock", "oracle-genai", "huggingface", "gemini-vertex"]);
+
+/**
+ * How a team wizard asks for a provider's endpoint:
+ * `required` — a URL field, always there; `region` — a region picker, with a
+ * custom URL behind a button; `optional` — a URL field, always there (Ollama);
+ * `custom` — nothing but that button; `none` — nothing at all.
+ */
+export type TeamEndpointKind = "required" | "region" | "optional" | "custom" | "none";
+
+export function teamEndpointKind(providerId: string): TeamEndpointKind {
+  if (SETUP_IGNORES_BASE_URL.has(providerId)) return "none";
+  if (isTeamBaseUrlRequired(providerId)) return "required";
+  if (providerId === "ollama") return "optional";
+  return getProviderRegions(providerId).length > 1 ? "region" : "custom";
+}
+
+/** The `baseUrl` a team's setup request carries: trimmed, and omitted when blank or ignored. */
+export function requestBaseUrl(providerId: string, baseUrl: string): string | undefined {
+  return teamEndpointKind(providerId) === "none" ? undefined : baseUrl.trim() || undefined;
+}
+
+export type LlmSetupProblem = "model" | "baseUrl" | "baseUrlInvalid";
+
+/**
+ * What the team wizards must refuse about a new agent's model and endpoint, in
+ * the order the backend checks them. A self-hosted server has no default model.
+ */
+export function llmSetupProblem(providerId: string, model: string, baseUrl: string): LlmSetupProblem | null {
+  if (providerId === SELF_HOSTED_PROVIDER_ID && !model.trim()) return "model";
+  if (teamEndpointKind(providerId) === "none") return null;
+  if (!baseUrl.trim()) return isTeamBaseUrlRequired(providerId) ? "baseUrl" : null;
+  return isHttpUrl(baseUrl) ? null : "baseUrlInvalid";
 }
 
 /**
@@ -283,16 +365,6 @@ const NOT_PROVISIONABLE_BY_SETUP = new Set(["gemini-vertex"]);
 /** Whether the setup endpoints can provision a working agent on this provider. */
 export function isProvisionableBySetup(providerId: string): boolean {
   return !NOT_PROVISIONABLE_BY_SETUP.has(providerId);
-}
-
-/**
- * What the team builder may offer: what setup can provision, minus providers
- * that need a base URL the member form has no field for. Ollama stays — the
- * backend falls back to `eddi.ollama.default-base-url` — but a self-hosted
- * OpenAI-compatible endpoint has no default to fall back on.
- */
-export function isProvisionableByTeamSetup(providerId: string): boolean {
-  return isProvisionableBySetup(providerId) && providerId !== SELF_HOSTED_PROVIDER_ID;
 }
 
 /**

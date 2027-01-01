@@ -52,7 +52,7 @@ class InstallerReleaseRefTest {
 
     private static final Path INSTALL_SH = Path.of("install.sh");
     private static final Path INSTALL_PS1 = Path.of("install.ps1");
-    private static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     /** A tag no real release has, so a pass proves the API answer was used. */
     private static final String STUB_TAG = "9.8.7";
 
@@ -275,9 +275,8 @@ class InstallerReleaseRefTest {
         Path dir = sandbox("sensitive-file-whatif");
         Files.writeString(dir.resolve("driver.ps1"), "$ErrorActionPreference = 'Stop'\n"
                 + "function Write-Fail($msg) { throw $msg }\n"
-                // Protect-SensitiveFile (ACLs / chmod) is stood in for: Set-Acl needs a
-                // privilege a developer account may lack, and this test is about whether
-                // the file is touched at all.
+                // Protect-SensitiveFile (ACLs / chmod) is stood in for: this test is about
+                // whether the file is touched at all.
                 + "function Protect-SensitiveFile([string]$SecurePath) { \"PROTECT_CALLED_WHATIF=$WhatIfPreference\" }\n"
                 + psFunction(ps1, "function Initialize-SensitiveFile(")
                 + """
@@ -487,7 +486,7 @@ class InstallerReleaseRefTest {
      * The text of the PowerShell function declared by the line starting with
      * {@code header}, through its closing brace at column 0.
      */
-    private static String psFunction(String ps1, String header) {
+    static String psFunction(String ps1, String header) {
         int start = ps1.indexOf("\n" + header);
         assertTrue(start >= 0, "install.ps1 no longer declares " + header);
         int end = ps1.indexOf("\n}\n", start + 1);
@@ -648,10 +647,15 @@ class InstallerReleaseRefTest {
                   done
                   case "$url" in
                     */install.sh) printf '%s\\n' 'echo INSTALLER_RAN "$@"' > "$out" ;;
-                    */SHA256SUMS) printf '%s  install.sh\\n' "$STUB_SHA" > "$out" ;;
+                    */SHA256SUMS) [[ "${STUB_LIST:-ok}" == ok ]] || return 22; printf '%s  install.sh\\n' "$STUB_SHA" > "$out" ;;
+                    */SHA256SUMS.sigstore.json) [[ "${STUB_BUNDLE:-ok}" == ok ]] || return 22; echo bundle > "$out" ;;
+                    */cosign-linux-*) echo "not the pinned program" > "$out" ;;
                     *) return 22 ;;
                   esac
                 }
+                if [[ "${STUB_COSIGN:-ok}" != absent ]]; then
+                  cosign() { echo "COSIGN $*"; [[ "${STUB_COSIGN:-ok}" == ok ]]; }
+                fi
                 """, StandardCharsets.US_ASCII);
         Files.writeString(dir.resolve("gen.sh"), "cat stubs.sh\np_allow_unverified=false\np_flags=--from-provisioner\n"
                 + "cat <<STARTUP_SCRIPT\n" + block + "STARTUP_SCRIPT\n", StandardCharsets.US_ASCII);
@@ -665,6 +669,72 @@ class InstallerReleaseRefTest {
         Run match = execute(bash, base + "STUB_SHA=" + sha256(installer) + " bash startup.sh", dir, null);
         assertEquals(0, match.exit(), match.output());
         assertTrue(match.output().contains("INSTALLER_RAN --from-provisioner"), "a matching install.sh must run: " + match.output());
+        assertTrue(match.output().contains("signature of release 9.8.7 is valid"), match.output());
+
+        // The list itself has to be signed by the release workflow at this tag.
+        String signed = base + "STUB_SHA=" + sha256(installer) + " ";
+        for (String broken : List.of("STUB_COSIGN=refuse", "STUB_COSIGN=absent", "STUB_BUNDLE=missing")) {
+            Run refused = execute(bash, signed + broken + " bash startup.sh", dir, null);
+            assertNotEquals(0, refused.exit(), broken + " must stop the startup script: " + refused.output());
+            assertFalse(refused.output().contains("INSTALLER_RAN"), broken + ": " + refused.output());
+        }
+        // The opt-in is for releases that never had a usable list, not for these.
+        execute(bash, "cd \"" + slashed(dir) + "\" && sed -i s/p_allow_unverified=false/p_allow_unverified=true/ gen.sh", dir, null);
+        for (String broken : List.of("STUB_COSIGN=refuse", "STUB_COSIGN=absent", "STUB_BUNDLE=missing", "STUB_LIST=missing")) {
+            Run refused = execute(bash, signed + broken + " bash startup.sh", dir, null);
+            assertNotEquals(0, refused.exit(), broken + " must stop the startup script despite the opt-in: " + refused.output());
+            assertFalse(refused.output().contains("INSTALLER_RAN"), broken + ": " + refused.output());
+        }
+        Run old = execute(bash, signed.replace("EDDI_BRANCH=9.8.7", "EDDI_BRANCH=6.4.0") + "STUB_LIST=missing bash startup.sh", dir, null);
+        assertTrue(old.output().contains("INSTALLER_RAN"), "an old release without a list runs with the opt-in: " + old.output());
+        // A branch needs no cosign itself, but later updates on the VM do.
+        Run branch = execute(bash, signed.replace("EDDI_BRANCH=9.8.7", "EDDI_BRANCH=main") + "STUB_COSIGN=absent bash startup.sh", dir, null);
+        assertEquals(0, branch.exit(), branch.output());
+        assertTrue(branch.output().contains("cosign could not be installed") && branch.output().contains("INSTALLER_RAN"),
+                "a branch install tries to install cosign and goes on without it: " + branch.output());
+        // Releases before 6.6.0 were published without a signature.
+        Run unsigned = execute(bash, signed.replace("EDDI_BRANCH=9.8.7", "EDDI_BRANCH=6.5.0") + "STUB_BUNDLE=missing bash startup.sh", dir, null);
+        assertEquals(0, unsigned.exit(), unsigned.output());
+        assertTrue(unsigned.output().contains("WARNING: release 6.5.0 predates signed checksums"), unsigned.output());
+    }
+
+    @Test
+    @DisplayName("gcp create reports a finished setup only when EDDI answered, and fails when it did not")
+    void provisionerReportsReadiness() throws Exception {
+        String sh = Files.readString(Path.of("gcp", "provision-vm.sh"), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        StringBuilder functions = new StringBuilder();
+        for (String name : List.of("wait_for_eddi", "print_success", "cmd_create")) {
+            int start = sh.indexOf("\n" + name + "() {\n");
+            functions.append(sh, start + 1, sh.indexOf("\n}\n", start) + 3);
+        }
+        String driver = functions + """
+                CYAN=''
+                for f in resolve_eddi_branch require_auth_or_public_ack check_prerequisites resolve_project resolve_source_ranges \\
+                    print_config_summary maybe_reserve_static_ip setup_firewall_rules create_vm step; do eval "$f() { :; }"; done
+                VM_NAME=vm
+                ZONE=z
+                GCP_PROJECT=p
+                EXTERNAL_IP=192.0.2.1
+                EDDI_PORT=7070
+                WITH_AUTH=false
+                WITH_MONITORING=false
+                SETUP_HTTPS=false
+                SOURCE_RANGES=192.0.2.0/24
+                # Every wait counts as the whole budget.
+                sleep() { SECONDS=$((SECONDS + 1000)); }
+                curl() { [[ "$ANSWERS" == true ]]; }
+                (NO_WAIT=false; ANSWERS=true; cmd_create; echo EXIT=0) | grep -E 'Setup Complete|does not answer|EXIT'
+                (NO_WAIT=true; ANSWERS=false; cmd_create; echo EXIT=0) | grep -E 'Setup Complete|still installing|EXIT'
+                (NO_WAIT=false; ANSWERS=false; cmd_create; echo EXIT=0) || echo FAILED
+                """;
+        Run run = InstallerScripts.runBash(sandbox("provisioner-ready"), driver);
+        String out = run.output();
+        assertTrue(out.startsWith("─── Setup Complete!"), out);
+        String notWaited = out.substring(out.indexOf("EXIT=0") + 6);
+        assertTrue(notWaited.stripLeading().startsWith("─── VM created; it is still installing"), out);
+        String late = notWaited.substring(notWaited.indexOf("EXIT=0") + 6);
+        assertTrue(late.contains("does not answer yet") && late.contains("FAIL: ") && late.contains("logs vm") && late.contains("FAILED"), out);
+        assertFalse(late.contains("Setup Complete") || late.contains("EXIT=0"), out);
     }
 
     private static String sha256(String text) throws Exception {
@@ -855,7 +925,7 @@ class InstallerReleaseRefTest {
                 "eddi.cmd must validate the ref and look `latest` up again on update");
     }
 
-    private record Run(int exit, String output, String config, String env) {
+    record Run(int exit, String output, String config, String env) {
         @Override
         public String toString() {
             return "exit " + exit + "; output:\n" + output + (config.isEmpty() ? "" : "\n.eddi-config:\n" + config + "\n.env:\n" + env);
@@ -974,7 +1044,7 @@ class InstallerReleaseRefTest {
         String shell = Files.readString(INSTALL_SH, StandardCharsets.UTF_8).replace("\r\n", "\n");
         String resolve = shell.substring(shell.indexOf("resolve_compose_files() {"),
                 shell.indexOf("\n}\n", shell.indexOf("resolve_compose_files() {")));
-        assertTrue(resolve.contains("load_release_checksums"), "install.sh must load the checksums before downloading");
+        assertTrue(resolve.indexOf("load_release_checksums") < resolve.indexOf("if curl "), "install.sh must load the checksums before downloading");
         var shellDownloads = Pattern
                 .compile("if curl -fsSL \"\\$\\{(\\w+)\\}\" -o \"\\$(\\w+)\"; then\\n\\s+verify_download \"\\$(\\w+)\" \"\\$(\\w+)\"")
                 .matcher(resolve);
@@ -1207,7 +1277,7 @@ class InstallerReleaseRefTest {
         curl.toFile().setExecutable(true, false);
     }
 
-    private static Run execute(Path bash, String command, Path dir, Path eddiDir) throws Exception {
+    static Run execute(Path bash, String command, Path dir, Path eddiDir) throws Exception {
         ProcessBuilder builder = new ProcessBuilder(bash.toString(), "-c", command);
         builder.redirectErrorStream(true);
         Process process = builder.start();
@@ -1217,7 +1287,7 @@ class InstallerReleaseRefTest {
         return new Run(run.exit(), run.output() + "\n[curl log]\n" + fetched, run.config(), run.env());
     }
 
-    private static Run finish(Process process, Path eddiDir) throws Exception {
+    static Run finish(Process process, Path eddiDir) throws Exception {
         String output;
         try (var stream = process.getInputStream()) {
             output = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
@@ -1231,7 +1301,7 @@ class InstallerReleaseRefTest {
         return new Run(process.exitValue(), output, config, env);
     }
 
-    private static Path sandbox(String name) throws IOException {
+    static Path sandbox(String name) throws IOException {
         Path dir = Path.of("target", "installer-ref", name).toAbsolutePath();
         if (Files.exists(dir)) {
             try (var walk = Files.walk(dir)) {
@@ -1241,7 +1311,7 @@ class InstallerReleaseRefTest {
         return Files.createDirectories(dir);
     }
 
-    private static String slashed(Path path) {
+    static String slashed(Path path) {
         return path.toAbsolutePath().toString().replace('\\', '/');
     }
 
@@ -1249,7 +1319,7 @@ class InstallerReleaseRefTest {
      * Git for Windows' bash; System32\bash.exe is the WSL launcher and cannot see
      * these files.
      */
-    private static Path locateBash() {
+    static Path locateBash() {
         if (!WINDOWS) {
             return locateOnPath("bash");
         }
@@ -1267,7 +1337,7 @@ class InstallerReleaseRefTest {
         return onPath != null && !onPath.toString().toLowerCase(Locale.ROOT).contains("system32") ? onPath : null;
     }
 
-    private static Path locateOnPath(String executable) {
+    static Path locateOnPath(String executable) {
         String path = System.getenv("PATH");
         if (path == null) {
             return null;

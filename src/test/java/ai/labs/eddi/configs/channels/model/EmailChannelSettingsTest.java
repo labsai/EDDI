@@ -35,8 +35,46 @@ class EmailChannelSettingsTest {
         return pc;
     }
 
+    private static Map<String, String> withAll(Map<String, String> extra) {
+        Map<String, String> pc = minimal();
+        pc.putAll(extra);
+        return pc;
+    }
+
     private static boolean refused(Map<String, String> pc, String fragment) {
         return EmailChannelSettings.validate(pc).stream().anyMatch(e -> e.contains(fragment));
+    }
+
+    @Test
+    @DisplayName("maxTurnsPerDay: 1000 for a conversation mailbox open to any sender, none otherwise, and a written value always wins")
+    void maxTurnsPerDay() {
+        Map<String, String> open = new HashMap<>(minimal());
+        open.putAll(Map.of("mode", "conversation", "smtpHost", "smtp.office365.com"));
+        assertEquals(1000, EmailChannelSettings.from(open).maxTurnsPerDay());
+        assertTrue(EmailChannelSettings.usesDefaultMaxTurnsPerDay(open));
+
+        assertEquals(0, EmailChannelSettings.from(minimal()).maxTurnsPerDay(), "trigger mode");
+        Map<String, String> listed = new HashMap<>(open);
+        listed.put("senderAllowlist", "*@contoso.com");
+        assertEquals(0, EmailChannelSettings.from(listed).maxTurnsPerDay());
+        for (String written : List.of("0", "5000")) {
+            Map<String, String> own = new HashMap<>(open);
+            own.put("maxTurnsPerDay", written);
+            assertEquals(Integer.parseInt(written), EmailChannelSettings.from(own).maxTurnsPerDay());
+            assertFalse(EmailChannelSettings.usesDefaultMaxTurnsPerDay(own));
+        }
+    }
+
+    @Test
+    @DisplayName("the recipient and delivery-report settings are checked at save time")
+    void recipientSettings() {
+        assertEquals(List.of(), EmailChannelSettings.validate(withAll(Map.of("requireSignedRecipient", "true", "acceptedRecipients",
+                "Team@Lists.example", "trustedBounceDomains", "relay.example"))));
+        for (Map<String, String> wrong : List.of(Map.of("requireSignedRecipient", "true", "requireAuthentication", "false"),
+                Map.of("requireSignedRecipient", "maybe"), Map.of("acceptedRecipients", "*@lists.example"),
+                Map.of("trustedBounceDomains", "a b"), Map.of("maxTurnsPerDay", "-1"))) {
+            assertEquals(1, EmailChannelSettings.validate(withAll(wrong)).size(), wrong.toString());
+        }
     }
 
     @Test
@@ -105,9 +143,8 @@ class EmailChannelSettingsTest {
             assertNull(settings.fromName());
             assertTrue(settings.requireAuthentication());
             assertTrue(settings.correlateThreads(), "a conversation always keeps its thread");
-            // Signing is on by default; without a certificate the save says mail goes out
-            // unsigned.
-            assertEquals(List.of(EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE), EmailChannelSettings.warnings(settings));
+            // Signing is on by default, but nobody asked for it here: nothing to warn of.
+            assertEquals(List.of(), EmailChannelSettings.warnings(settings));
         }
 
         @Test
@@ -143,11 +180,11 @@ class EmailChannelSettingsTest {
         void warnings() {
             var noDisclosure = EmailChannelSettings.from(conversationWith("aiDisclosure", ""));
             assertEquals("", noDisclosure.aiDisclosure());
-            assertEquals(List.of(EmailChannelSettings.WARNING_AI_DISCLOSURE_DISABLED, EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE),
+            assertEquals(List.of(EmailChannelSettings.WARNING_AI_DISCLOSURE_DISABLED),
                     EmailChannelSettings.warnings(noDisclosure));
             var replyTo = EmailChannelSettings.from(conversationWith("honorReplyTo", "true"));
             assertTrue(replyTo.honorReplyTo());
-            assertEquals(List.of(EmailChannelSettings.WARNING_HONOR_REPLY_TO, EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE),
+            assertEquals(List.of(EmailChannelSettings.WARNING_HONOR_REPLY_TO),
                     EmailChannelSettings.warnings(replyTo));
             assertEquals(List.of(), EmailChannelSettings.warnings(EmailChannelSettings.from(with("aiDisclosure", ""))),
                     "trigger mode has nothing to disclose");
@@ -194,7 +231,7 @@ class EmailChannelSettingsTest {
                 pc.remove(key);
                 assertFalse(EmailChannelSettings.validate(pc).isEmpty(), key);
             }
-            assertTrue(refused(with("transport", "graph"), "Supported: imap"));
+            assertTrue(refused(with("transport", "pop3"), "Supported: imap, graph"));
         }
 
         @Test
@@ -445,6 +482,13 @@ class EmailChannelSettingsTest {
     @DisplayName("the open-trigger warning: no allowlist and no authentication requirement")
     void openTriggerWarning() {
         assertEquals(List.of(), EmailChannelSettings.warnings(EmailChannelSettings.from(minimal())));
+        // actWhen: addressed depends on the sender's provider signing To: said at save.
+        Map<String, String> addressed = new HashMap<>(minimal());
+        addressed.put("actWhen", "addressed");
+        assertEquals(List.of(EmailChannelSettings.WARNING_ADDRESSED_NEEDS_SIGNED_TO),
+                EmailChannelSettings.warnings(EmailChannelSettings.from(addressed)));
+        addressed.put("actWhen", "always");
+        assertEquals(List.of(), EmailChannelSettings.warnings(EmailChannelSettings.from(addressed)));
         Map<String, String> open = with("requireAuthentication", "false");
         assertEquals(List.of(EmailChannelSettings.WARNING_OPEN_TRIGGER, EmailChannelSettings.WARNING_ANONYMOUS_TOOLS),
                 EmailChannelSettings.warnings(EmailChannelSettings.from(open)));

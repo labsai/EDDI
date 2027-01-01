@@ -1,0 +1,3 @@
+Knows that a suspension made permanent still covers conversations on older agent
+versions, that model arguments are escaped in form and XML bodies too, and that a
+tool call whose arguments are not one JSON object never runs on approval.

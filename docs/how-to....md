@@ -17,7 +17,7 @@
       "type": "openai",
       "parameters": {
         "apiKey": "${vault:OPENAI_KEY}",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant",
         "addToOutput": "true"
       }

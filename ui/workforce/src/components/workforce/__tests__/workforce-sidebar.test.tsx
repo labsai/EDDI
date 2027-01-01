@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { screen, waitFor, fireEvent } from "@testing-library/react";
+import { screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { renderPage } from "@eddi/app-kit/test/test-utils";
+import { renderAs, renderPage } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { WorkforceSidebar } from "@/components/workforce/workforce-sidebar";
 
@@ -62,14 +62,15 @@ beforeEach(() => {
 });
 
 describe("WorkforceSidebar", () => {
-  it("offers a labelled route back to the dashboard", async () => {
+  it("offers a labelled route back to Home", async () => {
     // The reported bug: from Insights there was no way back, because the only
     // link home was the unlabelled logo.
     mockBoards([]);
     render();
 
-    const dashboard = await screen.findByText(/dashboard/i);
-    expect(dashboard.closest("a")).toHaveAttribute("href", "/workforce");
+    const home = await screen.findByTestId("workforce-home-link");
+    expect(home).toHaveTextContent("Home");
+    expect(home).toHaveAttribute("href", "/workforce");
   });
 
   it("links to Insights and to the wizard", async () => {
@@ -80,7 +81,7 @@ describe("WorkforceSidebar", () => {
       "href",
       "/workforce/analytics",
     );
-    expect(screen.getByText(/assemble task force/i).closest("a")).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "New agent team" })).toHaveAttribute(
       "href",
       "/workforce/new",
     );
@@ -101,7 +102,7 @@ describe("WorkforceSidebar", () => {
     expect(collapsed).not.toHaveAttribute("aria-current");
   });
 
-  it("lists task forces from the backend", async () => {
+  it("lists agent teams from the backend", async () => {
     mockBoards([
       { id: "b1", name: "Launch review" },
       { id: "b2", name: "Risk board" },
@@ -125,8 +126,7 @@ describe("WorkforceSidebar", () => {
     // every page, so only the class distinguishes them.
     expect(isActive(insights)).toBe(true);
 
-    const dashboard = screen.getByText(/dashboard/i).closest("a")!;
-    expect(isActive(dashboard)).toBe(false);
+    expect(isActive(screen.getByTestId("workforce-home-link"))).toBe(false);
   });
 
   it("hides labels but keeps the links when collapsed", async () => {
@@ -140,8 +140,10 @@ describe("WorkforceSidebar", () => {
     );
     // Collapsed rail shows icons only, so the visible text is gone while the
     // navigation target must remain reachable.
-    expect(screen.queryByText(/assemble task force/i)).toBeNull();
-    expect(document.querySelector('a[href="/workforce/new"]')).toBeInTheDocument();
+    // Icon mode: the controls keep their names.
+    expect(screen.queryByText("New chat")).toBeNull();
+    expect(screen.getByRole("link", { name: "New chat" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "New agent team" })).toHaveAttribute("href", "/workforce/new");
   });
 
   it("renders a close button instead of the collapse toggle when onClose is given", async () => {
@@ -181,7 +183,110 @@ describe("WorkforceSidebar", () => {
     render();
 
     // Losing the board list must not take the whole shell down with it.
-    expect(await screen.findByText(/dashboard/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("workforce-home-link")).toBeInTheDocument();
     expect(screen.getByText(/insights/i)).toBeInTheDocument();
+  });
+});
+
+describe("WorkforceSidebar — agent roster", () => {
+  // The roster named agents by their internal name; the designer's "Name the
+  // chat shows" (appearance.displayName) appeared only on Home's cards.
+  it("lists an agent under its display name", async () => {
+    server.use(
+      http.get("*/catalog/agents", () =>
+        HttpResponse.json([
+          { agentId: "agent-ava", version: 1, name: "support-bot-v3", appearance: { displayName: "Ava" } },
+        ]),
+      ),
+      http.get("*/catalog/groups", () => HttpResponse.json([])),
+    );
+    renderAs(["eddi-user"], "/workforce", [["/workforce", <WorkforceSidebar collapsed={false} onToggle={() => {}} />]]);
+    const row = await screen.findByTestId("sidebar-agent-agent-ava");
+    expect(row).toHaveTextContent("Ava");
+    expect(row).not.toHaveTextContent("support-bot-v3");
+  });
+});
+
+describe("WorkforceSidebar — order and roles", () => {
+  beforeEach(() => localStorage.clear());
+
+  const follows = (a: Element, b: Element) =>
+    Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  function mockAgents(count: number) {
+    server.use(
+      http.get("*/catalog/agents", () =>
+        HttpResponse.json(
+          Array.from({ length: count }, (_, i) => ({ agentId: `agent-${i}`, version: 1, name: `Agent ${i}` })),
+        ),
+      ),
+      http.get("*/catalog/groups", () =>
+        HttpResponse.json([{ groupId: "g1", version: 1, name: "Risk team", members: [] }]),
+      ),
+    );
+  }
+
+  const asRole = (roles: string[], collapsed = false) =>
+    renderAs(roles, "/workforce", [["/workforce", <WorkforceSidebar collapsed={collapsed} onToggle={() => {}} />]]);
+
+  it("goes New chat, Home, conversations, agents, teams, then the person's own things", async () => {
+    mockAgents(2);
+    asRole(["eddi-user"]);
+    const order = [
+      screen.getByTestId("workforce-new-chat"),
+      screen.getByTestId("workforce-home-link"),
+      await screen.findByTestId("workforce-sessions"),
+      await screen.findByTestId("workforce-sidebar-agents"),
+      await screen.findByTestId("workforce-sidebar-teams"),
+      screen.getByTestId("workforce-documents-link"),
+      screen.getByTestId("workforce-memory-link"),
+      screen.getByTestId("workforce-theme-toggle"),
+    ];
+    order.slice(1).forEach((el, i) => expect(follows(order[i]!, el)).toBe(true));
+    expect(screen.getByTestId("workforce-theme-toggle")).toHaveTextContent("Theme: ");
+  });
+
+  it("gives an end user New chat and no author controls", async () => {
+    mockAgents(1);
+    asRole(["eddi-user"]);
+    await screen.findByTestId("workforce-sidebar-teams");
+    const newChat = screen.getByTestId("workforce-new-chat");
+    expect(newChat).toHaveAttribute("href", "/workforce");
+    expect(newChat).toHaveAccessibleName("New chat");
+    expect(screen.queryByTestId("workforce-new-team")).toBeNull();
+    expect(screen.queryByTestId("workforce-insights-link")).toBeNull();
+  });
+
+  it("gives an author the new-team control beside the teams heading and Insights in the footer", async () => {
+    mockBoards([]);
+    asRole(["eddi-editor"]);
+    const add = await screen.findByTestId("workforce-new-team");
+    expect(add).toHaveAccessibleName("New agent team");
+    expect(screen.getByTestId("workforce-sidebar-teams")).toContainElement(add);
+    expect(follows(screen.getByTestId("workforce-memory-link"), screen.getByTestId("workforce-insights-link"))).toBe(true);
+  });
+
+  it("hands New chat to Home in router state, to focus the composer", async () => {
+    mockBoards([]);
+    const onNewChat = vi.fn();
+    renderPage(
+      "/workforce/analytics",
+      <WorkforceSidebar collapsed={false} onToggle={() => {}} onNewChat={onNewChat} />,
+      "/workforce/analytics",
+    );
+    fireEvent.click(screen.getByTestId("workforce-new-chat"));
+    expect(onNewChat).toHaveBeenCalled();
+  });
+
+  it("lists ten agents until asked for all of them, and folds the section away", async () => {
+    mockAgents(13);
+    asRole(["eddi-user"]);
+    const agents = await screen.findByTestId("workforce-sidebar-agents");
+    expect(within(agents).getAllByTestId(/^sidebar-agent-/)).toHaveLength(10);
+    fireEvent.click(screen.getByTestId("workforce-agents-show-all"));
+    expect(within(agents).getAllByTestId(/^sidebar-agent-/)).toHaveLength(13);
+    fireEvent.click(screen.getByTestId("workforce-agents-toggle"));
+    expect(screen.queryByTestId("sidebar-agent-agent-0")).toBeNull();
+    expect(screen.getByTestId("workforce-agents-toggle")).toHaveAttribute("aria-expanded", "false");
   });
 });

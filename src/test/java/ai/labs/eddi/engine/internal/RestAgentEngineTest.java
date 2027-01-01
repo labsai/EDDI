@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.runtime.ConversationQueueRefusedException;
+import java.util.logging.Logger;
+import java.util.logging.LogRecord;
+import java.util.logging.Level;
+import java.util.logging.Handler;
+import java.util.ArrayList;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
@@ -742,6 +748,44 @@ class RestAgentEngineTest {
                     "message", "This node is shutting down and no longer accepts new conversation turns"
                             + " — retry against another node"),
                     resumed.getEntity());
+        }
+
+        @Test
+        @DisplayName("a coordinator refusal is a 503 with no second WARN line here")
+        void coordinatorRefusalIsNotLoggedAgain() throws Exception {
+            var asyncResponse = mock(AsyncResponse.class);
+            doThrow(new ConversationQueueRefusedException("Conversation conv-1 already has 20 turns waiting"))
+                    .when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            List<LogRecord> records = new ArrayList<>();
+            Handler handler = new Handler() {
+                @Override
+                public void publish(LogRecord record) {
+                    records.add(record);
+                }
+
+                @Override
+                public void flush() {
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+            Logger julLogger = Logger.getLogger(RestAgentEngine.class.getName());
+            Level previous = julLogger.getLevel();
+            julLogger.setLevel(Level.ALL);
+            julLogger.addHandler(handler);
+            try {
+                restAgentEngine.sayWithinContext("conv-1", false, false, List.of(), new InputData("Hello", Map.of()), asyncResponse);
+            } finally {
+                julLogger.removeHandler(handler);
+                julLogger.setLevel(previous);
+            }
+
+            var captor = ArgumentCaptor.forClass(Response.class);
+            verify(asyncResponse).resume(captor.capture());
+            assertEquals(503, captor.getValue().getStatus());
+            assertEquals(List.of(), records.stream().filter(r -> r.getLevel().intValue() >= Level.WARNING.intValue()).toList());
         }
 
         @Test

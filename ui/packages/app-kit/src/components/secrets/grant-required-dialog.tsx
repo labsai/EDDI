@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Copy, KeyRound, Loader2, Lock } from "lucide-react";
@@ -26,20 +26,6 @@ import { buildGrantRequestText, grantEndpoints } from "../../lib/grant-request";
 
 /** How many agents to pull in to put names on the ids of a grant. */
 const NAME_LOOKUP_LIMIT = 200;
-
-/**
- * The one mounted grant dialog. Every deploy flow asks through
- * `requestGrantDecision`; this renders whatever is pending and hands the
- * answer back. Mounted once beside the toaster (and by the test render helpers).
- */
-export function GrantRequiredDialogHost() {
-  const pending = useGrantDialogStore((s) => s.pending);
-  const answer = useGrantDialogStore((s) => s.answer);
-  const registerHost = useGrantDialogStore((s) => s.registerHost);
-  useEffect(() => registerHost(), [registerHost]);
-
-  return <GrantRequiredDialog request={pending} onDecision={answer} />;
-}
 
 interface GrantRequiredDialogProps {
   /** `null` closes the dialog. */
@@ -92,26 +78,29 @@ export function GrantRequiredDialog({ request, onDecision }: GrantRequiredDialog
     [],
   );
   return (
-    <AccessibleDialog
-      open={request !== null}
-      onClose={() => {
-        if (busyOwnerRef.current) return;
-        onDecision("cancel");
-      }}
-      title={title}
-      maxWidth="max-w-lg"
-      testId="grant-required-dialog"
-    >
-      {request && (
-        <GrantRequiredBody
-          key={`${request.agents?.map((a) => a.agentId).join(",") ?? request.agentId}/${request.version}/${request.source}/${request.offerAllowAll !== false}`}
-          request={request}
-          onDecision={onDecision}
-          busy={busy}
-          busyControl={busyControl}
-        />
-      )}
-    </AccessibleDialog>
+    // Asked in the middle of a deploy: a change note given before it still holds.
+    <div className="contents" data-continues-action>
+      <AccessibleDialog
+        open={request !== null}
+        onClose={() => {
+          if (busyOwnerRef.current) return;
+          onDecision("cancel");
+        }}
+        title={title}
+        maxWidth="max-w-lg"
+        testId="grant-required-dialog"
+      >
+        {request && (
+          <GrantRequiredBody
+            key={`${request.agents?.map((a) => a.agentId).join(",") ?? request.agentId}/${request.version}/${request.source}/${request.offerAllowAll !== false}`}
+            request={request}
+            onDecision={onDecision}
+            busy={busy}
+            busyControl={busyControl}
+          />
+        )}
+      </AccessibleDialog>
+    </div>
   );
 }
 

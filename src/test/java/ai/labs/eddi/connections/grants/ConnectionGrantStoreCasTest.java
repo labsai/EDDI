@@ -76,7 +76,8 @@ class ConnectionGrantStoreCasTest {
         store.upsert(grant("gen-1", "original"));
         long observed = stored().getVersion();
 
-        assertTrue(store.updateSealedTokens(grant("gen-2", "resealed"), observed), "a re-seal that lost nothing must report that it landed");
+        assertTrue(store.updateSealedTokens(grant("gen-2", "resealed"), observed, "iv-gen-1"),
+                "a re-seal that lost nothing must report that it landed");
 
         var after = stored();
         assertEquals("gen-2:access-resealed", after.getEncryptedAccessToken());
@@ -94,7 +95,8 @@ class ConnectionGrantStoreCasTest {
         // the active generation and holds the token the provider just issued.
         store.upsert(grant("gen-2", "refreshed"));
 
-        assertFalse(store.updateSealedTokens(grant("gen-2", "resealed"), observed), "the guard must report the loss rather than forcing through");
+        assertFalse(store.updateSealedTokens(grant("gen-2", "resealed"), observed, "iv-gen-1"),
+                "the guard must report the loss rather than forcing through");
 
         var after = stored();
         assertEquals("gen-2:refresh-refreshed", after.getEncryptedRefreshToken(),
@@ -103,18 +105,36 @@ class ConnectionGrantStoreCasTest {
     }
 
     @Test
+    @DisplayName("a re-seal computed from a grant that was disconnected and linked again does not land on the new link")
+    void refusesAnotherLinkAtTheSameVersion() {
+        store.upsert(grant("gen-1", "original"));
+        long observed = stored().getVersion();
+        // The user disconnects and links the account again while the re-seal is
+        // between its read and its write. The new row starts at the same version.
+        assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
+        store.upsert(grant("gen-5", "relinked"));
+        assertEquals(observed, stored().getVersion(), "the version alone cannot tell the two links apart");
+
+        assertFalse(store.updateSealedTokens(grant("gen-2", "resealed"), observed, "iv-gen-1"));
+
+        assertEquals("gen-5:access-relinked", stored().getEncryptedAccessToken(), "the new link keeps its own tokens");
+        assertEquals("gen-5", stored().getDekId());
+    }
+
+    @Test
     @DisplayName("a re-seal leaves the version alone, so a refresh holding it does not lose its CAS")
     void doesNotBumpTheVersion() {
         store.upsert(grant("gen-1", "original"));
         long observed = stored().getVersion();
 
-        assertTrue(store.updateSealedTokens(grant("gen-2", "resealed"), observed));
+        assertTrue(store.updateSealedTokens(grant("gen-2", "resealed"), observed, "iv-gen-1"));
 
         assertEquals(observed, stored().getVersion(),
                 "a re-seal is invisible to anyone holding a version; bumping it would fail a refresh that had nothing wrong with it");
         // Proved by consequence as well as by reading the field: the same version is
         // still spendable afterwards.
-        assertTrue(store.updateSealedTokens(grant("gen-3", "again"), observed), "the version the caller still holds must still be the live one");
+        assertTrue(store.updateSealedTokens(grant("gen-3", "again"), observed, "iv-gen-2"),
+                "the version the caller still holds must still be the live one");
     }
 
     @Test
@@ -124,7 +144,7 @@ class ConnectionGrantStoreCasTest {
         assertTrue(store.claimRefresh(TENANT, CONNECTION, PRINCIPAL, "another-replica", Duration.ofSeconds(60)),
                 "the lease must start out held by somebody");
 
-        assertTrue(store.updateSealedTokens(grant("gen-2", "resealed"), stored().getVersion()));
+        assertTrue(store.updateSealedTokens(grant("gen-2", "resealed"), stored().getVersion(), "iv-gen-1"));
 
         var after = stored();
         assertEquals("another-replica", after.getRefreshInProgress(),
@@ -138,7 +158,7 @@ class ConnectionGrantStoreCasTest {
     void doesNotUpsert() {
         // Disconnect, or the whole connection deleted, mid-sweep. An upsert here would
         // resurrect a grant the user revoked — tokens outliving the consent.
-        assertFalse(store.updateSealedTokens(grant("gen-2", "resealed"), 1L));
+        assertFalse(store.updateSealedTokens(grant("gen-2", "resealed"), 1L, "iv-gen-1"));
 
         assertTrue(store.find(TENANT, CONNECTION, PRINCIPAL).isEmpty(), "a conditional write must not be an upsert");
     }

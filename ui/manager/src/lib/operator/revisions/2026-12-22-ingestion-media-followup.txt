@@ -1,0 +1,1 @@
+Knows which docs page and setting to look up for images in a knowledge base (settings.media, in the rag page).

@@ -12,6 +12,7 @@ import { ProviderRegionSelect, ProviderSelect } from "@eddi/app-kit/components/s
 import {
   MODEL_SUGGESTIONS,
   acceptsOptionalApiKey,
+  AZURE_EXAMPLE_BASE_URL,
   isBaseUrlRequired,
   isProvisionableBySetup,
   provisionableProviderOr,
@@ -98,7 +99,12 @@ export function OperatorActivation({
     if (selfUrl?.baseUrl) setApiBaseUrl(selfUrl.baseUrl);
   }, [selfUrl, apiBaseUrlTouched, initial.apiBaseUrl, apiBaseUrl]);
   const [environment, setEnvironment] = useState(initial.environment);
-  const [authMode, setAuthMode] = useState<OperatorAuthMode>(initial.authMode);
+  // With authentication on, "No credentials" cannot work (every tool call would be
+  // refused, and the form blocks it), so the safe choice is preselected instead of
+  // the stored default: the form used to open on the one option it then warned about.
+  const [authMode, setAuthMode] = useState<OperatorAuthMode>(() =>
+    method === "keycloak" && initial.authMode === "none" ? "caller-identity" : initial.authMode,
+  );
 
   const providerConfig = getProviderConfig(provider);
   const needsKey = providerConfig?.needsKey ?? true;
@@ -187,8 +193,8 @@ export function OperatorActivation({
   const promptBodyDiffersFromDefault = promptBody !== defaultOperatorPromptBody(scope);
   /**
    * The stored instructions are about to be installed on a NEW agent, exactly as
-   * they were saved. They live in `platform.operator`, which an editor can write,
-   * so the admin has to say they have read them: the textarea above is on screen,
+   * they were saved — by another admin, or before `platform.*` was reserved for
+   * admins — so the admin has to say they have read them: the textarea is on screen,
    * but a form can be submitted without looking at it. Editing the text, or
    * resetting it to the default, is a deliberate act on it and lifts the
    * requirement.
@@ -385,13 +391,23 @@ export function OperatorActivation({
                         "setupWizard.baseUrlHintSelfHosted",
                         "Required — your server's OpenAI API URL, usually ending in /v1. http:// is fine inside your network.",
                       )
-                    : t("setupWizard.baseUrlHintLocal", "Required — the URL where your local model server is running")
+                    : provider === "azure-openai"
+                      ? t("llmProviders.baseUrl.hintAzure", "Your Azure OpenAI resource endpoint, e.g. {{example}}.", {
+                          example: AZURE_EXAMPLE_BASE_URL,
+                        })
+                      : t("setupWizard.baseUrlHintLocal", "Required — the URL where your local model server is running")
                 }
               >
                 <input
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder={provider === SELF_HOSTED_PROVIDER_ID ? SELF_HOSTED_EXAMPLES.baseUrl : "http://localhost:11434"}
+                  placeholder={
+                    provider === SELF_HOSTED_PROVIDER_ID
+                      ? SELF_HOSTED_EXAMPLES.baseUrl
+                      : provider === "azure-openai"
+                        ? AZURE_EXAMPLE_BASE_URL
+                        : "http://localhost:11434"
+                  }
                   className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                   id="operator-base-url"
                   aria-describedby="operator-base-url-hint"
@@ -751,7 +767,7 @@ function ScopeField({ scope, writeScopeAvailable, onChange }: ScopeFieldProps) {
             <span className="block text-xs text-muted-foreground">
               {t(
                 "operator.activation.scope.readWrite.description",
-                "Also lets it create and modify agents and agent groups, deploy, undeploy, disable a runaway schedule, and edit an agent's descriptor — each one paused for your approval first.",
+                "Also lets it create and modify agents and agent teams, deploy, undeploy, disable a runaway schedule, and edit an agent's descriptor — each one paused for your approval first.",
               )}
             </span>
           </span>

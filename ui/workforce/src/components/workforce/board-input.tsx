@@ -278,7 +278,7 @@ function BoardInput({
         >
           {t(
             "Workforce.board.questionRequired",
-            "Add a question for your task force — the files are shared with it when the discussion starts.",
+            "Add a question for your agent team — the files are shared with it when the discussion starts.",
           )}
         </p>
       )}
@@ -342,7 +342,7 @@ function BoardInput({
               : placeholder ??
                 (mode === "continue"
                   ? t("Workforce.board.continuePlaceholder", "Continue this discussion…")
-                  : t("Workforce.board.askYourBoard", "Ask your task force..."))
+                  : t("Workforce.board.askYourBoard", "Ask your agent team..."))
           }
           aria-label={
             disabled && disabledMessage
@@ -350,7 +350,7 @@ function BoardInput({
               : placeholder ??
                 (mode === "continue"
                   ? t("Workforce.board.continuePlaceholder", "Continue this discussion…")
-                  : t("Workforce.board.askYourBoard", "Ask your task force..."))
+                  : t("Workforce.board.askYourBoard", "Ask your agent team..."))
           }
           disabled={disabled || sending}
           rows={1}

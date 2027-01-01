@@ -5,6 +5,7 @@
 package ai.labs.eddi.connections.oauth;
 
 import ai.labs.eddi.configs.connections.model.AuthType;
+import ai.labs.eddi.configs.connections.model.ClientAssertionAlgorithm;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.connections.ConnectionException;
@@ -14,6 +15,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.Signature;
+import java.security.spec.MGF1ParameterSpec;
+import java.security.spec.PSSParameterSpec;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -32,10 +35,11 @@ import java.util.UUID;
  * {@code refresh_token} request, in place of a client secret. Microsoft Entra
  * apps with a certificate credential.</li>
  * </ul>
- * RS256 with the JDK's own {@link Signature}; no JOSE library. The format is
- * three base64url segments and the only primitive is PKCS#1 v1.5 over SHA-256,
- * which the JDK has had forever — a dependency would add more surface than it
- * removes.
+ * RS256 — and, for a client assertion whose connection asks for it, PS256 —
+ * with the JDK's own {@link Signature}; no JOSE library. The format is three
+ * base64url segments and the primitives are RSASSA-PKCS1-v1_5 and RSASSA-PSS
+ * over SHA-256, both in the JDK — a dependency would add more surface than it
+ * removes. The grant assertion is always RS256: it is what Google accepts.
  */
 public final class JwtAssertions {
 
@@ -51,6 +55,12 @@ public final class JwtAssertions {
 
     /** RFC 7523 §2.2. */
     public static final String CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+    /**
+     * PS256 per RFC 7518 §3.5: SHA-256 as the message digest and as the MGF1
+     * digest, a salt as long as the digest (32 bytes), trailer field 1.
+     */
+    static final PSSParameterSpec PS256_PARAMETERS = new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Base64.Encoder BASE64URL = Base64.getUrlEncoder().withoutPadding();
@@ -76,13 +86,15 @@ public final class JwtAssertions {
             claims.put("scope", String.join(" ", oauth.getScopes()));
         }
         timeClaims(claims, now);
-        return sign(header(oauth, key, false, connection.getName()), claims, key, connection.getName());
+        ClientAssertionAlgorithm algorithm = ClientAssertionAlgorithm.RS256;
+        return sign(algorithm, header(oauth, key, algorithm, false, connection.getName()), claims, key, connection.getName());
     }
 
     /**
      * The {@code client_assertion} of a {@code private_key_jwt} client:
      * {@code iss = sub = client_id}, {@code aud =} the token URL, a fresh
-     * {@code jti} each time.
+     * {@code jti} each time. Signed with {@code oauth.clientAssertionAlgorithm}:
+     * RS256 when it is unset, else RS256 or PS256.
      */
     public static String clientAssertion(ConnectionConfiguration connection, SigningKey key, Instant now) {
         OAuthConfig oauth = connection.getOauth();
@@ -95,7 +107,8 @@ public final class JwtAssertions {
         claims.put("sub", oauth.getClientId());
         claims.put("aud", oauth.getTokenUrl());
         timeClaims(claims, now);
-        return sign(header(oauth, key, true, connection.getName()), claims, key, connection.getName());
+        ClientAssertionAlgorithm algorithm = clientAssertionAlgorithm(oauth, connection.getName());
+        return sign(algorithm, header(oauth, key, algorithm, true, connection.getName()), claims, key, connection.getName());
     }
 
     /**
@@ -134,9 +147,22 @@ public final class JwtAssertions {
         return issuer;
     }
 
-    private static Map<String, Object> header(OAuthConfig oauth, SigningKey key, boolean withThumbprint, String connectionName) {
+    /**
+     * The algorithm of a client assertion. Save-time validation already refuses
+     * anything else; this is the backstop for a document stored before it did.
+     */
+    static ClientAssertionAlgorithm clientAssertionAlgorithm(OAuthConfig oauth, String connectionName) {
+        String algorithm = oauth.getClientAssertionAlgorithm();
+        return ClientAssertionAlgorithm.fromJwsName(algorithm)
+                .orElseThrow(() -> new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION, "Connection '" + connectionName
+                        + "' names oauth.clientAssertionAlgorithm '" + algorithm + "'; only " + ClientAssertionAlgorithm.jwsNames()
+                        + " are supported. Nothing was sent."));
+    }
+
+    private static Map<String, Object> header(OAuthConfig oauth, SigningKey key, ClientAssertionAlgorithm algorithm, boolean withThumbprint,
+                                              String connectionName) {
         Map<String, Object> header = new LinkedHashMap<>();
-        header.put("alg", "RS256");
+        header.put("alg", algorithm.jwsName());
         header.put("typ", "JWT");
         String kid = isBlank(oauth.getPrivateKeyId()) ? key.keyId() : oauth.getPrivateKeyId();
         if (!isBlank(kid)) {
@@ -156,10 +182,13 @@ public final class JwtAssertions {
         return header;
     }
 
-    private static String sign(Map<String, Object> header, Map<String, Object> claims, SigningKey key, String connectionName) {
+    private static String sign(ClientAssertionAlgorithm algorithm, Map<String, Object> header, Map<String, Object> claims, SigningKey key,
+                               String connectionName) {
         try {
             String signingInput = segment(header) + "." + segment(claims);
-            Signature signature = Signature.getInstance("SHA256withRSA");
+            // One value wrote the header's alg and picks the signer, so the two cannot
+            // disagree.
+            Signature signature = signer(algorithm);
             signature.initSign(key.privateKey());
             signature.update(signingInput.getBytes(StandardCharsets.US_ASCII));
             return signingInput + "." + BASE64URL.encodeToString(signature.sign());
@@ -168,6 +197,25 @@ public final class JwtAssertions {
             throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION, "Could not sign the assertion for connection '"
                     + connectionName + "' (" + e.getClass().getSimpleName() + "). Nothing was sent.");
         }
+    }
+
+    /**
+     * The JDK signer for an algorithm. Exhaustive on purpose: a new
+     * {@link ClientAssertionAlgorithm} member does not compile until it has a case
+     * here. The JCA names stay literal so {@code CryptoInventoryTest} can read
+     * them. Both members need an RSA key, and RFC 7518 §3.5 requires at least 2048
+     * bits for PS256: {@link SigningKey#parse} refuses any other key before it can
+     * reach here.
+     */
+    static Signature signer(ClientAssertionAlgorithm algorithm) throws GeneralSecurityException {
+        return switch (algorithm) {
+            case RS256 -> Signature.getInstance("SHA256withRSA");
+            case PS256 -> {
+                Signature pss = Signature.getInstance("RSASSA-PSS");
+                pss.setParameter(PS256_PARAMETERS);
+                yield pss;
+            }
+        };
     }
 
     private static String segment(Map<String, Object> json) throws JsonProcessingException {

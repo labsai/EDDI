@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.groups.rest;
 
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -225,7 +226,9 @@ class RestGroupWorkspaceTest {
     /**
      * Email plan v3 §5.3: MCP {@code create_team_cadence} (or the REST endpoint)
      * from a tainted turn adds a cadence whose schedule carries the taint, so its
-     * discussions start tainted; an untainted request's carries none.
+     * discussions start tainted; an untainted request's carries none. The tainted
+     * one also carries the fail-closed email approval gate, which the discussion
+     * hands to its members.
      */
     @Test
     @DisplayName("a cadence added for a tainted request fires tainted")
@@ -243,6 +246,8 @@ class RestGroupWorkspaceTest {
         assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(captor.getAllValues().get(0).getMetadata()));
         assertEquals(TeamCadenceService.METADATA_TYPE_CADENCE, captor.getAllValues().get(0).getMetadata().get(TeamCadenceService.METADATA_TYPE_KEY));
         assertNull(TurnOrigin.fromMetadata(captor.getAllValues().get(1).getMetadata()));
+        assertEquals(EmailApprovalGate.failClosedCarried(), EmailApprovalGate.carriedIn(captor.getAllValues().get(0).getMetadata()));
+        assertNull(EmailApprovalGate.carriedIn(captor.getAllValues().get(1).getMetadata()));
     }
 
     @Test

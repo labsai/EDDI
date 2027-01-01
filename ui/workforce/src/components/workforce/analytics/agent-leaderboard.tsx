@@ -36,7 +36,7 @@ function AgentLeaderboard({ agents, onAgentClick }: AgentLeaderboardProps) {
                   {t("analyticsPage.agentName", "Agent")}
                 </th>
                 <th className="pb-2 pe-3 text-end font-medium">
-                  {t("analyticsPage.sessions", "Sessions")}
+                  {t("analyticsPage.sessions", "Discussions")}
                 </th>
                 <th className="pb-2 pe-3 text-start font-medium">
                   {t("analyticsPage.contributions", "Contributions")}

@@ -77,6 +77,12 @@ public class ServiceConnectionCredentials implements SourceCredentials {
         }
     }
 
+    @Override
+    public boolean rejected(String connectionName, ResolvedCredential credential) {
+        return connectionName != null && CONNECTION_NAME.matcher(connectionName).matches()
+                && resolver.discardRejectedServiceToken("${connection:" + connectionName + "}", credential);
+    }
+
     /**
      * A token endpoint that is down may be up on the next attempt; everything else
      * the resolver refuses — a target off the allowlist, a revoked key, a document

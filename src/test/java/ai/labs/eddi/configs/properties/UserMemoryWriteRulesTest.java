@@ -103,6 +103,35 @@ class UserMemoryWriteRulesTest {
     }
 
     @Test
+    @DisplayName("WP-5a.3: the categories shown to models and clients are unchanged; document is a server-only category")
+    void documentCategoryIsServerOnly() {
+        assertEquals(List.of("preference", "fact", "context", "legacy", "property"), UserMemoryWriteRules.CATEGORIES);
+        assertFalse(UserMemoryWriteRules.CATEGORIES.contains("document"));
+        assertTrue(UserMemoryWriteRules.SERVER_CATEGORIES.contains("document"));
+
+        String refused = UserMemoryWriteRules.validate(entry("report", "v", "document", Visibility.global, null, List.of()));
+        assertEquals("category must be one of " + UserMemoryWriteRules.CATEGORIES, refused);
+        assertNull(UserMemoryWriteRules.validateServerWrite(entry("doc:0123456789abcdef", Map.of("name", "mine/x"), "document",
+                Visibility.global, null, List.of())));
+    }
+
+    @Test
+    @DisplayName("WP-5a.3: validate refuses every doc: key, whatever its case or padding; the server writer accepts it")
+    void documentCardKeysAreRefused() {
+        for (String key : List.of("doc:0123456789abcdef", "DOC:x", " doc:x", "Doc:")) {
+            assertEquals(UserMemoryWriteRules.documentCardKeyRefusal(),
+                    UserMemoryWriteRules.validate(entry(key, "v", "fact", Visibility.global, null, List.of())), key);
+        }
+        assertNull(UserMemoryWriteRules.validate(entry("document", "v", "fact", Visibility.global, null, List.of())), "only the prefix");
+        assertNull(UserMemoryWriteRules.validate(entry("my_doc:x", "v", "fact", Visibility.global, null, List.of())));
+        assertNull(UserMemoryWriteRules.validateServerWrite(entry("doc:0123456789abcdef", "v", "document", Visibility.self, "agent-1",
+                List.of())));
+        // The server path keeps every other rule.
+        assertNotNull(UserMemoryWriteRules.validateServerWrite(entry("doc:x", "v", "document", Visibility.self, null, List.of())));
+        assertNotNull(UserMemoryWriteRules.validateServerWrite(entry("doc:x", "v", "weird", Visibility.global, null, List.of())));
+    }
+
+    @Test
     @DisplayName("withDefaults clears sourceEntryIds, with or without a category: only Dream records provenance")
     void withDefaultsClearsSourceEntryIds() {
         var withCategory = entry("k", "v", "fact", Visibility.self, "a", List.of()).withSourceEntryIds(List.of("e1", "e2"));

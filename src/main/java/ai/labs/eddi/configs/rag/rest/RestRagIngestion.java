@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.rag.IRestRagIngestion;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseInspector;
@@ -100,6 +101,17 @@ public class RestRagIngestion implements IRestRagIngestion {
      */
     @Inject
     SourceConnectionAccess sourceConnectionAccess;
+
+    /**
+     * Only its owner runs, fills or searches a knowledge base with audience
+     * {@code OWNER}. Without the container it refuses every one of them.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
 
     /**
      * A run or preview of a source that names a connection reads with that
@@ -222,7 +234,17 @@ public class RestRagIngestion implements IRestRagIngestion {
         // names this knowledge base (its id, or the name it defaulted to), so
         // existing clients keep working, and refused otherwise rather than ignored:
         // a client that meant another knowledge base must not be told 202.
+        ownerGuard.requireOwner(ragConfig);
         requireMayUseReferences(ragConfig);
+
+        // A document index holds document chunks only (rag.md, Document index): the
+        // library's indexer writes them, never this endpoint.
+        if (DocumentIndexEligibility.isDocumentIndex(ragConfig)) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "This RAG configuration is a document index: it holds document chunks only, which EDDI writes "
+                            + "itself. Ingest into an ordinary knowledge base instead."))
+                    .build();
+        }
 
         if (kbId != null && !kbId.isBlank() && !kbId.equals(ragConfigId) && !kbId.equals(ragConfig.getName())) {
             return Response.status(Response.Status.BAD_REQUEST)
@@ -336,6 +358,26 @@ public class RestRagIngestion implements IRestRagIngestion {
         // The service answers only for an ingestion of *this* RAG config: an ingestion
         // id is global, so an id of another knowledge base is unknown here.
         resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.VIEW, "RAG configuration");
+        // VIEW is not enough for a personal knowledge base, whose statuses and
+        // warnings are its owner's: it is resolved as for any other request, which
+        // refuses everybody else. A deleted one has no version to judge, and is not
+        // answered about.
+        IResourceStore.IResourceId current;
+        try {
+            current = restRagStore.getCurrentResourceId(ragConfigId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            current = null;
+        }
+        if (current == null || current.getVersion() == null) {
+            return Response.status(Response.Status.NOT_FOUND)
+                    .entity(Map.of("error", "RAG configuration not found: " + ragConfigId)).build();
+        }
+        // Only the owner rule: a status resolves no secret or connection, so it needs
+        // no right to use the ones the configuration names.
+        ResolvedSource knowledgeBase = resolveKnowledgeBase(ragConfigId, current.getVersion(), false);
+        if (knowledgeBase.error() != null) {
+            return knowledgeBase.error();
+        }
         String status = ragIngestionService.getStatus(ragConfigId, ingestionId);
         if (RagIngestionService.STATUS_UNKNOWN.equals(status)) {
             // Never started for this knowledge base, or its status has already expired. A
@@ -400,6 +442,25 @@ public class RestRagIngestion implements IRestRagIngestion {
                 .orElseGet(() -> Response.status(Response.Status.CONFLICT)
                         .entity(Map.of("error", "A run is already in flight for this source", "sourceId", sourceId))
                         .build());
+    }
+
+    @Override
+    public Response resetSourceCursor(String ragConfigId, String sourceId, Integer version) {
+        // EDIT, like a run: the next run re-lists the whole source against a third
+        // party and may re-embed what changed.
+        resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.EDIT, "RAG configuration");
+
+        var resolved = resolveSource(ragConfigId, sourceId, version);
+        if (resolved.error() != null) {
+            return resolved.error();
+        }
+        if (!sourceIngestionService.resetCursors(ragConfigId, resolved.knowledgeBase(), resolved.source())) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", "A run is in flight for this source; reset its cursor once it ends",
+                            "sourceId", sourceId))
+                    .build();
+        }
+        return Response.ok(Map.of("status", "reset", "sourceId", sourceId)).build();
     }
 
     @Override
@@ -1036,8 +1097,12 @@ public class RestRagIngestion implements IRestRagIngestion {
             return null;
         }
         try {
+            vectorSpaceGuard.requireNoRemovalOwed(ragConfigId);
             vectorSpaceGuard.requireCompatible(ragConfigId, knowledgeBase);
             return null;
+        } catch (VectorSpaceGuard.RemovalOwedException e) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", e.getMessage(), "code", VectorSpaceGuard.RemovalOwedException.CODE)).build();
         } catch (VectorSpaceMismatchException e) {
             return mismatchResponse(e);
         } catch (OperatorFailureException e) {
@@ -1321,7 +1386,13 @@ public class RestRagIngestion implements IRestRagIngestion {
                         () -> Files.readAllBytes(file.uploadedFile())))
                 .toList();
 
-        var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming);
+        // With the media the source reads: an image is stored only on a source whose
+        // settings.media reads images, and refused with the fix everywhere else.
+        // The version may be one the editor chose: the current one has to allow the
+        // image too.
+        var media = sourceIngestionService.admissibleMedia(ragConfigId, resolved.knowledgeBase(), resolved.source());
+        var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming, media.modalities(),
+                media.maxMediaBytes());
         List<Map<String, Object>> rejected = new ArrayList<>();
         outcome.rejected().forEach(rejection -> rejected
                 .add(Map.of("fileName", rejection.fileName(), "reason", rejection.reason())));
@@ -1462,6 +1533,10 @@ public class RestRagIngestion implements IRestRagIngestion {
 
     /** As {@link #resolveSource}, for a request about the whole knowledge base. */
     private ResolvedSource resolveKnowledgeBase(String ragConfigId, Integer version) {
+        return resolveKnowledgeBase(ragConfigId, version, true);
+    }
+
+    private ResolvedSource resolveKnowledgeBase(String ragConfigId, Integer version, boolean usesReferences) {
         if (version == null) {
             // An omitted ?version binds as null, which RestVersionInfo.read rejects
             // with an IllegalArgumentException — caught below and answered as a 404,
@@ -1489,7 +1564,10 @@ public class RestRagIngestion implements IRestRagIngestion {
             return new ResolvedSource(null, null, Response.status(Response.Status.NOT_FOUND)
                     .entity(Map.of("error", "RAG configuration not found: " + ragConfigId + " v" + version)).build());
         }
-        requireMayUseReferences(ragConfig);
+        ownerGuard.requireOwner(ragConfig);
+        if (usesReferences) {
+            requireMayUseReferences(ragConfig);
+        }
         return new ResolvedSource(ragConfig, null, null);
     }
 

@@ -149,6 +149,9 @@ describe("OwnerReportPage", () => {
     expect(screen.queryByTestId("owner-report-check-stale-goldenSuite")).toBeNull();
     expect(screen.getByTestId("owner-report-expires")).toBeInTheDocument();
     expect(screen.getByRole("img")).toHaveAttribute("src", "/branding/logo");
+    // The unbranded EDDI wordmark is a white glyph: shown as a plain image it vanished on the light page.
+    // It is the sidebar's wordmark now, dark in light mode and white in dark mode.
+    expect(screen.getByTestId("owner-report-logo")).toHaveClass("invert", "dark:invert-0");
     // One read: no polling, no second fetch from a re-render.
     await new Promise((r) => setTimeout(r, 50));
     expect(seen).toHaveLength(1);

@@ -26,7 +26,7 @@ export const GUARDRAIL_TYPES = [
 export type GuardrailTypeName = (typeof GUARDRAIL_TYPES)[number];
 
 /** In the order the select offers them. */
-export const GUARDRAIL_ACTIONS: GuardrailActionName[] = ["block", "redact", "reprompt", "warn"];
+export const GUARDRAIL_ACTIONS: GuardrailActionName[] = ["block", "redact", "reprompt", "require_approval", "warn"];
 
 /** Mirrors the backend `GuardrailAction` default: an absent or unknown action blocks. */
 export const DEFAULT_GUARDRAIL_ACTION: GuardrailActionName = "block";
@@ -165,9 +165,14 @@ export function typesForPhase(phase: GuardrailPhaseName): GuardrailTypeName[] {
   return GUARDRAIL_TYPES.filter((type) => PHASES_BY_TYPE[type].includes(phase));
 }
 
-/** `reprompt` on the input side behaves as `block` — there is nothing to re-ask — so it is not offered. */
+/**
+ * `reprompt` on the input side behaves as `block` — there is nothing to re-ask — so it is not
+ * offered. `require_approval` pauses a tool call, so only tool-call guardrails offer it.
+ */
 export function actionsForPhase(phase: GuardrailPhaseName): GuardrailActionName[] {
-  return phase === "input" ? GUARDRAIL_ACTIONS.filter((a) => a !== "reprompt") : GUARDRAIL_ACTIONS;
+  return GUARDRAIL_ACTIONS.filter(
+    (a) => !(a === "reprompt" && phase === "input") && !(a === "require_approval" && phase !== "tool_call"),
+  );
 }
 
 export function typeHasRewrite(type: string): boolean {
@@ -688,5 +693,6 @@ export const ACTION_TEXT: Record<GuardrailActionName, [string, string]> = {
   block: ["llmEditor.grActionBlock", "Block"],
   redact: ["llmEditor.grActionRedact", "Redact"],
   reprompt: ["llmEditor.grActionReprompt", "Reprompt"],
+  require_approval: ["toolCallGuardrails.actionRequireApproval", "Require approval"],
   warn: ["llmEditor.grActionWarn", "Warn"],
 };

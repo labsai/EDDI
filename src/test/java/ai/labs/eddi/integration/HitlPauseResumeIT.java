@@ -148,6 +148,34 @@ public class HitlPauseResumeIT extends BaseIntegrationIT {
                 .then().assertThat().statusCode(409);
     }
 
+    // ==================== End path ====================
+
+    @Test
+    @DisplayName("ending a paused conversation ends it, clears the pause and audits the terminated approval")
+    void pauseThenEndTerminatesTheApproval() throws Exception {
+        sendUserInput(agentResourceId.id(), conversationResourceId.id(), "delete", false, false);
+        waitForState("AWAITING_HUMAN");
+
+        given().post("agents/" + conversationResourceId.id() + "/endConversation")
+                .then().assertThat().statusCode(200);
+
+        waitForState("ENDED");
+        given().get("agents/" + conversationResourceId.id() + "/approval-status")
+                .then().assertThat().statusCode(200)
+                .body("pauseReason", emptyOrNullString());
+
+        // The audit ledger is written asynchronously.
+        boolean audited = false;
+        for (int i = 0; i < 40 && !audited; i++) {
+            Response trail = given().get("auditstore/" + conversationResourceId.id());
+            audited = trail.statusCode() == 200 && trail.jsonPath().getList("taskId").contains("hitl.approval");
+            if (!audited) {
+                Thread.sleep(250);
+            }
+        }
+        assertTrue(audited, "an end that terminates a pending approval is audited as an oversight decision");
+    }
+
     // ==================== Validation & error codes ====================
 
     @Test

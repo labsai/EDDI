@@ -1,11 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   listSecrets,
+  listSecretKeys,
   storeSecret,
   deleteSecret,
   getVaultHealth,
   rotateSecret,
   rotateDek,
+  acceptStoredGrant,
   rotateKek,
   resetTenant,
   findSecret,
@@ -14,6 +16,7 @@ import {
   SecretsError,
   SECRET_EXISTS,
   SECRET_NOT_FOUND,
+  type SecretKeyUsage,
 } from "../lib/api/secrets";
 
 /* ─── Query Keys ─── */
@@ -22,6 +25,8 @@ export const secretKeys = {
   all: ["secrets"] as const,
   list: (tenantId: string) => ["secrets", "list", tenantId] as const,
   health: ["secrets", "health"] as const,
+  /** The author's view of the key names, per agent they are meant for. */
+  keys: (agentId: string, usage: SecretKeyUsage) => ["secrets", "keys", agentId, usage] as const,
   /**
    * The dry-run impact of a proposed grant. Keyed on the candidate list itself,
    * so each list is asked about once and editing back to a previous one is
@@ -34,11 +39,27 @@ export const secretKeys = {
 /* ─── Hooks ─── */
 
 /** List secrets for a tenant. */
-export function useSecrets(tenantId: string) {
+export function useSecrets(tenantId: string, options: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: secretKeys.list(tenantId),
     queryFn: () => listSecrets(tenantId),
-    enabled: !!tenantId,
+    enabled: !!tenantId && (options.enabled ?? true),
+  });
+}
+
+/**
+ * The vault's key names for someone who builds agents but does not manage the
+ * vault. `data` is null when the server says this caller may not have them.
+ */
+export function useSecretKeys(agentId: string | undefined, options: { enabled?: boolean; usage?: SecretKeyUsage } = {}) {
+  const usage = options.usage ?? "agent";
+  return useQuery({
+    queryKey: secretKeys.keys(agentId ?? "", usage),
+    queryFn: () => listSecretKeys(agentId, usage),
+    enabled: options.enabled ?? true,
+    // A client error, a missing endpoint or a missing vault will not change on a retry.
+    retry: (failures, error) =>
+      failures < 2 && !(error instanceof SecretsError && error.status !== undefined && (error.status < 500 || error.status === 503)),
   });
 }
 
@@ -109,6 +130,7 @@ export function useUpdateSecretGrant() {
       description?: string;
       allowedHosts?: string[];
       expectedAllowedAgents?: string[];
+      expectedAllowedHosts?: string[];
     }) => updateSecretGrant(args),
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({ queryKey: secretKeys.list(vars.tenantId) });
@@ -204,6 +226,24 @@ export function useRotateSecret() {
       return rotateSecret(args.tenantId, args.keyName, args.newValue);
     },
     onSettled: (_data, _err, vars) => {
+      qc.invalidateQueries({
+        queryKey: secretKeys.list(vars.tenantId),
+      });
+    },
+  });
+}
+
+/**
+ * Confirm the stored grant of a secret the listing marks `grantUnverified`.
+ * Invalidates the tenant list, where the mark then disappears.
+ */
+export function useAcceptStoredGrant() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { tenantId: string; keyName: string; allowedAgents: string[]; allowedHosts: string[] }) =>
+      acceptStoredGrant(args.tenantId, args.keyName, { allowedAgents: args.allowedAgents, allowedHosts: args.allowedHosts }),
+    // Also when the answer is "changed": the row has to show what is stored now.
+    onSuccess: (_data, vars) => {
       qc.invalidateQueries({
         queryKey: secretKeys.list(vars.tenantId),
       });

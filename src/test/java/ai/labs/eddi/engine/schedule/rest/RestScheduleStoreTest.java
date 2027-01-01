@@ -14,6 +14,8 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.runtime.internal.LessonConsolidationService;
 import ai.labs.eddi.engine.runtime.internal.ScheduleFireExecutor;
 import ai.labs.eddi.engine.runtime.internal.SchedulePollerService;
@@ -25,6 +27,7 @@ import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -1196,6 +1199,63 @@ class RestScheduleStoreTest {
 
         assertEquals(400, response.getStatus());
         verify(scheduleStore, never()).updateSchedule(anyString(), any());
+    }
+
+    @Test
+    void enableSchedule_ofTheAuditCheckpointSchedule_requiresAdmin() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("cp1");
+        // Owned by the caller, so the ordinary ownership check admits them and only the
+        // checkpoint-specific admin check can refuse.
+        stored.setUserId("editor-1");
+        stored.setMetadata(AuditCheckpointSchedules.checkpointMetadata());
+        when(scheduleStore.readSchedule("cp1")).thenReturn(stored);
+        var guard = mock(ResourceAccessGuard.class);
+        when(guard.isAdmin()).thenReturn(false);
+        setField(rest, "resourceAccessGuard", guard);
+
+        Response response = rest.enableSchedule("cp1");
+
+        assertEquals(403, response.getStatus());
+        verify(scheduleStore, never()).updateSchedule(anyString(), any());
+    }
+
+    @Test
+    void enableSchedule_ofTheLibraryReaperSchedule_requiresAdmin() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("lr1");
+        // Owned by the caller: only the reaper-specific admin check can refuse, so an
+        // editor cannot keep pushing the retention reaper's next fire back.
+        stored.setUserId("editor-1");
+        stored.setMetadata(DocumentLibrarySchedules.reaperMetadata());
+        when(scheduleStore.readSchedule("lr1")).thenReturn(stored);
+        var guard = mock(ResourceAccessGuard.class);
+        when(guard.isAdmin()).thenReturn(false);
+        setField(rest, "resourceAccessGuard", guard);
+
+        Response response = rest.enableSchedule("lr1");
+
+        assertEquals(403, response.getStatus());
+        verify(scheduleStore, never()).updateSchedule(anyString(), any());
+    }
+
+    @Test
+    void fireNow_ofTheLibraryReaperSchedule_requiresAdmin() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("lr2");
+        // Owned by the caller: only the reaper-specific admin check can refuse. A fire
+        // runs a deployment-wide retention pass.
+        stored.setUserId("editor-1");
+        stored.setMetadata(DocumentLibrarySchedules.reaperMetadata());
+        when(scheduleStore.readSchedule("lr2")).thenReturn(stored);
+        var guard = mock(ResourceAccessGuard.class);
+        when(guard.isAdmin()).thenReturn(false);
+        setField(rest, "resourceAccessGuard", guard);
+
+        Response response = rest.fireNow("lr2");
+
+        assertEquals(403, response.getStatus());
+        assertEquals("Firing the document library reaper schedule requires eddi-admin.", response.getEntity());
     }
 
     @Test
@@ -3312,6 +3372,22 @@ class RestScheduleStoreTest {
         setField(rest, "sourceConnectionAccess", access);
 
         assertThrows(ForbiddenException.class, () -> rest.fireNow("i2"));
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
+    void fireNow_aPersonalKnowledgeBase_isForItsOwnerOnly() throws Exception {
+        asEditor("editor-1");
+        enforcedGuard();
+        var ingestion = makeCronSchedule("i5");
+        ingestion.setMetadata(RagIngestionSchedules.metadata("kb-1", 3, "src-1"));
+        when(scheduleStore.readSchedule("i5")).thenReturn(ingestion);
+        var ragStore = mock(IRagStore.class);
+        when(ragStore.read("kb-1", 3)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+        setField(rest, "ragStore", ragStore);
+        setField(rest, "sourceConnectionAccess", mock(SourceConnectionAccess.class));
+
+        assertThrows(ForbiddenException.class, () -> rest.fireNow("i5"));
         verify(fireExecutor, never()).fire(any(), any(), anyInt());
     }
 

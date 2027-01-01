@@ -313,7 +313,10 @@ class PostgresUserMemoryStoreUnitTest {
 
         // 10 entries, 1/5th reserved => 8 access slots + 2 recency slots
         verify(accessPs).setInt(3, 8);
-        verify(recencyPs).setInt(3, 2);
+        // the ids already recalled are bound before the limit
+        assertTrue(preparedSql.get(1).contains("AND id <> ALL (?)"), preparedSql.get(1));
+        verify(recencyPs).setArray(3, idArray);
+        verify(recencyPs).setInt(4, 2);
 
         // one set-based increment covering BOTH recalled entries — never a per-row
         // batch
@@ -321,7 +324,8 @@ class PostgresUserMemoryStoreUnitTest {
         verify(updatePs, never()).addBatch();
         verify(updatePs, never()).executeBatch();
         ArgumentCaptor<Object[]> incrementedIds = ArgumentCaptor.forClass(Object[].class);
-        verify(connection).createArrayOf(eq("varchar"), incrementedIds.capture());
+        // first the ids the recency query leaves out, then the incremented ones
+        verify(connection, times(2)).createArrayOf(eq("varchar"), incrementedIds.capture());
         assertArrayEquals(new Object[]{"established", "brand-new"}, incrementedIds.getValue(),
                 "the entry recalled through the reserved recency slot must be counted as accessed too");
     }
@@ -355,7 +359,8 @@ class PostgresUserMemoryStoreUnitTest {
 
         assertEquals(List.of("shared"), entries.stream().map(UserMemoryEntry::id).toList());
         ArgumentCaptor<Object[]> incrementedIds = ArgumentCaptor.forClass(Object[].class);
-        verify(connection).createArrayOf(eq("varchar"), incrementedIds.capture());
+        // first the ids the recency query leaves out, then the incremented ones
+        verify(connection, times(2)).createArrayOf(eq("varchar"), incrementedIds.capture());
         assertArrayEquals(new Object[]{"shared"}, incrementedIds.getValue(),
                 "a row appearing in both passes must be incremented once, not twice");
     }
@@ -374,7 +379,8 @@ class PostgresUserMemoryStoreUnitTest {
         // then — the recalled ids are incremented by ONE set-based statement
         assertEquals(1, entries.size());
         ArgumentCaptor<Object[]> incrementedIds = ArgumentCaptor.forClass(Object[].class);
-        verify(connection).createArrayOf(eq("varchar"), incrementedIds.capture());
+        // first the ids the recency query leaves out, then the incremented ones
+        verify(connection, times(2)).createArrayOf(eq("varchar"), incrementedIds.capture());
         assertArrayEquals(new Object[]{"entry-1"}, incrementedIds.getValue());
         verify(update, times(1)).executeUpdate();
     }
@@ -398,7 +404,7 @@ class PostgresUserMemoryStoreUnitTest {
         assertEquals(List.of("popular", "brand-new"), entries.stream().map(UserMemoryEntry::id).toList());
         // 50 entries → 40 by access count, 10 reserved for recency.
         verify(byAccessCount).setInt(3, 40);
-        verify(byRecency).setInt(3, 10);
+        verify(byRecency).setInt(4, 10);
     }
 
     /**
@@ -415,7 +421,8 @@ class PostgresUserMemoryStoreUnitTest {
 
         assertEquals(1, entries.size());
         ArgumentCaptor<Object[]> incrementedIds = ArgumentCaptor.forClass(Object[].class);
-        verify(connection).createArrayOf(eq("varchar"), incrementedIds.capture());
+        // first the ids the recency query leaves out, then the incremented ones
+        verify(connection, times(2)).createArrayOf(eq("varchar"), incrementedIds.capture());
         assertArrayEquals(new Object[]{"entry-1"}, incrementedIds.getValue(),
                 "a row appearing in both passes must be incremented once, not twice");
         verify(update, times(1)).executeUpdate();
@@ -1067,5 +1074,86 @@ class PostgresUserMemoryStoreUnitTest {
         catalogueAnswers(false);
 
         assertThrows(IllegalStateException.class, () -> sut.readProperties("user-1"));
+    }
+
+    // ─── the group's entries ────────────────────────────────────
+
+    @Test
+    void searchGroupEntries_bindsTheScopeThenTheTerms_boundedPage_noAccessCount() throws Exception {
+        // One group-visible row comes back: a search that returned something still
+        // counts no access.
+        setupResultSetForEntry();
+        when(resultSet.getString("visibility")).thenReturn("group");
+        when(resultSet.getString("group_ids")).thenReturn("[\"g1\"]");
+        when(resultSet.next()).thenReturn(true, false);
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+
+        List<UserMemoryEntry> found = sut.searchGroupEntries("user1", "agent1", List.of("g1"), "dog name", false, true);
+
+        assertEquals(1, found.size());
+        assertEquals("entry-1", found.getFirst().id());
+        assertEquals(Visibility.group, found.getFirst().visibility());
+        assertEquals(List.of("g1"), found.getFirst().groupIds());
+        verify(preparedStatement, never()).executeUpdate();
+
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        String query = sql.getAllValues().getLast();
+        assertTrue(query.startsWith(PostgresUserMemoryStore.groupEntriesQuery(List.of("g1"), true, false)), query);
+        assertTrue(query.endsWith(" ORDER BY updated_at DESC LIMIT " + IUserMemoryStore.MAX_FILTER_RESULTS), query);
+        assertFalse(sql.getAllValues().stream().anyMatch(statement -> statement.contains("access_count = access_count + 1")),
+                "a search is not an access");
+        // As many values bound as the statement leaves open, in the order it names
+        // them.
+        long placeholders = query.replace("??|", "").chars().filter(c -> c == '?').count();
+        assertEquals(13, placeholders);
+        var inOrder = inOrder(preparedStatement);
+        inOrder.verify(preparedStatement).setString(1, "user1");
+        inOrder.verify(preparedStatement).setString(2, "agent1");
+        inOrder.verify(preparedStatement).setString(3, "g1");
+        inOrder.verify(preparedStatement).setString(4, "agent1");
+        inOrder.verify(preparedStatement).setString(5, "agent1");
+        inOrder.verify(preparedStatement).setString(6, IUserMemoryStore.TEAM_OWNER_PREFIX + "g1");
+        inOrder.verify(preparedStatement).setString(7, "g1");
+        for (int i = 8; i <= 10; i++) {
+            inOrder.verify(preparedStatement).setString(i, "%dog%");
+        }
+        for (int i = 11; i <= 13; i++) {
+            inOrder.verify(preparedStatement).setString(i, "%name%");
+        }
+        verify(preparedStatement, never()).setString(eq(14), anyString());
+    }
+
+    @Test
+    void searchGroupEntries_blankQuery_isOneBoundedPageOfTheGroupsEntries() throws Exception {
+        when(resultSet.next()).thenReturn(false);
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+
+        sut.searchGroupEntries("user1", "agent1", List.of("g1"), "  ", true, false);
+
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        assertEquals(PostgresUserMemoryStore.groupEntriesQuery(List.of("g1"), false, true) + " ORDER BY updated_at DESC LIMIT "
+                + IUserMemoryStore.MAX_FILTER_RESULTS, sql.getAllValues().getLast());
+    }
+
+    @Test
+    void groupEntries_withoutATermOrAGroup_askNothing() throws Exception {
+        assertTrue(sut.searchGroupEntries("user1", "agent1", List.of("g1"), "?!", false, false).isEmpty());
+        assertTrue(sut.searchGroupEntries("user1", "agent1", List.of(), "dog", false, false).isEmpty());
+        assertTrue(sut.getGroupEntries("user1", "agent1", null, "most_accessed", 10, false, false).isEmpty());
+
+        verify(preparedStatement, never()).executeQuery();
+    }
+
+    @Test
+    void getGroupEntries_mostAccessed_keepsBothBoundedQueriesOverTheGroupsEntries() throws Exception {
+        when(resultSet.next()).thenReturn(false);
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+
+        sut.getGroupEntries("user1", "agent1", List.of("g1"), "most_accessed", 10, false, false);
+
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        String scope = PostgresUserMemoryStore.groupEntriesQuery(List.of("g1"), false, false);
+        List<String> recalls = sql.getAllValues().stream().filter(statement -> statement.startsWith(scope)).toList();
+        assertEquals(List.of(scope + " ORDER BY access_count DESC LIMIT ?", scope + " ORDER BY updated_at DESC LIMIT ?"), recalls);
     }
 }

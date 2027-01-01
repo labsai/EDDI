@@ -80,22 +80,33 @@ public interface SpendControlChangeStoreContract {
     }
 
     @Test
+    default void compareAndSetSeesEveryChangeNotOnlyTheStatus() {
+        var applied = change(Status.APPLIED, 100);
+        store().create(applied);
+        var rewritten = applied.withoutPerson("assistant", "pseudonym");
+
+        assertTrue(store().compareAndSet(applied, rewritten));
+        assertFalse(store().compareAndSet(applied, applied.withoutPerson("alice", "other")), "read before the row was rewritten");
+        assertEquals(rewritten, store().read(applied.id()).orElseThrow());
+    }
+
+    @Test
     default void compareAndSetMovesOnlyFromTheExpectedStatus() {
         var pending = change(Status.PENDING, 100);
         store().create(pending);
 
         var claimed = pending.decided(Status.APPLYING, "alice", 150, "ok", "applying");
-        assertFalse(store().compareAndSetStatus(pending.id(), Status.APPLIED, claimed));
-        assertTrue(store().compareAndSetStatus(pending.id(), Status.PENDING, claimed));
-        assertFalse(store().compareAndSetStatus(pending.id(), Status.PENDING, pending.decided(Status.REJECTED, "bob", 160, null, "no")));
+        assertFalse(store().compareAndSet(pending.decided(Status.APPLIED, "bob", 140, null, null), claimed));
+        assertTrue(store().compareAndSet(pending, claimed));
+        assertFalse(store().compareAndSet(pending, pending.decided(Status.REJECTED, "bob", 160, null, "no")));
         assertEquals(claimed, store().read(pending.id()).orElseThrow());
 
         var applied = pending.decided(Status.APPLIED, "alice", 170, "ok", "applied as revision 5");
-        assertTrue(store().compareAndSetStatus(pending.id(), Status.APPLYING, applied));
+        assertTrue(store().compareAndSet(claimed, applied));
         assertEquals(Status.APPLIED, store().read(pending.id()).orElseThrow().status());
         assertEquals(1, store().list(Status.APPLIED, 10).size());
         assertEquals(0, store().count(Status.APPLYING));
-        assertFalse(store().compareAndSetStatus("absent", Status.PENDING, applied));
+        assertFalse(store().compareAndSet(change(Status.PENDING, 100), applied));
     }
 
     @Test
@@ -111,7 +122,7 @@ public interface SpendControlChangeStoreContract {
                 var claim = pending.decided(Status.APPLYING, "admin-" + i, 150 + i, null, "applying");
                 results.add(pool.submit(() -> {
                     start.await(10, TimeUnit.SECONDS);
-                    return store().compareAndSetStatus(pending.id(), Status.PENDING, claim);
+                    return store().compareAndSet(pending, claim);
                 }));
             }
             start.countDown();

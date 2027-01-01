@@ -8,10 +8,11 @@ package ai.labs.eddi.engine.attachments;
  * A team's {@code allowExternalShare} setting: whether files a team library
  * owns may leave the deployment at all ({@link EgressGate}).
  * <p>
- * The team-library settings that answer this land with the team library. Until
- * a bean implements this interface, {@link EgressGate} finds none and refuses
- * every {@link OwnerScope#TEAM}-owned file — the setting's default,
- * {@code false}.
+ * Answered by the team-library settings ({@code TeamLibrarySettingsService}):
+ * the operator's {@code eddi.documents.team-library.allow-external-share}
+ * <b>and</b> the team's own setting, both {@code false} by default. Without a
+ * bean implementing this interface {@link EgressGate} finds none and refuses
+ * every {@link OwnerScope#TEAM}-owned file.
  *
  * @since 6.8.0
  */

@@ -186,7 +186,7 @@ export function LandingPage() {
           <p className="text-muted-foreground text-base max-w-md ms-auto me-auto leading-relaxed">
             {t(
               "landing.subtitle",
-              "Choose your workspace to get started.",
+              "Choose where to start.",
             )}
           </p>
         </header>
@@ -222,7 +222,7 @@ export function LandingPage() {
             accent="bg-gradient-to-r from-primary/40 via-primary to-primary/40"
             accentBg="bg-primary/10"
             features={[
-              t("landing.workforce.feature1", "Assemble agent task forces"),
+              t("landing.workforce.feature1", "Assemble agent teams"),
               t("landing.workforce.feature2", "Run collaborative discussions"),
               t("landing.workforce.feature3", "Get synthesized answers"),
             ]}

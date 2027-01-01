@@ -262,6 +262,9 @@ class TeamsFileDownloaderTest {
         answer(200, PDF);
         String site = "https://contoso-my.sharepoint.com/sites/finance/download.aspx?UniqueId=abc";
         assertEquals("no_token", download(integration(true), file("a.pdf", site)).refused());
+        for (String path : List.of("/personal/../sites/x", "/personal/%2e%2E/sites/x", "/personal/u/..%2f../sites/x", "/personal/./u/x")) {
+            assertEquals("no_token", download(integration(true), file("a.pdf", "https://contoso-my.sharepoint.com" + path)).refused(), path);
+        }
         verify(resolver, never()).resolveService(anyString(), any(), any());
     }
 

@@ -75,6 +75,18 @@ class EmailReplyRecipientsTest {
         assertEquals("unauthenticated_identity", decide(settings(), inbound(State.DONE), mail(), "alice").refusal());
         assertEquals("unauthenticated_identity", decide(settings(), inbound(State.DONE), mail(), null).refusal());
         assertEquals("unauthenticated_identity", decide(settings(), inbound(State.DONE), mail(), "email:" + INTEGRATION + ":").refusal());
+        // A consulted agent's conversation (email v2 plan §10.3) is never answered
+        // by mail, even if a mail row ever named it.
+        assertEquals("unauthenticated_identity", decide(settings(), inbound(State.DONE), mail(), EmailUserIdentity.consult(INTEGRATION)).refusal());
+        assertEquals("unauthenticated_identity",
+                decide(settings(), inbound(State.DONE), mail(), EmailUserIdentity.consult(INTEGRATION, SENDER)).refusal());
+    }
+
+    @Test
+    @DisplayName("a send-out recipient's answer is never mailed back in this version")
+    void sendOutAnswerNotMailed() {
+        assertEquals("sendout_answer_not_mailed",
+                decide(settings(), inbound(State.DONE), mail(), EmailUserIdentity.sendOut(INTEGRATION, "<so-1@contoso.com>")).refusal());
     }
 
     @Test
@@ -122,6 +134,18 @@ class EmailReplyRecipientsTest {
     }
 
     @Test
+    @DisplayName("a conversation stored under a quoted spelling of the sender is the sender's, another one is not")
+    void identityStoredQuoted() {
+        String local = SENDER.substring(0, SENDER.indexOf('@'));
+        String domain = SENDER.substring(SENDER.indexOf('@'));
+        assertTrue(decide(settings(), inbound(State.DONE), mail(), EmailUserIdentity.perSender(INTEGRATION, '"' + local + '"' + domain)).allowed());
+        assertTrue(decide(settings(), inbound(State.DONE), mail(),
+                EmailUserIdentity.perSender(INTEGRATION, "\"\\" + local + '"' + domain)).allowed());
+        assertEquals("identity_mismatch", decide(settings(), inbound(State.DONE), mail(),
+                EmailUserIdentity.perSender(INTEGRATION, "\"" + local + " \"" + domain)).refusal());
+    }
+
+    @Test
     @DisplayName("perSender + originalSenderOnly: the conversation runs as that very address")
     void identityMismatch() {
         assertEquals("identity_mismatch",
@@ -143,6 +167,15 @@ class EmailReplyRecipientsTest {
                 "two Reply-To: back to the From");
         assertEquals(SENDER, decide(honoured, inbound(State.DONE), mailWith("replyTo", List.of("not an address")), PER_SENDER).recipient());
         assertEquals("own_address", decide(honoured, inbound(State.DONE), mailWith("replyTo", List.of(MAILBOX)), PER_SENDER).refusal());
+    }
+
+    @Test
+    @DisplayName("an address list that was not read to its end names no single Reply-To: back to the From")
+    void replyToOfATruncatedList() {
+        Map<String, Object> mail = mailWith("replyTo", List.of("form-user@example.org"));
+        mail.put("anomalies", List.of("address_list_truncated"));
+
+        assertEquals(SENDER, decide(settings(Map.of("honorReplyTo", "true")), inbound(State.DONE), mail, PER_SENDER).recipient());
     }
 
     @Test

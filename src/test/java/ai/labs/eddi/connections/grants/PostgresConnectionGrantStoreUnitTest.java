@@ -5,6 +5,7 @@
 package ai.labs.eddi.connections.grants;
 
 import ai.labs.eddi.datastore.postgres.PostgresSchemaTestSupport;
+import ai.labs.eddi.engine.org.OrgSqlMocks;
 
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
@@ -34,6 +35,7 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.mockito.Mockito.atLeast;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -45,8 +47,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
@@ -112,6 +116,7 @@ class PostgresConnectionGrantStoreUnitTest {
         lenient().when(dataSource.getConnection()).thenReturn(connection);
         lenient().when(connection.createStatement()).thenReturn(statement);
         lenient().when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
+        OrgSqlMocks.answerOrgColumnPresent(connection);
 
         store = new PostgresConnectionGrantStore(dataSourceInstance);
     }
@@ -137,7 +142,7 @@ class PostgresConnectionGrantStoreUnitTest {
         assertTrue(connections > 0, "the scenario must actually have opened a connection");
         verify(connection, times(connections)).close();
         verify(statement, times(invocations(connection, "createStatement"))).close();
-        verify(preparedStatement, times(invocations(connection, "prepareStatement"))).close();
+        verify(preparedStatement, times(storeSql().size())).close();
     }
 
     private static int invocations(Object mock, String method) {
@@ -226,9 +231,19 @@ class PostgresConnectionGrantStoreUnitTest {
     }
 
     private String capturedSql() throws SQLException {
+        List<String> sql = storeSql();
+        assertEquals(1, sql.size(), "statements prepared: " + sql);
+        return sql.get(0);
+    }
+
+    /**
+     * The SQL the store prepared, without the org-column probe of
+     * {@code OrgSql.ensureOrgColumn}, which runs once on its own statement.
+     */
+    private List<String> storeSql() throws SQLException {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection).prepareStatement(sql.capture());
-        return sql.getValue();
+        verify(connection, atLeast(0)).prepareStatement(sql.capture());
+        return sql.getAllValues().stream().filter(statement -> !statement.contains("pg_attribute")).toList();
     }
 
     private static void assertWraps(String expectedMessage, SQLException cause, Executable call) {
@@ -254,12 +269,28 @@ class PostgresConnectionGrantStoreUnitTest {
         store.delete(TENANT, CONNECTION, PRINCIPAL);
 
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
-        verify(statement, times(4)).execute(ddl.capture());
+        // no ALTER TABLE: the columns are there, and it would lock the table all the
+        // same
+        verify(statement, times(3)).execute(ddl.capture());
         assertTrue(ddl.getAllValues().get(0).contains("CREATE TABLE IF NOT EXISTS connection_grants"));
-        assertTrue(ddl.getAllValues().get(1).contains("ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding"),
-                "a table created by an earlier release must gain the credential binding column");
-        assertTrue(ddl.getAllValues().get(2).contains("CREATE INDEX IF NOT EXISTS idx_cg_tenant_principal"));
-        assertTrue(ddl.getAllValues().get(3).contains("CREATE INDEX IF NOT EXISTS idx_cg_principal ON connection_grants (principal)"));
+        assertTrue(ddl.getAllValues().get(1).contains("CREATE INDEX IF NOT EXISTS idx_cg_tenant_principal"));
+        assertTrue(ddl.getAllValues().get(2).contains("CREATE INDEX IF NOT EXISTS idx_cg_principal ON connection_grants (principal)"));
+    }
+
+    @Test
+    @DisplayName("a table created by an earlier release gains the credential binding and the org under one short lock")
+    void addsTheMissingColumns() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        PreparedStatement noColumn = mock(PreparedStatement.class);
+        ResultSet nothing = mock(ResultSet.class);
+        when(noColumn.executeQuery()).thenReturn(nothing);
+        when(connection.prepareStatement(contains("pg_attribute"))).thenReturn(noColumn);
+
+        store.delete(TENANT, CONNECTION, PRINCIPAL);
+
+        verify(statement).execute(startsWith("SET LOCAL lock_timeout"));
+        verify(statement).execute("ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128), "
+                + "ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default'");
     }
 
     @Test
@@ -308,12 +339,14 @@ class PostgresConnectionGrantStoreUnitTest {
         assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
         assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
 
-        // the table, then the column a later release added to it
-        verify(probe, times(2)).setString(1, "connection_grants");
+        // the table, then the columns later releases added to it: every insert names
+        // the org
+        verify(probe, times(3)).setString(1, "connection_grants");
         verify(probe).setString(2, "credential_binding");
+        verify(probe).setString(2, "org_id");
         verify(statement, times(1)).execute(anyString());
-        verify(found, times(2)).close();
-        verify(probe, times(2)).close();
+        verify(found, times(3)).close();
+        verify(probe, times(3)).close();
     }
 
     @Test
@@ -346,7 +379,7 @@ class PostgresConnectionGrantStoreUnitTest {
         assertTrue(store.findByPrincipal(TENANT, lossy).isEmpty());
         assertTrue(store.findAllByPrincipal(lossy).isEmpty());
         assertEquals(0, store.deleteAllByPrincipal(lossy));
-        assertFalse(store.updateSealedTokens(grant, 1L));
+        assertFalse(store.updateSealedTokens(grant, 1L, "iv-access"));
 
         // the sanitising data source would have bound "alice" + U+FFFD - another
         // principal's key - for every one of these
@@ -716,15 +749,15 @@ class PostgresConnectionGrantStoreUnitTest {
         // through the session's zone, which the driver takes from the JVM's.
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
         verify(statement, atLeastOnce()).execute(ddl.capture());
-        ArgumentCaptor<String> dml = ArgumentCaptor.forClass(String.class);
-        verify(connection, times(3)).prepareStatement(dml.capture());
+        List<String> dml = storeSql();
+        assertEquals(3, dml.size(), "statements prepared: " + dml);
         Pattern sessionZoneClock = Pattern.compile("CURRENT_TIMESTAMP(?! AT TIME ZONE 'UTC')");
-        for (String sql : Stream.concat(ddl.getAllValues().stream(), dml.getAllValues().stream()).toList()) {
+        for (String sql : Stream.concat(ddl.getAllValues().stream(), dml.stream()).toList()) {
             assertFalse(sessionZoneClock.matcher(sql).find(), "a database-clock stamp in the session's zone: " + sql);
         }
-        assertTrue(dml.getAllValues().getFirst().contains("created_at"),
+        assertTrue(dml.getFirst().contains("created_at"),
                 "the insert names created_at, so the column default — which an existing table keeps — never stamps it: "
-                        + dml.getAllValues().getFirst());
+                        + dml.getFirst());
     }
 
     @Test
@@ -1039,7 +1072,7 @@ class PostgresConnectionGrantStoreUnitTest {
     void updateSealedTokensReturnsTrueWhenTheGuardHeld() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        assertTrue(store.updateSealedTokens(grant(), 4L));
+        assertTrue(store.updateSealedTokens(grant(), 4L, "iv-read"));
 
         verify(preparedStatement).setString(1, "cipher-access");
         verify(preparedStatement).setString(2, "iv-access");
@@ -1051,8 +1084,11 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(preparedStatement).setString(8, CONNECTION);
         verify(preparedStatement).setString(9, PRINCIPAL);
         verify(preparedStatement).setLong(10, 4L);
+        verify(preparedStatement).setString(11, "iv-read");
 
         String sql = capturedSql();
+        assertTrue(sql.contains("AND access_token_iv IS NOT DISTINCT FROM ?"),
+                "the version alone does not tell a grant from one linked again after a disconnect");
         assertTrue(sql.contains("AND version = ?"), "without the version predicate a re-seal overwrites a token a refresh has just written");
         assertFalse(sql.contains("version = version + 1"), "bumping the version would fail the CAS of a refresh that has nothing wrong with it");
         assertFalse(sql.contains("refresh_in_progress"), "touching a lease it does not own would reopen the double-refresh window");
@@ -1065,7 +1101,7 @@ class PostgresConnectionGrantStoreUnitTest {
     void updateSealedTokensReturnsFalseWhenTheGuardWasLost() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(0);
 
-        assertFalse(store.updateSealedTokens(grant(), 4L),
+        assertFalse(store.updateSealedTokens(grant(), 4L, "iv-read"),
                 "a refresh that landed in between already sealed with the current dek, so the work is done rather than owed");
     }
 
@@ -1075,7 +1111,7 @@ class PostgresConnectionGrantStoreUnitTest {
         var boom = new SQLException("disk full");
         when(preparedStatement.executeUpdate()).thenThrow(boom);
 
-        assertWraps("Failed to write re-sealed connection grant tokens", boom, () -> store.updateSealedTokens(grant(), 4L));
+        assertWraps("Failed to write re-sealed connection grant tokens", boom, () -> store.updateSealedTokens(grant(), 4L, "iv-read"));
     }
 
     @Test

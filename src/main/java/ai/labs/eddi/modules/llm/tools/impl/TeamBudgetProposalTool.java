@@ -109,7 +109,7 @@ public class TeamBudgetProposalTool {
             return refusal;
         }
         if (groupId == null || !scope.contains(groupId.strip())) {
-            return refused("That team is not one of yours, or you may not view it. Use read_team_scorecard to see the teams you can name.");
+            return outOfScope("That team is not one of yours, or you may not view it. Use read_team_scorecard to see the teams you can name.");
         }
         String group = groupId.strip();
         try {
@@ -155,7 +155,7 @@ public class TeamBudgetProposalTool {
             return refusal;
         }
         if (fromGroupId == null || toGroupId == null || !scope.contains(fromGroupId.strip()) || !scope.contains(toGroupId.strip())) {
-            return refused("Both teams must be teams you can read. Use read_team_scorecard to see the teams you can name.");
+            return outOfScope("Both teams must be teams you can read. Use read_team_scorecard to see the teams you can name.");
         }
         String from = fromGroupId.strip();
         String to = toGroupId.strip();
@@ -274,6 +274,11 @@ public class TeamBudgetProposalTool {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Refuses a team the agent cannot name, with the reason when others read. */
+    private String outOfScope(String message) {
+        return refused(scope.onlyOwnGroup() ? message + " " + AgentOpsScope.OTHER_TEAMS_NOT_SHOWN : message);
     }
 
     private static String refused(String message) {

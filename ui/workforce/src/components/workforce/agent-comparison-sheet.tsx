@@ -60,7 +60,7 @@ function AgentComparisonSheet({ agents, onClose }: AgentComparisonSheetProps) {
 
   const metrics: MetricRow[] = [
     {
-      label: t("Workforce.comparison.sessions", "Sessions"),
+      label: t("Workforce.comparison.sessions", "Discussions"),
       leftValue: left.sessions,
       rightValue: right.sessions,
       format: formatNum,

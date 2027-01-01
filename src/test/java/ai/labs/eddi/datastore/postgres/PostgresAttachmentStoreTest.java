@@ -262,7 +262,8 @@ class PostgresAttachmentStoreTest {
         // then
         assertEquals(3, deleted);
         verify(preparedStatement, atLeastOnce()).setString(1, "conv-1");
-        verify(connection).commit();
+        // the deletion, then the legacy prune
+        verify(connection, times(2)).commit();
     }
 
     @Test
@@ -300,7 +301,7 @@ class PostgresAttachmentStoreTest {
         // to announce, so a failing prune after it must not swallow the events.
         when(resultSet.next()).thenReturn(true, false);
         when(resultSet.getString(1)).thenReturn("root-1");
-        when(connection.prepareStatement(contains("array_remove"))).thenThrow(new SQLException("prune failed"));
+        when(connection.prepareStatement(contains("grants @> ARRAY[?]::text[] ORDER BY"))).thenThrow(new SQLException("prune failed"));
         RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
         Field eventField = PostgresAttachmentStore.class.getDeclaredField("rootDeletedEvent");
         eventField.setAccessible(true);
@@ -314,6 +315,14 @@ class PostgresAttachmentStoreTest {
     @Test
     void deleteByConversation_prunesTheGrantsTheConversationHeldInBothShapes() throws Exception {
         when(resultSet.next()).thenReturn(false);
+        // one other blob still lists the conversation
+        PreparedStatement lockGranted = mock(PreparedStatement.class);
+        ResultSet granted = mock(ResultSet.class);
+        when(connection.prepareStatement(contains("grants @> ARRAY[?]::text[] ORDER BY storage_ref FOR UPDATE"))).thenReturn(lockGranted);
+        when(lockGranted.execute()).thenReturn(true);
+        when(lockGranted.getResultSet()).thenReturn(granted);
+        when(granted.next()).thenReturn(true, false);
+        when(granted.getString(1)).thenReturn("other-ref");
 
         sut.deleteByConversation("conv-grantee");
 

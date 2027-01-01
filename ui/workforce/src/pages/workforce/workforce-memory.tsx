@@ -7,6 +7,7 @@ import { cn } from "@eddi/app-kit/lib/utils";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
+import { userIdNeedsBodyRoute } from "@eddi/app-kit/lib/api/path-segment";
 import { useAuth } from "@eddi/app-kit/hooks/use-auth";
 import {
   useDeleteAllMemories,
@@ -70,13 +71,16 @@ function MemoryFrame({ children }: { children: React.ReactNode }) {
 }
 
 function MemoryList({ userId }: { userId: string }) {
+  // An id that cannot be a URL path segment (a backslash) is read through the
+  // principal-addressed route, which needs no id.
+  const own = userIdNeedsBodyRoute(userId);
   const { t, i18n } = useTranslation();
   const searchId = useId();
-  const { data: memories, isLoading, isError, refetch, isFetching } = useUserMemories(userId);
+  const { data: memories, isLoading, isError, refetch, isFetching } = useUserMemories(userId, own);
   const { data: agents } = useCatalogAgents();
   const { data: teams } = useCatalogGroups();
   const deleteOne = useDeleteMemory();
-  const deleteAll = useDeleteAllMemories();
+  const deleteAll = useDeleteAllMemories(own);
   const [query, setQuery] = useState("");
   const [confirmAll, setConfirmAll] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);

@@ -105,6 +105,7 @@ public final class SmtpSubmitter {
         properties.setProperty("mail.smtp.ssl.checkserveridentity", "true");
         Session session = Session.getInstance(properties);
         Transport transport = null;
+        boolean submitting = false;
         try {
             MimeMessage message = new MimeMessage(session, new ByteArrayInputStream(mime));
             InternetAddress[] envelope = new InternetAddress[recipients.size()];
@@ -117,11 +118,12 @@ public final class SmtpSubmitter {
             } else {
                 transport.connect(endpoint.host(), endpoint.port(), null, null);
             }
+            submitting = true;
             transport.sendMessage(message, envelope);
             String response = transport instanceof SMTPTransport smtp ? smtp.getLastServerResponse() : null;
             return cleanResponse(response);
         } catch (MessagingException e) {
-            throw classify(e);
+            throw classify(e).whileSubmitting(submitting);
         } finally {
             if (transport != null) {
                 try {
@@ -173,14 +175,14 @@ public final class SmtpSubmitter {
         for (int depth = 0; current != null && depth < 20; depth++) {
             if (current instanceof SMTPAddressFailedException address && address.getReturnCode() >= 500 && address.getReturnCode() < 600
                     && address.getAddress() != null && address.getAddress().getAddress() != null) {
-                rejected.add(address.getAddress().getAddress().toLowerCase(Locale.ROOT));
+                rejected.add(AddressNormalizer.lowerCase(address.getAddress().getAddress()));
             }
             current = current instanceof MessagingException messaging ? messaging.getNextException() : null;
         }
         if (e instanceof SendFailedException failed && failed.getInvalidAddresses() != null) {
             for (Address address : failed.getInvalidAddresses()) {
                 if (address instanceof InternetAddress internet && internet.getAddress() != null) {
-                    rejected.add(internet.getAddress().toLowerCase(Locale.ROOT));
+                    rejected.add(AddressNormalizer.lowerCase(internet.getAddress()));
                 }
             }
         }

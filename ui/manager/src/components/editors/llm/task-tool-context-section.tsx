@@ -87,7 +87,7 @@ export function TaskToolContextSection({ task, onChange, readOnly }: TaskSection
 
   return (
     <EditorSection
-      label={t("llmEditor.toolContext", "Tool Context (earlier turns)")}
+      label={t("llmEditor.toolContext", "Earlier tool calls")}
       icon={History}
       accent="text-sky-500"
       defaultOpen={on}

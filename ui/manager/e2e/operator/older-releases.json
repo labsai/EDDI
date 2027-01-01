@@ -1,0 +1,35 @@
+{
+  "//": [
+    "Older releases the operator real-upgrade E2E (operator-real-upgrade.upgrade.spec.ts) also upgrades FROM,",
+    "each once, besides the latest one in previous-release.json. Unlike that file these are fixed: each stands",
+    "for a kind of operator still found on deployments, so they are not bumped after a release.",
+    "",
+    "6.5.0: set up before the Manager stamped the operator marker (preMarker), so it is upgradeable but not",
+    "  chatted with. It has no openai-compatible provider; the stub speaks Ollama's protocol for it.",
+    "6.6.0: the first release that stamps the marker, with the vault grant prompt.",
+    "6.7.0: refuses its own default instructions (100,000-character cap), so administrators trimmed them.",
+    "",
+    "Images are pinned by digest: `docker buildx imagetools inspect labsai/eddi:<version>`."
+  ],
+  "releases": [
+    {
+      "version": "6.5.0",
+      "image": "labsai/eddi:6.5.0@sha256:285986fabde1ac0ad823b34e7499a44e7fbbdbd1710168c50fb74fffcfda8048",
+      "provider": "ollama",
+      "instructions": "default",
+      "preMarker": true
+    },
+    {
+      "version": "6.6.0",
+      "image": "labsai/eddi:6.6.0@sha256:fe2f0658418d8017d0f7764d42c83e50dc6ce3c74e1e4e49aed2c3b4fa14e65c",
+      "provider": "openai-compatible",
+      "instructions": "default"
+    },
+    {
+      "version": "6.7.0",
+      "image": "labsai/eddi:6.7.0@sha256:ea8fea36ed0d37566eebf9b94198998fe1673110c20dd018b3dbc3bb2ff26f39",
+      "provider": "openai-compatible",
+      "instructions": "trimmed"
+    }
+  ]
+}

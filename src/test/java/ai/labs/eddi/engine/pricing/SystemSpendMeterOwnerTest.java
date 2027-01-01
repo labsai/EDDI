@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.documents.spend.InMemoryDocumentSpendStore;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.llm.pricing.PriceOverride;
 import org.junit.jupiter.api.AfterEach;
@@ -28,8 +29,10 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -56,17 +59,19 @@ class SystemSpendMeterOwnerTest {
     private TenantQuotaService quota;
     private InMemoryDocumentSpendStore store;
     private DocumentSpendGate gate;
+    private SpendOutbox outbox;
 
     @BeforeEach
     void setUp() {
         quota = mock(TenantQuotaService.class);
         when(quota.getDefaultTenantId()).thenReturn("default");
-        when(quota.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        when(quota.recordCostOnce(anyString(), anyString(), any(), anyDouble())).thenReturn(CostPosting.RECORDED);
         when(quota.checkCostBudget(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
         store = new InMemoryDocumentSpendStore();
         gate = spy(new DocumentSpendGate(quota, store, DocumentSpendLimits::defaults, Clock.fixed(Instant.parse("2026-11-22T08:00:00Z"),
                 ZoneOffset.UTC)));
-        SystemSpendMeter.install(new SystemSpendMeter(quota, new SpendSinks(List.of(events::add)), gate));
+        outbox = new SpendOutbox(quota, store, new SpendSinks(List.of(events::add)), null, Clock.systemUTC());
+        SystemSpendMeter.install(new SystemSpendMeter(quota, outbox, gate));
     }
 
     @AfterEach
@@ -86,7 +91,7 @@ class SystemSpendMeterOwnerTest {
         assertEquals(2.0, cost, 1e-12);
         assertEquals(2.0, store.spent(SubjectKind.USER, USER, TODAY), 1e-12);
         assertEquals(2.0, store.spent(SubjectKind.TEAM, TEAM, TODAY), 1e-12);
-        verify(quota).recordCost("default", 2.0);
+        verify(quota).recordCostOnce(eq("default"), anyString(), any(), eq(2.0));
         assertEquals(1, events.size());
         SpendEvent event = events.getFirst();
         assertEquals(SpendEvent.Kind.DOCUMENT, event.kind());
@@ -112,8 +117,8 @@ class SystemSpendMeterOwnerTest {
     @DisplayName("the owner's tenant is charged, not the default")
     void ownersTenant() {
         SystemSpendMeter.charge(new SpendOwner("k", USER, null, "tenant-b"), "k", PriceOverride.of(1.0, null), usage(1_000_000, 0), "d");
-        verify(quota).recordCost("tenant-b", 1.0);
-        verify(quota, never()).recordCost("default", 1.0);
+        verify(quota).recordCostOnce(eq("tenant-b"), anyString(), any(), eq(1.0));
+        verify(quota, never()).recordCostOnce(eq("default"), anyString(), any(), eq(1.0));
         assertEquals("tenant-b", events.getFirst().tenantId());
     }
 
@@ -121,7 +126,7 @@ class SystemSpendMeterOwnerTest {
     @DisplayName("an unpriced call charges no tenant and invents no price, but counts the call in the buckets")
     void unpriced() {
         assertEquals(0.0, SystemSpendMeter.charge(OWNER, "k", PriceOverride.NONE, usage(10, 10), "d"));
-        verify(quota, never()).recordCost(anyString(), anyDouble());
+        verify(quota, never()).recordCostOnce(any(), any(), any(), anyDouble());
         assertEquals(0, events.size());
         assertEquals(0.0, store.spent(SubjectKind.USER, USER, TODAY));
         assertEquals(1L, store.findBySubject(SubjectKind.USER, USER, 1).getFirst().calls());
@@ -130,15 +135,16 @@ class SystemSpendMeterOwnerTest {
     @Test
     @DisplayName("an unavailable tenant counter carries the charge; the buckets get it exactly once")
     void carriedChargeIsNotAddedToTheBucketsTwice() {
-        when(quota.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.unavailable("down"), QuotaCheckResult.OK);
+        when(quota.recordCostOnce(anyString(), anyString(), any(), anyDouble())).thenReturn(CostPosting.UNAVAILABLE, CostPosting.RECORDED);
 
         SystemSpendMeter.charge(OWNER, "a", PriceOverride.of(1.0, null), usage(2_000_000, 0), "d");
         assertEquals(0, events.size(), "the tenant counter did not take it, so no sink sees it");
         assertEquals(2.0, store.spent(SubjectKind.USER, USER, TODAY), 1e-12, "the daily ceiling sees it anyway");
 
+        outbox.sweep();
         SystemSpendMeter.charge(OWNER, "b", PriceOverride.of(1.0, null), usage(1_000_000, 0), "d");
 
-        verify(quota).recordCost("default", 3.0);
+        verify(quota).recordCostOnce(eq("default"), anyString(), any(), eq(1.0));
         assertEquals(2, events.size(), "the carried charge and the new one");
         assertEquals(3.0, store.spent(SubjectKind.USER, USER, TODAY), 1e-12, "not 5: the replay is not added again");
     }
@@ -146,17 +152,18 @@ class SystemSpendMeterOwnerTest {
     @Test
     @DisplayName("carried charges of different tenants are charged to their own tenants, never summed into one")
     void carriedChargesStayWithTheirTenant() {
-        when(quota.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.unavailable("down"), QuotaCheckResult.OK);
+        when(quota.recordCostOnce(anyString(), anyString(), any(), anyDouble())).thenReturn(CostPosting.UNAVAILABLE, CostPosting.RECORDED);
         var gc = new GroupConversation();
         gc.setId("gc-1");
         gc.setGroupId("team-a");
 
         SystemSpendMeter.charge(new SpendOwner("k", USER, null, "tenant-b"), "a", PriceOverride.of(1.0, null), usage(2_000_000, 0), "d");
+        outbox.sweep();
         SystemSpendMeter.charge(gc, "system:summarizer:full:1", PriceOverride.of(1.0, null), usage(1_000_000, 0), "w");
 
-        verify(quota, times(2)).recordCost("tenant-b", 2.0); // refused once, then retried alone
-        verify(quota, never()).recordCost("default", 3.0);
-        verify(quota).recordCost("default", 1.0);
+        verify(quota, times(2)).recordCostOnce(eq("tenant-b"), anyString(), any(), eq(2.0)); // refused once, then retried alone
+        verify(quota, never()).recordCostOnce(eq("default"), anyString(), any(), eq(3.0));
+        verify(quota).recordCostOnce(eq("default"), anyString(), any(), eq(1.0));
         assertEquals(2, events.size());
         assertEquals(SpendEvent.Kind.DOCUMENT, events.get(0).kind());
         assertEquals("tenant-b", events.get(0).tenantId());
@@ -170,7 +177,7 @@ class SystemSpendMeterOwnerTest {
         doThrow(new IllegalStateException("boom")).when(gate).record(OWNER, 1.0);
         assertEquals(1.0, assertDoesNotThrow(() -> SystemSpendMeter.charge(OWNER, "k", PriceOverride.of(1.0, null), usage(1_000_000, 0), "d")),
                 1e-12);
-        verify(quota).recordCost("default", 1.0);
+        verify(quota).recordCostOnce(eq("default"), anyString(), any(), eq(1.0));
         assertEquals(1, events.size(), "a failure of the daily counters never costs the tenant charge");
     }
 
@@ -180,7 +187,7 @@ class SystemSpendMeterOwnerTest {
         assertEquals(1.0, SystemSpendMeter.charge((SpendOwner) null, "k", PriceOverride.of(1.0, null), usage(1_000_000, 0), "d"), 1e-12);
         SystemSpendMeter.install(null);
         assertEquals(1.0, SystemSpendMeter.charge(OWNER, "k", PriceOverride.of(1.0, null), usage(1_000_000, 0), "d"), 1e-12);
-        verify(quota, never()).recordCost(anyString(), anyDouble());
+        verify(quota, never()).recordCostOnce(any(), any(), any(), anyDouble());
         assertEquals(0.0, store.spent(SubjectKind.USER, USER, TODAY));
     }
 }

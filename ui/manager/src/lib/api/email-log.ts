@@ -24,6 +24,14 @@ export interface EmailLogRow {
   attempts: number;
   createdAt: string;
   updatedAt: string | null;
+  /** Something to know about a mail that ran, e.g. `role_withheld:owner`; null or absent when there is nothing. */
+  notice?: string | null;
+  /**
+   * On a reply: the recipients a delivery report nothing proves calls
+   * undeliverable, while nobody has decided about them. It does not depend on the
+   * row's state; empty or absent when there are none.
+   */
+  undelivered?: { address: string; status: string }[];
 }
 
 export interface EmailLogPage {
@@ -56,6 +64,10 @@ export const EMAIL_LOG_REASON_CATEGORIES = [
   "stranded",
   "budget",
   "throttled",
+  "daily_limit",
+  "not_a_recipient",
+  "bounce_unverified",
+  "BOUNCE_UNVERIFIED",
   "quota",
   "auth_temporary",
   "reply_rebuild_failed",
@@ -78,4 +90,13 @@ export function getEmailLog(id: string, filters: EmailLogFilters, after?: string
  */
 export function lookupEmailLog(id: string, messageId: string): Promise<EmailLogRow[]> {
   return api.post<EmailLogRow[]>(`/channelstore/channels/${seg(id)}/email-log/lookup`, { messageId });
+}
+
+/**
+ * Stops this integration's mail to `address`, which an unproven delivery report
+ * names on the reply `logRowId`. A 404 means that row waits for no decision about
+ * that address (any more); nothing was stopped then.
+ */
+export function stopEmailToReportedAddress(id: string, logRowId: string, address: string): Promise<unknown> {
+  return api.post(`/channelstore/channels/${seg(id)}/email-suppressions`, { logRowId, address });
 }

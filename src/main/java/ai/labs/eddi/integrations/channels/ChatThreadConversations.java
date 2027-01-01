@@ -135,34 +135,50 @@ public class ChatThreadConversations {
         var result = conversationService.startConversation(Deployment.Environment.production, agentId, eddiUserId,
                 Map.of(CONTEXT_CHANNEL_INTENT, new Context(Context.ContextType.string, intent)));
         var mapping = new UserConversation(intent, eddiUserId, Deployment.Environment.production, agentId, result.conversationId());
+        UserConversation claimed;
         try {
-            userConversationStore.createUserConversation(mapping);
-        } catch (IResourceStore.ResourceAlreadyExistsException e) {
-            // Another message of the same thread created the mapping first: the stored
-            // one wins and ours is an orphan.
-            UserConversation winner;
-            try {
-                winner = userConversationStore.readUserConversation(intent, eddiUserId);
-            } catch (Exception readFailure) {
+            claimed = userConversationStore.createOrAdopt(mapping);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            // Not known to be claimed. The write may still have landed (a timeout after
+            // the insert): the stored mapping decides. Only a conversation the mapping is
+            // known not to point at is retired; one whose mapping cannot be read is left
+            // running (it may be the thread's now) and the failure propagates. Either way
+            // it is never handed back as if it were linked.
+            Boolean ours = storedMappingNames(intent, eddiUserId, result.conversationId());
+            if (Boolean.TRUE.equals(ours)) {
+                return new CreatedConversation(result.conversationId(), true);
+            }
+            if (Boolean.FALSE.equals(ours)) {
                 endOrphaned(result.conversationId());
-                throw readFailure;
             }
-            endOrphaned(result.conversationId());
-            if (winner != null && winner.getConversationId() != null) {
-                return new CreatedConversation(winner.getConversationId(), false);
-            }
-            // The winner vanished between the conflict and the read. Ours is not stored
-            // either, so the next lookup could not find it: fail rather than answer
-            // from a conversation nobody can reach again.
-            throw new IResourceStore.ResourceStoreException(
-                    "Create conflict for " + sanitize(intent) + "/" + sanitize(eddiUserId) + " but no stored mapping could be read");
-        } catch (Exception e) {
-            // The mapping could not be written: a conversation without one is
-            // unreachable, so it is ended before the failure is passed on.
-            endOrphaned(result.conversationId());
             throw e;
         }
+        if (!result.conversationId().equals(claimed.getConversationId())) {
+            // Another message of the same thread created the mapping first: the stored
+            // one wins and ours is an orphan.
+            endOrphaned(result.conversationId());
+            return new CreatedConversation(claimed.getConversationId(), false);
+        }
         return new CreatedConversation(result.conversationId(), true);
+    }
+
+    /**
+     * Whether the stored mapping points at {@code conversationId}: {@code true},
+     * {@code false} (no mapping, or another conversation's), or {@code null} when
+     * it cannot be read — then nothing is known, and nothing may be ended.
+     */
+    private Boolean storedMappingNames(String intent, String eddiUserId, String conversationId) {
+        try {
+            // The primary, never a lagging secondary: the write may have committed and
+            // only its acknowledgement been lost, and a read that has not caught up would
+            // retire the conversation the stored mapping points at.
+            UserConversation stored = userConversationStore.readUserConversationFromPrimary(intent, eddiUserId);
+            return stored != null && conversationId.equals(stored.getConversationId());
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not read the mapping of %s after a failed claim; conversation %s is kept: %s", sanitize(intent),
+                    sanitize(conversationId), e.getMessage());
+            return null;
+        }
     }
 
     private void endOrphaned(String conversationId) {

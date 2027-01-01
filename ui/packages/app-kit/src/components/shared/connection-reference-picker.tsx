@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isolateReferences } from "./isolate-references";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ChevronDown, Loader2, Plug, Search } from "lucide-react";
 import { Button } from "@eddi/ui";
@@ -221,10 +222,10 @@ export function ConnectionReferenceButton({
           </div>
 
           <p className="border-t border-border px-3 py-2 text-[10px] text-muted-foreground">
-            {t(
+            {isolateReferences(t(
               "secretPicker.connectionHint",
               "Inserts ${connection:name} as the whole value. {{productName}} resolves it to the credential on every request.",
-            )}
+            ))}
           </p>
         </div>
       )}

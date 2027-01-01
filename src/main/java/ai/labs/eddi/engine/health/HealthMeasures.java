@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
 import ai.labs.eddi.engine.health.model.HealthProfile.MeasureOverride;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import ai.labs.eddi.engine.health.model.HealthUsage;
+import ai.labs.eddi.engine.health.report.HealthMessageCode;
 import ai.labs.eddi.engine.health.report.HealthReports.BreakdownEntry;
 import ai.labs.eddi.engine.health.report.HealthReports.CompareDelta;
 import ai.labs.eddi.engine.health.report.HealthReports.EffectivenessSection;
@@ -55,6 +56,17 @@ public final class HealthMeasures {
     static final String HINT_NOT_ROLLED_UP = "Not rolled up yet: the sessions are counted, their spend is not";
     static final String HINT_NO_TURNS = "This version has no turns in this window";
     static final String HINT_APDEX_T_CHANGED = "Not compared: the two periods were rolled up with different Apdex thresholds (eddi.health.apdex-t)";
+
+    // The same hints with their codes, as the measures carry them.
+    static final HealthHint OUTCOMES_UNAVAILABLE = HealthHint.of(HealthMessageCode.OUTCOMES_UNAVAILABLE, HINT_OUTCOMES_UNAVAILABLE);
+    static final HealthHint NO_CLOSED_SESSIONS = HealthHint.of(HealthMessageCode.NO_CLOSED_SESSIONS, HINT_NO_CLOSED_SESSIONS);
+    static final HealthHint NO_DATA = HealthHint.of(HealthMessageCode.NO_DATA, HINT_NO_DATA);
+    static final HealthHint RATINGS_UNAVAILABLE = HealthHint.of(HealthMessageCode.RATINGS_UNAVAILABLE, HINT_RATINGS_UNAVAILABLE);
+    static final HealthHint MIXED_APDEX = HealthHint.of(HealthMessageCode.MIXED_APDEX_THRESHOLDS, HINT_MIXED_APDEX);
+    static final HealthHint USAGE_UNAVAILABLE = HealthHint.of(HealthMessageCode.USAGE_UNAVAILABLE, HINT_USAGE_UNAVAILABLE);
+    static final HealthHint NOT_ROLLED_UP = HealthHint.of(HealthMessageCode.NOT_ROLLED_UP, HINT_NOT_ROLLED_UP);
+    static final HealthHint NO_TURNS = HealthHint.of(HealthMessageCode.NO_TURNS_IN_WINDOW, HINT_NO_TURNS);
+    static final HealthHint APDEX_T_CHANGED = HealthHint.of(HealthMessageCode.APDEX_THRESHOLD_CHANGED, HINT_APDEX_T_CHANGED);
 
     /** Rating counts of a period (conversation ratings and reply thumbs). */
     public record RatingStats(long conversationRatings, Double conversationAverage, long thumbsUp, long thumbsDown) {
@@ -143,13 +155,13 @@ public final class HealthMeasures {
      */
     public record OutcomeStats(long sessions, long engagedSessions, long turns, long closed, long resolvedConfirmed, long resolvedSelfReported,
             long resolvedAgentClosed, long resolvedSilence, long resolvedOther, long escalated, long abandoned, long deflected, long failed,
-            long endedQuietly, double minCoverage, String pending) {
+            long endedQuietly, double minCoverage, HealthHint pending) {
 
         /**
          * The same counts, with the hint that the evaluation has not reached the end of
          * the period yet ({@code null}: it has).
          */
-        public OutcomeStats withPending(String hint) {
+        OutcomeStats withPending(HealthHint hint) {
             return new OutcomeStats(sessions, engagedSessions, turns, closed, resolvedConfirmed, resolvedSelfReported, resolvedAgentClosed,
                     resolvedSilence, resolvedOther, escalated, abandoned, deflected, failed, endedQuietly, minCoverage, hint);
         }
@@ -275,8 +287,8 @@ public final class HealthMeasures {
     }
 
     /** One measure's raw result over one period. */
-    record Stat(Double value, long n, Interval interval, Test test, List<BreakdownEntry> breakdown, String hint) {
-        static Stat none(String hint) {
+    record Stat(Double value, long n, Interval interval, Test test, List<BreakdownEntry> breakdown, HealthHint hint) {
+        static Stat none(HealthHint hint) {
             return new Stat(null, 0, null, new NoTest(), null, hint);
         }
     }
@@ -366,24 +378,50 @@ public final class HealthMeasures {
         Double delta = now.value() != null && baselineValue != null ? now.value() - baselineValue : null;
         boolean significant = before != null && significant(d, now, before, ratio);
         String band = "GREY";
-        String hint = now.hint();
+        HealthHint hint = now.hint();
         if (hint == null && now.value() != null && baseline != null && before == null) {
-            hint = HINT_APDEX_T_CHANGED;
+            hint = APDEX_T_CHANGED;
         }
         if (now.value() != null) {
             if (now.n() < d.minSample()) {
-                hint = hint != null ? hint : "Fewer than " + d.minSample() + " " + d.sampleNoun() + " in this period";
+                hint = hint != null ? hint : fewSamples(d);
             } else if (d.thresholds() != null) {
                 band = HealthDefaults.band(now.value(), d.thresholds());
             }
         }
         MeasureOverride ignored = profile == null ? null : profile.ignored(d.id());
         if (ignored != null) {
-            String note = "Ignored in the status until " + ignored.until() + ": " + ignored.reason();
-            hint = hint == null ? note : hint + ". " + note;
+            Map<String, Object> params = new LinkedHashMap<>();
+            if (ignored.until() != null) {
+                params.put("until", ignored.until());
+            }
+            if (ignored.reason() != null) {
+                params.put("reason", ignored.reason());
+            }
+            hint = HealthHint.join(hint, ". ", HealthHint.of(HealthMessageCode.IGNORED_IN_STATUS, params,
+                    "Ignored in the status until " + ignored.until() + ": " + ignored.reason()));
         }
         return new Measure(d.id(), label(d, current), d.kind(), d.critical(), d.unit(), now.value(), now.n(), now.interval(), baselineValue, delta,
-                significant, TESTED.contains(d.id()), band, HealthDefaults.SCORED.equals(d.kind()) ? d.thresholds() : null, now.breakdown(), hint);
+                significant, TESTED.contains(d.id()), band, HealthDefaults.SCORED.equals(d.kind()) ? d.thresholds() : null, now.breakdown(),
+                HealthHint.textOf(hint), HealthHint.messagesOf(hint));
+    }
+
+    /**
+     * "Fewer than 30 timed turns in this period": the noun travels as a key
+     * ({@code timedTurns}), which a client turns into its own plural forms.
+     */
+    private static HealthHint fewSamples(Definition d) {
+        return HealthHint.of(HealthMessageCode.FEW_SAMPLES, Map.of("minimum", d.minSample(), "sample", camelCase(d.sampleNoun())),
+                "Fewer than " + d.minSample() + " " + d.sampleNoun() + " in this period");
+    }
+
+    /** "conversation ratings" as "conversationRatings". */
+    static String camelCase(String words) {
+        StringBuilder out = new StringBuilder();
+        for (String word : words.split(" ")) {
+            out.append(out.isEmpty() ? word : Character.toUpperCase(word.charAt(0)) + word.substring(1));
+        }
+        return out.toString();
     }
 
     /**
@@ -560,7 +598,7 @@ public final class HealthMeasures {
 
     private static Stat proportion(double x, long n, List<BreakdownEntry> breakdown) {
         if (n <= 0) {
-            return Stat.none(HINT_NO_DATA);
+            return Stat.none(NO_DATA);
         }
         double bounded = Math.max(0.0, Math.min(n, x));
         return new Stat(bounded / n, n, HealthStatistics.wilson(bounded, n), new Proportion(bounded, n), breakdown, null);
@@ -577,7 +615,7 @@ public final class HealthMeasures {
 
     private static Stat ratio(double numerator, long denominator) {
         if (denominator <= 0) {
-            return Stat.none(HINT_NO_DATA);
+            return Stat.none(NO_DATA);
         }
         return new Stat(numerator / denominator, denominator, null, new NoTest(), null, null);
     }
@@ -592,14 +630,14 @@ public final class HealthMeasures {
 
     static Stat stat(String id, PeriodData data) {
         if (data.noTurns() && !"resolutionRate".equals(id)) {
-            return Stat.none(HINT_NO_TURNS);
+            return Stat.none(NO_TURNS);
         }
         Stat stat = stat0(id, data);
         OutcomeStats o = data.outcomes();
         if (o != null && o.pending() != null && OUTCOME_MEASURES.contains(id)) {
             // The value stands for what is evaluated so far; say so — after the reason a
             // value is withheld, when there is one.
-            String hint = stat.hint() == null ? o.pending() : stat.hint() + "; " + o.pending();
+            HealthHint hint = HealthHint.join(stat.hint(), "; ", o.pending());
             return new Stat(stat.value(), stat.n(), stat.interval(), stat.test(), stat.breakdown(), hint);
         }
         return stat;
@@ -618,7 +656,7 @@ public final class HealthMeasures {
             case "platformFailureRate" -> proportion(t.platformAffectedTurns(), t.turns(), classBreakdown(t, true));
             case "apdex" -> apdex(t);
             case "turnDurationP95" -> t.apdexTimed() <= 0
-                    ? Stat.none(HINT_NO_DATA)
+                    ? Stat.none(NO_DATA)
                     : new Stat(HealthStatistics.percentile(t.durationBuckets(), HealthTurnAggregator.DURATION_BOUNDS_MS, 0.95), t.apdexTimed(),
                             null, new NoTest(), null, null);
             case "fallbackRate" -> proportion(t.fallbackTurns(), t.turns(), null);
@@ -627,36 +665,36 @@ public final class HealthMeasures {
             case "abandonmentRate" -> outcomeRate(o, o == null ? 0 : o.abandoned());
             case "deflectionRate" -> outcomeRate(o, o == null ? 0 : o.deflected());
             case "outcomeCoverage" -> o == null
-                    ? Stat.none(HINT_OUTCOMES_UNAVAILABLE)
-                    : o.closed() <= 0 ? Stat.none(HINT_NO_CLOSED_SESSIONS) : untested(proportion(o.covered(), o.closed(), null));
+                    ? Stat.none(OUTCOMES_UNAVAILABLE)
+                    : o.closed() <= 0 ? Stat.none(NO_CLOSED_SESSIONS) : untested(proportion(o.covered(), o.closed(), null));
             case "costPerResolvedSession" -> costPerResolved(t, o);
             case "ratingScore" -> r == null
-                    ? Stat.none(HINT_RATINGS_UNAVAILABLE)
+                    ? Stat.none(RATINGS_UNAVAILABLE)
                     : ratingScore(r);
             case "ratingResponseRate" -> r == null
-                    ? Stat.none(HINT_RATINGS_UNAVAILABLE)
-                    : sessions == null ? Stat.none(HINT_USAGE_UNAVAILABLE) : proportion(r.conversationRatings(), sessions, null);
+                    ? Stat.none(RATINGS_UNAVAILABLE)
+                    : sessions == null ? Stat.none(USAGE_UNAVAILABLE) : proportion(r.conversationRatings(), sessions, null);
             case "replyThumbsUp" -> r == null
-                    ? Stat.none(HINT_RATINGS_UNAVAILABLE)
+                    ? Stat.none(RATINGS_UNAVAILABLE)
                     : proportion(r.thumbsUp(), r.thumbsUp() + r.thumbsDown(), null);
             case "guardrailTripRate" -> ratio(t.guardrailTrips(), t.turns());
             // Spend comes from the daily rows, sessions from the session rows: before the
             // rollup has covered any of the counted turns, the spend is unknown, not $0.
             case "costPerSession" -> sessions == null
-                    ? Stat.none(HINT_USAGE_UNAVAILABLE)
-                    : sessions > 0 && t.turns() == 0 ? Stat.none(HINT_NOT_ROLLED_UP) : ratio(t.costUsd(), sessions);
+                    ? Stat.none(USAGE_UNAVAILABLE)
+                    : sessions > 0 && t.turns() == 0 ? Stat.none(NOT_ROLLED_UP) : ratio(t.costUsd(), sessions);
             case "tokensPerTurn" -> ratio(t.totalTokens(), t.turns());
-            case "sessions" -> sessions == null ? Stat.none(HINT_USAGE_UNAVAILABLE) : count(sessions);
+            case "sessions" -> sessions == null ? Stat.none(USAGE_UNAVAILABLE) : count(sessions);
             case "engagedSessions" -> o != null
                     ? count(o.engagedSessions())
-                    : u == null ? Stat.none(HINT_USAGE_UNAVAILABLE) : count(u.engagedSessions());
-            case "distinctUsers" -> u == null ? Stat.none(HINT_USAGE_UNAVAILABLE) : count(u.distinctUsers());
+                    : u == null ? Stat.none(USAGE_UNAVAILABLE) : count(u.engagedSessions());
+            case "distinctUsers" -> u == null ? Stat.none(USAGE_UNAVAILABLE) : count(u.distinctUsers());
             case "returningUserShare" ->
-                u == null ? Stat.none(HINT_USAGE_UNAVAILABLE) : untested(proportion(u.returningUsers(), u.distinctUsers(), null));
+                u == null ? Stat.none(USAGE_UNAVAILABLE) : untested(proportion(u.returningUsers(), u.distinctUsers(), null));
             case "turnsPerSession" -> o != null
                     ? ratio(o.turns(), o.sessions())
-                    : u == null ? Stat.none(HINT_USAGE_UNAVAILABLE) : ratio(u.turns(), u.sessions());
-            default -> Stat.none(HINT_NO_DATA);
+                    : u == null ? Stat.none(USAGE_UNAVAILABLE) : ratio(u.turns(), u.sessions());
+            default -> Stat.none(NO_DATA);
         };
     }
 
@@ -667,11 +705,11 @@ public final class HealthMeasures {
     private static Stat apdex(Totals t) {
         long n = t.apdexTimed();
         if (n <= 0) {
-            return Stat.none(HINT_NO_DATA);
+            return Stat.none(NO_DATA);
         }
         if (t.apdexTs().size() > 1) {
             // Days rolled up under different eddi.health.apdex-t values do not add up.
-            return Stat.none(HINT_MIXED_APDEX);
+            return Stat.none(MIXED_APDEX);
         }
         double mean = (t.apdexSatisfied() + t.apdexTolerating() / 2.0) / n;
         double meanOfSquares = (t.apdexSatisfied() + t.apdexTolerating() / 4.0) / n;
@@ -689,7 +727,7 @@ public final class HealthMeasures {
     private static Stat ratingScore(RatingStats r) {
         long n = r.conversationRatings();
         if (n <= 0 || r.conversationAverage() == null) {
-            return Stat.none(HINT_NO_DATA);
+            return Stat.none(NO_DATA);
         }
         double x = Math.max(0.0, Math.min(1.0, r.conversationAverage())) * n;
         Interval interval = HealthStatistics.wilson(x, n);
@@ -738,21 +776,24 @@ public final class HealthMeasures {
      * Whether the outcomes cover enough of the closed sessions for a rate to mean
      * anything; otherwise the hint that says so.
      */
-    private static String coverageHint(OutcomeStats o) {
+    private static HealthHint coverageHint(OutcomeStats o) {
         if (o.coverage() + 1e-9 >= o.minCoverage()) {
             return null;
         }
-        return String.format(Locale.ROOT, HINT_LOW_COVERAGE, Math.round(o.coverage() * 100), Math.round(o.minCoverage() * 100));
+        long coverage = Math.round(o.coverage() * 100);
+        long required = Math.round(o.minCoverage() * 100);
+        return HealthHint.of(HealthMessageCode.LOW_OUTCOME_COVERAGE, Map.of("coverage", o.coverage(), "required", o.minCoverage()),
+                String.format(Locale.ROOT, HINT_LOW_COVERAGE, coverage, required));
     }
 
     private static Stat resolution(OutcomeStats o) {
         if (o == null) {
-            return new Stat(null, 0, null, new NoTest(), resolutionBreakdown(null, false), HINT_OUTCOMES_UNAVAILABLE);
+            return new Stat(null, 0, null, new NoTest(), resolutionBreakdown(null, false), OUTCOMES_UNAVAILABLE);
         }
         if (o.closed() <= 0) {
-            return new Stat(null, 0, null, new NoTest(), resolutionBreakdown(o, false), HINT_NO_CLOSED_SESSIONS);
+            return new Stat(null, 0, null, new NoTest(), resolutionBreakdown(o, false), NO_CLOSED_SESSIONS);
         }
-        String low = coverageHint(o);
+        HealthHint low = coverageHint(o);
         if (low != null) {
             return new Stat(null, o.closed(), null, new NoTest(), resolutionBreakdown(o, false), low);
         }
@@ -765,9 +806,9 @@ public final class HealthMeasures {
      */
     private static Stat costPerResolved(Totals t, OutcomeStats o) {
         if (o == null) {
-            return Stat.none(HINT_OUTCOMES_UNAVAILABLE);
+            return Stat.none(OUTCOMES_UNAVAILABLE);
         }
-        String low = o.closed() > 0 ? coverageHint(o) : null;
+        HealthHint low = o.closed() > 0 ? coverageHint(o) : null;
         if (low != null) {
             return new Stat(null, o.resolved(), null, new NoTest(), null, low);
         }
@@ -779,12 +820,12 @@ public final class HealthMeasures {
      */
     private static Stat outcomeRate(OutcomeStats o, long count) {
         if (o == null) {
-            return Stat.none(HINT_OUTCOMES_UNAVAILABLE);
+            return Stat.none(OUTCOMES_UNAVAILABLE);
         }
         if (o.closed() <= 0) {
-            return Stat.none(HINT_NO_CLOSED_SESSIONS);
+            return Stat.none(NO_CLOSED_SESSIONS);
         }
-        String low = coverageHint(o);
+        HealthHint low = coverageHint(o);
         if (low != null) {
             return new Stat(null, o.closed(), null, new NoTest(), null, low);
         }

@@ -165,7 +165,7 @@ class ResourceInUseGuardTest {
     void deploymentPinsAreReadFromThePrimary() throws Exception {
         when(agentStore.findAgentVersionsListing(List.of(WORKFLOW_URI + "wf1?version=1")))
                 .thenReturn(new ReferringVersions(List.of(), List.of(id("a1", 1))));
-        // The nearest member has not seen the record yet; the primary has.
+        // The default view has not seen the record yet; the primary view has.
         when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 1)));
 
@@ -355,7 +355,7 @@ class ResourceInUseGuardTest {
         when(conversations.loadOpenConversationActivity("a1", 1, "c3", 500)).thenReturn(List.of());
         when(restConversations.endActiveConversationsLeavingPaused(any(), anyString())).thenReturn(Response.ok().build());
 
-        guard.endOpenConversations("a1", new ResourceInUseGuard.OpenConversations(Map.of(1, 2L)));
+        guard.endOpenConversations("a1", List.of(1));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<ConversationStatus>> pages = ArgumentCaptor.forClass(List.class);
@@ -372,7 +372,7 @@ class ResourceInUseGuardTest {
         when(restConversations.endActiveConversationsLeavingPaused(any(), anyString())).thenReturn(Response.serverError().build());
 
         assertThrows(IllegalStateException.class,
-                () -> guard.endOpenConversations("a1", new ResourceInUseGuard.OpenConversations(Map.of(1, 1L))));
+                () -> guard.endOpenConversations("a1", List.of(1)));
     }
 
     @Test

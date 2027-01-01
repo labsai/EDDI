@@ -205,6 +205,12 @@ class MentionExtractorTest {
         }
 
         @Test
+        @DisplayName("plain text cut at its limit: no mentions, for the same reason")
+        void truncatedText() {
+            assertEquals(List.of(), handles("@finance please", Set.of(MailAnomaly.TEXT_TRUNCATED)));
+        }
+
+        @Test
         @DisplayName("a letter outside the BMP on either side keeps the handle part of a longer word")
         void supplementaryLetters() {
             String bold = Character.toString(0x1D400); // MATHEMATICAL BOLD CAPITAL A, a surrogate pair

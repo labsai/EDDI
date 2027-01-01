@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.InMemoryIngestionStateStore;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Announced;
 import ai.labs.eddi.modules.ingestion.RecordingEmbeddingStore;
 import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
@@ -30,6 +31,8 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -67,6 +70,7 @@ class PinnedRemovalDestinationTest {
     private InMemoryIngestionStateStore stateStore;
     private IngestionPipeline pipeline;
     private RagSourceIngestionService service;
+    private IRagStore ragStore;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -95,7 +99,7 @@ class PinnedRemovalDestinationTest {
         };
         pipeline = new IngestionPipeline(mock(WebCrawler.class), null, stateStore, new InMemoryIngestedFileStore(),
                 mock(DocumentExtractors.class), mock(EmbeddingModelFactory.class), factory, new SimpleMeterRegistry());
-        IRagStore ragStore = mock(IRagStore.class);
+        ragStore = mock(IRagStore.class);
         // The knowledge base is gone: nothing owns the source key any more.
         when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
         service = new RagSourceIngestionService(pipeline, stateStore, mock(IScheduleStore.class), ragStore, new InMemoryIngestedFileStore(),
@@ -157,12 +161,32 @@ class PinnedRemovalDestinationTest {
         var atA = seededAtA();
         repointOnClaim = "qdrant-b.internal";
 
-        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
         assertEquals("qdrant-b.internal", host.get(), "the variable did move before the delete");
         assertEquals(List.of("qdrant-a.internal"), builtFor, "only the verified store was opened");
         assertEquals(List.of("another source's chunk"), texts(atA), "the removed source's chunk went there, and only it");
         assertTrue(owed().isEmpty(), "what was owed at A is gone, so the record is settled");
+    }
+
+    @ParameterizedTest(name = "announced: {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("an update's removal uses the parameters its caller was judged by, announced or not")
+    void anUpdateRemovesWhereItsCallerWasJudged(boolean isAnnounced) throws Exception {
+        var before = knowledgeBase();
+        before.getSources().add(source());
+        when(ragStore.getNewestVersionIncludingDeleted(KB_ID)).thenReturn(1);
+        var atA = seededAtA();
+        var judged = service.pinStore(KB_ID, before);
+        host.set("qdrant-b.internal");
+
+        var announced = isAnnounced ? service.announceRemovals(KB_ID, 1, before, knowledgeBase(), judged) : List.<Announced>of();
+        assertEquals(isAnnounced ? 1 : 0, announced.size());
+        service.discardRemovedSources(KB_ID, before, knowledgeBase(), announced, judged);
+
+        assertEquals(List.of("another source's chunk"), texts(atA));
+        assertEquals(List.of("qdrant-a.internal"), builtFor);
+        assertTrue(owed().isEmpty());
     }
 
     @Test
@@ -171,7 +195,7 @@ class PinnedRemovalDestinationTest {
         owedHere();
         var atA = seededAtA();
 
-        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
         assertEquals(List.of("qdrant-a.internal"), builtFor);
         assertEquals(List.of("another source's chunk"), texts(atA));
@@ -184,7 +208,7 @@ class PinnedRemovalDestinationTest {
         owedHere();
         host.set("qdrant-b.internal");
 
-        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
         assertTrue(builtFor.isEmpty());
         assertEquals(1, owed().size());

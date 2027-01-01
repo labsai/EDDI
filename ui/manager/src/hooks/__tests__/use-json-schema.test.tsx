@@ -34,6 +34,15 @@ describe("useJsonSchema", () => {
     expect(schema).not.toHaveProperty("behaviorGroups");
   });
 
+  // IRestParserStore serves no /jsonSchema; the Input Parser step logged a 400
+  // for it twice on every open.
+  it("never asks a store without a schema endpoint (parsers, test suites)", () => {
+    for (const slug of ["parser", "testsuite"]) {
+      const { result } = renderHook(() => useJsonSchema(slug), { wrapper: createWrapper() });
+      expect(result.current.fetchStatus).toBe("idle");
+    }
+  });
+
   it("is disabled when typeSlug is undefined", () => {
     const { result } = renderHook(() => useJsonSchema(undefined), {
       wrapper: createWrapper(),

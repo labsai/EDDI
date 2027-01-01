@@ -55,9 +55,10 @@ eddi:
   # old and the new pod coordinate through NATS like any two replicas.
   updateStrategy: ""
 
-  # Pod termination grace. Empty picks 75 s in cluster mode (it must exceed
-  # the drain timeout plus the readiness grace, which the chart checks) and
-  # 30 s otherwise.
+  # Pod termination grace. Empty picks 80 s in cluster mode and 35 s
+  # otherwise. It must exceed the preStop sleep, the drain timeout, the readiness
+  # grace (3 s) and the wait for open responses (1 s) together, which the chart
+  # checks; leave a few seconds more for the final audit flush.
   terminationGracePeriodSeconds: ""
 
   # Graceful-shutdown drain (EDDI_SHUTDOWN_DRAIN_TIMEOUT_SECONDS): how long a
@@ -128,10 +129,17 @@ eddi:
   # the mounted <release>-secrets FILE, never into the ConfigMap — a ConfigMap
   # is readable by anything with `get configmaps` in the namespace.
   datastore:
+    # Percent-encode special characters in the connection string's user name and
+    # password ("/" as %2F, "@" as %40, a backslash as %5C, "$" as %24).
     externalConnectionString: ""   # mongodb://user:pass@host:27017/eddi?...
     externalJdbcUrl: ""            # jdbc:postgresql://host:5432/eddi
     # Both REQUIRED when externalJdbcUrl is set. Do NOT put credentials in the
     # JDBC URL: that value is an address and is rendered into the ConfigMap.
+    # Write them plain, as PostgreSQL has them: the chart does the escaping. Put
+    # them in quotes: YAML reads an unquoted 12345678 as a number and changes it.
+    # Images up to 6.7.1 still change a login that holds "$$" or "\$", or a
+    # backslash together with "${". With such an image, use another password, or
+    # write the properties file for it yourself in eddi.existingSecret.
     externalJdbcUsername: ""
     externalJdbcPassword: ""
 
@@ -276,6 +284,13 @@ eddi:
   # without one it sees every core on the node. 4 leaves headroom for bursts of JSON
   # (de)serialisation and GC; the request reserves one core. Scale up for more turns
   # per node (e.g. 6Gi) or out with cluster mode; see docs/kubernetes.md#sizing-a-node.
+  #
+  # Disk: a pod's /tmp is node disk, and Kubernetes counts it as the pod's
+  # ephemeral storage. No ephemeral-storage request or limit is set here: a limit
+  # evicts a pod that passes it. With large uploads (eddi.attachments.large
+  # below) add both, sized as docs/kubernetes.md#large-uploads-helm says, e.g.
+  #   requests: { ephemeral-storage: 4Gi }
+  #   limits:   { ephemeral-storage: 8Gi }
   resources:
     requests:
       cpu: "1"
@@ -283,6 +298,18 @@ eddi:
     limits:
       cpu: "4"
       memory: 3Gi
+
+  # Extra JVM options appended to the image's JDK_JAVA_OPTIONS. Empty (the
+  # default) sets nothing, and the image's own value applies unchanged. A pod env
+  # var replaces an image ENV rather than adding to it, so when this is set the
+  # chart restates the image's flags (--add-modules=jdk.incubator.vector
+  # -XX:+ExitOnOutOfMemoryError -XX:-UseBASE64Intrinsics) and appends this after
+  # them. Meant for JSSE properties such as the TLS named groups, e.g.
+  #   "-Djdk.tls.namedGroups=X25519MLKEM768,SecP384r1MLKEM1024,secp384r1,secp521r1,ffdhe3072,ffdhe4096"
+  # — keep X25519MLKEM768 first, or post-quantum key exchange is off. See
+  # docs/cryptography.md, TLS key exchange.
+  jvm:
+    extraJdkJavaOptions: ""
 
   # Startup probe. It checks LIVENESS, not readiness, on purpose. Readiness is
   # false for as long as the startup migrations run, and the first boot of a
@@ -360,6 +387,43 @@ eddi:
       #   kubectl create configmap acme-brand --from-file=logo.svg --from-file=icon.png
       configMap: ""
       mountPath: /deployments/branding
+
+  # Large uploads: PDFs above the ordinary 20 MB limit. Off by default, and an
+  # empty value renders nothing. See docs/kubernetes.md#large-uploads-helm.
+  attachments:
+    large:
+      # The switch: the largest PDF accepted, in bytes (536870912 = 512 MiB). Must
+      # be above 20971520 (eddi.attachments.max-size-bytes), or EDDI refuses to
+      # start and says so. The chart then also raises EDDI's HTTP body limit to
+      # this plus 1 MiB when its own 60 MB is too small, and with the ingress-nginx
+      # defaults the Ingress's to match (proxy-body-size, 60 MB otherwise). Any other proxy
+      # in front of EDDI needs the same. Needs EDDI 6.8.0+ on every replica.
+      maxSizeBytes: ""
+      # Bytes one user's attachments may take; large files count here. Empty: 1 GiB.
+      maxTotalBytesPerUser: ""
+      workDir:
+        # Most bytes a pod's work directory may hold: EDDI copies a file there
+        # while it reads it in the background or fetches it by URL. Empty: 4 GiB.
+        # At least maxSizeBytes plus 64 MiB, which reading a PDF needs besides the
+        # copy: with less, a file at the limit is stored but can never be read.
+        maxBytes: ""
+        # A volume for the work directory, as a Kubernetes volume source; mounted
+        # at /opt/eddi/documents. Empty: the directory is in the pod's /tmp. E.g.
+        #   volume: { emptyDir: { sizeLimit: 6Gi } }
+        # or a disk per pod, deleted with the pod:
+        #   volume:
+        #     ephemeral:
+        #       volumeClaimTemplate:
+        #         spec:
+        #           accessModes: [ReadWriteOnce]
+        #           resources: { requests: { storage: 10Gi } }
+        # A persistentVolumeClaim works too, but a pod only ever empties its own
+        # subdirectory (named after the pod), so files of a killed pod stay there.
+        #
+        # Not on this volume: the HTTP layer first spools every upload into the
+        # pod's /tmp (quarkus.http.body.uploads-directory), so /tmp needs room for
+        # maxSizeBytes times the uploads running at once either way.
+        volume: {}
 
   # Pod annotations (e.g., Prometheus scrape)
   podAnnotations:
@@ -629,12 +693,12 @@ keycloak:
   enabled: false
   image:
     repository: quay.io/keycloak/keycloak
-    # A full patch version, pinned by digest as well: Keycloak rebuilt the 26.8.2
-    # tag on 2026-11-19 with the Java4Shell-fixed JDK, so the tag alone can still
-    # resolve to the earlier build on a node that pulled it before then. The digest
-    # wins over the tag: when you change `tag`, update or clear `digest` with it.
-    tag: "26.8.2"
-    digest: "sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3"
+    # A full patch version, pinned by digest as well: Keycloak rebuilds published
+    # tags in place, so a tag alone can resolve to a different build on each node.
+    # The digest wins over the tag: when you change `tag`, update or clear `digest`
+    # with it. Keep it at 26.8.3 or later, which carry the fix for CVE-2026-127227.
+    tag: "26.8.4"
+    digest: "sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165"
   adminUsername: admin
   # REQUIRED when keycloak.enabled=true and existingSecret is empty — no default
   # is shipped. Rendered into the <release>-keycloak Secret and read by the pod
@@ -714,13 +778,26 @@ ingress:
   # className: nginx
   annotations: {}
   # With className "nginx" (ingress-nginx) the chart adds what EDDI needs from
-  # the controller: no response buffering and a read timeout of
+  # the controller: a request body limit (proxyBodySize, below), no response
+  # buffering and a read timeout of
   # readTimeoutSeconds on every path (SSE turns and the coordinator stream;
   # the controller's 60 s default cuts them off) and, in cluster mode, a second
   # Ingress for /mcp that routes by client address — an MCP session lives on the
-  # replica that opened it. Your own annotations win. Other controllers need the
+  # replica that opened it. Your own annotations win, whatever their value; one set
+  # to null is not rendered. Except upstream-hash-by on the /mcp Ingress, which
+  # stays on the client address. Other controllers need the
   # equivalent settings by hand: see docs/kubernetes.md.
   nginxDefaults: true
+  # The largest request body ingress-nginx lets through, as its proxy-body-size
+  # annotation: bytes, or an nginx size such as 513m; 0 is no limit. The default is
+  # EDDI's own limit (quarkus.http.limits.max-body-size, 60 MB); the controller's
+  # 1 MB refuses ordinary uploads. An annotation on the Ingress beats the
+  # controller's ConfigMap: if you raised proxy-body-size there above 60 MB for
+  # EDDI, set this to "" (no annotation, the controller's limit applies) or to
+  # your limit, or the chart lowers it. A limit below 60 MB that you set there on
+  # purpose is raised the same way, with the same remedy. Raise it together with
+  # QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE for large uploads (docs/attachments-guide.md).
+  proxyBodySize: 62914560
   readTimeoutSeconds: 300
   hosts:
     - host: eddi.example.com

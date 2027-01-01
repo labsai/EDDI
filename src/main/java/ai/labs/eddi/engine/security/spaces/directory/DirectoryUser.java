@@ -70,7 +70,7 @@ public record DirectoryUser(String principal, String subject, String username, S
     }
 
     /** Whether {@code value} is shaped like an email address. */
-    static boolean emailForm(String value) {
+    public static boolean emailForm(String value) {
         return value != null && value.contains("@");
     }
 

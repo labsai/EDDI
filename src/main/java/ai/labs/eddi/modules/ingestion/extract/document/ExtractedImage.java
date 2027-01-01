@@ -26,19 +26,29 @@ import java.util.Objects;
  *            pixels
  * @param passThrough
  *            whether {@code bytes} are the embedded JPEG, unchanged
+ * @param origin
+ *            where the pixels come from: embedded, or rendered
+ * @param renderDpi
+ *            the resolution a rendering was asked for; 0 for an embedded image
  */
 public record ExtractedImage(String imageId, int page, byte[] bytes, String mimeType, int width, int height,
-        boolean passThrough) {
+        boolean passThrough, ImageBlock.Origin origin, int renderDpi) {
 
     public ExtractedImage {
         Objects.requireNonNull(imageId, "imageId");
         Objects.requireNonNull(bytes, "bytes");
         Objects.requireNonNull(mimeType, "mimeType");
+        Objects.requireNonNull(origin, "origin");
+    }
+
+    /** An embedded image. */
+    public ExtractedImage(String imageId, int page, byte[] bytes, String mimeType, int width, int height, boolean passThrough) {
+        this(imageId, page, bytes, mimeType, width, height, passThrough, ImageBlock.Origin.EMBEDDED, 0);
     }
 
     @Override
     public String toString() {
-        return "ExtractedImage[" + imageId + ", page " + page + ", " + mimeType + ", " + width + "x" + height + ", "
+        return "ExtractedImage[" + imageId + ", " + origin + ", page " + page + ", " + mimeType + ", " + width + "x" + height + ", "
                 + bytes.length + " bytes]";
     }
 }

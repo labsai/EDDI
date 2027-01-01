@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import ai.labs.eddi.configs.agenttests.model.AgentTestSuite;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantChecker;
@@ -43,6 +44,15 @@ public class AgentTestSecrets {
 
     /** Longest {@code secretContext} value accepted. */
     public static final int MAX_VALUE_LENGTH = 512;
+
+    /**
+     * Why a secret with a host list is not a test secret: the agent receives the
+     * plain value and its templates may render it into any request, so the list
+     * could not be enforced after that.
+     */
+    private static final String RESTRICTED_HOSTS = " is restricted to particular hosts (allowedHosts) and cannot be used as a test "
+            + "secret, because the agent under test receives its plain value. Use a test credential without a host restriction (it can be "
+            + "granted to this agent only), or write the ${vault:...} reference in the API call's header, where the host is checked";
 
     private final SecretResolver secretResolver;
     private final VaultGrantChecker grantChecker;
@@ -101,6 +111,50 @@ public class AgentTestSecrets {
     }
 
     /**
+     * The first reference of {@code secretContext} that names a secret restricted
+     * to particular hosts, as the message for whoever starts the run — or
+     * {@code null}. Reads metadata only, and says nothing about a secret whose
+     * metadata cannot be read: {@link #resolve} decides that when the value is
+     * needed.
+     */
+    public String restrictedReference(Map<String, String> secretContext) {
+        if (secretContext == null) {
+            return null;
+        }
+        for (var entry : secretContext.entrySet()) {
+            if (!isVaultReference(entry.getValue())) {
+                continue;
+            }
+            try {
+                SecretMetadata metadata = grantChecker.metadataOf(SecretReference.parse(entry.getValue()));
+                if (metadata != null && SecretMetadata.restrictsHosts(metadata.allowedHosts())) {
+                    return "secretContext." + entry.getKey() + " (" + entry.getValue() + ")" + RESTRICTED_HOSTS;
+                }
+            } catch (IllegalArgumentException e) {
+                // Not a reference that names a secret; resolve() reports it per case.
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@link #restrictedReference} over every case of {@code suite}, naming the
+     * case; null when no case names such a secret.
+     */
+    public String restrictedReferenceIn(AgentTestSuite suite) {
+        if (suite == null || suite.cases() == null) {
+            return null;
+        }
+        for (AgentTestSuite.TestCase testCase : suite.cases()) {
+            String refused = testCase != null ? restrictedReference(testCase.secretContext()) : null;
+            if (refused != null) {
+                return "Case '" + testCase.name() + "': " + refused + ".";
+            }
+        }
+        return null;
+    }
+
+    /**
      * The one call into {@link SecretResolver}, kept on its own so a change of its
      * signature is a one-line change here.
      */
@@ -124,6 +178,9 @@ public class AgentTestSecrets {
         }
         if (!SecretMetadata.grantsAllAgents(metadata.allowedAgents()) && !metadata.allowedAgents().contains(agentId)) {
             throw new UnavailableSecretException(where + " is not granted to the agent under test (" + agentId + ")");
+        }
+        if (SecretMetadata.restrictsHosts(metadata.allowedHosts())) {
+            throw new UnavailableSecretException(where + RESTRICTED_HOSTS);
         }
         String value;
         try {

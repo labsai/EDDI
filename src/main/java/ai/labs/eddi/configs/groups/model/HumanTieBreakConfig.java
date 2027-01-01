@@ -19,7 +19,11 @@ package ai.labs.eddi.configs.groups.model;
  *            the principal id that decides. When absent, the group's single
  *            HUMAN member decides; a group with none or several must name one
  *            (refused at save time). Need not be a member — like the
- *            facilitator's {@code escalateTo}
+ *            facilitator's {@code escalateTo}. The decider is shown what the
+ *            vote was about, so unless they started the discussion it counts as
+ *            one other people read from its start: its member agents then use
+ *            nothing that is the starter's own (personal memories, library,
+ *            linked accounts)
  * @param timeout
  *            ISO-8601 duration the decider has (e.g. {@code PT24H}). Absent =
  *            {@code humanMemberConfig.turnTimeout}; when that is absent too the

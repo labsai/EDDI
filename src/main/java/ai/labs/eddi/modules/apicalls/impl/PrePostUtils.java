@@ -200,6 +200,11 @@ public class PrePostUtils {
         return templatingEngine.processTemplate(toBeTemplated, properties);
     }
 
+    /** {@link ITemplatingEngine#readsOtherThan} for {@link #templateValues}. */
+    boolean readsOtherThan(String toBeTemplated, Set<String> names) {
+        return templatingEngine.readsOtherThan(toBeTemplated, names);
+    }
+
     public void createMemoryEntry(IConversationMemory.IWritableConversationStep currentStep, Object responseObject, String responseObjectName,
                                   String outputKey) {
 

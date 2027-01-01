@@ -289,6 +289,7 @@ describe("StudioEditorPanel", () => {
       />
     );
     await screen.findByTestId("save-btn");
+    fireEvent.click(await screen.findByTestId("llm-group-safety-toggle"));
     const timeout = await screen.findByTestId("task-tool-approval-timeout");
     fireEvent.change(timeout, { target: { value: "PT30M" } });
     fireEvent.blur(timeout);

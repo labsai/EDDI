@@ -13,7 +13,10 @@ import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.cluster.ISharedKv;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.cluster.ClusterConfig;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.quarkus.runtime.StartupEvent;
+import jakarta.enterprise.event.Observes;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -96,13 +99,37 @@ public class ToolCostTracker {
     @PostConstruct
     public void init() {
         meterRegistry.gauge(ACCRUED_COST_GAUGE, totalCost, DoubleAdder::sum);
-
-        String rawPrice = configuredWebSearchPrice();
-        if (rawPrice != null && !rawPrice.isBlank() && parseWebSearchPrice(rawPrice) == null) {
-            LOGGER.warnf("%s=%s is not a finite, non-negative number; the websearch price falls back to the provider default.",
-                    WEBSEARCH_PRICE_PROPERTY, sanitize(rawPrice));
-        }
         LOGGER.info("Tool cost tracker initialized with metrics");
+    }
+
+    /**
+     * The configuration WARN, at startup. It was logged from {@link #init()}, and
+     * an {@code @ApplicationScoped} bean is created on first use, so an invalid
+     * price was reported only at the first tool call: an operator watching the
+     * startup log was never told the setting had been ignored. Observing the
+     * startup event also creates the bean then.
+     */
+    void logConfigurationWarnings(@Observes StartupEvent event) {
+        OrgJobs.run("startup:ToolCostTracker.logConfigurationWarnings", this::warnAboutUnusableConfiguration);
+    }
+
+    private void warnAboutUnusableConfiguration() {
+        String warning = invalidWebSearchPriceWarning(configuredWebSearchPrice());
+        if (warning != null) {
+            LOGGER.warn(warning);
+        }
+    }
+
+    /**
+     * The WARN for an unusable {@value #WEBSEARCH_PRICE_PROPERTY}, or {@code null}
+     * when it is unset or valid.
+     */
+    static String invalidWebSearchPriceWarning(String rawPrice) {
+        if (rawPrice == null || rawPrice.isBlank() || parseWebSearchPrice(rawPrice) != null) {
+            return null;
+        }
+        return WEBSEARCH_PRICE_PROPERTY + "=" + sanitize(rawPrice)
+                + " is not a finite, non-negative number; the websearch price falls back to the provider default.";
     }
 
     /**

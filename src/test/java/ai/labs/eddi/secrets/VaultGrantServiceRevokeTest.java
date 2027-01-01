@@ -7,10 +7,12 @@ package ai.labs.eddi.secrets;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.secrets.ISecretProvider.GrantConflictException;
+import ai.labs.eddi.secrets.ISecretProvider.GrantWrite;
 import ai.labs.eddi.secrets.ISecretProvider.SecretNotFoundException;
 import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -75,7 +77,7 @@ class VaultGrantServiceRevokeTest {
         ledger = mock(AuditLedgerService.class);
         when(ledger.isEnabled()).thenReturn(true);
         resolver = mock(SecretResolver.class);
-        service = new VaultGrantService(provider, ledger, resolver);
+        service = new VaultGrantService(provider, ledger, resolver, new SimpleMeterRegistry());
     }
 
     private List<SecretMetadata> listing(String tenant) {
@@ -96,13 +98,13 @@ class VaultGrantServiceRevokeTest {
         return metadata(ref.tenantId(), ref.keyName(), grant);
     }
 
-    private synchronized SecretMetadata write(SecretReference ref, List<String> next, List<String> expected) throws GrantConflictException {
+    private synchronized GrantWrite write(SecretReference ref, List<String> next, List<String> expected) throws GrantConflictException {
         String key = ref.tenantId() + "/" + ref.keyName();
         if (!SecretMetadata.sameGrant(grants.get(key), expected)) {
             throw new GrantConflictException("changed", grants.get(key));
         }
-        grants.put(key, List.copyOf(next));
-        return metadata(ref.tenantId(), ref.keyName(), next);
+        List<String> previous = grants.put(key, List.copyOf(next));
+        return new GrantWrite(metadata(ref.tenantId(), ref.keyName(), previous), metadata(ref.tenantId(), ref.keyName(), next));
     }
 
     private static SecretMetadata metadata(String tenant, String key, List<String> grant) {

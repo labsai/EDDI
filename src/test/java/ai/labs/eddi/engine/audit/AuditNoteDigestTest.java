@@ -123,6 +123,7 @@ class AuditNoteDigestTest {
         private IAuditStore store() {
             IAuditStore auditStore = mock(IAuditStore.class);
             when(auditStore.maxSequence(anyString())).thenReturn(AuditEntry.UNSEQUENCED);
+            when(auditStore.maxSequenceOrNoEntries(anyString())).thenCallRealMethod();
             return auditStore;
         }
 

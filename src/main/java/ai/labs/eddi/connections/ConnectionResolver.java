@@ -10,16 +10,20 @@ import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.utils.LogSanitizer;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -107,6 +111,87 @@ public class ConnectionResolver {
      */
     @Inject
     ConnectionsConfig connectionsConfig;
+
+    /**
+     * Decides whether the agent and workflow running on this thread may act with a
+     * person's own account. Field-injected for the same reason as
+     * {@link #resolutionPrincipalContext}; a resolver built without a container has
+     * none and judges no chain (the withheld-credentials rule below still holds).
+     */
+    @Inject
+    CallerTokenChainPolicy personalAccountPolicy;
+
+    /**
+     * The person whose own account a PER_USER call of this turn uses, when that is
+     * known for certain: the turn's bound user, authenticated as that user. Null
+     * otherwise, and for a CALLER_SUPPLIED credential, which belongs to whoever
+     * sent the request (on a resumed turn, the approver) and not to the turn's
+     * user.
+     */
+    private String ownAccountOf(Binding binding) {
+        if (binding != Binding.PER_USER || resolutionPrincipalContext == null) {
+            return null;
+        }
+        ResolutionPrincipal principal = resolutionPrincipalContext.current();
+        return principal != null && principal.isVerified() ? principal.userId() : null;
+    }
+
+    /**
+     * Refuses to act with a person's own account — a {@link Binding#PER_USER}
+     * connection, which holds each user's own grant, or a
+     * {@link Binding#CALLER_SUPPLIED} one — for an agent nobody vouched for.
+     * <p>
+     * The allowlist says where such a credential may go; it says nothing about
+     * where the answer goes next, which whoever assembled the agent decides. So the
+     * agent version and workflow version running on this thread must have been
+     * saved by an author role
+     * ({@link CallerTokenChainPolicy#requireAuthorAssembledForConnection}), the
+     * rule {@code ${caller:token}} is released under; and a turn that runs with the
+     * caller's credentials withheld (a member turn of a group nobody vouched for,
+     * an agent called from such an agent) uses none. Outside any agent — no chain
+     * bound — it is refused as well.
+     * <p>
+     * {@link Binding#SERVICE} connections are not judged, and nothing is judged
+     * with authorization disabled. Ingestion for a personal knowledge base reads
+     * its owner's account through {@link #resolveForIngestion}, which is no agent's
+     * call and does not come through here.
+     *
+     * @param access
+     *            also says which {@code ${vars:…}} the call's credential was
+     *            configured with ({@link SecretAccess#configuredAs})
+     */
+    private void requireMaySpendPersonalAccount(ConnectionConfiguration connection, SecretAccess access) {
+        Binding binding = connection.getBinding();
+        if (binding != Binding.PER_USER && binding != Binding.CALLER_SUPPLIED) {
+            return;
+        }
+        if (!authorizationEnabled) {
+            return;
+        }
+        CallerIdentity caller = callerIdentityContext == null ? null : callerIdentityContext.current();
+        // A CALLER_SUPPLIED credential is gone from a withheld identity already, and
+        // its own refusal further down says so; a PER_USER grant is looked up by who
+        // the user is, so it has to be refused here.
+        if (binding == Binding.PER_USER
+                && (CallerIdentityContext.isCredentialsWithheld() || (caller != null && caller.credentialsWithheld()))) {
+            throw new ConnectionException(ConnectionException.Reason.NOT_PERMITTED, "Connection '" + connection.getName()
+                    + "' was not used: this part of the conversation runs without people's own accounts, because it has not been "
+                    + "approved to act with them. An administrator can approve the agents and the group involved.");
+        }
+        if (personalAccountPolicy == null) {
+            return;
+        }
+        try {
+            personalAccountPolicy.requireAuthorAssembledForConnection(CallerIdentityContext.currentExecutingChain(), connection.getName(),
+                    ownAccountOf(binding), access == null ? Set.of() : access.configuredVariables());
+        } catch (CallerTokenChainPolicy.PersonalAccountRefusedException e) {
+            // Every refusal, not only the first of a cached verdict: the person is told
+            // one plain sentence, and this line is where an operator finds the reason.
+            LOGGER.infof("[PERSONAL-ACCOUNT] Connection '%s' was not used (%s): %s", LogSanitizer.sanitize(connection.getName()),
+                    CallerIdentityContext.currentExecutingChain(), LogSanitizer.sanitize(e.detail()));
+            throw new ConnectionException(ConnectionException.Reason.NOT_PERMITTED, e.getMessage());
+        }
+    }
 
     @Inject
     public ConnectionResolver(ConnectionRegistry connectionRegistry, CredentialReferenceResolver credentialReferenceResolver,
@@ -343,6 +428,7 @@ public class ConnectionResolver {
         try {
             refuseMailbox(connection, "an HTTP header (httpcalls, MCP, A2A, ingestion)");
             requireTargetAllowed(connection, targetUrl);
+            requireMaySpendPersonalAccount(connection, access);
             requireCredentialsGranted(connection, expansion, access);
             ConnectionConfiguration minting = pinned ? pinClientCredential(connection, expansion) : connection;
             // An OAuth token is checked against the grant once more as it is acquired,
@@ -407,6 +493,7 @@ public class ConnectionResolver {
             refuseMailbox(connection, "a bare access token outside the email channel (for example the system mailer)");
             requireBareTokenAvailable(connection);
             requireTargetAllowed(connection, targetUrl);
+            requireMaySpendPersonalAccount(connection, access);
             requireCredentialsGranted(connection, access);
             String accessToken = acquireToken(connection, resolvePrincipal(connection, principalOverride), access);
             if (accessToken == null || accessToken.isBlank()) {
@@ -503,6 +590,78 @@ public class ConnectionResolver {
             return accessToken;
         } catch (ConnectionException e) {
             record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample);
+            throw e;
+        }
+    }
+
+    /**
+     * Where {@link #resolveForIngestion} learns whose account a source reads.
+     * Without it every such request refuses.
+     */
+    @Inject
+    Instance<PersonalSourceLookup> personalSources;
+
+    /**
+     * The delegated credential of the person who owns an ingestion source, for a
+     * background run that reads their own account.
+     * <p>
+     * The only way a {@link Binding#PER_USER} grant is used without its owner being
+     * present, so the caller names the source and not the person: the owner is read
+     * from the saved knowledge base on every request. A thread that runs a
+     * conversation turn is refused, so no tool call can reach another user's grant
+     * by naming their source. There is no fallback: without a grant the run fails.
+     *
+     * @throws ConnectionException
+     *             when the source does not read its owner's account, the connection
+     *             is not {@code PER_USER} {@code OAUTH2_AUTHORIZATION_CODE}, or the
+     *             owner has no usable grant
+     */
+    public ResolvedCredential resolveForIngestion(String reference, URI targetUrl, IngestionSourceRef source, SecretAccess access) {
+        ConnectionReference parsed = ConnectionReference.parse(reference);
+        ConnectionConfiguration connection;
+        try {
+            connection = connectionRegistry.require(parsed);
+        } catch (ConnectionException e) {
+            countLookupFailure(e, PURPOSE_INGESTION);
+            throw e;
+        }
+        Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
+        try {
+            if (connection.getBinding() != Binding.PER_USER || connection.getAuthType() != AuthType.OAUTH2_AUTHORIZATION_CODE) {
+                throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                        "Connection '" + connection.getName() + "' is " + connection.getAuthType() + " / " + connection.getBinding()
+                                + ", not an OAUTH2_AUTHORIZATION_CODE connection bound PER_USER, so it holds no user's grant.");
+            }
+            if (resolutionPrincipalContext != null && resolutionPrincipalContext.current() != null) {
+                throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, "Connection '" + connection.getName()
+                        + "' was asked for on behalf of an ingestion source from inside a conversation turn. Refusing.");
+            }
+            if (source == null || personalSources == null || !personalSources.isResolvable()) {
+                throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
+                        "Connection '" + connection.getName() + "' is PER_USER and this run names no saved source to read the owner from.");
+            }
+            PersonalSourceLookup.PersonalSource saved = personalSources.get().require(source);
+            if (!connection.getName().equals(saved.connection())) {
+                throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, "The ingestion source is not saved with connection '"
+                        + connection.getName() + "'.");
+            }
+            if (saved.owner() == null || saved.owner().isBlank() || SERVICE_PRINCIPAL.equals(saved.owner())) {
+                throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, "The ingestion source has no owner.");
+            }
+            if (targetUrl == null || !"https".equalsIgnoreCase(targetUrl.getScheme())) {
+                throw new ConnectionException(ConnectionException.Reason.TARGET_NOT_ALLOWED, "A user's credential is only sent over https.");
+            }
+            requireTargetAllowed(connection, targetUrl);
+            requireCredentialsGranted(connection, access);
+            String accessToken = acquireToken(connection, saved.owner(), access);
+            if (accessToken == null || accessToken.isBlank()) {
+                throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE,
+                        "Connection '" + connection.getName() + "' produced an empty access token.");
+            }
+            record(connection, "success", sample, PURPOSE_INGESTION);
+            return new ResolvedCredential("Authorization", "Bearer " + accessToken);
+        } catch (ConnectionException e) {
+            record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample, PURPOSE_INGESTION);
             throw e;
         }
     }
@@ -696,6 +855,37 @@ public class ConnectionResolver {
     }
 
     /**
+     * A provider answered 401 to a request sent with {@code rejected}, which this
+     * resolver handed out for {@code reference}. Drops the stored token of a
+     * service account, which would otherwise be sent until it expires, up to an
+     * hour later. Only a {@link Binding#SERVICE} service account's: a user's grant
+     * is never touched, since a refused token there can mean that the user must
+     * link the account again.
+     *
+     * @return whether resolving again may yield another token, so that one more try
+     *         is worth it. False for a token obtained only a moment ago: then the
+     *         provider refuses the account, not a stale token
+     */
+    public boolean discardRejectedServiceToken(String reference, ResolvedCredential rejected) {
+        if (rejected == null || rejected.headerValue() == null || !rejected.headerValue().startsWith(BEARER)) {
+            return false;
+        }
+        try {
+            ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+            if (connection.getBinding() != Binding.SERVICE || connection.getAuthType() == null || !connection.getAuthType().isServiceAccount()) {
+                return false;
+            }
+            return accessTokenSupplier.discardRejected(connection, SERVICE_PRINCIPAL, rejected.headerValue().substring(BEARER.length()));
+        } catch (RuntimeException e) {
+            // The caller reports the 401 it has; the token stays until it expires.
+            LOGGER.warnf(e, "Could not drop the refused access token of %s", LogSanitizer.sanitize(reference));
+            return false;
+        }
+    }
+
+    private static final String BEARER = "Bearer ";
+
+    /**
      * A channel integration's credential is used by the channel adapter, not by the
      * agent it routes to; the agent grant has never governed it (see
      * {@link SecretAccess}, and {@code ChannelTargetRouter}, which resolves a
@@ -869,15 +1059,16 @@ public class ConnectionResolver {
     /**
      * A digest of everything that decides which application a connection's token
      * belongs to: tenant, name, auth type, client id, token endpoint, scopes, the
-     * client authentication method and the secret, key and thumbprint (as stored,
-     * normally vault references). Any edit of one of them yields a new fingerprint
-     * and so needs a new proof.
+     * client authentication method, the client assertion algorithm and the secret,
+     * key and thumbprint (as stored, normally vault references). Any edit of one of
+     * them yields a new fingerprint and so needs a new proof.
      */
     static String identityFingerprint(ConnectionConfiguration connection) {
         var oauth = connection.getOauth();
         String joined = String.join("\u0000", String.valueOf(connection.getTenantId()), String.valueOf(connection.getName()),
                 String.valueOf(connection.getAuthType()), String.valueOf(oauth.getClientId()), String.valueOf(oauth.getTokenUrl()),
-                String.valueOf(oauth.getScopes()), String.valueOf(oauth.getClientAuthMethod()), String.valueOf(oauth.getClientSecret()),
+                String.valueOf(oauth.getScopes()), String.valueOf(oauth.getClientAuthMethod()), String.valueOf(oauth.getClientAssertionAlgorithm()),
+                String.valueOf(oauth.getClientSecret()),
                 String.valueOf(oauth.getPrivateKey()), String.valueOf(oauth.getPrivateKeyId()), String.valueOf(oauth.getCertificateThumbprint()));
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8)));
@@ -1405,6 +1596,7 @@ public class ConnectionResolver {
         copy.setAudience(source.getAudience());
         copy.setCertificateThumbprint(source.getCertificateThumbprint());
         copy.setCertificateThumbprintHeader(source.getCertificateThumbprintHeader());
+        copy.setClientAssertionAlgorithm(source.getClientAssertionAlgorithm());
         copy.setAccountCheck(source.getAccountCheck());
         return copy;
     }
@@ -1709,6 +1901,15 @@ public class ConnectionResolver {
                     "Connection '" + connection.getName() + "' is CALLER_SUPPLIED but names no staticAuth.headerName, so there is no "
                             + "header to send the caller's credential in. Re-save the connection to apply the current validation rules.");
         }
+        // Before anything about a missing header: attaching one would not help.
+        if (TeamLibraryEnvironment.refusesPersonalCredentials(teamLibraryEnvironment,
+                resolutionPrincipalContext == null ? null : resolutionPrincipalContext.current())) {
+            throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
+                    "Connection '" + connection.getName() + "' uses the credential that came with a person's own request (CALLER_SUPPLIED), "
+                            + "and other people take part in this discussion: that credential is not used on what others wrote, nor is what "
+                            + "it opens shown to them. That person can ask for this in a private chat with the agent; an administrator can "
+                            + "bind the connection to a service account if the whole team should use it.");
+        }
         CallerIdentity caller = callerIdentityContext == null ? null : callerIdentityContext.current();
         String value = caller == null ? null : caller.connectionCredential(connection.getName());
         if (value == null) {
@@ -1725,6 +1926,11 @@ public class ConnectionResolver {
                                 + CallerIdentityContext.CONNECTION_CREDENTIAL_HEADER + "' header is dropped as unauthenticated input. "
                                 + "Enable OIDC (authorization.enabled=true) so the calling system is authenticated, or bind the "
                                 + "connection to a SERVICE credential instead.");
+            }
+            if (caller != null && caller.credentialsWithheld()) {
+                // The calling system may well have sent it; this turn is not allowed to use it.
+                throw new ConnectionException(ConnectionException.Reason.NO_CALLER_CREDENTIAL, "Connection '" + connection.getName()
+                        + "' is CALLER_SUPPLIED, but " + CallerTokenChainPolicy.WITHHELD_EXPLANATION);
             }
             throw new ConnectionException(ConnectionException.Reason.NO_CALLER_CREDENTIAL,
                     "Connection '" + connection.getName() + "' is CALLER_SUPPLIED, but this request carried no credential for it. "
@@ -1772,7 +1978,7 @@ public class ConnectionResolver {
                                                boolean pinned) {
         String principal = resolvePrincipal(connection, principalOverride);
         String accessToken = acquireToken(connection, principal, access, pinned);
-        return new ResolvedCredential("Authorization", "Bearer " + accessToken);
+        return new ResolvedCredential("Authorization", BEARER + accessToken);
     }
 
     /**
@@ -1820,6 +2026,15 @@ public class ConnectionResolver {
         // userId read from template data, so it agrees with the bound principal on
         // every path that has both; a disagreement means the two disagree about
         // whose call this is, and that is never a question to answer by picking one.
+        // ... except that a turn in a discussion other people take part in uses
+        // nobody's own account, whoever's call it is.
+        if (TeamLibraryEnvironment.refusesPersonalCredentials(teamLibraryEnvironment, principal)) {
+            throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
+                    "Connection '" + connection.getName() + "' uses each user's own linked account (PER_USER), and other people take part "
+                            + "in this discussion: the account of the person who started it is not used on what others wrote, nor shown "
+                            + "to them. That person can ask for this in a private chat with the agent; an administrator can bind the "
+                            + "connection to a service account if the whole team should use it.");
+        }
         if (principalOverride != null && !principalOverride.isBlank() && !principalOverride.equals(principal.userId())) {
             throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
                     "Connection '" + connection.getName() + "' is PER_USER and the turn's bound principal does not match the user the "
@@ -1838,6 +2053,15 @@ public class ConnectionResolver {
         }
         return principal.userId();
     }
+
+    /**
+     * Reads who takes part in a group discussion: the source the tool gates use.
+     * Field-injected like {@link #resolutionPrincipalContext}; a resolver built
+     * without a container has none, and a turn in a discussion then counts as read
+     * by other people.
+     */
+    @Inject
+    Instance<TeamLibraryEnvironment> teamLibraryEnvironment;
 
     /**
      * Whether a request identity is bound here at all.
@@ -1955,14 +2179,29 @@ public class ConnectionResolver {
      * omitted.
      */
     private void countLookupFailure(ConnectionException failure) {
+        countLookupFailure(failure, PURPOSE_CALL);
+    }
+
+    private void countLookupFailure(ConnectionException failure, String purpose) {
         if (meterRegistry == null) {
             return;
         }
         meterRegistry.counter("eddi.connection.resolve.count", "authType", "unknown", "binding", "unknown", "outcome",
-                failure.getReason().name().toLowerCase(Locale.ROOT)).increment();
+                failure.getReason().name().toLowerCase(Locale.ROOT), "purpose", purpose).increment();
     }
 
+    /**
+     * Every emission carries {@code purpose}: a meter whose tag names differ
+     * between emissions is dropped by the Prometheus registry.
+     */
+    private static final String PURPOSE_CALL = "call";
+    private static final String PURPOSE_INGESTION = "ingestion";
+
     private void record(ConnectionConfiguration connection, String outcome, Timer.Sample sample) {
+        record(connection, outcome, sample, PURPOSE_CALL);
+    }
+
+    private void record(ConnectionConfiguration connection, String outcome, Timer.Sample sample, String purpose) {
         if (meterRegistry == null) {
             return;
         }
@@ -1972,7 +2211,8 @@ public class ConnectionResolver {
         // /q/metrics.
         String authType = connection.getAuthType() == null ? "unknown" : connection.getAuthType().name();
         String binding = connection.getBinding() == null ? "unknown" : connection.getBinding().name();
-        meterRegistry.counter("eddi.connection.resolve.count", "authType", authType, "binding", binding, "outcome", outcome).increment();
+        meterRegistry.counter("eddi.connection.resolve.count", "authType", authType, "binding", binding, "outcome", outcome, "purpose", purpose)
+                .increment();
         if (sample != null) {
             sample.stop(meterRegistry.timer("eddi.connection.resolve.time", "authType", authType, "binding", binding));
         }

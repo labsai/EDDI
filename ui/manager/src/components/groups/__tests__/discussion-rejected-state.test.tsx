@@ -102,6 +102,7 @@ describe("A rejected discussion", () => {
       humanInputRequest: null,
       retroRecorded: [],
       artifactUpdates: [],
+      teamHandoffs: [],
       decision: null,
       plannedTasks: [],
       taskUpdates: [],

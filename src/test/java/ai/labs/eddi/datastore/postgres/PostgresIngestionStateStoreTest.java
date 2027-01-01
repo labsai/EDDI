@@ -5,6 +5,9 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
+import ai.labs.eddi.modules.ingestion.IngestionChangeFeedContract;
+import ai.labs.eddi.modules.ingestion.IngestionMediaContract;
+import ai.labs.eddi.modules.ingestion.IngestionCursorStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
@@ -22,6 +25,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,7 +43,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * replaces had drifted apart in ways neither suite could see.
  */
 @DisplayName("PostgresIngestionStateStore")
-class PostgresIngestionStateStoreTest extends PostgresTestBase implements IngestionStateStoreContract, IngestionWorkQueueContract {
+class PostgresIngestionStateStoreTest extends PostgresTestBase
+        implements
+            IngestionStateStoreContract,
+            IngestionWorkQueueContract,
+            IngestionChangeFeedContract,
+            IngestionCursorStoreContract,
+            IngestionMediaContract {
 
     private static PostgresIngestionStateStore store;
     private static DataSource dataSource;
@@ -50,7 +63,8 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase implements Ingest
 
     @BeforeEach
     void clean() throws Exception {
-        truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups");
+        truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups",
+                "rag_ingestion_cursors", "rag_ingestion_owed_removals", "rag_ingestion_spend");
     }
 
     @Override
@@ -92,6 +106,16 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase implements Ingest
         assertEquals(1, upgraded.listPendingCleanups(10).get(0).attempts());
         assertTrue(upgraded.markPendingCleanupVectorsRemoved(owed.get(0)));
         assertTrue(upgraded.listPendingCleanups(10).get(0).vectorsRemoved());
+        assertFalse(upgraded.listPendingCleanups(10).get(0).contentForgotten());
+        assertTrue(upgraded.markPendingCleanupContentForgotten(owed.get(0)));
+        assertTrue(upgraded.listPendingCleanups(10).get(0).contentForgotten());
+        // As an earlier version still inserts after the upgrade.
+        try (Connection connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("INSERT INTO rag_ingestion_pending_cleanups (cleanup_key, rag_config_id, vectors_removed, record_id) "
+                    + "VALUES ('kb-2:a@loc', 'kb-2', FALSE, 'r')");
+        }
+        assertFalse(upgraded.pendingCleanup("kb-2:a@loc").orElseThrow().contentForgotten());
+        upgraded.clearPendingCleanup("kb-2:a@loc", "r");
         upgraded.clearPendingCleanup("kb-1:a@loc", null);
         assertTrue(upgraded.listPendingCleanups(10).isEmpty());
     }
@@ -151,7 +175,12 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase implements Ingest
                     "the existing row is untouched");
             assertEquals(WorkCounts.NONE, migrated.workCounts("legacy", Instant.now()),
                     "and has no work: nothing pending, nothing poisoned");
+            assertEquals(Optional.empty(), migrated.chunkRuns("legacy", "doc"), "nothing vouches for who wrote it");
             String run = migrated.startRun("legacy").orElseThrow();
+            migrated.startPublishing("legacy", "doc", run);
+            assertEquals(Optional.empty(), migrated.chunkRuns("legacy", "doc"));
+            migrated.recordIngested("legacy", "doc", "hash-2", null, null, run);
+            assertEquals(Optional.of(Set.of(run)), migrated.chunkRuns("legacy", "doc"));
             assertEquals(EnqueueOutcome.QUEUED, migrated.enqueueWork("legacy", run,
                     new WorkRequest("doc", "v2", "{}"), Instant.now()), "an old row takes work");
             assertEquals(1, migrated.claimWork("legacy", run, 10, Instant.now(),
@@ -180,6 +209,19 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase implements Ingest
     }
 
     @Override
+    public void ingestedByAnEarlierRelease(String sourceId, String documentId) {
+        String sql = "UPDATE rag_ingestion_documents SET last_ingested_at = last_ingested_at + INTERVAL '5 seconds' "
+                + "WHERE source_id = ? AND document_id = ?";
+        try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, documentId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("could not write the document", e);
+        }
+    }
+
+    @Override
     public void forceDocumentOwner(String sourceId, String documentId, String runId) {
         String sql = "UPDATE rag_ingestion_documents SET fencing_run_id = ? WHERE source_id = ? AND document_id = ?";
         try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -190,5 +232,28 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase implements Ingest
         } catch (SQLException e) {
             throw new IllegalStateException("could not set the document owner", e);
         }
+    }
+
+    @Test
+    @DisplayName("a settlement that overlaps the reaping of its run leaves the owed removal in place")
+    void aSettlementOverlappingAReapSettlesNothing() throws Exception {
+        String run = store.startRun("src-settle").orElseThrow();
+        var owed = IIngestionStateStore.OwedRemoval.document("doc-1");
+        assertTrue(store.oweRemovals("src-settle", run, List.of(owed)));
+
+        try (Connection reaper = dataSource.getConnection()) {
+            reaper.setAutoCommit(false);
+            try (PreparedStatement statement = reaper.prepareStatement("UPDATE rag_ingestion_runs SET status = 'FAILED' WHERE run_id = ?")) {
+                statement.setString(1, run);
+                assertEquals(1, statement.executeUpdate());
+            }
+            var settlement = CompletableFuture.runAsync(() -> store.settleOwedRemovals("src-settle", run, List.of(owed)));
+            // Long enough to get as far as it can while the reap is not committed.
+            Thread.sleep(1_000);
+            reaper.commit();
+            settlement.get(30, TimeUnit.SECONDS);
+        }
+
+        assertEquals(List.of(owed), store.owedRemovals("src-settle"));
     }
 }

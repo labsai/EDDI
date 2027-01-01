@@ -1,6 +1,6 @@
 import { RequestAccessPanel } from "@/components/workspaces/request-access-panel";
 import { isForbidden } from "@/lib/access";
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import { useParams, Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -31,6 +31,7 @@ import { getResourceTypeIcon } from "@eddi/app-kit/lib/resource-type-icons";
 import { DOCUMENT_VALIDATORS } from "@/components/editors/document-validators";
 import { reportPartialSaveWarnings } from "@/lib/partial-save-warnings";
 import { ConfigEditorLayout } from "@/components/editors/config-editor-layout";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { EDITOR_MAP } from "@/components/editors/editor-registry";
 import { UpdateUsageDialog } from "@/components/editors/update-usage-dialog";
 import { CompatibleVersionCheckbox } from "@eddi/app-kit/components/agents/compatible-version-checkbox";
@@ -40,6 +41,8 @@ import {
   type ResourceUsage,
 } from "@/lib/api/resource-usage";
 import { useJsonSchema } from "@/hooks/use-json-schema";
+import { useChangeNote } from "@/hooks/use-change-note";
+import { newChange, type ChangeInfo } from "@eddi/app-kit/lib/api/change-note";
 import type { CascadeContext } from "@eddi/app-kit/lib/api/cascade-save";
 import {
   CascadeReferenceError,
@@ -48,6 +51,7 @@ import {
   nextCascadeContext,
 } from "@eddi/app-kit/lib/api/cascade-save";
 import { describeSaveError } from "@/lib/save-error";
+import { RedactedCredentialNotice } from "@/components/shared/redacted-credential-notice";
 import { VersionDiffDialog } from "@/components/editors/version-diff-dialog";
 import { getResource } from "@eddi/app-kit/lib/api/resources";
 import { useAgentContext } from "@/hooks/use-agent-context";
@@ -221,6 +225,9 @@ export function ResourceDetailPage() {
   const duplicateMutation = useDuplicateResource(type ?? "");
   const cascadeSave = useCascadeSave(type ?? "");
   const { data: jsonSchema } = useJsonSchema(type);
+  const changeNote = useChangeNote(id);
+  /** The last save here: updating the agents that use it is part of the same change. */
+  const lastChange = useRef<ChangeInfo | null>(null);
 
   // Save feedback state
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -322,6 +329,7 @@ export function ResourceDetailPage() {
       if (currentVersion === undefined) return;
       setSaveSuccess(false);
       setSaveWarnings(undefined);
+      const change = changeNote.change();
       try {
         const parsed = JSON.parse(jsonString);
 
@@ -334,9 +342,11 @@ export function ResourceDetailPage() {
               body: parsed,
               context: cascadeContext,
               compatible: cascadeCompatible,
+              change,
             },
             {
               onSuccess: (result) => {
+                changeNote.clear();
                 setSaveWarnings(result.warnings);
                 const newAgentVersion = result.newAgentVersion;
                 setCascadeCompatible(false);
@@ -417,9 +427,12 @@ export function ResourceDetailPage() {
               id: id ?? "",
               version: currentVersion,
               body: parsed,
+              change,
             },
             {
               onSuccess: async (result) => {
+                lastChange.current = change;
+                changeNote.clear();
                 setSaveWarnings(result.warnings);
                 toast.success(t("editor.saved"));
                 setSaveSuccess(true);
@@ -452,7 +465,7 @@ export function ResourceDetailPage() {
         // Invalid JSON — shouldn't happen, ConfigEditorLayout validates
       }
     },
-    [id, currentVersion, cascadeSave, cascadeContext, cascadeCompatible, rt, t, adoptPartialCascade, adoptCascadeContext, deployWithGrants, reportCascadeError, setSaveWarnings]
+    [id, currentVersion, cascadeSave, cascadeContext, cascadeCompatible, rt, t, adoptPartialCascade, adoptCascadeContext, deployWithGrants, reportCascadeError, setSaveWarnings, changeNote]
   );
 
   useEffect(() => {
@@ -479,7 +492,9 @@ export function ResourceDetailPage() {
                 body: parsed,
                 context: cascadeContext,
                 compatible: cascadeCompatible,
+                change: changeNote.change(),
               });
+              changeNote.clear();
             } catch (err) {
               adoptPartialCascade(err);
               // Save & Deploy shows the error's message as it stands.
@@ -498,7 +513,7 @@ export function ResourceDetailPage() {
         // Error handled inside saveAndDeploy
       }
     },
-    [id, currentVersion, cascadeSave, cascadeContext, cascadeCompatible, agentCtx, saveAndDeploy, adoptPartialCascade, adoptCascadeContext, t, setSaveWarnings]
+    [id, currentVersion, cascadeSave, cascadeContext, cascadeCompatible, agentCtx, saveAndDeploy, adoptPartialCascade, adoptCascadeContext, t, setSaveWarnings, changeNote]
   );
 
   const handleCascadeConfirm = useCallback(
@@ -542,7 +557,7 @@ export function ResourceDetailPage() {
                   ? { agentWorkflowVersion: usage.workflowVersion }
                   : {}),
               },
-              { compatible },
+              { compatible, change: lastChange.current ?? newChange() },
             );
 
             if (result.newWorkflowVersion) {
@@ -794,6 +809,7 @@ export function ResourceDetailPage() {
 
       {!isLoading && !isError && data !== undefined && (
         <>
+          {!readOnly && <RedactedCredentialNotice document={data} />}
           {/* The agent this resource is being edited for, when reached from one —
               so the editors' secret pickers can say whether that agent is on a
               restricted key's grant. */}
@@ -822,11 +838,21 @@ export function ResourceDetailPage() {
             saveWarnings={saveWarnings}
             renderFormEditor={EDITOR_MAP[type ?? ""]}
             validateDocument={DOCUMENT_VALIDATORS[type ?? ""]}
+            changeNote={changeNote}
             jsonSchema={jsonSchema}
             onCompare={() => setShowDiff(true)}
             onDraftChange={handleDraftChange}
           />
           </OwningAgentContext.Provider>
+          <ChangeHistoryPanel
+            key={id}
+            collection={rt}
+            resourceId={id ?? ""}
+            currentVersion={currentVersion ?? 1}
+            latestVersion={latestVersion}
+            onOpenVersion={setCurrentVersion}
+            openDisabled={draftDirty || cascadeSave.isPending || isSaveAndDeploying}
+          />
           {/* Version diff dialog */}
           {showDiff && (
             <VersionDiffDialog

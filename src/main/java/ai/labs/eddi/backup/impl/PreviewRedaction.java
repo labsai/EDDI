@@ -45,6 +45,14 @@ final class PreviewRedaction {
     }
 
     /**
+     * Whether a document of this type holds a plaintext credential, which a caller
+     * who is not an administrator reads redacted.
+     */
+    static boolean hidesPartOf(String resourceType, Object content) {
+        return !ConfigSecretRedactor.plaintextSecretPaths(content, SKIPPED_PATHS.getOrDefault(resourceType, Set.of())).isEmpty();
+    }
+
+    /**
      * {@code preview} with every plaintext credential in its source and target
      * content redacted, or {@code preview} itself when there is none.
      */

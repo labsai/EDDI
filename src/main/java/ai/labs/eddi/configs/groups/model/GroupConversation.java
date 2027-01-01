@@ -109,7 +109,61 @@ public class GroupConversation {
     // by reference and rebuilds a part as the whole file — for this pod too, since
     // the list is gone. The bump makes such a pod refuse the document. Identity
     // hop: a v6 document has no list and rebuilds as it did before.
-    public static final int CURRENT_SCHEMA_VERSION = 7;
+    // v8: delegated (delegate_to_group). Resume-consumed: chargesTeamBudget()
+    // decides team-budget metering on every leg, so a pod that drops the flag
+    // would stop charging the target team. Identity hop: a v7 document was never
+    // delegated and reads false. Also v8: inheritedShareDepth(Max), the file hop
+    // state members inherit; resume-consumed, null reads as no files handed on.
+    // v9: memberShares (the member-share ledger and its count). Resume-consumed: a
+    // pod that drops it loses pending deliveries and resets the share cap. Not
+    // folded into v8, although no release has v8 either: v8 builds without the
+    // field are deployed from main, and only a higher version makes them refuse.
+    // MemberShare's hop fields are part of v9: no v9 build without them was
+    // released.
+    // Identity hop: a v8 document has none.
+    // v10: a2aPeer. Resume-consumed: a pod that drops it re-saves a peer's
+    // discussion unmarked, and the members it starts afterwards get the delegating
+    // user's document library. Not folded into v9, although no release has v9
+    // either: v9 builds without the field are deployed from main, and only a higher
+    // version makes them refuse. Identity hop: a v9 document has no mark.
+    // v11: emailApprovalGate. Resume-consumed: a pod that drops it re-saves a
+    // gated discussion without its gate, and the member turns after the resume run
+    // their calls ungated. Not folded into v10, although no release has v10 either:
+    // v10 builds without the field are deployed from main, and only a higher
+    // version makes them refuse. Not an identity hop: a v10 document has no gate,
+    // and the discussion of a team cadence a mail started gets the fail-closed one.
+    // v12: no new field; only a discussion that carries emailApprovalGate claims it
+    // (requiredSchemaVersion), so v12 without a gate means the gate was lost. v11
+    // cannot say that: builds from main stamped it on every new discussion. One
+    // without a gate claims v11, not v10: v10 means that the hop above is still
+    // due.
+    // v13: originGroupConversationId. Resume-consumed: a pod that drops it re-saves
+    // a nested or delegated discussion without the link to the discussion it came
+    // from, and its members are then judged without that discussion's human
+    // members. Also v13 (same release): followUpDepth, the check-back chain a
+    // discussion was started in; a pod that drops it lets the members start the
+    // count again. Only a discussion that carries one of the two claims the
+    // version (requiredSchemaVersion), so every other document stays readable by a
+    // v12 build. Identity hop: an older document was started from none, by no
+    // check-back.
+    public static final int CURRENT_SCHEMA_VERSION = 13;
+    /**
+     * The version only a discussion started from another one
+     * ({@link #getOriginGroupConversationId()}) or in a check-back chain
+     * ({@link #getFollowUpDepth()}) claims.
+     */
+    public static final int ORIGIN_DISCUSSION_SCHEMA_VERSION = 13;
+    /**
+     * The version only a discussion with an email approval gate claims, so a
+     * document at it without one has lost its gate ({@link #hasLostEmailGate()}). A
+     * later version that ungated documents claim too needs another mark for that.
+     */
+    public static final int EMAIL_GATE_SCHEMA_VERSION = 12;
+    /**
+     * The version of a discussion without an email approval gate. A later bump that
+     * concerns every document raises this one too.
+     */
+    public static final int UNGATED_SCHEMA_VERSION = 11;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is
@@ -117,8 +171,8 @@ public class GroupConversation {
      * leaves the field initialiser standing either way, so the initialiser cannot
      * distinguish "absent" from "current": it MUST be this legacy floor, and the
      * single creation point ({@code GroupConversationService}) stamps
-     * {@link #CURRENT_SCHEMA_VERSION} explicitly. Initialising the field to CURRENT
-     * instead made key-less documents claim the current version and
+     * {@link #requiredSchemaVersion()} explicitly. Initialising the field to
+     * CURRENT instead made key-less documents claim the current version and
      * {@code prepareForResume}'s ladder run zero iterations on exactly the
      * documents it exists for.
      */
@@ -237,6 +291,15 @@ public class GroupConversation {
      */
     private Integer inheritedMaxTurns;
     /**
+     * File-share hop state of the files {@code delegate_to_group} handed to this
+     * discussion (and, passed on, its sub-groups): the hops they have travelled and
+     * the ceiling they arrived with. Every member turn is given them, so a member's
+     * share policy starts from them instead of from 0 under its own limit.
+     * {@code null}: no files were handed on. Resume-consumed (schema 8).
+     */
+    private Integer inheritedShareDepth;
+    private Integer inheritedShareDepthMax;
+    /**
      * The running leg's turn counter and its current cap — runtime only, never
      * persisted. Lets a nested GROUP member's turn hand the parent's remaining
      * budget to its child and charge the child's turns back.
@@ -259,12 +322,61 @@ public class GroupConversation {
     private HandoffRunState handoffState;
     private int depth;
     /**
+     * True for a discussion a {@code delegate_to_group} call started: it runs at
+     * depth &gt; 0 but has no parent discussion paying for it, so it is admitted
+     * against, capped by and charged to its own team like a root discussion. A
+     * GROUP member's nested discussion leaves this false and stays inside its
+     * parent's budget.
+     */
+    private boolean delegated;
+    /**
      * The origin taint ({@code TurnOrigin#EMAIL}) of the discussion, or
      * {@code null}: a mail, or a turn a mail started, started it. Every member
      * conversation and nested discussion it starts inherits it (email plan v3
      * §5.3). An old document reads as untainted.
      */
     private String origin;
+    /**
+     * The email approval gate ({@code EmailApprovalGate}, its sticky form) every
+     * member turn and nested discussion runs under, or {@code null} for none: set
+     * when the team cadence that started the discussion carries one, because a turn
+     * a mail started added or edited it. Resume-consumed (schema 11; schema 12
+     * marks the discussions that have it).
+     */
+    private Map<String, Object> emailApprovalGate;
+    /**
+     * Whether a conversation an A2A peer reached delegated this discussion: every
+     * member conversation and nested discussion is then a peer's too, and gets no
+     * document library. Resume-consumed (schema 10).
+     */
+    private boolean a2aPeer;
+    /**
+     * Whether the discussion was started, or continued, from work that runs with
+     * the person's credentials withheld ({@code CallerTokenChainPolicy}): its
+     * member turns then do too, also after a resume by somebody else. Without a
+     * schema version of its own: a node of the version before it drops it with the
+     * first write, for good, and the discussion is then judged by its group alone,
+     * as before.
+     */
+    private boolean credentialsWithheld;
+    /**
+     * The discussion this one was started from: the parent of a nested sub-group's
+     * discussion, or the discussion a {@code delegate_to_group} call came out of
+     * (made by a member, or by a conversation a member handed work to). What this
+     * discussion produces goes back there, so that discussion's HUMAN members count
+     * among this one's audience ({@code DiscussionAudience}). {@code null}: started
+     * from none — also every document stored before the field existed. Read on
+     * every member turn and resume-consumed (schema 13).
+     */
+    private String originGroupConversationId;
+    /**
+     * Which check-back in a row ({@code schedule_followup}) the turn that started
+     * this discussion was; every member turn carries it, so a member's own booking
+     * counts on from it ({@code CheckBackChain}). {@code null}: no check-back led
+     * here - also every document stored before the field existed. Resume-consumed
+     * (schema 13).
+     */
+    private Integer followUpDepth;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */
     private int round = 1;
 
@@ -640,6 +752,18 @@ public class GroupConversation {
     private transient AgentGroupConfiguration.DynamicAgentConfig dynamicAgentConfig;
 
     /**
+     * Transient: the group configuration the running leg executes, as the group
+     * store returned it. Set by
+     * {@code GroupConversationService.executeDiscussion()} (and by a tie-break
+     * resume before its moderator turn), because a leg keeps executing the
+     * configuration it loaded whatever is saved meanwhile, and
+     * {@code CallerTokenChainPolicy} has to judge the version a member turn really
+     * runs. {@code null} outside a leg. Never persisted or serialized.
+     */
+    @JsonIgnore
+    private transient volatile AgentGroupConfiguration governingConfig;
+
+    /**
      * Transient attachments for this discussion. Set at fan-out by
      * {@code GroupConversationService} — inline files are materialized into the
      * blob store (owned by this group conversation) and each member conversation is
@@ -660,6 +784,25 @@ public class GroupConversation {
      * owns, as before.
      */
     private List<AttachmentSelector> attachmentSelectors;
+
+    /**
+     * The files members shared with this discussion through {@code shareWithGroup}
+     * (WP 3.4), in the order they were shared, each with the member conversations
+     * it has been delivered to. One list serves the per-discussion cap (its size),
+     * the duplicate check and delivery: a member started before a file was shared
+     * is given it on its next turn, and only once. Each file is also appended to
+     * {@link #attachments} and {@link #attachmentSelectors}, so a member that
+     * starts later, or a resumed leg, gets it like any other discussion file.
+     * <p>
+     * Written only on the live instance, under its monitor, and persisted by the
+     * loop's own running-discussion write, like the task list. It requires schema
+     * version 9: a pod that does not know it would re-save a paused document
+     * without it, losing the pending deliveries and the share count, so the bump
+     * makes such a pod refuse the document. The files themselves stay in
+     * {@link #attachmentSelectors}, so members that start later would still get
+     * them. {@code null} or empty: nothing was shared.
+     */
+    private List<MemberShare> memberShares;
 
     /**
      * Set by a phase executor (I1) when a turn/wave observes
@@ -797,6 +940,24 @@ public class GroupConversation {
     private boolean requiresGroupLease;
 
     /**
+     * For a team cadence run: the team space ({@code team:<path>}) whose document
+     * library the run may read, or {@code null} for none. Engine state: set once by
+     * {@code TeamCadenceService} before the run starts, when the group is filed in
+     * that space and the cadence's creator is an administrator or in that team as
+     * far as the server knows then. The space and not a yes, so that a group filed
+     * elsewhere while the run is paused does not take the answer with it. It says
+     * nothing else about the creator's teams, since the discussion is returned to
+     * its owner by the API.
+     * <p>
+     * PERSISTED, like {@link #requiresGroupLease}: a run goes on after a phase was
+     * approved, from the stored document. No schema version of its own: a pod that
+     * drops the field makes the rest of the run go without team documents.
+     *
+     * @since 6.8.0
+     */
+    private String cadenceLibrarySpace;
+
+    /**
      * The state a {@link GroupConversationState#CLOSED CLOSED} discussion was in
      * when it was closed — one of the ended states close accepts — or {@code null}
      * for any other state and for a document closed before this was recorded.
@@ -843,7 +1004,7 @@ public class GroupConversation {
      * @param targetAgentId
      *            who this entry addresses (for CRITIQUE), null if broadcast
      * @param signature
-     *            Base64-encoded Ed25519 signature if the agent has
+     *            Base64-encoded signature if the agent has
      *            {@code signInterAgentMessages=true}, null otherwise
      * @param signatureNonce
      *            UUID nonce for replay protection (null if unsigned)
@@ -1419,6 +1580,27 @@ public class GroupConversation {
         this.schemaVersion = schemaVersion;
     }
 
+    /**
+     * The lowest version this document may claim: what an older pod has to
+     * understand to touch it without losing a field a resume reads.
+     */
+    public int requiredSchemaVersion() {
+        if (originGroupConversationId != null || followUpDepth != null) {
+            return ORIGIN_DISCUSSION_SCHEMA_VERSION;
+        }
+        return emailApprovalGate != null ? EMAIL_GATE_SCHEMA_VERSION : UNGATED_SCHEMA_VERSION;
+    }
+
+    /**
+     * Whether an older pod re-saved this gated discussion and dropped its gate: it
+     * keeps the version it read but not the field it does not know. Its members
+     * would run ungated, so it must not go on. One saved at version 11 cannot be
+     * told from a discussion that never had a gate, so it is not recognised.
+     */
+    public boolean hasLostEmailGate() {
+        return schemaVersion == EMAIL_GATE_SCHEMA_VERSION && emailApprovalGate == null;
+    }
+
     public String getId() {
         return id;
     }
@@ -1633,6 +1815,22 @@ public class GroupConversation {
         return answeredRounds != null ? answeredRounds > 0 : round > 1;
     }
 
+    public Integer getInheritedShareDepth() {
+        return inheritedShareDepth;
+    }
+
+    public void setInheritedShareDepth(Integer inheritedShareDepth) {
+        this.inheritedShareDepth = inheritedShareDepth;
+    }
+
+    public Integer getInheritedShareDepthMax() {
+        return inheritedShareDepthMax;
+    }
+
+    public void setInheritedShareDepthMax(Integer inheritedShareDepthMax) {
+        this.inheritedShareDepthMax = inheritedShareDepthMax;
+    }
+
     public Integer getInheritedMaxTurns() {
         return inheritedMaxTurns;
     }
@@ -1763,6 +1961,32 @@ public class GroupConversation {
         return negotiation;
     }
 
+    public boolean isDelegated() {
+        return delegated;
+    }
+
+    public void setDelegated(boolean delegated) {
+        this.delegated = delegated;
+    }
+
+    /**
+     * Whether this discussion is the root of its own team-budget accounting: a root
+     * discussion or a delegated one, never a nested GROUP member's turn.
+     */
+    public boolean chargesTeamBudget() {
+        return depth == 0 || delegated;
+    }
+
+    /**
+     * Whether this discussion is a GROUP member's turn of another one. Such a turn
+     * has no resume point: a pause in it is cancelled, so its facilitator cannot
+     * escalate to a person. A delegated discussion keeps its pause. A record that
+     * says nothing about its depth reads as 0, so not as such a turn.
+     */
+    public boolean runsAsMembersTurn() {
+        return depth > 0 && !delegated;
+    }
+
     public int getDepth() {
         return depth;
     }
@@ -1784,6 +2008,55 @@ public class GroupConversation {
         if (this.origin == null) {
             this.origin = origin;
         }
+    }
+
+    public Map<String, Object> getEmailApprovalGate() {
+        return emailApprovalGate;
+    }
+
+    /** Sets the gate once: a set gate is never cleared, like {@link #setOrigin}. */
+    public void setEmailApprovalGate(Map<String, Object> emailApprovalGate) {
+        if (this.emailApprovalGate == null) {
+            this.emailApprovalGate = emailApprovalGate;
+        }
+    }
+
+    public boolean isA2aPeer() {
+        return a2aPeer;
+    }
+
+    /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
+    public void setA2aPeer(boolean a2aPeer) {
+        this.a2aPeer = this.a2aPeer || a2aPeer;
+    }
+
+    public boolean isCredentialsWithheld() {
+        return credentialsWithheld;
+    }
+
+    /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
+    public void setCredentialsWithheld(boolean credentialsWithheld) {
+        this.credentialsWithheld = this.credentialsWithheld || credentialsWithheld;
+    }
+
+    public Integer getFollowUpDepth() {
+        return followUpDepth;
+    }
+
+    /** A depth below 1 reads as none. */
+    public void setFollowUpDepth(Integer followUpDepth) {
+        this.followUpDepth = followUpDepth == null || followUpDepth < 1 ? null : followUpDepth;
+    }
+
+    public String getOriginGroupConversationId() {
+        return originGroupConversationId;
+    }
+
+    /** Blank reads as none. */
+    public void setOriginGroupConversationId(String originGroupConversationId) {
+        this.originGroupConversationId = originGroupConversationId == null || originGroupConversationId.isBlank()
+                ? null
+                : originGroupConversationId;
     }
 
     public int getRound() {
@@ -2033,6 +2306,16 @@ public class GroupConversation {
         this.dynamicAgentConfig = dynamicAgentConfig;
     }
 
+    @JsonIgnore
+    public AgentGroupConfiguration getGoverningConfig() {
+        return governingConfig;
+    }
+
+    @JsonIgnore
+    public void setGoverningConfig(AgentGroupConfiguration governingConfig) {
+        this.governingConfig = governingConfig;
+    }
+
     public Map<String, String> getMemberDisplayNames() {
         return Collections.unmodifiableMap(memberDisplayNames);
     }
@@ -2116,6 +2399,51 @@ public class GroupConversation {
 
     public void setAttachmentSelectors(List<AttachmentSelector> attachmentSelectors) {
         this.attachmentSelectors = attachmentSelectors;
+    }
+
+    public List<MemberShare> getMemberShares() {
+        return memberShares;
+    }
+
+    public void setMemberShares(List<MemberShare> memberShares) {
+        this.memberShares = memberShares;
+    }
+
+    /**
+     * One file a member shared with the discussion (WP 3.4).
+     *
+     * @param selector
+     *            the file, or the part of it, that was shared — its {@code pages}
+     *            are what members are sent
+     * @param sharedByConversationId
+     *            the member conversation that shared it
+     * @param deliveredTo
+     *            the member conversations it has been injected into (the sharer's
+     *            own is there from the start)
+     * @param shareDepth
+     *            the hops the file has travelled when a member receives it
+     * @param shareDepthMax
+     *            the hop limit it was shared under: a recipient may not share it on
+     *            once {@code shareDepth} has reached it. A share without either
+     *            value may not be shared on at all
+     * @since 6.7.0
+     */
+    public record MemberShare(AttachmentSelector selector, String sharedByConversationId, List<String> deliveredTo,
+            Integer shareDepth, Integer shareDepthMax) {
+
+        public MemberShare {
+            deliveredTo = deliveredTo == null ? List.of() : List.copyOf(deliveredTo);
+        }
+
+        /** This share, also delivered to {@code memberConversationId}. */
+        public MemberShare deliveredTo(String memberConversationId) {
+            if (memberConversationId == null || deliveredTo.contains(memberConversationId)) {
+                return this;
+            }
+            List<String> more = new ArrayList<>(deliveredTo);
+            more.add(memberConversationId);
+            return new MemberShare(selector, sharedByConversationId, more, shareDepth, shareDepthMax);
+        }
     }
 
     @JsonIgnore
@@ -2233,6 +2561,14 @@ public class GroupConversation {
 
     public void setRequiresGroupLease(boolean requiresGroupLease) {
         this.requiresGroupLease = requiresGroupLease;
+    }
+
+    public String getCadenceLibrarySpace() {
+        return cadenceLibrarySpace;
+    }
+
+    public void setCadenceLibrarySpace(String cadenceLibrarySpace) {
+        this.cadenceLibrarySpace = cadenceLibrarySpace;
     }
 
     public GroupConversationState getClosedFromState() {

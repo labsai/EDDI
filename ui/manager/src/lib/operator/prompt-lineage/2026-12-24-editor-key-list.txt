@@ -1,0 +1,8 @@
+# Lines of the default operator instructions that revision note 2026-12-24-editor-key-list added. Generated; see history.txt.
+2fd0706c
+4ea4a508
+508c1c29
+5128b4c0
+52b751cc
+6857b66f
+bfaa7315

@@ -408,7 +408,11 @@ public class KnowledgeBaseStorageGuard {
                     + "another knowledge base's store. Choose another name, or omit it to get a location of this knowledge base's own.");
         }
         String ownKey = KnowledgeBaseStorage.collisionKey(config, explicit);
-        for (Occupant other : occupantsOf(ownKey, selfId)) {
+        // For a document index the earlier versions of every other knowledge base
+        // count too: a version in the 6.5.0 layout stays searchable by its number and
+        // reads its location without the knowledge-base filter, whatever the current
+        // version of that knowledge base says.
+        for (Occupant other : occupantsOf(ownKey, selfId, DocumentIndexEligibility.isDocumentIndex(config))) {
             // A document index shares its store with nobody, in either direction: a
             // knowledge base in the 6.5.0 layout reads its store unfiltered, and
             // sharing with any other one is no use to an index.
@@ -433,7 +437,7 @@ public class KnowledgeBaseStorageGuard {
     }
 
     /** The other knowledge bases whose explicit location matches. */
-    private List<Occupant> occupantsOf(String collisionKey, String selfId) {
+    private List<Occupant> occupantsOf(String collisionKey, String selfId, boolean unfilteredEarlierVersions) {
         List<Occupant> matches = new ArrayList<>();
         boolean complete = false;
         for (int page = 0; page < MAX_PAGES; page++) {
@@ -450,7 +454,7 @@ public class KnowledgeBaseStorageGuard {
                 break;
             }
             for (DocumentDescriptor descriptor : descriptors) {
-                Occupant other = occupantOf(descriptor, selfId, collisionKey);
+                Occupant other = occupantOf(descriptor, selfId, collisionKey, unfilteredEarlierVersions);
                 if (other != null) {
                     matches.add(other);
                 }
@@ -597,7 +601,12 @@ public class KnowledgeBaseStorageGuard {
         return sharers;
     }
 
-    private Occupant occupantOf(DocumentDescriptor descriptor, String selfId, String collisionKey) {
+    /**
+     * @param unfilteredEarlierVersions
+     *            also match an earlier version of the other knowledge base that
+     *            reads this location without the knowledge-base filter
+     */
+    private Occupant occupantOf(DocumentDescriptor descriptor, String selfId, String collisionKey, boolean unfilteredEarlierVersions) {
         if (descriptor == null || descriptor.getResource() == null) {
             return null;
         }
@@ -621,9 +630,25 @@ public class KnowledgeBaseStorageGuard {
             }
             RagConfiguration other = ragStore.read(resourceId.getId(), current.getVersion());
             String explicit = KnowledgeBaseStorage.explicitPhysicalName(other);
-            return explicit != null && KnowledgeBaseStorage.collisionKey(other, explicit).equals(collisionKey)
-                    ? new Occupant(resourceId.getId(), DocumentIndexEligibility.isDocumentIndex(other))
-                    : null;
+            if (explicit != null && KnowledgeBaseStorage.collisionKey(other, explicit).equals(collisionKey)) {
+                return new Occupant(resourceId.getId(), DocumentIndexEligibility.isDocumentIndex(other));
+            }
+            if (unfilteredEarlierVersions) {
+                for (int version = 1; version < current.getVersion(); version++) {
+                    RagConfiguration earlier;
+                    try {
+                        earlier = ragStore.read(resourceId.getId(), version);
+                    } catch (IResourceStore.ResourceNotFoundException e) {
+                        continue; // not kept: nothing can be pinned to it
+                    }
+                    String earlierExplicit = earlier == null ? null : KnowledgeBaseStorage.explicitPhysicalName(earlier);
+                    if (earlierExplicit != null && !KnowledgeBaseStorage.filtersRetrieval(earlier)
+                            && KnowledgeBaseStorage.collisionKey(earlier, earlierExplicit.replace("\"", "")).equals(collisionKey)) {
+                        return new Occupant(resourceId.getId(), false);
+                    }
+                }
+            }
+            return null;
         } catch (IResourceStore.ResourceNotFoundException e) {
             // Deleted since it was listed: it no longer owns a location.
             LOGGER.debugf("Skipping knowledge base %s in the storage collision check: %s", LogSanitizer.sanitize(resourceId.getId()),

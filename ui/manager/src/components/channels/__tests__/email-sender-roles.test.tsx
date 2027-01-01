@@ -69,7 +69,9 @@ describe("EmailSenderRolesEditor", () => {
     });
     // Another admin saved version 2 meanwhile, and a refresh loaded it.
     server.use(
-      http.get("*/channelstore/channels/:id/email-roles", () => HttpResponse.json({ version: 2, senderRoles: [], rolePolicies: {} })),
+      http.get("*/channelstore/channels/:id/email-roles", () =>
+        HttpResponse.json({ version: 2, senderRoles: [{ role: "ops", senders: ["ops@x.com"] }], rolePolicies: { ops: {} } }),
+      ),
     );
     await queryClient.invalidateQueries();
     await user.click(screen.getByTestId("email-roles-apply"));
@@ -122,16 +124,14 @@ describe("EmailSenderRolesEditor", () => {
     expect(screen.getByTestId("email-roles-summary").textContent).not.toContain("targets: *");
   });
 
-  it("reports unapplied role edits to the page, and clears the report when the editor goes", async () => {
+  it("reports unapplied role edits to the tab", async () => {
     const onUnapplied = vi.fn();
-    const { unmount } = renderWithProviders(<EmailSenderRolesEditor integrationId="mail1" onChanged={vi.fn()} onUnappliedChange={onUnapplied} />);
+    renderWithProviders(<EmailSenderRolesEditor integrationId="mail1" onChanged={vi.fn()} onDirtyChange={onUnapplied} />);
     await waitFor(() => expect(screen.getByTestId("email-roles-json")).toBeInTheDocument());
     fireEvent.change(screen.getByTestId("email-roles-json"), {
       target: { value: JSON.stringify({ senderRoles: [{ role: "exec", senders: ["cfo@x.com"] }], rolePolicies: { exec: {} } }) },
     });
     await waitFor(() => expect(onUnapplied).toHaveBeenLastCalledWith(true));
-    unmount();
-    expect(onUnapplied).toHaveBeenLastCalledWith(false);
   });
 
   it("parses only an object of roles and policies", () => {

@@ -25,6 +25,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskStatus;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
@@ -61,6 +62,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -405,6 +407,10 @@ class TaskForceEngineDocumentSplitTest {
 
             var e = assertThrows(GroupDiscussionException.class, () -> engine.taskDefinitions(gc, config, config.getProtocol(), 0, planPhase()));
             assertTrue(e.getMessage().contains("already spent"), e.getMessage());
+            // Typed, so REST/MCP answer it as a refusal (409 with the id), not a 500 (rt681
+            // library F4).
+            var refused = assertInstanceOf(IGroupConversationService.DiscussionRefusedException.class, e);
+            assertEquals(gc.getId(), refused.getGroupConversationId());
         }
 
         @Test

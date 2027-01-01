@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.enterprise.inject.Vetoed;
 import jakarta.ws.rs.WebApplicationException;
@@ -390,18 +391,39 @@ class SseChannelLoadTest {
     }
 
     @Test
-    @DisplayName("the shutdown event is sent on Quarkus' ShutdownEvent, while HTTP still writes; @PreDestroy then adds nothing")
-    void shutdownIsAnnouncedOnTheShutdownEvent() {
+    @DisplayName("the shutdown event is sent on Quarkus' pre-shutdown event, while HTTP still writes; the later hooks add nothing")
+    void shutdownIsAnnouncedOnThePreShutdownEvent() {
         var sink = new FakeSse.Sink(false);
         open(sink, null).send("token", "a");
 
-        streams.onShutdown(new ShutdownEvent());
+        streams.onShutdownInitiated(new ShutdownDelayInitiatedEvent());
 
         assertEquals(1, sink.count("error"));
         assertTrue(sink.isClosed());
         assertEquals(0, streams.totalActive());
+        streams.onShutdown(new ShutdownEvent());
         streams.shutdown();
         assertEquals(1, sink.count("error"), "one shutdown event per stream");
+    }
+
+    @Test
+    @DisplayName("a stream whose access check is still running is not announced: a 403 can still be answered")
+    void aStreamNotYetAdmittedIsNotAnnounced() {
+        var pending = new FakeSse.Sink(false);
+        streams.open(SseStreams.Kind.GROUP, "pending", pending, sse, KEEPALIVE_SECONDS, 0, null, null);
+        var admitted = new FakeSse.Sink(false);
+        // Keep-alive off: the stream is admitted all the same.
+        streams.open(SseStreams.Kind.GROUP, "admitted", admitted, sse, 0, 0, null, null).startKeepAlive();
+
+        streams.onShutdownInitiated(new ShutdownDelayInitiatedEvent());
+
+        assertTrue(pending.events.isEmpty(), "nothing may commit the response before the check answered");
+        assertFalse(pending.isClosed());
+        assertEquals(1, admitted.count("group_error"));
+
+        streams.onShutdown(new ShutdownEvent());
+        assertTrue(pending.isClosed(), "the later hook ends what is still open");
+        assertEquals(0, streams.totalActive());
     }
 
     @Test

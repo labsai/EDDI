@@ -83,7 +83,7 @@ describe("GroupWizardPage", () => {
     renderWithProviders(<GroupWizardPage />, {
       initialRoute: "/manage/groups/wizard",
     });
-    expect(screen.getByText("Group Setup Wizard")).toBeInTheDocument();
+    expect(screen.getByText("New agent team")).toBeInTheDocument();
     expect(screen.getByTestId("group-wizard-steps")).toBeInTheDocument();
   });
 
@@ -609,7 +609,7 @@ describe("GroupWizardPage", () => {
     await user.click(screen.getByTestId("group-wizard-create"));
 
     await waitFor(() => {
-      expect(screen.getByText(/Group Created/)).toBeInTheDocument();
+      expect(screen.getByText(/Agent team created/)).toBeInTheDocument();
     }, { timeout: 15000 });
   });
 
@@ -784,7 +784,7 @@ describe("GroupWizardPage", () => {
       await user.type(screen.getByTestId("member-name-0"), "Research Pod");
 
       const card = screen.getByTestId("member-card-0");
-      await user.click(within(card).getByText("Group"));
+      await user.click(within(card).getByText("Agent team"));
 
       // Nothing selected yet — the seat is unfilled, so the step is not done.
       expect(screen.getByTestId("group-wizard-next")).toBeDisabled();
@@ -822,9 +822,9 @@ describe("GroupWizardPage", () => {
       await user.type(screen.getByTestId("member-name-0"), "Research Pod");
 
       const card = screen.getByTestId("member-card-0");
-      await user.click(within(card).getByText("Group"));
+      await user.click(within(card).getByText("Agent team"));
 
-      await within(card).findByText("No groups available");
+      await within(card).findByText("No agent teams available");
       expect(within(card).queryByRole("combobox")).not.toBeInTheDocument();
       expect(screen.getByTestId("group-wizard-next")).toBeDisabled();
     });

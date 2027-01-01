@@ -12,8 +12,10 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("WorkPayloads stored tokens")
 class WorkPayloadsTokenTest {
@@ -29,6 +31,28 @@ class WorkPayloadsTokenTest {
         assertNull(WorkPayloads.itemToken(WorkPayloads.storedToken(item(null, Map.of("version", "r1")), "version", 100)));
         assertEquals("legacy", WorkPayloads.itemToken("legacy"));
         assertNull(WorkPayloads.itemToken(null));
+    }
+
+    @Test
+    @DisplayName("only work queued under a compared key counts as queued for media")
+    void comparedKey() {
+        WorkItem item = item("v1", Map.of());
+        assertFalse(WorkPayloads.hasComparedKey(WorkPayloads.storedToken(item, "version", 100)));
+        assertTrue(WorkPayloads.hasComparedKey(WorkPayloads.storedToken(item, "v1|media:abc|def", "version", 100)));
+        assertFalse(WorkPayloads.hasComparedKey("legacy"));
+        assertFalse(WorkPayloads.hasComparedKey(null));
+    }
+
+    @Test
+    @DisplayName("a queued media withdrawal still says it is one after the round trip; a plain deletion does not")
+    void mediaWithdrawalSurvivesTheQueue() {
+        for (WorkItem item : new WorkItem[]{WorkItem.withdrawMedia("img", Partition.IMPLICIT, "image", null),
+                WorkItem.delete("img", Partition.IMPLICIT)}) {
+            WorkItem back = WorkPayloads.decode(new IngestionWorkQueue.WorkClaim("img", 1, IngestionWorkQueue.DELETE_TOKEN,
+                    WorkPayloads.encode(item), 0));
+            assertEquals(WorkItem.Action.DELETE, back.action());
+            assertEquals(item.hints(), back.hints());
+        }
     }
 
     @Test

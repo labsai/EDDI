@@ -12,6 +12,7 @@
       "privateKey": "${vault:entra-app-private-key}",
       "certificateThumbprint": "",
       "certificateThumbprintHeader": "x5t#S256",
+      "clientAssertionAlgorithm": "PS256",
       "scopes": ["https://graph.microsoft.com/.default"]
     },
     "baseUrlAllowlist": ["https://graph.microsoft.com"]

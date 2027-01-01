@@ -1,4 +1,5 @@
 import { localId } from "@/lib/local-id";
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -11,6 +12,7 @@ import {
   Upload,
   FileText,
   Globe,
+  Image as ImageIcon,
   Plus,
   X,
   Loader2,
@@ -26,12 +28,17 @@ import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-pick
 import { useOwningAgentId } from "@/hooks/use-owning-agent";
 import { ConnectionReferenceWarning } from "@eddi/app-kit/components/shared/connection-reference-warning";
 import { IngestionSourcesPanel } from "@/components/editors/ingestion-sources-panel";
+import { RagApprovalsPanel } from "@/components/editors/rag-approvals-panel";
 import { RagStoragePanel } from "@/components/editors/rag-storage-panel";
+import { DocumentIndexSetting, RagMediaSettings } from "@/components/editors/rag-media-section";
 import { RetrievalTester } from "@/components/editors/retrieval-tester";
 import { getSourceRuns, type IngestionSource } from "@/lib/api/ingestion-sources";
 import { ingestionKeys } from "@/hooks/use-ingestion-sources";
 import { embeddingChanges, type EmbeddingChange } from "@/lib/rag-embedding-change";
 import { useQueries } from "@tanstack/react-query";
+import type { MultimodalSettings } from "@/lib/media-status";
+import { knowledgeBaseProblem, ragProblemText } from "@/lib/rag-config-problems";
+import { useReportInvalid } from "@eddi/app-kit/components/editors/editor-validity";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -48,6 +55,8 @@ export interface RagConfig {
    * except through the explicit "move to its own store" action.
    */
   storeNamespace?: string;
+  /** `OWNER`: only its owner gets answers from it. Fixed at creation. */
+  audience?: string;
   chunkStrategy?: string;
   chunkSize?: number;
   chunkOverlap?: number;
@@ -55,6 +64,10 @@ export interface RagConfig {
   minScore?: number;
   /** Where this knowledge base pulls its own documents from. */
   sources?: IngestionSource[];
+  /** How media (images) is indexed; absent means no media. */
+  multimodal?: MultimodalSettings;
+  /** Holds users' document chunks instead of an agent's knowledge; cannot be switched off once saved. */
+  documentIndex?: boolean;
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -417,6 +430,7 @@ function KeyValueEditor({
             need a bare credential and refuse ${connection:…}. */}
         <SecretKeyPicker
           agentId={owningAgentId}
+          usage="knowledge-base"
           value={value}
           onChange={onValue}
           readOnly={readOnly}
@@ -768,16 +782,16 @@ function IngestionPanel({
           documentName: name,
         });
         if (replace) params.set("replace", "true");
-        const response = await fetch(
-          `${api.getBaseUrl()}/ragstore/rags/${seg(kbId)}/ingest?${params.toString()}`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "text/plain",
-              ...api.getAuthHeader(),
-            },
-            body: content,
-          },
+        // Writes the knowledge base, so a deployment may ask for a reason first.
+        const response = await api.withChangeNote(
+          (noteHeaders) =>
+            // Renews the token: the retry waited on a person typing a reason.
+            api.authorizedFetch(`${api.getBaseUrl()}/ragstore/rags/${seg(kbId)}/ingest?${params.toString()}`, {
+              method: "POST",
+              headers: { "Content-Type": "text/plain", ...noteHeaders },
+              body: content,
+            }),
+          async (r) => (r.status === 400 ? r.clone().text().catch(() => null) : null),
         );
 
         if (!response.ok) {
@@ -1081,11 +1095,16 @@ export function RagEditor({
   savedData,
 }: RagEditorProps) {
   const { t } = useTranslation();
+  // Reported here and not by the sections, which unmount their fields when closed.
+  const problem = knowledgeBaseProblem(data, !resourceId);
+  useReportInvalid(problem && ragProblemText(t, problem), "rag");
 
   // Cache per-store-type params so switching back preserves values
   const storeParamCache = useRef<Record<string, Record<string, string>>>({});
   // Cache per-provider embedding params so switching back preserves values
   const embeddingParamCache = useRef<Record<string, Record<string, string>>>({});
+  // And the caption model's: its section is unmounted while closed.
+  const captionParamCache = useRef<Record<string, Record<string, string>>>({});
 
   const selectedProvider = EMBEDDING_PROVIDERS.find((p) => p.value === data.embeddingProvider);
   const selectedStore = STORE_TYPES.find((s) => s.value === data.storeType);
@@ -1188,6 +1207,17 @@ export function RagEditor({
             <p className="mt-0.5 text-[10px] text-muted-foreground">
               {t("ragEditor.kbNameHint", "Used to reference this KB from LLM tasks")}
             </p>
+            {data.audience === "OWNER" && (
+              <p className="mt-1 text-xs text-foreground/80" data-testid="rag-owner-only">
+                {t(
+                  "ragEditor.ownerOnly",
+                  "Personal: only its owner gets answers from it, and never in a team discussion.",
+                )}
+              </p>
+            )}
+            {data.audience === "OWNER" && resourceId && (
+              <RagApprovalsPanel kbId={resourceId} />
+            )}
           </div>
         </div>
       </Section>
@@ -1273,7 +1303,7 @@ export function RagEditor({
               {t("ragEditor.embeddingParams", "Provider Parameters")}
             </label>
             <p className="mb-1 text-[10px] text-muted-foreground">
-              {t("ragEditor.embeddingParamsHint", "Model name, API key (use ${vault:...} for secrets), base URL, etc.")}
+              {isolateReferences(t("ragEditor.embeddingParamsHint", "Model name, API key (use ${vault:...} for secrets), base URL, etc."))}
             </p>
             <KeyValueEditor
               key={data.embeddingProvider ?? "openai"}
@@ -1357,6 +1387,13 @@ export function RagEditor({
           )}
 
           <RagStoragePanel data={data} onChange={onChange} readOnly={readOnly} resourceId={resourceId} version={version} />
+          <DocumentIndexSetting
+            knowledgeBase={data}
+            saved={(savedData ?? baselineRef.current.settings).documentIndex === true}
+            isNew={!resourceId}
+            onChange={(documentIndex) => onChange({ ...data, documentIndex })}
+            readOnly={readOnly}
+          />
         </div>
       </Section>
 
@@ -1583,6 +1620,34 @@ export function RagEditor({
         </div>
       </Section>
 
+      {/* ══════ Images ══════ */}
+      <Section
+        label={t("ragEditor.media.section", "Images")}
+        icon={ImageIcon}
+        accent="text-pink-500"
+        defaultOpen={false}
+        badge={data.multimodal?.enabled ? t("ragEditor.media.on", "On") : undefined}
+        testId="rag-media-section-toggle"
+      >
+        <RagMediaSettings
+          parameterCache={captionParamCache}
+          knowledgeBase={data}
+          minScore={data.minScore ?? 0.6}
+          onChange={(multimodal) => onChange({ ...data, multimodal })}
+          readOnly={readOnly}
+          renderParameters={(provider, entries, setEntries, hints) => (
+            <KeyValueEditor
+              key={provider}
+              entries={entries}
+              onChange={setEntries}
+              readOnly={readOnly}
+              hints={hints}
+              testIdPrefix="caption"
+            />
+          )}
+        />
+      </Section>
+
       {/* ══════ Ingestion Sources ══════ */}
       <Section
         label={t("ragEditor.sources.title", "Ingestion Sources")}
@@ -1599,6 +1664,12 @@ export function RagEditor({
           version={version}
           readOnly={readOnly}
           hasUnsavedChanges={isDirty}
+          ownerOnly={data.audience === "OWNER"}
+          knowledgeBase={{
+            multimodal: data.multimodal,
+            embeddingProvider: data.embeddingProvider,
+            embeddingParameters: data.embeddingParameters,
+          }}
         />
       </Section>
 
@@ -1645,7 +1716,14 @@ export function RagEditor({
             "For one-off text. Documents added here cannot be listed, updated or removed later — for documents you will maintain, add a Files source under Ingestion Sources instead.",
           )}
         </p>
-        {resourceId ? (
+        {data.documentIndex ? (
+          <p className="text-xs text-muted-foreground italic" data-testid="rag-index-no-ingestion">
+            {t(
+              "ragEditor.documentIndex.noIngestion",
+              "A document index takes only the documents users add, so nothing can be added here.",
+            )}
+          </p>
+        ) : resourceId ? (
           <IngestionPanel
             kbId={resourceId}
             version={version}

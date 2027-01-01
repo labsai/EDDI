@@ -1,4 +1,4 @@
-import { Link, NavLink } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { usePendingApprovals, useAllGroupPendingApprovals } from "@eddi/app-kit/hooks/use-hitl";
 import { useAttentionCount } from "@/hooks/use-ratings";
@@ -19,7 +19,7 @@ import {
   Info,
 } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
-import { useAuth, useIsAdminOrUnknown, useMayOpenScreen } from "@eddi/app-kit/hooks/use-auth";
+import { useAuth, useCan, useIsAdminOrUnknown, useMayOpenScreen } from "@eddi/app-kit/hooks/use-auth";
 import { userDisplayName, userInitials, userSecondaryEmail } from "@/lib/user-display";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -29,7 +29,8 @@ import { useEddiVersion } from "@/hooks/use-update-check";
 import { UNKNOWN_VERSION } from "@/lib/api/system";
 import { ModeSwitcher } from "@eddi/app-kit/components/shared/mode-switcher";
 import { useLanguageSwitcher } from "@/hooks/use-language-switcher";
-import { NAV_SECTIONS, pageLabel } from "@/lib/route-registry";
+import { NAV_SECTIONS, navMatch, pageLabel, pagesOf } from "@/lib/route-registry";
+import { readCollapsedSections, writeCollapsedSections } from "@/lib/sidebar-sections";
 import { BrandIcon, BrandWordmark } from "@eddi/app-kit/components/layout/brand-logo";
 import { AboutDialog } from "./about-dialog";
 import { useBrand } from "@eddi/app-kit/hooks/use-brand";
@@ -41,12 +42,14 @@ const externalLinks = [
     icon: FileJson,
     labelKey: "nav.openapi",
     fallback: "OpenAPI",
+    testId: "help-openapi",
   },
   {
     href: "https://docs.labs.ai",
     icon: BookOpen,
     labelKey: "nav.docs",
     fallback: "Documentation",
+    testId: "help-docs",
   },
 ] as const;
 
@@ -71,15 +74,27 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
   const visibleSections = useMemo(
     () =>
       NAV_SECTIONS
-        .map((section) => ({ ...section, items: section.items.filter((item) => mayOpen(item.path)) }))
+        .map((section) => ({
+          ...section,
+          items: section.items.flatMap((item) => {
+            // An entry with tabs links to the first tab this role may open.
+            const target = pagesOf(item).find((page) => mayOpen(page.path));
+            return target ? [{ ...item, href: target.path }] : [];
+          }),
+        }))
         .filter((section) => section.items.length > 0),
     [mayOpen],
   );
+  const { pathname } = useLocation();
+  const activeId = navMatch(pathname)?.item.id;
   const showUser = method === "keycloak" && user;
 
   const { data: serverVersion, isLoading } = useEddiVersion();
   const brand = useBrand();
-  const updateUi = isUpdateUiVisible(brand);
+  // Not for a role that may not open the Updates page (an approver): the link
+  // would lead to "Not available for your role".
+  const mayOpenUpdates = useCan("updates.read");
+  const updateUi = isUpdateUiVisible(brand) && mayOpenUpdates;
   const [aboutOpen, setAboutOpen] = useState(false);
 
   const versionLabel = isLoading
@@ -129,39 +144,35 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
   const userLabel = displayName || t("auth.signedIn", "Signed in");
 
   // ── Collapsible section state (persisted in localStorage) ──
-  // Keyed by the section's stable id. It used to be keyed by position, so adding
-  // or reordering a section silently collapsed a different one for everybody who
-  // had saved state. Older saves held positions; they are mapped onto ids below.
-  const STORAGE_KEY = "eddi-sidebar-sections";
-  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (!stored) return new Set();
-      const parsed = JSON.parse(stored) as unknown;
-      if (!Array.isArray(parsed)) return new Set();
-      const ids = parsed
-        .map((entry) =>
-          typeof entry === "number"
-            ? NAV_SECTIONS[entry]?.id
-            : // Builds between the role filter (#939) and the route registry stored label keys.
-              (NAV_SECTIONS.find((section) => section.labelKey === entry)?.id ?? entry),
-        )
-        .filter((id): id is string => typeof id === "string");
-      return new Set(ids);
-    } catch {
-      return new Set();
-    }
-  });
+  const [collapsedSections, setCollapsedSections] = useState(readCollapsedSections);
+
+  // The section a click has just opened, until it has been scrolled into view.
+  // Only a click sets it: loading the page or following a route moves nothing.
+  const openedSection = useRef<string | null>(null);
+
+  useEffect(() => {
+    const id = openedSection.current;
+    if (!id) return;
+    openedSection.current = null;
+    // A section at the bottom opens below the fold, where the click would seem
+    // to have done nothing. The wrapper holds the heading and the entries.
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    document.getElementById(`sidebar-section-${id}`)?.parentElement?.scrollIntoView?.({
+      block: "nearest",
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+  }, [collapsedSections]);
 
   const toggleSection = useCallback((id: string) => {
+    openedSection.current = collapsedSections.has(id) ? id : null;
     setCollapsedSections((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify([...next])); } catch { /* noop */ }
+      writeCollapsedSections(next);
       return next;
     });
-  }, []);
+  }, [collapsedSections]);
 
   return (
     <aside
@@ -224,6 +235,7 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
                 className="mb-1 flex w-full items-center gap-1 px-3 text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/50 hover:text-sidebar-foreground/80 transition-colors"
                 aria-expanded={!collapsedSections.has(section.id)}
                 aria-controls={`sidebar-section-${section.id}`}
+                data-testid={`sidebar-section-${section.id}-toggle`}
               >
                 <ChevronRight
                   className={cn(
@@ -240,29 +252,35 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
             {collapsed && idx > 0 && (
               <div className="mx-3 mb-2 border-t border-sidebar-border" />
             )}
-            {/* Section items — hidden when section is collapsed (only in expanded sidebar) */}
-            {(!collapsed ? !collapsedSections.has(section.id) : true) && (
+            {/* Section items. A collapsed section still shows the entry the
+                current page belongs to, so the user can see where they are; in
+                the icon rail everything is shown. */}
+            {(() => {
+              const sectionOpen = collapsed || !collapsedSections.has(section.id);
+              const items = sectionOpen
+                ? section.items
+                : section.items.filter((item) => item.id === activeId);
+              if (items.length === 0) return null;
+              return (
               <div id={`sidebar-section-${section.id}`} className="space-y-0.5">
-                {section.items.map((item) => {
+                {items.map((item) => {
                   const label = pageLabel(t, item);
+                  const isActive = item.id === activeId;
                   return (
-                  <NavLink
-                    key={item.path}
-                    to={item.path}
-                    // `end` on the parent conversations route so it isn't kept
-                    // active on the /monitoring child route.
-                    end={item.path === "/manage" || item.path === "/manage/conversations"}
-                    className={({ isActive }) =>
-                      cn(
-                        "relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all",
-                        "hover:bg-sidebar-accent/10 hover:text-sidebar-accent",
-                        isActive
-                          ? "border-s-2 border-sidebar-accent bg-sidebar-accent/10 text-sidebar-accent"
-                          : "border-s-2 border-transparent text-sidebar-foreground",
-                        collapsed && "justify-center px-2"
-                      )
-                    }
+                  <Link
+                    key={item.id}
+                    to={item.href}
+                    className={cn(
+                      "relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all",
+                      "hover:bg-sidebar-accent/10 hover:text-sidebar-accent",
+                      isActive
+                        ? "border-s-2 border-sidebar-accent bg-sidebar-accent/10 text-sidebar-accent"
+                        : "border-s-2 border-transparent text-sidebar-foreground",
+                      collapsed && "justify-center px-2"
+                    )}
+                    aria-current={isActive ? "page" : undefined}
                     aria-label={collapsed ? label : undefined}
+                    data-testid={`nav-${item.id}`}
                     title={collapsed ? label : undefined}
                   >
                     <item.icon className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -272,7 +290,7 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
                         open this page. The count is the whole point, so it is
                         rendered even collapsed, where it becomes a dot on the
                         icon. */}
-                    {item.path === "/manage/approvals" && pendingApprovalCount > 0 && (
+                    {item.id === "approvals" && pendingApprovalCount > 0 && mayOpen("/manage/approvals") && (
                       <span
                         className={cn(
                           "ms-auto inline-flex items-center justify-center rounded-full bg-warn-500 font-semibold text-white",
@@ -288,7 +306,7 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
                         {!collapsed && (pendingApprovalCount > 99 ? "99+" : pendingApprovalCount)}
                       </span>
                     )}
-                    {item.path === "/manage/feedback" && feedbackAttentionCount > 0 && (
+                    {item.id === "feedback" && feedbackAttentionCount > 0 && (
                       <span
                         className={cn(
                           "ms-auto inline-flex items-center justify-center rounded-full bg-warn-500 font-semibold text-white",
@@ -305,7 +323,7 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
                         {!collapsed && (feedbackAttentionCount > 99 ? "99+" : feedbackAttentionCount)}
                       </span>
                     )}
-                    {item.path === "/manage/alerts" && unacknowledgedAlertCount > 0 && (
+                    {item.id === "alerts" && unacknowledgedAlertCount > 0 && (
                       <span
                         className={cn(
                           "ms-auto inline-flex items-center justify-center rounded-full bg-destructive font-semibold text-destructive-foreground",
@@ -322,50 +340,15 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
                         {!collapsed && (unacknowledgedAlertCount > 99 ? "99+" : unacknowledgedAlertCount)}
                       </span>
                     )}
-                  </NavLink>
+                  </Link>
                   );
                 })}
               </div>
-            )}
+              );
+            })()}
           </div>
         ))}
       </nav>
-
-      {/* External links */}
-      <div className="border-t border-sidebar-border p-1.5">
-        {!collapsed && (
-          <p className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/50">
-            {t("nav.sectionExternal", "External")}
-          </p>
-        )}
-        <div className="space-y-0.5">
-          {externalLinks.map((link) => (
-            <a
-              key={link.href}
-              href={link.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={cn(
-                "flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm font-medium transition-all",
-                "border-s-2 border-transparent text-sidebar-foreground",
-                "hover:bg-sidebar-accent/10 hover:text-sidebar-accent",
-                collapsed && "justify-center px-2"
-              )}
-              aria-label={collapsed ? `${t(link.labelKey, link.fallback)} (${t("common.opensNewTab", "opens in new tab")})` : undefined}
-              title={collapsed ? t(link.labelKey, link.fallback) : undefined}
-            >
-              <link.icon className="h-5 w-5 shrink-0" aria-hidden="true" />
-              {!collapsed && (
-                <span className="flex items-center gap-1.5">
-                  {t(link.labelKey, link.fallback)}
-                  <ExternalLink className="h-3 w-3 opacity-50" aria-hidden="true" />
-                  <span className="sr-only">({t("common.opensNewTab", "opens in new tab")})</span>
-                </span>
-              )}
-            </a>
-          ))}
-        </div>
-      </div>
 
       {/* User profile section (only when auth is enabled) */}
       {showUser && (
@@ -469,18 +452,18 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
               title={
                 serverVersion === UNKNOWN_VERSION
                   ? `Standalone Demo Mode fallback`
-                  : t("updates.title", "{{productName}} Updates")
+                  : t("updates.title", "Updates")
               }
               // The visible text is a version string, which says nothing about
               // where the link goes.
-              aria-label={`${versionLabel} — ${t("updates.title", "{{productName}} Updates")}`}
+              aria-label={`${versionLabel} — ${t("updates.title", "Updates")}`}
               data-testid="sidebar-version"
             >
               {versionLabel}
             </Link>
           ) : (
-            // Branded without the update UI there is no Updates page to point at;
-            // the version opens the About dialog instead.
+            // Branded without the update UI, or for a role without the Updates page,
+            // there is nothing to point at; the version opens the About dialog instead.
             <button
               type="button"
               onClick={() => setAboutOpen(true)}
@@ -663,7 +646,7 @@ function HelpMenu({ collapsed, onAbout }: { collapsed: boolean; onAbout: () => v
       {open && (
         <div
           className={cn(
-            "absolute z-50 mb-2 w-56 rounded-xl border border-sidebar-border bg-sidebar p-1.5 shadow-xl shadow-black/20",
+            "absolute z-50 mb-2 max-h-[80dvh] w-56 overflow-y-auto rounded-xl border border-sidebar-border bg-sidebar p-1.5 shadow-xl shadow-black/20",
             collapsed ? "inset-s-14 bottom-0" : "inset-s-2 bottom-full"
           )}
           role="menu"
@@ -671,6 +654,30 @@ function HelpMenu({ collapsed, onAbout }: { collapsed: boolean; onAbout: () => v
           onKeyDown={handleMenuKeyDown}
           data-testid="help-menu-dropdown"
         >
+          {externalLinks.map((link) => (
+            <a
+              key={link.href}
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                // As for About below: the link unmounts with the menu, so
+                // park focus on the trigger for the return from the new tab.
+                setOpen(false);
+                triggerRef.current?.focus();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-start text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent/10 focus:bg-sidebar-accent/10"
+              role="menuitem"
+              tabIndex={-1}
+              data-testid={link.testId}
+            >
+              <link.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="flex-1 truncate">{t(link.labelKey, link.fallback)}</span>
+              <ExternalLink className="h-3 w-3 shrink-0 opacity-50" aria-hidden="true" />
+              <span className="sr-only">({t("common.opensNewTab", "opens in new tab")})</span>
+            </a>
+          ))}
+          <div className="my-1 border-t border-sidebar-border" />
           <p className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest text-sidebar-foreground/40" aria-hidden="true">
             {t("onboarding.help.platformTour", "Platform Tour")}
           </p>

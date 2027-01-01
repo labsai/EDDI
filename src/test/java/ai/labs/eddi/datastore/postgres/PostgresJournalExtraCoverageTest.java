@@ -91,6 +91,7 @@ class PostgresJournalExtraCoverageTest {
             lenient().when(dataSource.getConnection()).thenReturn(connection);
             lenient().when(connection.createStatement()).thenReturn(statement);
             lenient().when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
+            PostgresResourceStorageTest.answerOrgColumnPresent(connection);
             store = new PostgresHitlToolJournalStore(dataSourceInstance, Duration.ofDays(30));
         }
 
@@ -128,6 +129,35 @@ class PostgresJournalExtraCoverageTest {
             String cleanup = sql.getAllValues().stream().filter(s -> s.contains("claimed_at <")).findFirst().orElseThrow();
             assertTrue(cleanup.contains("status <> 'EXECUTING'"),
                     "a claim the tool may already have run must outlive retention while its approval is pending: " + cleanup);
+        }
+
+        @Test
+        @DisplayName("a claim starts no retention clock; startRetention starts it for the pause's entries")
+        void retentionStartsOnlyWhenAsked() throws Exception {
+            when(statement.execute(anyString())).thenReturn(false);
+            when(preparedStatement.executeUpdate()).thenReturn(1);
+
+            store.tryClaim("c1", "e", "1", "t", "u");
+            verify(preparedStatement).setLong(6, Long.MAX_VALUE);
+
+            store.startRetention("c1", "e");
+            ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+            verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+            assertTrue(sql.getValue().startsWith("UPDATE hitl_tool_execution_journal SET claimed_at = ?"), sql.getValue());
+            assertTrue(sql.getValue().contains("pause_epoch = ?"), sql.getValue());
+        }
+
+        @Test
+        @DisplayName("releaseClaim deletes an open claim only, never a completed entry")
+        void releaseClaimDeletesOnlyAnOpenClaim() throws Exception {
+            when(statement.execute(anyString())).thenReturn(false);
+            when(preparedStatement.executeUpdate()).thenReturn(1);
+
+            store.releaseClaim("c1", "e", "1");
+
+            ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+            verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+            assertTrue(sql.getValue().contains("DELETE FROM") && sql.getValue().contains("status = 'EXECUTING'"), sql.getValue());
         }
 
         @Test

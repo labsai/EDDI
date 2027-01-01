@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -72,6 +73,43 @@ interface EmailSuppressionStoreContract {
         assertEquals(2, store().removeAll("int-1"));
         assertTrue(store().list("int-1", 10).isEmpty());
         assertTrue(store().isSuppressed("int-2", "alice@example.com"));
+    }
+
+    @Test
+    @DisplayName("an entry stored with a quoted local part holds for the address, is cleared, exported and erased with it")
+    default void storedInQuotes() {
+        store().suppress("int-1", "\"alice\"@example.com", "manual", NOW);
+        assertTrue(store().isSuppressed("int-1", "alice@example.com"));
+        assertFalse(store().isSuppressed("int-1", "bob@example.com"));
+        assertFalse(store().isSuppressed("int-2", "alice@example.com"));
+        assertTrue(store().suppress("int-1", "alice@example.com", "bounce:5.1.1", NOW));
+        assertEquals(2, store().findByAddress("alice@example.com").size());
+
+        assertTrue(store().remove("int-1", "alice@example.com"));
+        assertFalse(store().isSuppressed("int-1", "alice@example.com"));
+
+        store().suppress("int-1", "\"alice\"@example.com", "manual", NOW);
+        assertEquals(1, store().deleteByAddress("alice@example.com"));
+        assertFalse(store().isSuppressed("int-1", "alice@example.com"));
+    }
+
+    @Test
+    @DisplayName("an entry stored with a needless escape is found, cleared and erased under that very spelling")
+    default void storedWithAnEscape() {
+        String stored = "\"a\\lice\"@example.com";
+        for (String asked : List.of(stored, " \"A\\lice\"@EXAMPLE.com ")) {
+            store().suppress("int-1", stored, "manual", NOW);
+            store().suppress("int-2", "\"alice\"@example.com", "manual", NOW);
+            store().suppress("int-3", "alice@example.com", "manual", NOW);
+            store().suppress("int-3", "bob@example.com", "manual", NOW);
+            assertEquals(3, store().findByAddress(asked).size());
+            assertEquals(3, store().deleteByAddress(asked));
+            assertEquals(1, store().findByAddress("bob@example.com").size());
+
+            store().suppress("int-1", stored, "manual", NOW);
+            assertTrue(store().remove("int-1", asked));
+            assertTrue(store().findByAddress(asked).isEmpty());
+        }
     }
 
     @Test

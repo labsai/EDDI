@@ -36,18 +36,18 @@ Cascading is configured per-task in a `langchain.json` resource:
         "steps": [
           {
             "type": "openai",
-            "parameters": { "modelName": "gpt-4o-mini" },
+            "parameters": { "modelName": "gpt-6-luna" },
             "confidenceThreshold": 0.7,
             "timeoutMs": 10000,
-            "inputPricePer1M": 0.15,
-            "outputPricePer1M": 0.60
+            "inputPricePer1M": 0.10,
+            "outputPricePer1M": 0.50
           },
           {
             "type": "openai",
-            "parameters": { "modelName": "gpt-4o" },
+            "parameters": { "modelName": "gpt-6.2-sol" },
             "confidenceThreshold": null,
             "timeoutMs": 30000,
-            "inputPricePer1M": 2.50,
+            "inputPricePer1M": 2.00,
             "outputPricePer1M": 10.00
           }
         ]
@@ -140,7 +140,7 @@ A separate (typically cheap) model rates the probability that the step's answer 
 The judge sees the request as well as the answer: the text of the latest user message the step's model was sent (8,000 characters at most: a long single text keeps its end, and when attachments follow the typed question the question is kept whole and the head of the attached text fills the rest), so a fluent answer to the wrong question is not graded as a good one. An image-only message has no text, and the judge then rates the answer on its own. `acceptanceCriterion` adds a condition of your own to the grade:
 
 ```json
-"judgeModel": { "type": "openai", "parameters": { "modelName": "gpt-4o-mini", "apiKey": "${vault:openai-key}" } },
+"judgeModel": { "type": "openai", "parameters": { "modelName": "gpt-6-luna", "apiKey": "${vault:openai-key}" } },
 "acceptanceCriterion": "The answer gives concrete steps and does not tell the user to contact support"
 ```
 
@@ -300,11 +300,11 @@ A 3-tier cascade for a customer support agent, with pricing so savings are measu
       },
       {
         "type": "openai",
-        "parameters": { "modelName": "gpt-4o-mini" },
+        "parameters": { "modelName": "gpt-6-luna" },
         "confidenceThreshold": 0.8,
         "timeoutMs": 15000,
-        "inputPricePer1M": 0.15,
-        "outputPricePer1M": 0.60
+        "inputPricePer1M": 0.10,
+        "outputPricePer1M": 0.50
       },
       {
         "type": "anthropic",
@@ -319,4 +319,4 @@ A 3-tier cascade for a customer support agent, with pricing so savings are measu
 }
 ```
 
-This routes simple FAQs to a local Ollama model (free), medium queries to GPT-4o-mini, and only complex queries to Claude Sonnet — with per-turn cost recorded in the trace, audit ledger, and metrics so the savings are provable.
+This routes simple FAQs to a local Ollama model (free), medium queries to GPT-6 Luna, and only complex queries to Claude Sonnet — with per-turn cost recorded in the trace, audit ledger, and metrics so the savings are provable.

@@ -7,7 +7,7 @@ first.
 
 | Skill | For | Covers |
 | --- | --- | --- |
-| [`eddi`](skills/eddi/SKILL.md) | Everyone with an EDDI account | Finding the right agent, talking to it without losing the conversation, group discussions, approvals that wait for you, your memories |
+| [`eddi`](skills/eddi/SKILL.md) | Everyone with an EDDI account | Finding the right agent, talking to it without losing the conversation, group discussions, approvals that wait for you, your memories, your and your teams' document libraries |
 | [`eddi-admin`](skills/eddi-admin/SKILL.md) | `eddi-editor`, `eddi-admin` | Creating agents, the safe change → test → promote path, agent test suites, debugging, intents, schedules, channels, groups, user memory and GDPR |
 
 The skills do not copy EDDI's documentation. For anything specific to a version, they

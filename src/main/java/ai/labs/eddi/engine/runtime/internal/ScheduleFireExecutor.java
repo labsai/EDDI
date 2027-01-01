@@ -6,8 +6,12 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService;
 import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
 import ai.labs.eddi.engine.documents.job.DocumentJobSweeper;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.health.HealthRollupService;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomyMaintenanceService;
@@ -27,6 +31,8 @@ import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -94,6 +100,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * expiry, earned-autonomy evaluation, retention)</li>
  * <li>{@code documentJobType=sweeper} — the document job sweeper: stale jobs
  * re-queued, queued ones claimed ({@link DocumentJobSweeper})</li>
+ * <li>{@code documentLibraryType=reaper} — the personal library's retention and
+ * soft-delete purge ({@link DocumentLibraryReaper})</li>
  * <li>{@code emailPoll=true} — a mailbox poll of an email channel
  * integration</li>
  * <li>{@code ragIngestion=true} — a crawl of a knowledge base's source</li>
@@ -147,10 +155,16 @@ public class ScheduleFireExecutor {
     HitlAutonomyMaintenanceService hitlAutonomyMaintenanceService;
 
     @Inject
+    AuditCheckpointService auditCheckpointService;
+
+    @Inject
     HealthRollupService healthRollupService;
 
     @Inject
     DocumentJobSweeper documentJobSweeper;
+
+    @Inject
+    DocumentLibraryReaper documentLibraryReaper;
 
     @Inject
     ContinuationFireHandler continuationFireHandler;
@@ -269,10 +283,11 @@ public class ScheduleFireExecutor {
         // discussion and the conversation strategies alike — on top of whatever taint
         // the thread already has (a manual fire from a tainted request).
         String origin = TurnOrigin.fromMetadata(schedule.getMetadata());
-        if (origin == null) {
-            return fireBound(schedule, instanceId, attemptNumber);
-        }
-        try {
+        // So does the withholding of the turn that booked a check-back.
+        try (CallerIdentityContext.WithheldBinding withheldBinding = CallerIdentityContext.withholdIf(FollowUpTools.bookedWithheld(schedule))) {
+            if (origin == null) {
+                return fireBound(schedule, instanceId, attemptNumber);
+            }
             return TurnOrigin.callWith(origin, () -> fireBound(schedule, instanceId, attemptNumber));
         } catch (RuntimeException e) {
             throw e;
@@ -324,11 +339,20 @@ public class ScheduleFireExecutor {
             // evaluation, retention) — a system job like alert maintenance.
             return fireHitlAutonomyMaintenance(schedule, instanceId, attemptNumber);
         }
+        if (AuditCheckpointSchedules.isServerOwned(schedule)) {
+            // Audit checkpoint fast-path — a system job like the two above.
+            return fireAuditCheckpoint(schedule, instanceId, attemptNumber);
+        }
         if (DocumentJobSchedules.isSweeper(md)) {
             // Document job sweeper fast-path — a system job like alert maintenance. The
             // fire re-queues stale jobs, claims queued ones and hands them to the runner,
             // then returns; the job records, not this fire, are what recovery rests on.
             return fireDocumentJobSweep(schedule, instanceId, attemptNumber);
+        }
+        if (DocumentLibrarySchedules.isReaper(md)) {
+            // Library reaper fast-path — a system job like alert maintenance: deletes the
+            // library documents whose retention ran out and purges soft-removed ones.
+            return fireDocumentLibraryReap(schedule, instanceId, attemptNumber);
         }
         if (ConversationContinuations.isContinuationSchedule(md)) {
             // Self-continuation fast-path: the next turn of one conversation, armed by
@@ -400,7 +424,7 @@ public class ScheduleFireExecutor {
             Environment env = resolveEnvironment(schedule.getEnvironment());
 
             // 1. Resolve conversation
-            ResolvedConversation resolved = resolveConversation(schedule, env, runId);
+            ResolvedConversation resolved = resolveConversation(schedule, env, runId, attemptNumber);
             conversationId = resolved.id();
             ownsConversation = resolved.owned();
             if (resolved.alreadyRan()) {
@@ -768,7 +792,7 @@ public class ScheduleFireExecutor {
         String conversationId = (String) md.get(ConversationContinuations.METADATA_CONVERSATION_ID_KEY);
         Duration timeout = fireTimeout != null ? fireTimeout : DEFAULT_FIRE_TIMEOUT;
         ContinuationFireHandler.Result result = continuationFireHandler != null
-                ? continuationFireHandler.fire(md, schedule.getUserId(), schedule.getMessage(), timeout)
+                ? continuationFireHandler.fire(md, schedule.getId(), schedule.getUserId(), schedule.getMessage(), timeout)
                 : new ContinuationFireHandler.Result(ScheduleConfiguration.FireStatus.FAILED.name(), "continuations are not available");
         // The handler re-asserts an interrupt it caught; park it across the fire-log
         // write (a set flag can fail the store's connection checkout), as fire() does.
@@ -868,30 +892,52 @@ public class ScheduleFireExecutor {
      * fresher to go on.
      */
     List<String> currentCreatorTeams(ScheduleConfiguration schedule) {
-        List<String> snapshot = schedule.getCreatorTeams();
-        if (snapshot == null || snapshot.isEmpty() || userDirectory == null || schedule.getCreatedAt() == null) {
-            return snapshot;
-        }
         try {
-            if (!userDirectory.isActive()) {
-                return snapshot;
-            }
-            DirectoryUser seen = userDirectory.lookup(List.of(schedule.getCreatedBy())).get(schedule.getCreatedBy());
-            if (seen == null || seen.lastSeen() == null || seen.lastSeen().isBefore(schedule.getCreatedAt())) {
-                return snapshot;
-            }
-            Set<String> current = new HashSet<>(seen.teams());
-            List<String> narrowed = snapshot.stream().filter(current::contains).toList();
-            if (narrowed.size() < snapshot.size()) {
-                LOGGER.infof("[SCHEDULE] Creator of schedule %s no longer lists team(s) %s at their last sign-in — not counted",
-                        sanitize(schedule.getId()),
-                        sanitize(String.valueOf(snapshot.stream().filter(t -> !current.contains(t)).toList())));
-            }
-            return narrowed;
+            return narrowedCreatorTeams(schedule);
         } catch (RuntimeException e) {
             LOGGER.debugf(e, "[SCHEDULE] Could not read the user directory for schedule %s", sanitize(schedule.getId()));
+            return schedule.getCreatorTeams();
+        }
+    }
+
+    /**
+     * The creator as a team cadence's fire hands them over, by the teams of
+     * {@link #currentCreatorTeams} with one difference: these admit the run to a
+     * team's documents, which its creator can read afterwards, so a directory that
+     * cannot be read is no answer here and the snapshot does not stand in for it.
+     */
+    TeamCadenceService.Creator cadenceCreator(ScheduleConfiguration schedule) {
+        try {
+            return new TeamCadenceService.Creator(narrowedCreatorTeams(schedule), schedule.isCreatorAdmin());
+        } catch (RuntimeException e) {
+            LOGGER.debugf(e, "[SCHEDULE] Could not read the user directory for schedule %s", sanitize(schedule.getId()));
+            return TeamCadenceService.Creator.unconfirmed(schedule.isCreatorAdmin());
+        }
+    }
+
+    /**
+     * See {@link #currentCreatorTeams}.
+     *
+     * @throws RuntimeException
+     *             when the user directory cannot be read
+     */
+    private List<String> narrowedCreatorTeams(ScheduleConfiguration schedule) {
+        List<String> snapshot = schedule.getCreatorTeams();
+        if (snapshot == null || snapshot.isEmpty() || userDirectory == null || schedule.getCreatedAt() == null || !userDirectory.isActive()) {
             return snapshot;
         }
+        DirectoryUser seen = userDirectory.findForAccessCheck(schedule.getCreatedBy()).orElse(null);
+        if (seen == null || seen.lastSeen() == null || seen.lastSeen().isBefore(schedule.getCreatedAt())) {
+            return snapshot;
+        }
+        Set<String> current = new HashSet<>(seen.teams());
+        List<String> narrowed = snapshot.stream().filter(current::contains).toList();
+        if (narrowed.size() < snapshot.size()) {
+            LOGGER.infof("[SCHEDULE] Creator of schedule %s no longer lists team(s) %s at their last sign-in — not counted",
+                    sanitize(schedule.getId()),
+                    sanitize(String.valueOf(snapshot.stream().filter(t -> !current.contains(t)).toList())));
+        }
+        return narrowed;
     }
 
     private static String revokedReason(ScheduleConfiguration schedule) {
@@ -1268,8 +1314,9 @@ public class ScheduleFireExecutor {
             DocumentJobSweeper.Result result = documentJobSweeper.sweep();
             worthLogging = !result.isEmpty();
             if (worthLogging) {
-                LOGGER.debugf("[SCHEDULE] Document job sweep: failed=%d, requeued=%d, claimed=%d, finished=%d, cancelled=%d", result.failed(),
-                        result.requeued(), result.claimed(), result.finished(), result.cancelled());
+                LOGGER.debugf("[SCHEDULE] Document job sweep: failed=%d, requeued=%d, claimed=%d, finished=%d, cancelled=%d, reconciled=%d, owed=%d",
+                        result.failed(), result.requeued(), result.claimed(), result.finished(), result.cancelled(), result.reconciled(),
+                        result.owed());
             }
         } catch (Exception e) {
             status = ScheduleConfiguration.FireStatus.FAILED.name();
@@ -1283,6 +1330,38 @@ public class ScheduleFireExecutor {
             return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
         }
         return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "document job sweep", interrupted);
+    }
+
+    /**
+     * One pass of the personal library's reaper. Like alert maintenance, a pass
+     * that did nothing writes no fire log; one in which a deletion or a step failed
+     * is logged as failed (the reaper retries at the next pass).
+     */
+    private ScheduleFireLog fireDocumentLibraryReap(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String status = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        String errorMessage = null;
+        boolean worthLogging;
+        try {
+            DocumentLibraryReaper.Result result = documentLibraryReaper.reap();
+            worthLogging = !result.isEmpty();
+            if (result.failed() > 0) {
+                status = ScheduleConfiguration.FireStatus.FAILED.name();
+                errorMessage = result.failed() + " library deletion(s) or maintenance step(s) failed; retried at the next pass";
+            }
+        } catch (Exception e) {
+            status = ScheduleConfiguration.FireStatus.FAILED.name();
+            errorMessage = failureMessage(e);
+            worthLogging = true;
+            LOGGER.warnf(e, "[SCHEDULE] Document library reaper failed (schedule %s)", schedule.getId());
+        }
+        boolean interrupted = Thread.interrupted();
+        if (!worthLogging) {
+            restoreInterrupt(interrupted);
+            return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
+        }
+        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "document library reaper",
+                interrupted);
     }
 
     private ScheduleFireLog fireHitlAutonomyMaintenance(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
@@ -1303,6 +1382,26 @@ public class ScheduleFireExecutor {
         }
         return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "hitl oversight maintenance",
                 false);
+    }
+
+    /**
+     * One audit checkpoint run; a run that wrote nothing leaves no fire log. A
+     * failed run is logged FAILED but returned as completed, for the reason
+     * {@link AuditCheckpointSchedules} gives: it must never be dead-lettered.
+     */
+    private ScheduleFireLog fireAuditCheckpoint(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String completed = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        try {
+            if (auditCheckpointService.run(null).checkpoints() > 0) {
+                return recordFire(null, schedule, startedAt, completed, instanceId, null, null, attemptNumber, 0.0, "audit checkpoint", false);
+            }
+        } catch (Exception e) {
+            LOGGER.warnf(e, "[SCHEDULE] Audit checkpoint run failed (schedule %s); the next heartbeat retries", schedule.getId());
+            recordFire(null, schedule, startedAt, ScheduleConfiguration.FireStatus.FAILED.name(), instanceId, null, failureMessage(e), attemptNumber,
+                    0.0, "audit checkpoint", false);
+        }
+        return fireLogOf(null, schedule, startedAt, completed, instanceId, null, null, attemptNumber, 0.0);
     }
 
     /**
@@ -1376,7 +1475,8 @@ public class ScheduleFireExecutor {
         boolean interrupted = false;
 
         try {
-            TeamCadenceService.CadenceResult result = teamCadenceService.processScheduledFire(schedule.getId(), schedule.getMetadata());
+            TeamCadenceService.CadenceResult result = teamCadenceService.processScheduledFire(schedule.getId(), schedule.getMetadata(),
+                    cadenceCreator(schedule));
             conversationId = result.discussionId();
             if (result.isSuccess()) {
                 status = ScheduleConfiguration.FireStatus.COMPLETED.name();
@@ -1475,7 +1575,8 @@ public class ScheduleFireExecutor {
         }
     }
 
-    private ResolvedConversation resolveConversation(ScheduleConfiguration schedule, Environment env, String runId) throws Exception {
+    private ResolvedConversation resolveConversation(ScheduleConfiguration schedule, Environment env, String runId, int attemptNumber)
+            throws Exception {
         String strategy = schedule.getConversationStrategy();
         if (strategy == null) {
             // Default: heartbeats use persistent, cron uses new
@@ -1483,7 +1584,7 @@ public class ScheduleFireExecutor {
         }
 
         return switch (strategy) {
-            case "persistent" -> resolveOrCreatePersistent(schedule, env, runId);
+            case "persistent" -> resolveOrCreatePersistent(schedule, env, runId, attemptNumber);
             default -> resolveOccurrenceConversation(schedule, env, runId); // "new" or unknown
         };
     }
@@ -1632,6 +1733,12 @@ public class ScheduleFireExecutor {
         }
         // ... and under the sender role's tool ceiling it was booked under (§9).
         context = TurnToolCeiling.withCeiling(context, TurnToolCeiling.fromMetadata(schedule.getMetadata()));
+        // ... and, for a check-back, as the check-back in a row it is: a startup turn
+        // with tools counts its own bookings on from it, like the message turn.
+        if (FollowUpTools.isCheckBack(schedule)) {
+            context.put(ClientContextGuard.KEY_FOLLOW_UP_DEPTH,
+                    new Context(Context.ContextType.string, String.valueOf(FollowUpTools.chainDepthOf(schedule))));
+        }
 
         // An administrator's schedule hands its authority to the startup turn too: a
         // continuation CONVERSATION_START arms is booked as the administrator's, as the
@@ -1646,18 +1753,29 @@ public class ScheduleFireExecutor {
 
     /**
      * The email gate a check-back carries in its metadata
-     * ({@link EmailApprovalGate#SCHEDULE_METADATA_KEY}), or null for none. A value
-     * that is not a map cannot be read, and an unreadable gate fails closed (an
-     * unknown policy name parses to the fail-closed gate).
+     * ({@link EmailApprovalGate#carriedIn}), or null for none; an unreadable one
+     * fails closed.
      */
-    @SuppressWarnings("unchecked")
     static Map<String, Object> carriedGateOf(ScheduleConfiguration schedule) {
-        Map<String, Object> metadata = schedule.getMetadata();
-        Object carried = metadata == null ? null : metadata.get(EmailApprovalGate.SCHEDULE_METADATA_KEY);
-        if (carried == null) {
-            return null;
+        return EmailApprovalGate.carriedIn(schedule.getMetadata());
+    }
+
+    /**
+     * Whether a persistent conversation runs this schedule's turns under the email
+     * gate the schedule carries: true for an untainted or ungated schedule, and for
+     * a check-back that continues its booker's conversation — that conversation's
+     * own recorded gate (the latest mail's) governs, by design. Otherwise the
+     * conversation must have recorded the same gate.
+     */
+    static boolean recordsScheduleGate(ScheduleConfiguration schedule, ConversationMemorySnapshot conversation) {
+        if (TurnOrigin.fromMetadata(schedule.getMetadata()) == null || FollowUpTools.continuesBookersConversation(schedule)) {
+            return true;
         }
-        return carried instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of("policy", "unreadable");
+        Map<String, Object> carried = carriedGateOf(schedule);
+        if (carried == null || EmailApprovalGate.startContextValue(carried) == null) {
+            return true;
+        }
+        return EmailApprovalGate.records(conversation.getEmailApprovalGate(), carried);
     }
 
     /**
@@ -1797,7 +1915,8 @@ public class ScheduleFireExecutor {
         }
     }
 
-    private ResolvedConversation resolveOrCreatePersistent(ScheduleConfiguration schedule, Environment env, String runId) throws Exception {
+    private ResolvedConversation resolveOrCreatePersistent(ScheduleConfiguration schedule, Environment env, String runId, int attemptNumber)
+            throws Exception {
         // Before the reuse path below, which returns an existing conversation without
         // ever starting one.
         requireUnreservedUserId(schedule);
@@ -1826,6 +1945,24 @@ public class ScheduleFireExecutor {
                     // has ended", and the schedule never recovered on its own.
                     LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s has ended — starting a new one",
                             sanitize(conversationId), sanitize(schedule.getId()));
+                } else if (!recordsScheduleGate(schedule, existing) && attemptNumber > 1) {
+                    // A retry cannot swap the conversation: an earlier attempt of this
+                    // occurrence may have timed out with its turn still running, and it
+                    // can commit in this conversation later. The occurrence key is scoped
+                    // to one conversation, so a new one would run the input a second time.
+                    // The attempt fails (ungated reuse would run it outside the gate); the
+                    // next occurrence starts the replacement.
+                    throw new IllegalStateException("Schedule " + schedule.getId() + " carries an email approval gate that its persistent "
+                            + "conversation " + conversationId + " does not record, and an earlier attempt of this occurrence may still "
+                            + "commit there; the conversation is replaced at the next occurrence");
+                } else if (!recordsScheduleGate(schedule, existing)) {
+                    // The schedule carries an email gate its conversation does not record
+                    // (it was started before a tainted request created the gate, by an edit
+                    // or an older version): its turns would run under the conversation's
+                    // gate, or none. A new conversation starts under the schedule's gate
+                    // (createNewConversation) and records it; nothing is carried over.
+                    LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s does not record the schedule's email "
+                            + "approval gate — starting a new one under it", sanitize(conversationId), sanitize(schedule.getId()));
                 } else if (!rollOverIfDue(schedule, conversationId, existing)) {
                     // Started by an earlier attempt of this occurrence (after a rollover or
                     // an ended conversation) only if its first step carries this run id; a
@@ -2222,9 +2359,17 @@ public class ScheduleFireExecutor {
         if ((message == null || message.isBlank()) && schedule.getTriggerType() == TriggerType.HEARTBEAT) {
             message = "heartbeat";
         }
-        inputData.setInput(message);
+        // A check-back's message is a note a model wrote for itself: the turn it starts
+        // is told so, instead of receiving it like something the user typed.
+        boolean checkBack = FollowUpTools.isCheckBack(schedule);
+        inputData.setInput(checkBack ? FollowUpTools.firedInput(message) : message);
 
         Map<String, Context> contextMap = new HashMap<>();
+        if (checkBack) {
+            // Which check-back in a row this is: the turn's own bookings count on from it.
+            contextMap.put(ClientContextGuard.KEY_FOLLOW_UP_DEPTH,
+                    new Context(Context.ContextType.string, String.valueOf(FollowUpTools.chainDepthOf(schedule))));
+        }
 
         // Inject schedule context so the Agent knows this is a scheduled trigger
         Map<String, Object> scheduleContext = new LinkedHashMap<>();

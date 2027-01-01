@@ -73,7 +73,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * is used only if that integration still serves it.</li>
  * </ol>
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsActivityHandler {
@@ -84,6 +84,10 @@ public class TeamsActivityHandler {
     static final String WELCOME_TEXT = "Hi! I'm connected. Send me a message to get started.";
     static final String GROUP_NOT_SUPPORTED = "Group discussions are not available in Teams yet.";
     static final String DELIVERY_FAILED_TEXT = "⚠️ I have an answer but could not post it here. Please try again, or ask for a shorter reply.";
+    /**
+     * Posted when the connection broke during the post, so the answer may be there.
+     */
+    static final String DELIVERY_UNKNOWN_TEXT = "⚠️ The connection to Teams broke while I was posting the answer. If you don't see all of it above, please ask again.";
     static final String ERROR_TEXT = "⚠️ Sorry, I encountered an error processing your message. Please try again.";
     /**
      * Posted when a finished turn's only text renders blank, so the user is not
@@ -204,11 +208,15 @@ public class TeamsActivityHandler {
     record Activity(String type, String id, String serviceUrl, String conversationId, String conversationType, String tenantId,
             String fromId, String fromAadObjectId, String recipientId, boolean targeted, String text, JsonNode raw) {
 
-        /** The conversation without a channel thread's {@code ;messageid=} part. */
         String baseConversationId() {
-            int semicolon = conversationId.indexOf(';');
-            return semicolon < 0 ? conversationId : conversationId.substring(0, semicolon);
+            return TeamsActivityHandler.baseConversationId(conversationId);
         }
+    }
+
+    /** The conversation without a channel thread's {@code ;messageid=} part. */
+    static String baseConversationId(String conversationId) {
+        int semicolon = conversationId.indexOf(';');
+        return semicolon < 0 ? conversationId : conversationId.substring(0, semicolon);
     }
 
     /**
@@ -349,7 +357,7 @@ public class TeamsActivityHandler {
             LOGGER.debugf("[TEAMS] Message without an Entra object id — ignoring");
             return;
         }
-        String userId = TeamsUserIdentity.eddiUserId(tenantId, activity.fromAadObjectId());
+        String userId = TeamsUserIdentity.eddiUserId(appId, tenantId, activity.fromAadObjectId());
         String text = stripBotMentions(activity.text(), activity.raw(), activity.recipientId());
         List<TeamsFileDownloader.FileRef> sentFiles = sentFiles(integration, activity);
         if (text.isBlank() && sentFiles.isEmpty()) {
@@ -441,7 +449,7 @@ public class TeamsActivityHandler {
     private void converse(ChannelIntegrationConfiguration integration, Activity activity, String appId, String userId, String agentId,
                           String message, List<TeamsFileDownloader.FileRef> sentFiles)
             throws Exception {
-        String intent = "channel:teams:" + appId + ":" + activity.conversationId() + ":" + agentId;
+        String intent = TeamsHitlResumeObserver.intent(appId, activity.conversationId(), agentId);
         // One budget for the whole activity: a conversation that turns out to have
         // ended is replaced within it, not given a fresh one, so an answer can never
         // arrive later than eddi.teams.request-timeout-seconds after the start.
@@ -450,9 +458,10 @@ public class TeamsActivityHandler {
             ThreadConversation thread = threads.open(agentId, userId, intent);
             StoredFiles stored = storeFiles(integration, activity, sentFiles, thread.conversationId(), userId, givesUpAt);
             try {
-                deliver(integration, activity, sendAndWait(thread.conversationId(), message, givesUpAt, stored.context()));
+                deliver(integration, activity, runTurn(thread.conversationId(), message, givesUpAt, stored));
             } catch (IConversationService.ConversationEndedException e) {
                 if (clock.getAsLong() >= givesUpAt) {
+                    stored.discard(attachmentStore(), thread.conversationId());
                     throw new TimeoutException("The budget ran out before the ended conversation could be replaced");
                 }
                 ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
@@ -462,7 +471,7 @@ public class TeamsActivityHandler {
                 if (!lost.isEmpty()) {
                     noticeSkipped(integration, activity, lost);
                 }
-                deliver(integration, activity, sendAndWait(fresh.conversationId(), message, givesUpAt, moved.context()));
+                deliver(integration, activity, runTurn(fresh.conversationId(), message, givesUpAt, moved));
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
             reply(integration, activity, AWAITING_NOTICE);
@@ -475,7 +484,7 @@ public class TeamsActivityHandler {
             LOGGER.warnf("[TEAMS] Could not deliver the answer for integration '%s': %s", sanitize(integration.getName()),
                     e.getMessage());
             try {
-                reply(integration, activity, DELIVERY_FAILED_TEXT);
+                reply(integration, activity, e.isOutcomeUnknown() ? DELIVERY_UNKNOWN_TEXT : DELIVERY_FAILED_TEXT);
             } catch (TeamsDeliveryException again) {
                 LOGGER.debugf("[TEAMS] The delivery-failure notice could not be posted either: %s", again.getMessage());
             }
@@ -505,7 +514,7 @@ public class TeamsActivityHandler {
             // A text template that rendered empty: the connector posts nothing for blank
             // text, so say that the turn finished rather than leave the user waiting.
             reply(integration, activity, hasText ? response : NO_TEXT_REPLY);
-        } else if (hasText && !response.startsWith("_")) {
+        } else if (hasText && !SlackHitlSupport.producedNoText(response)) {
             reply(integration, activity, response);
         }
         if (paused) {
@@ -588,6 +597,25 @@ public class TeamsActivityHandler {
             return new StoredFiles(copied);
         }
 
+        /**
+         * Removes the files again when the conversation did not take the message: no
+         * turn refers to them, and sending the message again would store them (and
+         * count them against the quotas) a second time.
+         */
+        void discard(IAttachmentStore store, String conversationId) {
+            for (Map<String, Object> file : described) {
+                Object ref = file.get("attachmentId");
+                if (ref == null) {
+                    continue;
+                }
+                try {
+                    store.delete(ref.toString(), conversationId);
+                } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+                    LOGGER.debugf("[TEAMS] A file of a message that was not taken could not be removed: %s", e.getMessage());
+                }
+            }
+        }
+
         /** Files skipped here that were stored in {@code before}, as notice lines. */
         List<String> newlySkipped(StoredFiles before) {
             List<String> lost = new ArrayList<>();
@@ -660,6 +688,37 @@ public class TeamsActivityHandler {
         }
     }
 
+    /** The engine dropped the turn at the caller's deadline: it never ran. */
+    private static final class TurnDroppedException extends TimeoutException {
+        private static final long serialVersionUID = 1L;
+
+        TurnDroppedException() {
+            super("The turn was still queued when the wait ran out");
+        }
+    }
+
+    /**
+     * Runs the turn, and removes the message's files again when the conversation
+     * did not take it (it waits for an approval, refused the message, or never
+     * started the turn). After a timeout the turn may still be reading them, so
+     * they stay. An ended conversation keeps them for its replacement.
+     */
+    private SimpleConversationMemorySnapshot runTurn(String conversationId, String message, long givesUpAt, StoredFiles stored) throws Exception {
+        boolean taken = true;
+        try {
+            SimpleConversationMemorySnapshot snapshot = sendAndWait(conversationId, message, givesUpAt, stored.context());
+            taken = snapshot != SKIPPED_STILL_AWAITING && snapshot != SKIPPED_NOT_ACTIVE;
+            return snapshot;
+        } catch (TurnDroppedException | IConversationService.ConversationAwaitingApprovalException e) {
+            taken = false;
+            throw e;
+        } finally {
+            if (!taken) {
+                stored.discard(attachmentStore(), conversationId);
+            }
+        }
+    }
+
     private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, long givesUpAt, Map<String, Context> extraContext)
             throws Exception {
         var inputData = new InputData();
@@ -695,7 +754,7 @@ public class TeamsActivityHandler {
                     public void onCallerGone(SimpleConversationMemorySnapshot snapshot) {
                         // Dropped at the deadline stamped above: this wait has run out
                         // too, so it is the timeout, not an ended or busy conversation.
-                        future.completeExceptionally(new TimeoutException("The turn was still queued when the wait ran out"));
+                        future.completeExceptionally(new TurnDroppedException());
                     }
                 });
         try {
@@ -733,7 +792,7 @@ public class TeamsActivityHandler {
         }
         boolean personal = "personal".equals(activity.conversationType());
         String userId = personal && TeamsChannelType.isGuid(activity.fromAadObjectId())
-                ? TeamsUserIdentity.eddiUserId(tenantId, activity.fromAadObjectId())
+                ? TeamsUserIdentity.eddiUserId(appId, tenantId, activity.fromAadObjectId())
                 : null;
         try {
             references.upsert(new TeamsConversationReference(appId, activity.conversationId(), activity.conversationType(),

@@ -56,7 +56,7 @@ import java.util.regex.Pattern;
  * and at save time it must obtain a token there. Only someone holding the app's
  * secret or certificate can therefore claim the app's traffic.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsChannelType implements ChannelTypeDescriptor {
@@ -201,7 +201,7 @@ public class TeamsChannelType implements ChannelTypeDescriptor {
         String fileHost = pc.get(KEY_FILE_HOST);
         boolean hasHost = fileHost != null && !fileHost.isBlank();
         boolean hasConnection = pc.get(KEY_FILE_CONNECTION) != null && !pc.get(KEY_FILE_CONNECTION).isBlank();
-        if (hasHost && !isSharePointHost(fileHost.trim())) {
+        if (hasHost && !isOneDriveHost(fileHost.trim())) {
             errors.add("platformConfig.fileHost must be the tenant's OneDrive host, such as contoso-my.sharepoint.com (no scheme, "
                     + "path or port).");
         }
@@ -279,6 +279,11 @@ public class TeamsChannelType implements ChannelTypeDescriptor {
      */
     public static boolean isSharePointHost(String host) {
         return host != null && SHAREPOINT_HOST.matcher(host.toLowerCase(Locale.ROOT)).matches();
+    }
+
+    /** Whether {@code host} is a tenant's OneDrive host, {@code <tenant>-my}. */
+    static boolean isOneDriveHost(String host) {
+        return isSharePointHost(host) && host.toLowerCase(Locale.ROOT).endsWith("-my.sharepoint.com");
     }
 
     /**

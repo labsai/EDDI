@@ -6,6 +6,7 @@ import {
   acknowledgeAlertEvents,
   createAlertRule,
   deleteAlertRule,
+  getAlertRule,
   getUnacknowledgedCount,
   listAlertEvents,
   listAlertRules,
@@ -76,6 +77,11 @@ export function useRetryAlert() {
 
 export function useSaveAlertRule() {
   return useAlertMutation((rule: AlertRule) => (rule.id ? updateAlertRule(rule.id, rule) : createAlertRule(rule)));
+}
+
+/** Reads a rule afresh, for an editor whose copy the server refused as outdated. */
+export function useReloadAlertRule() {
+  return useMutation({ mutationFn: (id: string) => getAlertRule(id) });
 }
 
 export function useDeleteAlertRule() {

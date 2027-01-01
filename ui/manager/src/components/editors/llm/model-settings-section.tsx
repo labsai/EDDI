@@ -45,6 +45,14 @@ export interface ModelSettingsSectionProps {
   externalControls?: Readonly<Record<string, string>>;
   testIdPrefix?: string;
   catalog?: ParameterCatalog;
+  /**
+   * A search text owned by the host: the panel then has no search box of its
+   * own. `onClearFilter` is asked to drop it before a jump to a filtered-out row.
+   */
+  filter?: string;
+  onClearFilter?: () => void;
+  /** Once any setting is configured, open only the groups that hold one. */
+  openOnlyConfigured?: boolean;
 }
 
 const EMPTY: Readonly<Record<string, string>> = {};
@@ -69,6 +77,9 @@ export function ModelSettingsSection({
   externalControls,
   testIdPrefix = "model-settings",
   catalog = PARAMETER_CATALOG,
+  filter: hostFilter,
+  onClearFilter,
+  openOnlyConfigured = false,
 }: ModelSettingsSectionProps) {
   const { t } = useTranslation();
   const uid = useId().replace(/:/g, "");
@@ -78,7 +89,8 @@ export function ModelSettingsSection({
   const own = useMemo(() => asStringParams(parameters), [parameters]);
   const inherited = useMemo(() => asStringParams(inheritedParameters), [inheritedParameters]);
   const effective = useMemo(() => ({ ...inherited, ...own }), [inherited, own]);
-  const [filter, setFilter] = useState("");
+  const [ownFilter, setFilter] = useState("");
+  const filter = hostFilter ?? ownFilter;
   const [openOverride, setOpenOverride] = useState<Partial<Record<ParamGroup, boolean>>>({});
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [showUnavailable, setShowUnavailable] = useState<Partial<Record<ParamGroup, boolean>>>({});
@@ -89,6 +101,8 @@ export function ModelSettingsSection({
     [catalog, type, own, effective, excludeKeys],
   );
   const model = modelIdFor(type, effective);
+  // Decided once: typing the first value must not close the groups around it.
+  const [onlyConfigured] = useState(() => openOnlyConfigured && groups.some((g) => g.configured > 0));
 
   // A group that opened because it held a value stays open when the value is
   // cleared: collapsing under the user's cursor mid-edit would lose their place.
@@ -159,6 +173,7 @@ export function ModelSettingsSection({
     const group = groups.find((g) => g.params.some((p) => p.param.key === key));
     if (group) {
       setFilter("");
+      onClearFilter?.();
       setOpenOverride((o) => ({ ...o, [group.group]: true }));
       setShowUnavailable((o) => ({ ...o, [group.group]: true }));
     }
@@ -210,6 +225,7 @@ export function ModelSettingsSection({
             </>
           )}
         </p>
+        {hostFilter === undefined && (
         <div className="relative @xl/settings:w-56">
           <Search className="pointer-events-none absolute start-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <input
@@ -232,6 +248,7 @@ export function ModelSettingsSection({
             </button>
           )}
         </div>
+        )}
       </div>
 
       {isVariableReference(model) && (
@@ -252,7 +269,8 @@ export function ModelSettingsSection({
       )}
 
       {visibleGroups.map(({ view, params }) => {
-        const open = filtering || (openOverride[view.group] ?? (view.hasCommon || view.configured > 0));
+        const commonOpens = view.hasCommon && !onlyConfigured;
+        const open = filtering || (openOverride[view.group] ?? (commonOpens || view.configured > 0));
         const panelId = `${uid}-${testIdPrefix}-group-${view.group}`;
         // An inherited value (a cascade step's task parameters) is live, so it stays visible.
         const hidden = (p: GroupView["params"][number]) => !filtering && isUnavailable(p) && !isSet(inherited[p.param.key]);

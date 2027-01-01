@@ -15,7 +15,10 @@ type RequestableLevel = Exclude<AccessLevel, "OWN">;
 
 interface RequestAccessPanelProps {
   resourceId: string;
-  /** For an agent: check whether the caller may already chat with it. */
+  /**
+   * For an agent: check whether the caller may already chat with it, and offer
+   * chat access. On anything else it opens nothing, so it is not offered.
+   */
   isAgent?: boolean;
 }
 
@@ -48,7 +51,7 @@ export function RequestAccessPanel({ resourceId, isAgent }: RequestAccessPanelPr
     retry: false,
   });
   const canChat = !!profile;
-  const [chosenLevel, setLevel] = useState<RequestableLevel>("USE");
+  const [chosenLevel, setLevel] = useState<RequestableLevel>(isAgent ? "USE" : "VIEW");
   // Asking to chat with an agent you can already chat with is not a request;
   // the profile arrives after the first render, so this is derived, not stored.
   const level: RequestableLevel = canChat && chosenLevel === "USE" ? "VIEW" : chosenLevel;
@@ -116,7 +119,7 @@ export function RequestAccessPanel({ resourceId, isAgent }: RequestAccessPanelPr
               data-testid="request-access-level"
             >
               {levels
-                .filter((option) => !canChat || option.value !== "USE")
+                .filter((option) => (isAgent && !canChat) || option.value !== "USE")
                 .map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}

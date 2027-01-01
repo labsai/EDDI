@@ -84,7 +84,7 @@ public class McpOversightTools {
                                      @ToolArg(description = "To this ISO-8601 instant or date, exclusive", required = false) String to,
                                      @ToolArg(description = "regular or group", required = false) String surface,
                                      @ToolArg(description = "RULE, TOOL_CALL, PHASE or TASK", required = false) String pauseType,
-                                     @ToolArg(description = "REST, MANAGER, MCP, SLACK, TIMEOUT or SYSTEM", required = false) String channel,
+                                     @ToolArg(description = "REST, MANAGER, MCP, SLACK, DISCORD, TIMEOUT or SYSTEM", required = false) String channel,
                                      @ToolArg(description = "Only decisions on this agent version", required = false) Integer agentVersion,
                                      @ToolArg(description = "none, category, agent, group, day, week, channel or agentVersion (default none)",
                                               required = false) String groupBy) {

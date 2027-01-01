@@ -35,7 +35,7 @@ import java.util.UUID;
  * @param timestampMs
  *            epoch milliseconds when the envelope was created
  * @param signature
- *            Base64-encoded Ed25519 signature (null before signing)
+ *            Base64-encoded signature (null before signing)
  * @param keyVersion
  *            the version of the key used for signing (0 before signing)
  *
@@ -77,7 +77,7 @@ public record SignedEnvelope(
      * Attach a signature to this envelope.
      *
      * @param signature
-     *            Base64-encoded Ed25519 signature
+     *            Base64-encoded signature
      * @param keyVersion
      *            the version of the key used
      * @return a new envelope with the signature attached
