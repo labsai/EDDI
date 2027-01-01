@@ -253,6 +253,20 @@ class RestSecretStoreTest {
     }
 
     @Test
+    @DisplayName("when only the permission could not be written, the answer says the grant is stored")
+    void updateGrant_sendAsDataFails() throws Exception {
+        givenSecretGrantedTo(List.of("agentOne"));
+        when(secretProvider.updateSendAsData(any(), anyBoolean())).thenThrow(new ISecretProvider.SecretProviderException("down"));
+
+        Response resp = rest.updateGrant("default", "llm-api-key", false,
+                new IRestSecretStore.GrantRequest(List.of("agentOne"), null, null, null, null, true));
+
+        assertEquals(200, resp.getStatus());
+        assertEquals(Boolean.FALSE, entityOf(resp).get("sendAsData"));
+        assertTrue(String.valueOf(entityOf(resp).get("warning")).contains("sendAsData could not be set"));
+    }
+
+    @Test
     @DisplayName("a stale grant edit does not touch the permission")
     void updateGrant_staleKeepsSendAsData() throws Exception {
         givenSecretGrantedTo(List.of("agentOne"));

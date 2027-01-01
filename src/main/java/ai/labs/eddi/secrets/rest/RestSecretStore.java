@@ -331,6 +331,7 @@ public class RestSecretStore implements IRestSecretStore {
         // Out here for the error answers: an edit can stop after its first write.
         ISecretProvider.GrantWrite hostsWrite = null;
         SendAsDataWrite withdrawn = null;
+        boolean sendAsDataFailed = false;
         boolean recorded = true;
 
         try {
@@ -424,9 +425,16 @@ public class RestSecretStore implements IRestSecretStore {
                 before = grantWrite.before();
                 after = grantWrite.after();
                 if (Boolean.TRUE.equals(body.sendAsData())) {
-                    SendAsDataWrite given = writeSendAsData(ref, true);
-                    recorded &= given.recorded();
-                    after = given.write().after();
+                    try {
+                        SendAsDataWrite given = writeSendAsData(ref, true);
+                        recorded &= given.recorded();
+                        after = given.write().after();
+                    } catch (ISecretProvider.SecretProviderException e) {
+                        // The lists are stored: a 500 would read as "nothing was".
+                        LOGGER.error("Stored the grant of " + sanitize(tenantId) + "/" + sanitize(keyName) + ", but not its sendAsData permission",
+                                e);
+                        sendAsDataFailed = true;
+                    }
                 }
                 if (withdrawn != null) {
                     recorded &= withdrawn.recorded();
@@ -434,6 +442,10 @@ public class RestSecretStore implements IRestSecretStore {
             }
 
             Map<String, Object> response = grantResponse(ref, before, after, impact, dryRun);
+            if (sendAsDataFailed) {
+                response.merge("warning", "The grant was stored, but sendAsData could not be set. Send the request again.",
+                        (first, second) -> first + " " + second);
+            }
             addAuditWarning(response, recorded);
             // A save confirms the lists it carries and no other. If the list this
             // request did not send still awaits confirmation, the secret is still not

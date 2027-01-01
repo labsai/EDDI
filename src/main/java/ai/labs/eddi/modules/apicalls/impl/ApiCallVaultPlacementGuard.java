@@ -96,13 +96,16 @@ public class ApiCallVaultPlacementGuard {
      * @throws BadRequestException
      *             under {@code enforce}, with a JSON body naming every reference in
      *             an {@link ApiCallsConfiguration} that may not be where it is; any
-     *             other document is not checked
+     *             other document is not checked. A reference into another tenant
+     *             than the default one is left to the check at run time: answering
+     *             it here would tell any editor which secrets another space holds
      */
     public void requireNone(Object document) {
         if (!(document instanceof ApiCallsConfiguration configuration) || placement.mode() != Mode.ENFORCE) {
             return;
         }
         List<String> problems = refused(configuration, UnaryOperator.identity()).stream()
+                .filter(found -> SecretReference.DEFAULT_TENANT.equals(found.secret().tenantId()))
                 .map(found -> VaultDataPlacement.describe(found.secret(), found.field(), "http call '" + found.callName() + "'")).toList();
         if (problems.isEmpty()) {
             return;

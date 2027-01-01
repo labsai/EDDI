@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.apicalls.impl;
 
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.Request;
+import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
@@ -14,12 +15,14 @@ import ai.labs.eddi.engine.httpclient.IRequest;
 import ai.labs.eddi.engine.httpclient.IResponse;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.engine.memory.model.ConversationProperties;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.modules.templating.impl.ConfigReferenceNamespaceResolvers;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
+import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultDataPlacement;
@@ -216,6 +219,30 @@ class ApiCallExecutorDataPlacementTest {
         given("provider-key", true, "other.example.com");
         assertThrows(Exception.class, () -> execute(post("/token", "client_secret=${vault:provider-key}")));
         verify(request).send(); // still the one from above
+    }
+
+    @Test
+    @DisplayName("a password the user typed, auto-vaulted in this conversation, is still posted by a login call")
+    void autoVaultedPropertyInBody() throws Exception {
+        String reference = "${vault:" + AutoVaultedSecrets.newSlotName("agent1", "user-1", "pw") + "}";
+        when(secretProvider.getMetadata(SecretReference.parse(reference))).thenReturn(new SecretMetadata("default",
+                SecretReference.parse(reference).keyName(), Instant.now(), null, null, null, "", List.of("agent1")));
+        var property = new Property("pw", reference, Property.Scope.conversation);
+        property.setAutoVaulted(Boolean.TRUE);
+        var properties = new ConversationProperties(memory);
+        properties.put("pw", property);
+        when(memory.getConversationProperties()).thenReturn(properties);
+        ApiCall call = new ApiCall();
+        call.setName("login");
+        call.setSaveResponse(false);
+        call.setFireAndForget(false);
+        call.setRequest(post("/login", "{\"password\":\"{properties.pw}\"}"));
+
+        executor.execute(call, memory, new HashMap<>(Map.of("properties", Map.of("pw", reference), "conversationInfo",
+                Map.of("agentId", "agent1", "conversationId", "c1"), "userInfo", Map.of("userId", "user-1"))), SERVER);
+
+        verify(request).setBodyEntity(eq("{\"password\":\"" + VALUE + "\"}"), any(), any());
+        verify(request).send();
     }
 
     @Test

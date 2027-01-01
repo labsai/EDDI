@@ -164,9 +164,23 @@ class ApiCallVaultPlacementGuardTest {
     }
 
     @Test
-    @DisplayName("startup: an unrecognised mode fails the start, whether or not the vault is enabled")
+    @DisplayName("startup: a mode that cannot be parsed fails the start, whether or not the vault is enabled")
     void unknownModeFailsStartup() {
         when(secretProvider.isAvailable()).thenReturn(false);
-        assertThrows(IllegalArgumentException.class, () -> guard("enforced").onStartup(new StartupEvent()));
+        // The container builds the bean behind its proxy at the first call, which is
+        // where the constructor rejects the value.
+        var placement = mock(VaultDataPlacement.class);
+        when(placement.mode()).thenThrow(new IllegalArgumentException("Unknown eddi.vault.data-placement value"));
+        var guard = new ApiCallVaultPlacementGuard(placement, secretProvider, descriptors, store, variables);
+
+        assertThrows(IllegalArgumentException.class, () -> guard.onStartup(new StartupEvent()));
+    }
+
+    @Test
+    @DisplayName("save: another tenant's secret is not judged, so the answer does not tell whether it exists")
+    void saveDoesNotRevealOtherTenants() throws Exception {
+        doReturn(new SecretMetadata("other-space", "k", Instant.now(), null, null, null, "", List.of("*"), List.of("h"))).when(secretProvider)
+                .getMetadata(new SecretReference("other-space", "k"));
+        assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a", "k=${vault:other-space/k}")));
     }
 }

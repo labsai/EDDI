@@ -34,6 +34,8 @@
 - **Values typed by a chat user** (auto-vaulted, without `allowedHosts`) may still be posted, otherwise every login form would
   break. Nobody could allow a slot that is created per conversation, and without a host list the rule would protect nothing.
 - **A secret that does not exist yet does not fail a save**, so a configuration can be imported before its secrets are stored.
+  Nor does a reference into another tenant: the answer would tell any editor which secrets a space holds.
+- **The setup wizard does not reuse an entry with `sendAsData`** when it looks for a key the vault already holds.
 
 ### Left open
 

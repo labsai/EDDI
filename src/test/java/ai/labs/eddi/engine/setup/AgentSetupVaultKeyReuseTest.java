@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -245,6 +246,17 @@ class AgentSetupVaultKeyReuseTest {
 
             assertTrue(vaultApiKey(KEY, null).startsWith("${vault:setup.my-agent."));
             verify(secretProvider).store(any(), eq(KEY), anyString(), any(), any());
+        }
+
+        @Test
+        @DisplayName("an entry that may be sent as data is not a reuse candidate")
+        void skipsEntriesSendableAsData() throws Exception {
+            var open = entry("webhook.key", KEY, Instant.EPOCH, List.of("*"));
+            when(secretProvider.listKeys(SecretReference.DEFAULT_TENANT)).thenReturn(List.of(new SecretMetadata(open.tenantId(), open.keyName(),
+                    open.createdAt(), null, null, open.checksum(), open.description(), open.allowedAgents(), open.allowedHosts(), true)));
+
+            assertTrue(vaultApiKey(KEY, null).startsWith("${vault:setup.my-agent."));
+            verify(secretProvider, never()).updateSendAsData(any(), anyBoolean());
         }
 
         @Test

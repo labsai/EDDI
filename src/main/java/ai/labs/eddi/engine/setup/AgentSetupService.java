@@ -2247,6 +2247,9 @@ public class AgentSetupService {
                             metadata.tenantId() == null ? SecretReference.DEFAULT_TENANT : metadata.tenantId(), metadata.checksum(), plaintext))
                     .filter(AgentSetupService::isUnrestricted)
                     .filter(metadata -> coversHosts(metadata, allowedHosts))
+                    // A key setup stores is never sent as data (VaultDataPlacement), so an entry
+                    // an administrator opened for that is not one either.
+                    .filter(metadata -> !metadata.sendAsData())
                     // Oldest first, key name as tie-break: repeated setups with the same key
                     // must converge on ONE entry, so the choice cannot depend on listing order.
                     .min(Comparator
