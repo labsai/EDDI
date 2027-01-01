@@ -42,7 +42,6 @@
       "emptyDescription": "Faça uma pergunta e sua equipe de agentes vai discuti-la.",
       "emptyTitle": "Pronto para discutir",
       "error": "Algo deu errado",
-      "fileTooLarge": "O arquivo deve ter menos de 10 MB",
       "fileTypeNotAllowed": "Este tipo de arquivo não é compatível",
       "hideConfig": "Ocultar painel de detalhes",
       "live": "Ao vivo",
@@ -132,7 +131,6 @@
       "questionLabel": "Pergunta",
       "responseLabel": "Resposta",
       "send": "Enviar",
-      "sendError": "Desculpe, ocorreu um erro. Tente novamente.",
       "startingConversation": "Iniciando conversa…",
       "toggleContext": "Alternar contexto",
       "placeholderNamed": "Mensagem para {{name}}…",
@@ -153,7 +151,6 @@
       "auditLogs": "Registos de Auditoria",
       "openStudio": "Abrir no Manager",
       "triggers": "Ver Gatilhos",
-      "starterSelected": "Prompt adicionado à caixa de chat",
       "title": "Conversa",
       "hideAgentDetails": "Ocultar detalhes do agente",
       "showAgentDetails": "Mostrar detalhes do agente"
@@ -532,7 +529,6 @@
     "themeLight": "Claro",
     "themeSystem": "Sistema",
     "toggleSidebar": "Alternar barra lateral",
-    "toggleTheme": "Alternar tema",
     "untitled": "Sem título",
     "useTemplate": "Usar",
     "wizard": {
@@ -811,7 +807,6 @@
     "manageWorkforce": "Gerenciar agentes"
   },
   "workforce": {
-    "addAgent": "Implantar agente",
     "count": "{{count}} agentes",
     "loadIncomplete": "Não foi possível carregar alguns agentes.",
     "ready": "Pronto",

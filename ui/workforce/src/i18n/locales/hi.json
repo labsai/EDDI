@@ -42,7 +42,6 @@
       "emptyDescription": "कोई प्रश्न पूछें और आपकी एजेंट टीम उस पर चर्चा करेगी।",
       "emptyTitle": "चर्चा के लिए तैयार",
       "error": "कुछ गलत हो गया",
-      "fileTooLarge": "फ़ाइल 10MB से कम होनी चाहिए",
       "fileTypeNotAllowed": "यह फ़ाइल प्रकार समर्थित नहीं है",
       "hideConfig": "विवरण पैनल छिपाएँ",
       "live": "लाइव",
@@ -129,7 +128,6 @@
       "questionLabel": "प्रश्न",
       "responseLabel": "उत्तर",
       "send": "भेजें",
-      "sendError": "क्षमा करें, एक त्रुटि हुई। कृपया पुनः प्रयास करें।",
       "startingConversation": "वार्तालाप शुरू हो रहा है…",
       "toggleContext": "संदर्भ टॉगल करें",
       "placeholderNamed": "{{name}} को संदेश…",
@@ -150,7 +148,6 @@
       "auditLogs": "ऑडिट लॉग",
       "openStudio": "मैनेजर में खोलें",
       "triggers": "ट्रिगर देखें",
-      "starterSelected": "प्रॉम्प्ट चैट इनपुट में जोड़ा गया",
       "title": "चैट",
       "hideAgentDetails": "एजेंट विवरण छिपाएँ",
       "showAgentDetails": "एजेंट विवरण दिखाएँ"
@@ -527,7 +524,6 @@
     "themeLight": "लाइट",
     "themeSystem": "सिस्टम",
     "toggleSidebar": "साइडबार टॉगल करें",
-    "toggleTheme": "थीम बदलें",
     "untitled": "शीर्षकहीन",
     "useTemplate": "उपयोग करें",
     "wizard": {
@@ -806,7 +802,6 @@
     "manageWorkforce": "एजेंट प्रबंधित करें"
   },
   "workforce": {
-    "addAgent": "एजेंट परिनियोजित करें",
     "count": "{{count}} एजेंट",
     "loadIncomplete": "कुछ एजेंट लोड नहीं हो सके।",
     "ready": "तैयार",

@@ -42,7 +42,6 @@
       "emptyDescription": "Posez une question et votre équipe d'agents en discutera.",
       "emptyTitle": "Prêt pour la discussion",
       "error": "Une erreur est survenue",
-      "fileTooLarge": "Le fichier ne doit pas dépasser 10 Mo",
       "fileTypeNotAllowed": "Ce type de fichier n'est pas pris en charge",
       "hideConfig": "Masquer le panneau de détails",
       "live": "En direct",
@@ -132,7 +131,6 @@
       "questionLabel": "Question",
       "responseLabel": "Réponse",
       "send": "Envoyer",
-      "sendError": "Désolé, une erreur s'est produite. Veuillez réessayer.",
       "startingConversation": "Démarrage de la conversation…",
       "toggleContext": "Afficher/masquer le contexte",
       "placeholderNamed": "Message à {{name}}…",
@@ -153,7 +151,6 @@
       "auditLogs": "Journaux d audit",
       "openStudio": "Ouvrir dans le Manager",
       "triggers": "Voir les déclencheurs",
-      "starterSelected": "Prompt ajouté à la zone de texte",
       "title": "Discussion",
       "hideAgentDetails": "Masquer les détails de l'agent",
       "showAgentDetails": "Afficher les détails de l'agent"
@@ -532,7 +529,6 @@
     "themeLight": "Clair",
     "themeSystem": "Système",
     "toggleSidebar": "Afficher/masquer la barre latérale",
-    "toggleTheme": "Changer de thème",
     "untitled": "Sans titre",
     "useTemplate": "Utiliser",
     "wizard": {
@@ -811,7 +807,6 @@
     "manageWorkforce": "Gérer les agents"
   },
   "workforce": {
-    "addAgent": "Déployer un agent",
     "count": "{{count}} agents",
     "loadIncomplete": "Certains agents n'ont pas pu être chargés.",
     "ready": "Prêt",

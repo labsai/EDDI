@@ -5,7 +5,9 @@
  * the agent wizard offer the same suggestions from one source.
  */
 
-import { COMPATIBLE_PROVIDERS, SELF_HOSTED_PROVIDER_ID } from "./llm-provider-catalog";
+import { COMPATIBLE_PROVIDERS, getProviderRegions, SELF_HOSTED_PROVIDER_ID } from "./llm-provider-catalog";
+
+const AZURE_PROVIDER_ID = "azure-openai";
 
 /** Popular model suggestions per provider — users can still type any custom model */
 export const MODEL_SUGGESTIONS: Record<string, string[]> = {
@@ -268,8 +270,9 @@ export function supportsBaseUrl(providerId: string): boolean {
 }
 
 /**
- * Whether a provider requires a base URL — true for a local provider that talks
- * to a model *server* the deployment has to name.
+ * Whether a provider requires a base URL — true for a provider that talks to a
+ * server only the deployment can name: a local model server, or an Azure OpenAI
+ * resource (the Azure client cannot be built without its endpoint).
  *
  * Jlama used to be on this list and must not come back: it has no server, so
  * requiring a URL blocked operator activation behind a field whose value was
@@ -277,7 +280,74 @@ export function supportsBaseUrl(providerId: string): boolean {
  */
 export function isBaseUrlRequired(providerId: string): boolean {
   // openai-compatible: a self-hosted server has no default URL at all.
-  return providerId === "ollama" || providerId === SELF_HOSTED_PROVIDER_ID;
+  return providerId === "ollama" || providerId === AZURE_PROVIDER_ID || providerId === SELF_HOSTED_PROVIDER_ID;
+}
+
+/** Shown as the placeholder and in the hint of an Azure OpenAI base URL. */
+export const AZURE_EXAMPLE_BASE_URL = "https://my-resource.openai.azure.com";
+
+/**
+ * {@link isBaseUrlRequired} for the team wizards (group wizard, Workforce team
+ * builder). Ollama's URL stays optional there: a blank one makes the backend use
+ * `eddi.ollama.default-base-url`, so a team can be built without knowing it.
+ */
+export function isTeamBaseUrlRequired(providerId: string): boolean {
+  return isBaseUrlRequired(providerId) && providerId !== "ollama";
+}
+
+/**
+ * Whether a value is an absolute http(s) URL the backend accepts. Its
+ * `java.net.URI` is stricter than `URL`: no unescaped blanks or `"<>\^{|}` and
+ * backticks, and no underscore in the host name.
+ */
+export function isHttpUrl(value: string): boolean {
+  const url = value.trim();
+  if (!/^https?:\/\/[^/\s"<>\\^`{|}][^\s"<>\\^`{|}]*$/i.test(url)) return false;
+  try {
+    return !new URL(url).hostname.includes("_");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Providers for which `AgentSetupService` writes no endpoint into the LLM config,
+ * whatever `baseUrl` the setup request carries (its per-provider parameter
+ * switch). The team wizards offer them no endpoint field and send none.
+ */
+const SETUP_IGNORES_BASE_URL = new Set(["jlama", "bedrock", "oracle-genai", "huggingface", "gemini-vertex"]);
+
+/**
+ * How a team wizard asks for a provider's endpoint:
+ * `required` — a URL field, always there; `region` — a region picker, with a
+ * custom URL behind a button; `optional` — a URL field, always there (Ollama);
+ * `custom` — nothing but that button; `none` — nothing at all.
+ */
+export type TeamEndpointKind = "required" | "region" | "optional" | "custom" | "none";
+
+export function teamEndpointKind(providerId: string): TeamEndpointKind {
+  if (SETUP_IGNORES_BASE_URL.has(providerId)) return "none";
+  if (isTeamBaseUrlRequired(providerId)) return "required";
+  if (providerId === "ollama") return "optional";
+  return getProviderRegions(providerId).length > 1 ? "region" : "custom";
+}
+
+/** The `baseUrl` a team's setup request carries: trimmed, and omitted when blank or ignored. */
+export function requestBaseUrl(providerId: string, baseUrl: string): string | undefined {
+  return teamEndpointKind(providerId) === "none" ? undefined : baseUrl.trim() || undefined;
+}
+
+export type LlmSetupProblem = "model" | "baseUrl" | "baseUrlInvalid";
+
+/**
+ * What the team wizards must refuse about a new agent's model and endpoint, in
+ * the order the backend checks them. A self-hosted server has no default model.
+ */
+export function llmSetupProblem(providerId: string, model: string, baseUrl: string): LlmSetupProblem | null {
+  if (providerId === SELF_HOSTED_PROVIDER_ID && !model.trim()) return "model";
+  if (teamEndpointKind(providerId) === "none") return null;
+  if (!baseUrl.trim()) return isTeamBaseUrlRequired(providerId) ? "baseUrl" : null;
+  return isHttpUrl(baseUrl) ? null : "baseUrlInvalid";
 }
 
 /**
@@ -295,16 +365,6 @@ const NOT_PROVISIONABLE_BY_SETUP = new Set(["gemini-vertex"]);
 /** Whether the setup endpoints can provision a working agent on this provider. */
 export function isProvisionableBySetup(providerId: string): boolean {
   return !NOT_PROVISIONABLE_BY_SETUP.has(providerId);
-}
-
-/**
- * What the team builder may offer: what setup can provision, minus providers
- * that need a base URL the member form has no field for. Ollama stays — the
- * backend falls back to `eddi.ollama.default-base-url` — but a self-hosted
- * OpenAI-compatible endpoint has no default to fall back on.
- */
-export function isProvisionableByTeamSetup(providerId: string): boolean {
-  return isProvisionableBySetup(providerId) && providerId !== SELF_HOSTED_PROVIDER_ID;
 }
 
 /**

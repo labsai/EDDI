@@ -77,8 +77,21 @@ import {
 } from "@eddi/app-kit/lib/api/agent-setup";
 import { useDeployWithGrants } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { describeUndeployed, reportDeployOutcome, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
-import { isProvisionableByTeamSetup } from "@eddi/app-kit/lib/model-suggestions";
-import { providerNeedsKey, providerLabel } from "@eddi/app-kit/components/workforce/wizard/member-validation";
+import {
+  acceptsOptionalApiKey,
+  isProvisionableBySetup,
+  llmSetupProblem,
+  requestBaseUrl,
+  teamEndpointKind,
+  type LlmSetupProblem,
+} from "@eddi/app-kit/lib/model-suggestions";
+import { SELF_HOSTED_EXAMPLES, SELF_HOSTED_PROVIDER_ID } from "@eddi/app-kit/lib/llm-provider-catalog";
+import { LlmEndpointFields } from "@eddi/app-kit/components/shared/llm-endpoint-fields";
+import {
+  llmProblemMessage,
+  providerNeedsKey,
+  providerLabel,
+} from "@eddi/app-kit/components/workforce/wizard/member-validation";
 import { useLeaveConfirm } from "@eddi/app-kit/components/workforce/wizard/use-leave-confirm";
 import { DurationField } from "@/components/shared/duration-field";
 import { BackLink } from "@/components/shared/back-link";
@@ -107,6 +120,7 @@ interface MemberSlot extends GroupMember {
   provider: string;
   model: string;
   apiKey: string;
+  baseUrl: string;
   /** Whether this agent has been created successfully */
   created: boolean;
   /** Set while creating */
@@ -178,6 +192,7 @@ function createEmptySlot(index: number, displayName?: string, role?: string | nu
     provider: "anthropic",
     model: "",
     apiKey: "",
+    baseUrl: "",
     created: false,
     creating: false,
   };
@@ -198,6 +213,7 @@ function createModeratorSlot(): MemberSlot {
     provider: "anthropic",
     model: "",
     apiKey: "",
+    baseUrl: "",
     created: false,
     creating: false,
   };
@@ -222,6 +238,9 @@ function needsAgentCreation(slot: MemberSlot): boolean {
 }
 
 const DEFAULT_PROVIDER = "anthropic";
+
+/** Model and base URL messages, styled like the missing-key note. */
+const LLM_ERROR_CLASS = "mt-1 text-[11px] text-warn-600 dark:text-warn-400";
 
 /**
  * The prompt a new member gets when its prompt box is left empty — also shown
@@ -259,9 +278,19 @@ function defaultModeratorPrompt(t: TFunction): string {
   );
 }
 
+/** Whether a provider has a key field at all; only `providerNeedsKey` makes it required. */
+function takesApiKey(provider: string): boolean {
+  return providerNeedsKey(provider) || acceptsOptionalApiKey(provider);
+}
+
+/** An example model id, for the placeholder of a provider's model field. */
+function exampleModel(provider: string): string {
+  return LLM_PROVIDERS.find((p) => p.id === provider)?.defaultModel || (acceptsOptionalApiKey(provider) ? SELF_HOSTED_EXAMPLES.model : "");
+}
+
 /**
  * The `setup` request for one slot. A key is only sent when the provider takes
- * one: the slot carries whatever was typed last, and a keyless provider would
+ * one (required or optional): the slot carries whatever was typed last, and a keyless provider would
  * otherwise have the backend vault it for nothing.
  */
 function buildSetupRequest(slot: MemberSlot, name: string, systemPrompt: string): SetupAgentRequest {
@@ -271,7 +300,8 @@ function buildSetupRequest(slot: MemberSlot, name: string, systemPrompt: string)
     systemPrompt,
     provider,
     model: slot.model || (LLM_PROVIDERS.find((p) => p.id === provider)?.defaultModel ?? "claude-sonnet-5-5"),
-    apiKey: providerNeedsKey(provider) ? slot.apiKey.trim() || undefined : undefined,
+    apiKey: takesApiKey(provider) ? slot.apiKey.trim() || undefined : undefined,
+    baseUrl: requestBaseUrl(provider, slot.baseUrl),
     // Created first, deployed afterwards through the grant flow: a new agent is
     // on no vault key's grant yet, so deploying it in the same call would be
     // refused for any restricted key.
@@ -287,6 +317,15 @@ function buildSetupRequest(slot: MemberSlot, name: string, systemPrompt: string)
 function missingApiKey(slot: MemberSlot): boolean {
   if (!needsAgentCreation(slot)) return false;
   return providerNeedsKey(slot.provider || DEFAULT_PROVIDER) && !slot.apiKey.trim();
+}
+
+/**
+ * A model or base URL the backend would refuse, or without which the agent could
+ * not run, on a slot that is about to be provisioned.
+ */
+function slotLlmProblem(slot: MemberSlot): LlmSetupProblem | null {
+  if (!needsAgentCreation(slot)) return null;
+  return llmSetupProblem(slot.provider || DEFAULT_PROVIDER, slot.model, slot.baseUrl);
 }
 
 /** What a member is called in messages: its name, else its seat number. */
@@ -364,6 +403,8 @@ function stepBlockers(
         out.push(
           t("groupWizard.blockerMemberAgent", "{{member}}: pick an existing agent, or switch to Create New.", { member: who }),
         );
+      } else if (slotLlmProblem(m)) {
+        out.push(`${who}: ${llmProblemMessage(slotLlmProblem(m)!, m.provider || DEFAULT_PROVIDER, t)}`);
       } else if (missingApiKey(m)) {
         out.push(
           t(
@@ -385,7 +426,12 @@ function stepBlockers(
     }
     // Same else-if as the members above: a role that may not create the moderator
     // is told so once, not also asked for a key it can never use.
-    if (mayCreateAgents && state.moderator && missingApiKey(state.moderator)) {
+    const moderatorProblem = state.moderator ? slotLlmProblem(state.moderator) : null;
+    if (mayCreateAgents && state.moderator && moderatorProblem) {
+      out.push(
+        `${t("groupWizard.moderator", "Moderator")}: ${llmProblemMessage(moderatorProblem, state.moderator.provider || DEFAULT_PROVIDER, t)}`,
+      );
+    } else if (mayCreateAgents && state.moderator && missingApiKey(state.moderator)) {
       out.push(
         t(
           "groupWizard.blockerModeratorKey",
@@ -1539,7 +1585,7 @@ function MembersStep({
 
   async function createAgentForSlot(id: string) {
     const slot = state.members.find((m) => m.id === id);
-    if (!mayCreateAgents || !slot || slot.creating || !slot.displayName.trim() || missingApiKey(slot)) return;
+    if (!mayCreateAgents || !slot || slot.creating || !slot.displayName.trim() || missingApiKey(slot) || slotLlmProblem(slot)) return;
 
     updateMember(id, { creating: true });
 
@@ -1583,7 +1629,7 @@ function MembersStep({
 
   async function createModeratorAgent() {
     const mod = state.moderator;
-    if (!mayCreateAgents || !mod || mod.creating || missingApiKey(mod)) return;
+    if (!mayCreateAgents || !mod || mod.creating || missingApiKey(mod) || slotLlmProblem(mod)) return;
 
     updateModerator({ creating: true });
 
@@ -1621,8 +1667,11 @@ function MembersStep({
     }
   }
 
-  /** Copy one provider/model/key onto every advisor that is still to be created. */
-  function applyToAllNew(llm: Pick<MemberSlot, "provider" | "model" | "apiKey">) {
+  /**
+   * Copy one provider/model/key/URL onto every advisor that is still to be
+   * created — all four together, so no old URL survives beside a new key.
+   */
+  function applyToAllNew(llm: Pick<MemberSlot, "provider" | "model" | "apiKey" | "baseUrl">) {
     onChange((s) => ({
       members: s.members.map((m) => (needsAgentCreation(m) ? { ...m, ...llm } : m)),
       moderator: s.moderator && needsAgentCreation(s.moderator) ? { ...s.moderator, ...llm } : s.moderator,
@@ -1822,15 +1871,33 @@ function MembersStep({
 function BulkLlmDefaults({
   onApply,
 }: {
-  onApply: (llm: Pick<MemberSlot, "provider" | "model" | "apiKey">) => void;
+  onApply: (llm: Pick<MemberSlot, "provider" | "model" | "apiKey" | "baseUrl">) => void;
 }) {
   const { t } = useTranslation();
   const id = useId();
   const [provider, setProvider] = useState(DEFAULT_PROVIDER);
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const config = LLM_PROVIDERS.find((p) => p.id === provider);
+  const [baseUrl, setBaseUrl] = useState("");
   const needsKey = providerNeedsKey(provider);
+  const optionalKey = acceptsOptionalApiKey(provider);
+  const problem = llmSetupProblem(provider, model, baseUrl);
+  // Nothing is flagged as missing here before it was applied: the required marks
+  // and the disabled button say it. Only a value that is wrong gets a message.
+  const bulkEndpoint = (
+    <LlmEndpointFields
+      idPrefix="gw-bulk"
+      provider={provider}
+      baseUrl={baseUrl}
+      onBaseUrlChange={(url, moved) => {
+        setBaseUrl(url);
+        if (moved) setApiKey("");
+      }}
+      error={problem === "baseUrlInvalid" ? llmProblemMessage(problem, provider, t) : undefined}
+      errorClassName={LLM_ERROR_CLASS}
+      inputClassName="py-1.5 text-xs"
+    />
+  );
 
   return (
     <div
@@ -1846,7 +1913,7 @@ function BulkLlmDefaults({
           "Every new agent needs an LLM provider and, for most providers, an API key. Fill it in once here and apply it to all of them; you can still change a single agent afterwards.",
         )}
       </p>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className={cn("grid grid-cols-1 gap-2", teamEndpointKind(provider) !== "required" && "sm:grid-cols-2")}>
         <div>
           <label htmlFor={`${id}-provider`} className="mb-1 block text-xs font-medium text-muted-foreground">
             {t("groupWizard.provider")}
@@ -1858,29 +1925,36 @@ function BulkLlmDefaults({
               setProvider(next);
               setModel("");
               setApiKey("");
+              setBaseUrl("");
             }}
-            include={isProvisionableByTeamSetup}
+            include={isProvisionableBySetup}
             testId="gw-bulk-provider"
             className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
+        {teamEndpointKind(provider) === "required" && bulkEndpoint}
         <div>
           <label htmlFor={`${id}-model`} className="mb-1 block text-xs font-medium text-muted-foreground">
             {t("groupWizard.model")}
+            {provider === SELF_HOSTED_PROVIDER_ID && <span className="text-destructive"> *</span>}
           </label>
           <input
             id={`${id}-model`}
             value={model}
             onChange={(e) => setModel(e.target.value)}
-            placeholder={`e.g. ${config?.defaultModel ?? ""}`}
+            placeholder={`e.g. ${exampleModel(provider)}`}
+            data-testid="gw-bulk-model"
+            aria-required={provider === SELF_HOSTED_PROVIDER_ID || undefined}
             className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
       </div>
-      {needsKey && (
+      {teamEndpointKind(provider) !== "required" && bulkEndpoint}
+      {(needsKey || optionalKey) && (
         <div>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">
             {t("groupWizard.apiKey")}
+            {optionalKey && <span className="font-normal"> ({t("llmProviders.optional", "optional")})</span>}
           </label>
           <SecretKeyPicker
             value={apiKey}
@@ -1893,8 +1967,15 @@ function BulkLlmDefaults({
       )}
       <button
         type="button"
-        onClick={() => onApply({ provider, model, apiKey: needsKey ? apiKey : "" })}
-        disabled={needsKey && !apiKey.trim()}
+        onClick={() =>
+          onApply({
+            provider,
+            model,
+            apiKey: takesApiKey(provider) ? apiKey : "",
+            baseUrl: requestBaseUrl(provider, baseUrl) ?? "",
+          })
+        }
+        disabled={(needsKey && !apiKey.trim()) || problem !== null}
         className="inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
         data-testid="gw-bulk-apply"
       >
@@ -1932,9 +2013,22 @@ function MemberCard({
   t: ReturnType<typeof useTranslation>["t"];
 }) {
   const mayCreateAgents = useCan("setup.guided");
-  const providerConfig = LLM_PROVIDERS.find((p) => p.id === member.provider);
-  const needsKey = providerNeedsKey(member.provider || DEFAULT_PROVIDER);
+  const provider = member.provider || DEFAULT_PROVIDER;
+  const needsKey = providerNeedsKey(provider);
+  const optionalKey = acceptsOptionalApiKey(provider);
   const keyMissing = missingApiKey(member);
+  const problem = slotLlmProblem(member);
+  const endpoint = (
+    <LlmEndpointFields
+      idPrefix={`gw-member-${index}`}
+      provider={provider}
+      baseUrl={member.baseUrl}
+      onBaseUrlChange={(baseUrl, moved) => onUpdate(moved ? { baseUrl, apiKey: "" } : { baseUrl })}
+      error={problem && problem !== "model" ? llmProblemMessage(problem, provider, t) : undefined}
+      errorClassName={LLM_ERROR_CLASS}
+      inputClassName="py-1.5 text-xs"
+    />
+  );
   const id = useId();
 
   /**
@@ -2177,13 +2271,14 @@ function MemberCard({
                   </div>
 
                   {/* Provider + Model row */}
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className={cn("grid gap-2", teamEndpointKind(provider) === "required" ? "grid-cols-1" : "grid-cols-2")}>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted-foreground">
                         {t("groupWizard.provider")}
                       </label>
                       <div className="relative">
                         <ProviderSelect
+                          testId={`gw-provider-${index}`}
                           value={member.provider}
                           onChange={(provider) => {
                             // Clear the key too: a key typed for one vendor must never be
@@ -2192,36 +2287,51 @@ function MemberCard({
                               provider,
                               model: "",
                               apiKey: "",
+                              baseUrl: "",
                             });
                           }}
                           ariaLabel={t("groupWizard.provider")}
                           // setup cannot configure every provider (Vertex AI needs a
                           // project and location it has no field for).
-                          include={isProvisionableByTeamSetup}
+                          include={isProvisionableBySetup}
                           className="w-full appearance-none rounded-lg border border-input bg-background px-3 py-1.5 pe-7 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                         />
                         <ChevronDown className="pointer-events-none absolute inset-e-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
                       </div>
                     </div>
+                    {teamEndpointKind(provider) === "required" && endpoint}
                     <div>
                       <label htmlFor={`${id}-model`} className="mb-1 block text-xs font-medium text-muted-foreground">
                         {t("groupWizard.model")}
+                        {provider === SELF_HOSTED_PROVIDER_ID && <span className="text-destructive"> *</span>}
                       </label>
                       <input
                         id={`${id}-model`}
+                        data-testid={`gw-model-${index}`}
+                        aria-required={provider === SELF_HOSTED_PROVIDER_ID || undefined}
                         value={member.model}
                         onChange={(e) => onUpdate({ model: e.target.value })}
                         className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                        placeholder={t("groupWizard.modelPlaceholder", "e.g. {{model}}", { model: providerConfig?.defaultModel ?? "" })}
+                        placeholder={t("groupWizard.modelPlaceholder", "e.g. {{model}}", { model: exampleModel(provider) })}
+                        aria-invalid={problem === "model" || undefined}
+                        aria-describedby={problem === "model" ? `${id}-model-error` : undefined}
                       />
+                      {problem === "model" && (
+                        <p id={`${id}-model-error`} className={LLM_ERROR_CLASS}>
+                          {llmProblemMessage(problem, provider, t)}
+                        </p>
+                      )}
                     </div>
                   </div>
 
-                  {/* API Key (only if provider needs it) */}
-                  {needsKey && (
+                  {teamEndpointKind(provider) !== "required" && endpoint}
+
+                  {/* API Key (only if the provider takes one) */}
+                  {(needsKey || optionalKey) && (
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted-foreground">
                         {t("groupWizard.apiKey")}
+                        {optionalKey && <span className="font-normal"> ({t("llmProviders.optional", "optional")})</span>}
                       </label>
                       <SecretKeyPicker
                         value={member.apiKey}
@@ -2244,7 +2354,7 @@ function MemberCard({
                   {/* Create button */}
                   <button
                     onClick={onCreateAgent}
-                    disabled={!mayCreateAgents || member.creating || !member.displayName.trim() || keyMissing}
+                    disabled={!mayCreateAgents || member.creating || !member.displayName.trim() || keyMissing || !!problem}
                     title={mayCreateAgents ? undefined : t("groupWizard.createNewAdminOnly", "Creating a new agent needs an administrator. Use an existing agent.")}
                     className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primary/10 px-4 py-2 text-xs font-medium text-primary hover:bg-primary/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     data-testid={`gw-create-agent-${index}`}
@@ -2316,9 +2426,22 @@ function ModeratorCard({
   t: ReturnType<typeof useTranslation>["t"];
 }) {
   const mayCreateAgents = useCan("setup.guided");
-  const providerConfig = LLM_PROVIDERS.find((p) => p.id === moderator.provider);
-  const needsKey = providerNeedsKey(moderator.provider || DEFAULT_PROVIDER);
+  const provider = moderator.provider || DEFAULT_PROVIDER;
+  const needsKey = providerNeedsKey(provider);
+  const optionalKey = acceptsOptionalApiKey(provider);
   const keyMissing = missingApiKey(moderator);
+  const problem = slotLlmProblem(moderator);
+  const endpoint = (
+    <LlmEndpointFields
+      idPrefix="gw-moderator"
+      provider={provider}
+      baseUrl={moderator.baseUrl}
+      onBaseUrlChange={(baseUrl, moved) => onChange(moved ? { baseUrl, apiKey: "" } : { baseUrl })}
+      error={problem && problem !== "model" ? llmProblemMessage(problem, provider, t) : undefined}
+      errorClassName={LLM_ERROR_CLASS}
+      inputClassName="py-1.5 text-xs"
+    />
+  );
   const id = useId();
 
   if (moderator.created && moderator.pendingDeploy) {
@@ -2413,33 +2536,46 @@ function ModeratorCard({
             rows={2}
             className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-ring resize-y"
           />
-          <div className="grid grid-cols-2 gap-2">
+          <div className={cn("grid gap-2", teamEndpointKind(provider) === "required" ? "grid-cols-1" : "grid-cols-2")}>
             <div className="relative">
               <ProviderSelect
+                testId="gw-moderator-provider"
                 value={moderator.provider}
                 onChange={(provider) => {
                   // Same as the member slot: the key belongs to the previous vendor.
-                  onChange({ provider, model: "", apiKey: "" });
+                  onChange({ provider, model: "", apiKey: "", baseUrl: "" });
                 }}
                 ariaLabel={t("groupWizard.provider")}
-                include={isProvisionableByTeamSetup}
+                include={isProvisionableBySetup}
                 className="w-full appearance-none rounded-lg border border-input bg-background px-3 py-1.5 pe-7 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               />
               <ChevronDown className="pointer-events-none absolute inset-e-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
             </div>
+            {teamEndpointKind(provider) === "required" && endpoint}
             <input
               id={`${id}-model`}
+              data-testid="gw-moderator-model"
+              aria-required={provider === SELF_HOSTED_PROVIDER_ID || undefined}
               value={moderator.model}
               onChange={(e) => onChange({ model: e.target.value })}
               aria-label={t("groupWizard.model")}
               className="rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-              placeholder={t("groupWizard.modelPlaceholder", "e.g. {{model}}", { model: providerConfig?.defaultModel ?? "" })}
+              placeholder={t("groupWizard.modelPlaceholder", "e.g. {{model}}", { model: exampleModel(provider) })}
+              aria-invalid={problem === "model" || undefined}
+              aria-describedby={problem === "model" ? `${id}-model-error` : undefined}
             />
           </div>
-          {needsKey && (
+          {problem === "model" && (
+            <p id={`${id}-model-error`} className={LLM_ERROR_CLASS}>
+              {llmProblemMessage(problem, provider, t)}
+            </p>
+          )}
+          {teamEndpointKind(provider) !== "required" && endpoint}
+          {(needsKey || optionalKey) && (
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
                 {t("groupWizard.apiKey")}
+                {optionalKey && <span className="font-normal"> ({t("llmProviders.optional", "optional")})</span>}
               </label>
               <SecretKeyPicker
                 value={moderator.apiKey}
@@ -2460,7 +2596,7 @@ function ModeratorCard({
           )}
           <button
             onClick={onCreateAgent}
-            disabled={!mayCreateAgents || moderator.creating || keyMissing}
+            disabled={!mayCreateAgents || moderator.creating || keyMissing || !!problem}
             title={mayCreateAgents ? undefined : t("groupWizard.createNewAdminOnly", "Creating a new agent needs an administrator. Use an existing agent.")}
             className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primary/10 px-4 py-2 text-xs font-medium text-primary hover:bg-primary/20 transition-colors disabled:opacity-50"
             data-testid="gw-create-moderator"

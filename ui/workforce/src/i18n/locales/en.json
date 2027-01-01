@@ -42,7 +42,6 @@
       "emptyDescription": "Ask a question and your agent team will discuss it.",
       "emptyTitle": "Ready for discussion",
       "error": "Something went wrong",
-      "fileTooLarge": "File must be under 10MB",
       "fileTypeNotAllowed": "This file type is not supported",
       "hideConfig": "Hide details panel",
       "live": "Live",
@@ -129,7 +128,6 @@
       "questionLabel": "Question",
       "responseLabel": "Response",
       "send": "Send",
-      "sendError": "Sorry, I encountered an error. Please try again.",
       "startingConversation": "Starting conversation...",
       "toggleContext": "Toggle context",
       "placeholderNamed": "Message {{name}}...",
@@ -150,7 +148,6 @@
       "auditLogs": "Audit Logs",
       "openStudio": "Open in Manager",
       "triggers": "View Triggers",
-      "starterSelected": "Prompt added to chat input",
       "title": "Chat",
       "hideAgentDetails": "Hide agent details",
       "showAgentDetails": "Show agent details"
@@ -527,7 +524,6 @@
     "themeLight": "Light",
     "themeSystem": "System",
     "toggleSidebar": "Toggle sidebar",
-    "toggleTheme": "Toggle theme",
     "untitled": "Untitled",
     "useTemplate": "Use",
     "wizard": {
@@ -806,7 +802,6 @@
     "manageWorkforce": "Manage agents"
   },
   "workforce": {
-    "addAgent": "Deploy Agent",
     "count": "{{count}} agents",
     "loadIncomplete": "Some agents could not be loaded.",
     "ready": "Ready",
