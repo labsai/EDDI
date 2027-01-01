@@ -189,7 +189,12 @@ class ConversationMemoryStoreRawAppendTest {
         BsonDocument tree = store.encodeWithTailOnly(snapshot, shape.baseline());
         List<String> expected = ConversationMemorySnapshot.TOP_LEVEL_KEYS.stream()
                 .filter(key -> !tree.containsKey(key))
-                .filter(key -> !List.of("_id", "_rev", "_histRev", "_fence", "conversationSteps", "conversationOutputs").contains(key))
+                .filter(key -> !List.of("_id", "_rev", "_histRev", "_fence", "conversationSteps", "conversationOutputs",
+                        // Only ever set, never unset: see IConversationMemoryStore#markA2aPeer.
+                        "a2aPeer",
+                        // Only a withdrawal writes it: see
+                        // IConversationMemoryStore#withdrawContinuations.
+                        "continuationWithdrawal").contains(key))
                 .toList();
         BsonDocument unset = raw.update().containsKey("$unset") ? raw.update().getDocument("$unset") : new BsonDocument();
         assertEquals(expected, List.copyOf(unset.keySet()));

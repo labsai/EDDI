@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.audit.checkpoint.rest;
 
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointPublisher.SinkStatus;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService.RunResult;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpoint;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointLeaf;
@@ -84,8 +85,13 @@ public interface IRestAuditCheckpoints {
      *            the newest checkpoint, or null
      * @param keys
      *            the checkpoint key versions the vault holds
+     * @param publications
+     *            per publication sink: whether it is on, the newest checkpoint it
+     *            was sent and the last problem this node saw. A delivery queue, not
+     *            evidence: what the receiver holds is the evidence
      */
-    record StatusView(boolean enabled, long intervalSeconds, long checkpoints, AuditCheckpoint latest, List<PublicKeyView> keys) {
+    record StatusView(boolean enabled, long intervalSeconds, long checkpoints, AuditCheckpoint latest, List<PublicKeyView> keys,
+            List<SinkStatus> publications) {
     }
 
     @GET
@@ -97,7 +103,7 @@ public interface IRestAuditCheckpoints {
 
     @GET
     @Path("/status")
-    @Operation(summary = "Whether audit checkpoints are enabled, the newest checkpoint and the public checkpoint keys.")
+    @Operation(summary = "Whether audit checkpoints are enabled, the newest checkpoint, the public checkpoint keys and the publication sinks.")
     StatusView getCheckpointStatus();
 
     /**

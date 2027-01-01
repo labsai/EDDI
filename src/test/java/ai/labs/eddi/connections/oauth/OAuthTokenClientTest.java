@@ -407,6 +407,20 @@ class OAuthTokenClientTest {
     }
 
     @Test
+    @DisplayName("a refused service account names its credential, not a user who could reconnect")
+    void refusedServiceAccountNamesItsCredential() throws Exception {
+        respondWith(401, "{\"error\":\"invalid_client\"}");
+        ConnectionConfiguration connection = connection();
+        connection.setAuthType(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+
+        var error = assertThrows(ConnectionException.class, () -> client.clientCredentials(connection, CLIENT_SECRET));
+
+        assertEquals(ConnectionException.Reason.GRANT_UNUSABLE, error.getReason());
+        assertFalse(error.getMessage().contains("reconnect"), error.getMessage());
+        assertTrue(error.getMessage().contains("client id"), error.getMessage());
+    }
+
+    @Test
     @DisplayName("any other OAuth error is the provider having a bad day, not a dead grant")
     void otherOAuthErrorsAreTransient() throws Exception {
         respondWith(429, "{\"error\":\"slow_down\"}");

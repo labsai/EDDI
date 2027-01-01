@@ -375,8 +375,21 @@ final class BoundedListingMcpTransport implements McpTransport {
     }
 
     @Override
+    public void stop() {
+        delegate.stop();
+    }
+
+    /**
+     * Deliberately does not register the action. {@code DefaultMcpClient} hands in
+     * "wait, then reconnect", and a reconnect that fails triggers it again: since
+     * langchain4j 1.25.0 every cached client of a server that went down would
+     * reconnect every five seconds, with a warning each time, until the cache drops
+     * it. Nothing is lost: every request is an HTTP exchange of its own, and the
+     * transport starts a new session when a request finds the old one gone.
+     */
+    @Override
     public void onFailure(Runnable actionOnFailure) {
-        delegate.onFailure(actionOnFailure);
+        // see above
     }
 
     @Override

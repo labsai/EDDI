@@ -4,25 +4,32 @@
  */
 package ai.labs.eddi.engine.security.spaces;
 
+import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.variables.IGlobalVariableStore;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
 import ai.labs.eddi.configs.variables.rest.RestGlobalVariableStore;
+import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.rest.IRestSpaceResources;
 import ai.labs.eddi.engine.security.spaces.rest.RestSpaceResources;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantChecker;
+import ai.labs.eddi.secrets.VaultGrantService;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.InternalServerErrorException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -31,13 +38,21 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -98,14 +113,17 @@ class SpaceResourcesTest {
 
         private ISecretProvider vault;
         private IGlobalVariableStore variables;
+        private SecretResolver resolver;
         private RestSpaceResources sut;
 
         @BeforeEach
-        void setUp() {
+        void setUp() throws Exception {
             vault = mock(ISecretProvider.class);
+            when(vault.store(any(), any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
             when(vault.isAvailable()).thenReturn(true);
             variables = mock(IGlobalVariableStore.class);
-            sut = new RestSpaceResources(guard, vault, mock(SecretResolver.class), variables, mock(GlobalVariableResolver.class), "enforce");
+            resolver = mock(SecretResolver.class);
+            sut = new RestSpaceResources(guard, vault, resolver, variables, mock(GlobalVariableResolver.class), "enforce");
         }
 
         @Test
@@ -113,7 +131,8 @@ class SpaceResourcesTest {
         void memberStoresSecret() throws Exception {
             String tenant = SpaceTenants.tenantFor(ENGINEERING);
             var reference = new SecretReference(tenant, "openai");
-            when(vault.getMetadata(reference)).thenReturn(new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*")));
+            when(vault.getStoredMetadata(reference))
+                    .thenReturn(new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*")));
 
             var response = sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("sk-test", "key", List.of("*")));
 
@@ -132,7 +151,7 @@ class SpaceResourcesTest {
         void createNeedsAllowedHosts() throws Exception {
             String tenant = SpaceTenants.tenantFor(ENGINEERING);
             var reference = new SecretReference(tenant, "openai");
-            when(vault.getMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
+            when(vault.getStoredMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
                     .thenReturn(
                             new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*"), List.of("api.openai.com")));
 
@@ -141,7 +160,7 @@ class SpaceResourcesTest {
             assertTrue(refused.getMessage().contains("allowedHosts"), refused.getMessage());
             verify(vault, never()).store(any(), anyString(), any(), any(), any());
 
-            when(vault.getMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
+            when(vault.getStoredMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
                     .thenReturn(
                             new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*"), List.of("api.openai.com")));
             var response = sut.storeSecret(ENGINEERING, "openai",
@@ -156,13 +175,93 @@ class SpaceResourcesTest {
         void createWithAnyHost() throws Exception {
             String tenant = SpaceTenants.tenantFor(ENGINEERING);
             var reference = new SecretReference(tenant, "openai");
-            when(vault.getMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
+            when(vault.getStoredMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
                     .thenReturn(new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*")));
 
             var response = sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("sk-test", "key", List.of("*"), List.of("*")));
 
             verify(vault).store(reference, "sk-test", "key", List.of("*"), List.of());
             assertEquals(List.of(), ((IRestSpaceResources.SpaceSecret) response.getEntity()).allowedHosts());
+        }
+
+        @Test
+        @DisplayName("a new value can be stored while the secret's grant awaits confirmation, and the answer says it is still not used")
+        void storeWhileTheGrantAwaitsConfirmation() throws Exception {
+            String tenant = SpaceTenants.tenantFor(ENGINEERING);
+            var reference = new SecretReference(tenant, "openai");
+            when(vault.getMetadata(reference)).thenThrow(new ISecretProvider.GrantIntegrityException("cannot be verified"));
+            when(vault.getStoredMetadata(reference))
+                    .thenReturn(new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("agent-a")));
+            when(vault.isGrantUnverified(reference)).thenReturn(true, false);
+            var write = new IRestSpaceResources.SecretWrite("sk-new", "key", null);
+
+            var response = sut.storeSecret(ENGINEERING, "openai", write);
+
+            verify(vault).store(reference, "sk-new", "key", null, null);
+            assertEquals(200, response.getStatus());
+            assertTrue(String.valueOf(response.getHeaderString("X-Eddi-Warnings")).contains("confirms its allowed agents"));
+            assertNull(sut.storeSecret(ENGINEERING, "openai", write).getHeaderString("X-Eddi-Warnings"));
+        }
+
+        @Test
+        @DisplayName("storing an existing secret with lists is recorded as an edit of its grant by the caller; without lists it is not")
+        void storeWithListsIsRecorded() throws Exception {
+            String tenant = SpaceTenants.tenantFor(ENGINEERING);
+            var before = new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("agent-a"), List.of("a.example.com"));
+            when(vault.getStoredMetadata(new SecretReference(tenant, "openai"))).thenReturn(before);
+            VaultGrantService grants = mock(VaultGrantService.class);
+            Field field = RestSpaceResources.class.getDeclaredField("grantService");
+            field.setAccessible(true);
+            field.set(sut, grants);
+
+            sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("v", null, null));
+            verifyNoInteractions(grants);
+            clearInvocations(resolver);
+
+            var written = new ISecretProvider.GrantWrite(before, before);
+            when(vault.store(any(), any(), any(), any(), any())).thenReturn(written);
+            var write = new IRestSpaceResources.SecretWrite("v", null, List.of("agent-b"));
+            // The ledger does not take the first entry: stored all the same, and said.
+            when(grants.recordGrantEdit(written, "alice", "space")).thenReturn(false, true);
+            var lost = sut.storeSecret(ENGINEERING, "openai", write);
+            assertEquals(200, lost.getStatus());
+            assertEquals(VaultGrantService.AUDIT_LOST_WARNING, lost.getHeaderString("X-Eddi-Warnings"));
+            assertNull(sut.storeSecret(ENGINEERING, "openai", write).getHeaderString("X-Eddi-Warnings"));
+            verify(grants, times(2)).recordGrantEdit(written, "alice", "space");
+            // The caches first: a slow ledger keeps no revoked agent in use.
+            var order = inOrder(resolver, grants);
+            for (int i = 0; i < 2; i++) {
+                order.verify(resolver).invalidateCache(any());
+                order.verify(grants).recordGrantEdit(written, "alice", "space");
+            }
+
+            doThrow(new ISecretProvider.SecretProviderException("read failed"))
+                    .doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true))
+                    .when(vault).store(any(), any(), any(), any(), any());
+            assertThrows(InternalServerErrorException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
+            verifyNoMoreInteractions(grants);
+            assertThrows(InternalServerErrorException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
+            order.verify(resolver).invalidateCache(any());
+            order.verify(grants).recordAttemptedGrantEdit(new SecretReference(tenant, "openai"), List.of("agent-b"), null, "alice", "space");
+
+            doReturn(written).when(vault).store(any(), any(), any(), any(), any());
+            doThrow(new IllegalStateException("eviction failed")).when(resolver).invalidateCache(any());
+            assertThrows(IllegalStateException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
+            verify(grants, times(3)).recordGrantEdit(written, "alice", "space");
+        }
+
+        @Test
+        @DisplayName("a store whose outcome is unknown drops the cached copies, and is what the caller hears of even if that fails")
+        void anUnknownOutcomeEvicts() throws Exception {
+            var unknown = new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true);
+            doThrow(unknown).when(vault).store(any(), any(), any(), any(), any());
+            doThrow(new IllegalStateException("eviction failed")).when(resolver).invalidateCache(any());
+
+            assertThrows(InternalServerErrorException.class,
+                    () -> sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("v", null, List.of("*"), List.of("*"))));
+
+            verify(resolver).invalidateCache(new SecretReference(SpaceTenants.tenantFor(ENGINEERING), "openai"));
+            assertEquals(1, unknown.getSuppressed().length);
         }
 
         @Test
@@ -335,8 +434,75 @@ class SpaceResourcesTest {
         }
 
         @Test
+        @DisplayName("needs use access to every connection the agent names, and names all that fail at once")
+        void connectionsNeedUseAccess() throws Exception {
+            IConnectionStore connections = mock(IConnectionStore.class);
+            sut.connectionStore = connections;
+            when(checker.referencedConnections("agent", 1)).thenReturn(new LinkedHashSet<>(List.of(new ConnectionReference("default", "crm"),
+                    new ConnectionReference("default", "tickets"), new ConnectionReference("default", "shared"),
+                    new ConnectionReference("default", "no-such"))));
+            when(connections.idOfName("default", "crm")).thenReturn("id-crm");
+            when(connections.idOfName("default", "tickets")).thenReturn("id-tickets");
+            when(connections.idOfName("default", "shared")).thenReturn("id-shared");
+            // The access guard's own refusal (Quarkus's ForbiddenException, which this
+            // file cannot name next to the JAX-RS one): taken from the guard under test.
+            when(checker.referencedTenantsOf(any())).thenReturn(Set.of(SpaceTenants.tenantFor(FINANCE)));
+            RuntimeException forbidden = assertThrows(RuntimeException.class, () -> sut.requireSpaceMember("probe", "probe"));
+            doThrow(forbidden).when(guard).requireUseAccess("id-crm", "connection");
+            doThrow(forbidden).when(guard).requireUseAccess("id-tickets", "connection");
+
+            var refusal = assertThrows(RuntimeException.class, () -> sut.requireMayDeploy("agent", 1));
+
+            assertTrue(refusal.getClass().getSimpleName().contains("Forbidden"), refusal.getClass().getName());
+            assertTrue(refusal.getMessage().contains("'crm', 'no-such', 'tickets'"), refusal.getMessage());
+            assertFalse(refusal.getMessage().contains("shared'"), "a usable connection is not listed: " + refusal.getMessage());
+            assertTrue(refusal.getMessage().contains("administrator"), refusal.getMessage());
+        }
+
+        @Test
+        @DisplayName("names a space the deployer is no member of and the connections they may not use in one refusal")
+        void spacesAndConnectionsAreReportedTogether() throws Exception {
+            String theirs = SpaceTenants.tenantFor(FINANCE);
+            when(checker.referencedTenants("agent", 1)).thenReturn(Set.of(theirs));
+            when(checker.referencedConnections("agent", 1)).thenReturn(Set.of(new ConnectionReference("default", "crm")));
+            sut.connectionStore = mock(IConnectionStore.class);
+
+            var refusal = assertThrows(RuntimeException.class, () -> sut.requireMayDeploy("agent", 1));
+
+            assertTrue(refusal.getMessage().contains(theirs) && refusal.getMessage().contains("'crm'"), refusal.getMessage());
+        }
+
+        @Test
+        @DisplayName("deploys when every named connection may be used")
+        void usableConnectionsDeploy() throws Exception {
+            IConnectionStore connections = mock(IConnectionStore.class);
+            sut.connectionStore = connections;
+            when(checker.referencedConnections("agent", 1)).thenReturn(Set.of(new ConnectionReference("default", "crm")));
+            when(connections.idOfName("default", "crm")).thenReturn("id-crm");
+
+            assertDoesNotThrow(() -> sut.requireMayDeploy("agent", 1));
+            verify(guard).requireUseAccess("id-crm", "connection");
+        }
+
+        @Test
+        @DisplayName("is refused when the connections cannot be read or looked up")
+        void unverifiableConnectionsRefused() throws Exception {
+            IConnectionStore connections = mock(IConnectionStore.class);
+            sut.connectionStore = connections;
+            when(checker.referencedConnections("agent", 1)).thenThrow(new VaultGrantChecker.UnverifiableReferencesException("variable x"));
+            var unreadable = assertThrows(RuntimeException.class, () -> sut.requireMayDeploy("agent", 1));
+            assertTrue(unreadable.getClass().getSimpleName().contains("Forbidden"), unreadable.getClass().getName());
+
+            doReturn(Set.of(new ConnectionReference("default", "crm"))).when(checker).referencedConnections("agent", 1);
+            when(connections.idOfName("default", "crm")).thenThrow(new IResourceStore.ResourceStoreException("down"));
+            var lookup = assertThrows(RuntimeException.class, () -> sut.requireMayDeploy("agent", 1));
+            assertTrue(lookup.getClass().getSimpleName().contains("Forbidden"), lookup.getClass().getName());
+        }
+
+        @Test
         @DisplayName("is not checked for an administrator, or without enforcement")
         void exemptions() {
+            when(checker.referencedConnections("agent", 1)).thenReturn(Set.of(new ConnectionReference("default", "crm")));
             when(checker.referencedTenants("agent", 1)).thenReturn(Set.of(SpaceTenants.tenantFor(FINANCE)));
 
             when(guard.isAdmin()).thenReturn(true);

@@ -34,12 +34,16 @@ import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -493,6 +497,254 @@ class TaskForceEngineTest {
         assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(first.id()).status(),
                 "a pass on a shared label settles neither task, and the PASS fallback does not approve them");
         assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(second.id()).status());
+    }
+
+    @Test
+    void verdictWithTaskIds_settlesTasksThatShareALabel() throws Exception {
+        var gc = taskGc();
+        var first = completedTask(gc, "Review\nlogs");
+        var second = completedTask(gc, "Review logs");
+        var engine = engine();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class)))
+                .thenReturn(List.of(Map.of("id", first.id(), "subject", "Review logs", "passed", true, "feedback", "fine"),
+                        Map.of("id", " " + second.id().toUpperCase(Locale.ROOT), "subject", "Review logs", "passed", false, "feedback", "thin")));
+        String reply = "[{\"id\":\"see the stub\"}]";
+
+        engine.parseAndApplyVerification(gc, List.of(first, second), reply, null, AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, gc.getTaskList().findById(first.id()).status());
+        assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(second.id()).status());
+        assertEquals("thin", gc.getTaskList().findById(second.id()).verificationNote());
+        String shown = engine.formatVerificationForDisplay(reply, false, List.of(first, second));
+        assertTrue(shown.contains("✅ **Review logs**: Passed"), "the pass was applied, so it is shown as one: " + shown);
+        assertTrue(shown.contains("❌ **Review logs**: Failed"), shown);
+    }
+
+    private void applyVerdicts(TaskForceEngine engine, GroupConversation gc, List<TaskItem> tasks, List<Map<String, Object>> verdicts)
+            throws Exception {
+        when(jsonSerialization.deserialize(anyString(), eq(List.class))).thenReturn(verdicts);
+        engine.parseAndApplyVerification(gc, tasks, "[{}]", null, AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+    }
+
+    private static SharedTaskList.TaskStatus statusOf(GroupConversation gc, TaskItem task) {
+        return gc.getTaskList().findById(task.id()).status();
+    }
+
+    @Test
+    void verdictWhoseIdAndSubjectDisagree_approvesNeither() throws Exception {
+        var gc = taskGc();
+        var a = completedTask(gc, "A");
+        var b = completedTask(gc, "B");
+        var engine = engine();
+
+        applyVerdicts(engine, gc, List.of(a, b), List.of(Map.of("id", b.id(), "subject", "A", "passed", true)));
+
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, statusOf(gc, a), "a contradictory pass approves nothing, nor does the PASS default");
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, statusOf(gc, b));
+        String shown = engine.formatVerificationForDisplay("[{}]", false, List.of(a, b));
+        assertTrue(shown.contains("**B** / **A**: Not applied"), shown);
+        assertFalse(shown.contains("Passed"), shown);
+    }
+
+    @Test
+    void rejectionWhoseIdAndSubjectDisagree_failsBoth() throws Exception {
+        var gc = taskGc();
+        var a = completedTask(gc, "A");
+        var b = completedTask(gc, "B");
+        var other = completedTask(gc, "C");
+        var engine = engine();
+
+        applyVerdicts(engine, gc, List.of(a, b, other),
+                List.of(Map.of("id", b.id(), "subject", "A", "passed", false, "feedback", "thin"), Map.of("id", other.id(), "passed", true)));
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, a));
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, b));
+        assertEquals(TaskForceEngine.NOTE_CONFLICTING_REJECTION + ": thin", gc.getTaskList().findById(a.id()).verificationNote());
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, statusOf(gc, other), "the rest of the reply still applies");
+        assertTrue(engine.formatVerificationForDisplay("[{}]", false, List.of(a, b, other)).contains("❌ **B** / **A**: Failed"));
+    }
+
+    @Test
+    void misdirectedPassDoesNotSwallowTheRejection() throws Exception {
+        var gc = taskGc();
+        var a = completedTask(gc, "A");
+        var b = completedTask(gc, "B");
+
+        applyVerdicts(engine(), gc, List.of(a, b), List.of(Map.of("id", b.id(), "subject", "A", "passed", true),
+                Map.of("id", b.id(), "subject", "B", "passed", false)));
+
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, statusOf(gc, a));
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, b));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void duplicateIdWithOppositeVerdicts_theRejectionWins(boolean passFirst) throws Exception {
+        var gc = taskGc();
+        var task = completedTask(gc, "B");
+        var engine = engine();
+        Map<String, Object> pass = Map.of("id", task.id(), "subject", "B", "passed", true);
+        // The second entry by its label alone still counts.
+        Map<String, Object> rejection = Map.of("subject", "B", "passed", false, "feedback", "thin");
+
+        applyVerdicts(engine, gc, List.of(task), passFirst ? List.of(pass, rejection) : List.of(rejection, pass));
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, task));
+        assertEquals("thin", gc.getTaskList().findById(task.id()).verificationNote());
+        String shown = engine.formatVerificationForDisplay("[{}]", false, List.of(task));
+        assertTrue(shown.contains("**B**: Not applied") && shown.contains("❌ **B**: Failed"), shown);
+        assertFalse(shown.contains("Passed"), shown);
+    }
+
+    @Test
+    void duplicateLabelsWithoutAnId_theFirstCountsAsBefore() throws Exception {
+        var gc = taskGc();
+        var task = completedTask(gc, "B");
+
+        applyVerdicts(engine(), gc, List.of(task),
+                List.of(Map.of("subject", "B", "passed", true), Map.of("subject", "B", "passed", false)));
+
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, statusOf(gc, task));
+    }
+
+    @Test
+    void verdictWithAnIdOnly_isReadable() throws Exception {
+        var gc = taskGc();
+        var only = completedTask(gc, "Review logs");
+        var engine = engine();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class))).thenReturn(List.of(Map.of("id", only.id(), "passed", false)));
+
+        engine.parseAndApplyVerification(gc, List.of(only), "[{\"id\":\"see the stub\"}]", null,
+                AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(only.id()).status(),
+                "a rejection by id alone must not fall through to auto-verify");
+        assertTrue(engine.formatVerificationForDisplay("[{}]", false, List.of(only)).contains("❌ **Review logs**: Failed"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"PASS, true, false", "PASS, false, false", "FAIL, true, false", "FAIL, false, false", "PASS, true, true", "PASS, false, true",
+            "FAIL, true, true", "FAIL, false, true"})
+    void anArrayOfTaskReferencesDoesNotHideTheVerdict(AgentGroupConfiguration.UnparseableVerdictPolicy policy, boolean referencesFirst,
+                                                      boolean echoesTheSubject)
+            throws Exception {
+        var gc = taskGc();
+        var rejected = completedTask(gc, "Review logs");
+        var accepted = completedTask(gc, "Ship it");
+        var engine = engine();
+        var mapper = new ObjectMapper();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class))).thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), List.class));
+        // Names tasks by id, or echoes the list it was shown: decides nothing about
+        // them.
+        String references = "[{\"id\":\"" + rejected.id() + "\"," + (echoesTheSubject ? "\"subject\":\"Review logs\"," : "")
+                + "\"evidence\":\"app.log\"}]";
+        String verdict = "[{\"id\":\"" + rejected.id() + "\",\"passed\":false,\"feedback\":\"thin\"},{\"id\":\"" + accepted.id()
+                + "\",\"passed\":true}]";
+        String reply = referencesFirst ? "Read " + references + "\n\nVerdict: " + verdict : "Verdict: " + verdict + "\n\nRead " + references;
+
+        engine.parseAndApplyVerification(gc, List.of(rejected, accepted), reply, null, policy);
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, rejected));
+        assertEquals("thin", gc.getTaskList().findById(rejected.id()).verificationNote());
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, statusOf(gc, accepted));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"PASS, true, SAME_TASK_BY_ID", "PASS, false, SAME_TASK_BY_ID", "PASS, true, OTHER_TASK", "PASS, false, OTHER_TASK",
+            "PASS, true, SAME_LABEL", "PASS, false, SAME_LABEL", "FAIL, true, SAME_TASK_BY_ID", "FAIL, false, SAME_TASK_BY_ID",
+            "FAIL, true, OTHER_TASK", "FAIL, false, OTHER_TASK", "FAIL, true, SAME_LABEL", "FAIL, false, SAME_LABEL"})
+    void aRejectionInOneOfTwoVerdictArraysWins(AgentGroupConfiguration.UnparseableVerdictPolicy policy, boolean rejectionFirst, String rival)
+            throws Exception {
+        var gc = taskGc();
+        var rejected = completedTask(gc, "Review logs");
+        var other = completedTask(gc, "Ship it");
+        var unnamed = completedTask(gc, "Write notes");
+        var engine = engine();
+        readArraysForReal();
+        String rejection = "[{\"subject\":\"Review logs\",\"passed\":false,\"feedback\":\"thin\"}]";
+        String second = switch (rival) {
+            case "SAME_TASK_BY_ID" -> "[{\"id\":\"" + rejected.id() + "\",\"passed\":true}]";
+            case "OTHER_TASK" -> "[{\"id\":\"" + other.id() + "\",\"passed\":true}]";
+            default -> "[{\"subject\":\"Review logs\",\"passed\":true}]";
+        };
+        String reply = rejectionFirst ? rejection + "\n\nAlso: " + second : "Also: " + second + "\n\n" + rejection;
+
+        engine.parseAndApplyVerification(gc, List.of(rejected, other, unnamed), reply, null, policy);
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, rejected));
+        if (policy == AgentGroupConfiguration.UnparseableVerdictPolicy.FAIL) {
+            assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, other));
+            assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, unnamed));
+            return;
+        }
+        assertEquals("thin", gc.getTaskList().findById(rejected.id()).verificationNote());
+        assertEquals("OTHER_TASK".equals(rival) ? SharedTaskList.TaskStatus.VERIFIED : SharedTaskList.TaskStatus.COMPLETED,
+                statusOf(gc, other));
+        // No auto-verify fallback: a task neither array names stays as it was.
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, statusOf(gc, unnamed));
+    }
+
+    @Test
+    void aVerdictTooLongToReadToTheEndStillAppliesItsRejections() throws Exception {
+        var gc = taskGc();
+        var rejected = completedTask(gc, "Review logs");
+        var passed = completedTask(gc, "Ship it");
+        var engine = engine();
+        readArraysForReal();
+        String reply = "[{\"id\":\"" + rejected.id() + "\",\"passed\":false},{\"id\":\"" + passed.id() + "\",\"passed\":true}] "
+                + "[see] ".repeat(40);
+
+        engine.parseAndApplyVerification(gc, List.of(rejected, passed), reply, null, AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, rejected));
+        // What was not read could reject it, so its pass is not applied.
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, statusOf(gc, passed));
+    }
+
+    private void readArraysForReal() throws Exception {
+        var mapper = new ObjectMapper();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class))).thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), List.class));
+    }
+
+    @Test
+    void verdictWithAnUnknownId_isMatchedByItsLabel_failClosedAsBefore() throws Exception {
+        var gc = taskGc();
+        var first = completedTask(gc, "Review\nlogs");
+        var second = completedTask(gc, "Review logs");
+        var unique = completedTask(gc, "Ship it");
+        var engine = engine();
+        // A custom verifier's own numbering, or the placeholder of the prompt copied.
+        when(jsonSerialization.deserialize(anyString(), eq(List.class)))
+                .thenReturn(List.of(Map.of("id", 1, "subject", "Review logs", "passed", true),
+                        Map.of("id", "task ID", "subject", "Ship it", "passed", true)));
+
+        engine.parseAndApplyVerification(gc, List.of(first, second, unique), "[{\"id\":1}]", null,
+                AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(first.id()).status(), "a shared label approves none");
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(second.id()).status());
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, gc.getTaskList().findById(unique.id()).status(), "a unique label still does");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void verifyPrompt_offersTheTaskId() throws Exception {
+        var gc = taskGc();
+        var task = completedTask(gc, "Review logs");
+        var engine = engine();
+        var template = ArgumentCaptor.forClass(String.class);
+        var data = ArgumentCaptor.forClass(Map.class);
+        when(templatingEngine.processTemplate(template.capture(), data.capture(), any())).thenReturn("rendered");
+        when(memberTurnExecutor.executeAgentTurn(any(), any(), anyString(), any(), anyInt(), any(), any(), any()))
+                .thenReturn(new TranscriptEntry(MODERATOR, MODERATOR, "fine", 2, "Verify", TranscriptEntryType.OPINION, Instant.now(), null, null));
+
+        engine.executeTaskVerificationPhase(gc, new AgentGroupConfiguration(), List.of(member(MODERATOR)),
+                new DiscussionPhase("Verify", PhaseType.VERIFY), new ProtocolConfig(60, MemberFailurePolicy.SKIP, 0, MemberUnavailablePolicy.SKIP),
+                "Q?", 2, null, new AtomicInteger(), 0);
+
+        assertEquals(task.id(), ((List<Map<String, Object>>) data.getValue().get("completedTasks")).getFirst().get("id"));
+        assertTrue(template.getValue().contains("TASK ID: {task.id}"), "the default prompt shows it");
+        assertTrue(template.getValue().contains("\"id\": "), "and asks for it back");
     }
 
     @Test

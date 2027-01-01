@@ -12,17 +12,24 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.SelectorException.Reason;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
+import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -32,8 +39,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -81,6 +90,57 @@ class DocumentStructureServiceTest {
 
     private static DocumentUnit unit(DocumentManifest m, String id) {
         return m.units().stream().filter(u -> u.id().equals(id)).findFirst().orElseThrow();
+    }
+
+    @Nested
+    @DisplayName("how long one pass over a file may take")
+    class PassTime {
+
+        private final ReadTime longTurn = new ReadTime(null, Instant.now().plusSeconds(300));
+
+        /** The time every extractor call of one read was given. */
+        private List<Duration> given(Duration readDeadline, ReadTime time) {
+            var settings = spy(DocumentSettings.none());
+            if (readDeadline != null) {
+                doReturn(readDeadline).when(settings).readDeadline();
+            }
+            extractor = spy(new PdfStructureExtractor());
+            var fresh = new DocumentStructureService(new InMemoryAttachmentStore().put(PDF, "report.pdf", "application/pdf", OUTLINED, OWNER),
+                    extractor, settings);
+            fresh.manifest(PDF, OWNER, SplitConfig.defaults(), true, time);
+            var images = new EffectiveDocumentsConfig.Images(EffectiveDocumentsConfig.ImageMode.EMBEDDED,
+                    EffectiveDocumentsConfig.PageRender.NEVER, 5, 1568, 48, 110);
+            fresh.blocks(fresh.resolve(PDF, OWNER, null, "1-2", null, SplitConfig.defaults(), time), OWNER, SplitConfig.defaults(), images,
+                    null, null, null, time);
+            var limits = ArgumentCaptor.forClass(ExtractionLimits.class);
+            verify(extractor).manifest(any(byte[].class), any(), any(), limits.capture());
+            verify(extractor).embeddedFiles(any(), limits.capture(), anyInt());
+            verify(extractor).imageCensus(any(byte[].class), limits.capture());
+            verify(extractor).blocks(any(byte[].class), any(), any(BlockOptions.class), limits.capture());
+            return limits.getAllValues().stream().map(ExtractionLimits::maxDuration).toList();
+        }
+
+        @Test
+        @DisplayName("60 s, unless the turn has longer; at most eddi.documents.structure.read-deadline-seconds")
+        void everyPass() {
+            var sixty = Collections.nCopies(4, Duration.ofSeconds(60));
+            assertEquals(sixty, given(null, ReadTime.NO_TURN));
+            assertEquals(sixty, given(null, new ReadTime(null, Instant.now().plusSeconds(50))));
+            assertEquals(Collections.nCopies(4, Duration.ofSeconds(20)), given(Duration.ofSeconds(20), ReadTime.NO_TURN));
+            assertEquals(Collections.nCopies(4, Duration.ofSeconds(90)), given(Duration.ofSeconds(90), longTurn));
+            var inALongTurn = given(null, longTurn);
+            assertTrue(inALongTurn.stream().allMatch(d -> d.toSeconds() > 200 && d.toSeconds() <= 300), inALongTurn.toString());
+        }
+
+        @Test
+        @DisplayName("a caller's own shorter time stands, and its other limits are kept")
+        void ownShorter() {
+            var own = ExtractionLimits.defaults().withMaxDuration(Duration.ofSeconds(7));
+            assertEquals(own, service.passLimits(own, longTurn));
+            var chars = ExtractionLimits.defaults().withMaxCharacters(123);
+            assertEquals(123, service.passLimits(chars, longTurn).maxCharacters());
+            assertTrue(service.passLimits(chars, longTurn).maxDuration().toSeconds() > 200);
+        }
     }
 
     @Nested

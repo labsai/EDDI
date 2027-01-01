@@ -570,6 +570,40 @@ altogether. The shipped defaults cover
 
 `eddi.updateCheck.enabled` (default `true`) becomes `EDDI_UPDATE_CHECK_ENABLED`. The check — one anonymous request a day to `api.github.com`, and a notification for the administrators when a newer release exists — is on unless you set it to `false`, which stops it entirely, even the first check after the first start, and locks the switch on the Manager's Updates page. See [Docker → Update check](docker.md#update-check).
 
+### Large uploads (Helm)
+
+PDFs above the ordinary 20 MB limit ([Large uploads](attachments-guide.md#large-uploads)) are off by default, and the chart then renders nothing for them. To accept PDFs up to 512 MiB:
+
+```yaml
+eddi:
+  attachments:
+    large:
+      maxSizeBytes: 536870912
+      maxTotalBytesPerUser: 4294967296
+      workDir:
+        volume: { emptyDir: { sizeLimit: 6Gi } }
+  resources:
+    requests: { ephemeral-storage: 4Gi }
+    limits: { ephemeral-storage: 8Gi }
+```
+
+| Value | What it does |
+| --- | --- |
+| `eddi.attachments.large.maxSizeBytes` | The switch, in bytes: `EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES`. Above 59 MiB it also raises `QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE` to this plus 1 MiB; EDDI's 60M stands otherwise. With `ingress.className: nginx` and `ingress.nginxDefaults` the Ingress gets EDDI's body limit as `proxy-body-size` (ingress-nginx's own is 1 MB), unless you set that annotation yourself. Any other proxy or gateway in front needs the same limit. Both limits are for the whole server: EDDI itself still holds every other request that declares its length to the ordinary limit before it reads the body, except uploads to a [knowledge base](rag.md). Those, and an HTTP/2 request without a declared length, may then be this large while they are received |
+| `eddi.attachments.large.maxTotalBytesPerUser` | The per-user byte quota (1 GiB when empty), which large files count against |
+| `eddi.attachments.large.workDir.maxBytes` | The most one pod's work directory may hold (4 GiB when empty). At least `maxSizeBytes` plus 64 MiB: reading a PDF needs that besides the copy. With less, a file at the limit is stored, but its reading fails |
+| `eddi.attachments.large.workDir.volume` | A Kubernetes volume source for the work directory, mounted at `/opt/eddi/documents`. Empty: the directory is in the pod's `/tmp` |
+| `eddi.resources.requests` / `.limits` → `ephemeral-storage` | The pod's node disk. Unset by default |
+
+**Size the disk for two things.** Both use the node's disk unless you give the first a volume of its own.
+
+- **The work directory**, where EDDI copies a file while it reads it in the background or fetches it by URL: up to `workDir.maxBytes`. An `emptyDir` with a `sizeLimit` caps it but is still node disk; keep the `sizeLimit` above `workDir.maxBytes`, because Kubernetes evicts a pod that passes it. A generic ephemeral volume (`volume.ephemeral.volumeClaimTemplate`) gives every pod a disk of its own and deletes it with the pod. A shared `persistentVolumeClaim` works, but a pod only empties its own subdirectory, named after the pod, so what a killed pod left behind stays until you delete it.
+- **The upload spool.** The HTTP layer writes every multipart body to `quarkus.http.body.uploads-directory` before EDDI sees it. In the chart that is the pod's `/tmp`, always, so allow `maxSizeBytes` × the uploads you expect at once.
+
+Kubernetes counts `emptyDir` volumes, container logs and written container files as ephemeral storage, and **evicts a pod that passes its limit**. So the chart sets no limit by itself; when you set one, leave room for both items above. A request makes the scheduler pick a node with enough disk.
+
+Large uploads need EDDI 6.8.0 or newer; an older image ignores the settings. Upgrade every replica before you switch them on.
+
 ### White-labeling (Helm)
 
 `eddi.branding.*` in `values.yaml` seeds the deployment's brand: product name, tagline, colours, the Powered-by and update-check toggles, `locked` (the values become the whole brand and the Manager's Branding page turns read-only) and `assets.configMap`, an existing ConfigMap of images mounted read-only as `eddi.branding.assets-dir`. Everything is empty by default and an empty value is not rendered. The chart does not mount a login theme into its in-cluster Keycloak; the theme ZIP the Branding page offers has to reach Keycloak the way you manage it. See [White-Labeling → Helm](white-labeling.md#helm).
@@ -887,7 +921,7 @@ helm install eddi ./helm/eddi \
 | `autoscaling.extraMetrics` / `autoscaling.behavior` | `[]` / `{}` | Further `autoscaling/v2` metrics and scaling behavior, as given. CPU is a weak signal for a node that mostly waits on LLMs; scale on in-flight turns instead — see [Clustering → Autoscaling](clustering.md#autoscaling). A target set to `null` drops that metric |
 | `eddi.updateStrategy` | `""` | Empty picks `RollingUpdate` (maxSurge 1, maxUnavailable 0); in-memory picks `Recreate`. A string, or the Deployment's own strategy object (`{type: RollingUpdate, rollingUpdate: {...}}`) |
 | `networkPolicy.natsEgressTo` | `[]` | With `networkPolicy.enabled` and `nats.externalUrl` the chart opens egress to the URL's port; this narrows the destination (NetworkPolicyPeers) |
-| `eddi.terminationGracePeriodSeconds` | `""` | 75 s; the chart refuses a grace that does not exceed the `preStop` sleep plus the drain plus 3 s |
+| `eddi.terminationGracePeriodSeconds` | `""` | 80 s (35 s outside cluster mode); the chart refuses a grace that does not exceed the `preStop` sleep plus the drain plus 4 s (3 s readiness grace, 1 s for open responses). Leave a few seconds more for the final audit flush |
 | `eddi.preStopSleepSeconds` | `5` | A `preStop` sleep before SIGTERM, in every mode: Kubernetes removes the pod from the Service endpoints while it runs, and requests that still arrive are served. After SIGTERM EDDI still admits turns for its 3 s readiness grace. `0` renders no hook |
 | `eddi.cluster.degradedTurns` | `""` | `EDDI_CLUSTER_DEGRADED_TURNS` when set. **`reject` is recommended for production**: while NATS is unreachable a turn is answered 409 + `Retry-After` instead of running unfenced (the application default, `local`) |
 | `eddi.shutdownDrainTimeoutSeconds` | `""` | 65 s: a terminating pod lets its running turns finish |
@@ -905,7 +939,8 @@ helm install eddi ./helm/eddi \
 | `nats.goMemLimit` | `460MiB` | `GOMEMLIMIT` for the NATS server, ~90 % of its memory limit |
 | `nats.storage.maxFileStore` | `""` | JetStream's `max_file_store`; empty is 80 % of `nats.storage.size`, so JetStream refuses data before the volume is full |
 | `nats.metrics.*` | off | A `prometheus-nats-exporter` sidecar (`-varz -jsz=all`, port 7777), and a ServiceMonitor with `serviceMonitor.enabled`; the `eddi-cluster-nats` alerts read it |
-| `ingress.nginxDefaults` / `ingress.readTimeoutSeconds` | `true` / `300` | With `ingress.className: nginx`: no response buffering and a 300 s read timeout (SSE), and in cluster mode an `<release>-mcp` Ingress that hashes `/mcp` on the client address. Your own `ingress.annotations` win. Other controllers need the equivalent by hand |
+| `ingress.nginxDefaults` / `ingress.readTimeoutSeconds` | `true` / `300` | With `ingress.className: nginx`: a request body limit (`ingress.proxyBodySize`, next row), no response buffering and a 300 s read timeout (SSE), and in cluster mode an `<release>-mcp` Ingress that hashes `/mcp` on the client address. Your own `ingress.annotations` win, whatever their value, and one set to `null` is not rendered, except `upstream-hash-by` on the `-mcp` Ingress, which stays on the client address. Other controllers need the equivalent by hand |
+| `ingress.proxyBodySize` | `62914560` | With `ingress.nginxDefaults` and `className: nginx`, the `proxy-body-size` annotation: bytes, or an nginx size such as `513m`; `0` is no limit. The default is EDDI's own `quarkus.http.limits.max-body-size` (60 MB), because the controller's 1 MB refuses ordinary uploads. When `eddi.attachments.large.maxSizeBytes` needs more than a number set here, the larger one is rendered; an empty value or an nginx size stays as it is. **If you raised `proxy-body-size` in the controller's ConfigMap above 60 MB**, this annotation beats it and lowers the limit for EDDI, and a limit you set there below 60 MB on purpose is raised to 60 MB: in both cases set the value to `""` (no annotation; the controller's limit applies) or to your limit |
 | `prometheusRule.enabled` | off | In cluster mode the PrometheusRule also carries the cluster alerts ([`eddi-cluster-alerts.yml`](monitoring/eddi-cluster-alerts.yml)) |
 
 The first switch of an existing release from in-memory to `nats` should roll out with

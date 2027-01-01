@@ -10,6 +10,7 @@ import ai.labs.eddi.secrets.model.SecretReference;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -68,9 +69,20 @@ public interface ISecretProvider {
      * @throws SecretProviderException
      *             if storage fails
      */
-    default void store(SecretReference reference, String plaintext, String description, List<String> allowedAgents)
+    default GrantWrite store(SecretReference reference, String plaintext, String description, List<String> allowedAgents)
             throws SecretProviderException {
-        store(reference, plaintext, description, allowedAgents, null);
+        return store(reference, plaintext, description, allowedAgents, null);
+    }
+
+    /**
+     * {@code store} for a caller that was given no {@code allowedAgents} where a
+     * create may default to every agent. The wildcard goes only into a row this
+     * call inserts. A row that exists — also one a concurrent create inserted first
+     * — keeps its grant, as on any write that names none.
+     */
+    default GrantWrite storeGrantingAllOnCreate(SecretReference reference, String plaintext, String description, List<String> allowedHosts)
+            throws SecretProviderException {
+        throw new UnsupportedOperationException("This secret provider cannot default a grant on create");
     }
 
     /**
@@ -82,8 +94,11 @@ public interface ISecretProvider {
      *            {@code null} to keep the stored list on an update and to store
      *            none (any destination) on a create. Enforced at resolution time by
      *            {@link VaultHostAllowlist}
+     * @return what this write replaced and what it stored
+     * @throws WriteOutcomeUnknownException
+     *             if the write itself failed, so that it may be stored all the same
      */
-    void store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
+    GrantWrite store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
             throws SecretProviderException;
 
     /**
@@ -138,11 +153,11 @@ public interface ISecretProvider {
      * @param allowedHosts
      *            the replacement list, validated by the caller; empty removes the
      *            restriction
-     * @return the secret's metadata as it now stands
+     * @return what this write replaced and what it stored
      * @throws SecretNotFoundException
      *             if the secret does not exist
      */
-    SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts)
+    GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts)
             throws SecretNotFoundException, SecretProviderException;
 
     /**
@@ -181,7 +196,7 @@ public interface ISecretProvider {
      * @throws SecretProviderException
      *             if the update fails
      */
-    SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description)
+    GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description)
             throws SecretNotFoundException, SecretProviderException;
 
     /**
@@ -202,8 +217,8 @@ public interface ISecretProvider {
      *             if the grant is no longer {@code expectedAllowedAgents}; nothing
      *             was written
      */
-    default SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description,
-                                       List<String> expectedAllowedAgents)
+    default GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description,
+                                   List<String> expectedAllowedAgents)
             throws SecretNotFoundException, SecretProviderException {
         if (expectedAllowedAgents != null) {
             throw new SecretProviderException("This secret provider does not support conditional grant updates");
@@ -540,6 +555,157 @@ public interface ISecretProvider {
         }
     }
 
+    /**
+     * The metadata of a secret exactly as it is stored, without the check
+     * {@link #getMetadata} makes on its grant.
+     * <p>
+     * For showing a secret to an administrator, who has to be able to look at a
+     * grant in order to repair it. <b>Never for an access decision</b>: use
+     * {@link #getMetadata} or {@link #resolveWithMetadata} for those.
+     */
+    default SecretMetadata getStoredMetadata(SecretReference reference) throws SecretNotFoundException, SecretProviderException {
+        return getMetadata(reference);
+    }
+
+    /**
+     * The key names of {@code tenantId} whose grant is not believed and which are
+     * therefore not handed out until an administrator confirms them — see
+     * {@link GrantIntegrityException}. Empty when the provider makes no such check.
+     */
+    default Set<String> unverifiedGrantKeys(String tenantId) throws SecretProviderException {
+        return Set.of();
+    }
+
+    /**
+     * Whether this one secret is in the state {@link #unverifiedGrantKeys}
+     * describes. Never throws for a secret that cannot be checked: that is
+     * {@code true}.
+     */
+    default boolean isGrantUnverified(SecretReference reference) {
+        return false;
+    }
+
+    /**
+     * An administrator's confirmation that grants are right as they are stored: the
+     * secrets named become usable again with exactly the stored
+     * {@code allowedAgents} and {@code allowedHosts}.
+     *
+     * @param tenantId
+     *            the tenant, or {@code null} for every tenant
+     * @param keyName
+     *            one key of {@code tenantId}, or {@code null} for all of its keys
+     * @return the secrets whose grant was confirmed by this call, and those that
+     *         needed it and could not be confirmed because a list changed while the
+     *         call ran
+     * @throws GrantIntegrityException
+     *             when no grant can be confirmed at all right now, with the way
+     *             back
+     */
+    default StoredGrantConfirmations acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
+        return new StoredGrantConfirmations(List.of(), List.of());
+    }
+
+    /**
+     * What a confirmation of several stored grants did.
+     *
+     * @param confirmed
+     *            the secrets whose grant was confirmed by this call, each with the
+     *            two lists exactly as they were confirmed (taken at the write, not
+     *            read again afterwards)
+     * @param unresolved
+     *            the secrets that needed confirming and were not: a list changed
+     *            while the call ran, or holds an entry that is not text. They are
+     *            still not handed out
+     * @param interrupted
+     *            whether the call stopped on a failure after it had confirmed
+     *            {@code confirmed}: secrets it did not reach still need confirming
+     */
+    record StoredGrantConfirmations(List<SecretMetadata> confirmed, List<SecretMetadata> unresolved, boolean interrupted) {
+
+        /** A call that went through. */
+        public StoredGrantConfirmations(List<SecretMetadata> confirmed, List<SecretMetadata> unresolved) {
+            this(confirmed, unresolved, false);
+        }
+    }
+
+    /**
+     * {@link #updateAllowedHosts(SecretReference, List)} guarded on the host list
+     * the caller last saw.
+     *
+     * @param expectedAllowedHosts
+     *            the list the caller read, compared as a set with absent and empty
+     *            equal; {@code null} applies the update unconditionally
+     * @throws HostsConflictException
+     *             if the host list is no longer {@code expectedAllowedHosts};
+     *             nothing was written
+     */
+    default GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts, List<String> expectedAllowedHosts)
+            throws SecretNotFoundException, SecretProviderException {
+        return updateAllowedHosts(reference, allowedHosts);
+    }
+
+    /**
+     * One committed write of a secret, told by the write itself and not by a read
+     * before or after it: another editor's change is never part of it.
+     *
+     * @param before
+     *            the secret exactly as this write replaced it; null when it created
+     *            the secret
+     * @param after
+     *            the secret as this write stored it
+     */
+    record GrantWrite(SecretMetadata before, SecretMetadata after) {
+    }
+
+    /** What an administrator was shown when confirming one secret's grant. */
+    record ShownGrant(List<String> allowedAgents, List<String> allowedHosts) {
+    }
+
+    /** The outcome of {@link #acceptStoredGrant}. */
+    enum GrantAcceptance {
+        /** The stored grant was confirmed and the secret is handed out again. */
+        ACCEPTED,
+        /** The grant was verified already; nothing was done. */
+        NOTHING_TO_CONFIRM,
+        /**
+         * The stored lists are not, or no longer, the ones shown; nothing was
+         * confirmed.
+         */
+        CHANGED,
+        /**
+         * A stored list holds an entry that is not text. It cannot be confirmed, only
+         * replaced with a grant edit.
+         */
+        MALFORMED
+    }
+
+    /**
+     * What {@link #acceptStoredGrant} did.
+     *
+     * @param confirmed
+     *            for {@link GrantAcceptance#ACCEPTED}, the secret with the two
+     *            lists exactly as they were confirmed; otherwise null
+     */
+    record GrantConfirmation(GrantAcceptance outcome, SecretMetadata confirmed) {
+    }
+
+    /**
+     * An administrator's confirmation of one secret's grant.
+     *
+     * @param shown
+     *            the lists the administrator looked at, or {@code null} to confirm
+     *            whatever is stored. When given, the grant is confirmed only if the
+     *            stored lists still mean the same (an absent agent list means all
+     *            agents, an absent host list means any destination)
+     * @throws GrantIntegrityException
+     *             when no grant can be confirmed at all right now, with the way
+     *             back
+     */
+    default GrantConfirmation acceptStoredGrant(SecretReference reference, ShownGrant shown)
+            throws SecretNotFoundException, SecretProviderException {
+        return new GrantConfirmation(GrantAcceptance.NOTHING_TO_CONFIRM, null);
+    }
+
     // === Exception types ===
 
     class SecretNotFoundException extends Exception {
@@ -559,6 +725,57 @@ public interface ISecretProvider {
     }
 
     /**
+     * The write itself failed. The database may have stored it all the same, its
+     * acknowledgement lost.
+     */
+    class WriteOutcomeUnknownException extends SecretProviderException {
+        private final boolean update;
+
+        /**
+         * @param update
+         *            whether the write was one of an existing secret, not a create
+         */
+        public WriteOutcomeUnknownException(String message, Throwable cause, boolean update) {
+            super(message, cause);
+            this.update = update;
+        }
+
+        /** Whether the write, if it is stored, replaced something. */
+        public boolean isUpdate() {
+            return update;
+        }
+    }
+
+    /**
+     * A secret's grant — who may use it, or where it may be sent — is stored in a
+     * state this deployment did not write, so it is not believed and the secret is
+     * not handed out. The message is written for an administrator and names the
+     * call that confirms the stored grant.
+     */
+    class GrantIntegrityException extends SecretProviderException {
+        public GrantIntegrityException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * A conditional host-list update found the list already changed by somebody
+     * else. Carries the list as it now stands.
+     */
+    class HostsConflictException extends SecretProviderException {
+        private final List<String> currentAllowedHosts;
+
+        public HostsConflictException(String message, List<String> currentAllowedHosts) {
+            super(message);
+            this.currentAllowedHosts = currentAllowedHosts == null ? List.of() : SecretMetadata.copyOf(currentAllowedHosts);
+        }
+
+        public List<String> getCurrentAllowedHosts() {
+            return currentAllowedHosts;
+        }
+    }
+
+    /**
      * A conditional grant update found the grant already changed by somebody else.
      * Carries the grant as it now stands, so the caller can show it rather than
      * re-read it.
@@ -568,7 +785,7 @@ public interface ISecretProvider {
 
         public GrantConflictException(String message, List<String> currentAllowedAgents) {
             super(message);
-            this.currentAllowedAgents = currentAllowedAgents == null ? List.of() : List.copyOf(currentAllowedAgents);
+            this.currentAllowedAgents = currentAllowedAgents == null ? List.of() : SecretMetadata.copyOf(currentAllowedAgents);
         }
 
         public List<String> getCurrentAllowedAgents() {

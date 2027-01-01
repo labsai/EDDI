@@ -285,6 +285,7 @@ class SlackToolPauseNotificationTest {
                 Deployment.Environment.production, "agent-1", "conv-1");
         when(userConversationStore.readUserConversationByConversationId("conv-1")).thenReturn(mapping);
         when(router.getBotToken("slack", "C123")).thenReturn("xoxb-token");
+        when(router.channelTargetsAgent("slack", "C123", "agent-1")).thenReturn(true);
 
         var snapshot = new SimpleConversationMemorySnapshot();
         var output = new ConversationOutput();

@@ -34,6 +34,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @SuppressWarnings("unchecked")
@@ -76,6 +77,14 @@ class RestTeamsWebhookTest {
         assertTrue(webhook.refusalWarningDue());
         assertFalse(webhook.refusalWarningDue());
         assertFalse(webhook.refusalWarningDue());
+    }
+
+    @Test
+    @DisplayName("signing keys that could not be fetched answer 503, not 401, and nothing is handled")
+    void keysUnavailableIsRetryable() {
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.KEYS_UNAVAILABLE, null));
+        assertEquals(503, webhook.messages("Bearer x", BODY).getStatus());
+        verifyNoInteractions(handler);
     }
 
     @Test

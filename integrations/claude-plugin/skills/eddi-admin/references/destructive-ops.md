@@ -10,7 +10,7 @@ conversation, transcript, memory entry or document is not a yes.
 | `deploy_agent` to `production` | Users get this version; with a compatible version, running conversations move to it | Deploy the previous version again |
 | `apply_agent_changes` with `redeploy` to `production` | Same as above, in one step | As above |
 | `undeploy_agent` | Version stops serving; with `endConversations` `true`, users' conversations are ended mid-flow | Redeploy — ended conversations stay ended |
-| `delete_agent` | Removes the agent; with cascade, its workflows and resources too. A deployed agent with open conversations is refused (409) unless `endAllActiveConversations` is `true`, which ends them | Not with MCP tools |
+| `delete_agent` | Removes the agent; with cascade, its workflows and resources too. A deployed agent with open conversations is refused (409) unless `endAllActiveConversations` is `true`, which ends them. Conversations waiting for a human approval neither block nor are ended. Tell the user when the answer says `conversationsLeftOpen: true` | Not with MCP tools |
 | `delete_resource` | Soft delete; with `permanent` `true`, gone. A resource a workflow still uses is refused and the users are named; `force` `true` deletes anyway (agents that use it then fail) | Not with MCP tools; permanent: none |
 | `delete_agent_trigger` | Every client using that intent with `chat_managed` stops working | Recreate it |
 | `delete_channel_integration` | The channel (e.g. Slack) stops reaching the agent | Recreate it |
@@ -27,11 +27,17 @@ conversation, transcript, memory entry or document is not a yes.
 
 ## GDPR results are often partial — say so
 
-- `delete_user_data`: only `status` `completed` means every step succeeded.
-  `partially_completed` with `failedSteps` means some of the person's data still exists;
-  the request must not be reported to them as fulfilled. Name the failed steps.
+- `delete_user_data`: `status` `completed` means every step succeeded and no removal is
+  owed. Name every `reviewItems` entry even then: it is data that was kept, and a person
+  has to look at it before the request is reported as fulfilled.
+  `partially_completed` means some of the person's data still exists; the request
+  must not be reported to them as fulfilled. Name the `failedSteps` (repeat the erasure
+  once their cause is fixed) and the `outstanding` items (their removal is on
+  record; each item says what it waits for, and whether EDDI makes it by itself or an
+  administrator has to repeat a delete). Once they are made, repeat the erasure: the
+  person's user directory entry is kept until then.
 - `export_user_data`: `complete` `false` means the bundle is not a complete access
-  request answer. Report `omittedCategories` (never empty today), and any truncated or
+  request answer. Report `omittedCategories` (never empty today; `teamDocuments` are documents the person added to a team's library), and any truncated or
   failed sections, and say the bundle needs completing before it is handed over.
 
 `read_docs("gdpr-compliance")` describes the full process.

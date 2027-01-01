@@ -450,7 +450,9 @@ public class A2ATaskHandler {
             }
             // Stored before the task is saved: a refused file must not leave the task
             // recorded as working.
-            Map<String, Context> attachments = inboundFiles.store(request.files(), existing.conversationId(), principal);
+            List<A2AInboundFiles.Loaded> loaded = inboundFiles.load(request.files());
+            markPeer(existing.conversationId());
+            Map<String, Context> attachments = inboundFiles.storeLoaded(loaded, existing.conversationId(), principal);
             A2ATaskRecord continued = new A2ATaskRecord(existing.taskId(), existing.contextId(), existing.conversationId(), agentId,
                     TaskState.working, null, null, text, Instant.now(), UUID.randomUUID().toString());
             try {
@@ -486,8 +488,9 @@ public class A2ATaskHandler {
         // leaves neither behind.
         Map<String, Context> attachments;
         try {
+            markPeer(conversationId);
             attachments = inboundFiles.storeLoaded(files, conversationId, principal);
-        } catch (InvalidA2ARequestException e) {
+        } catch (RuntimeException e) {
             if (started) {
                 endRefusedConversation(conversationId, principal);
             }
@@ -520,8 +523,20 @@ public class A2ATaskHandler {
     }
 
     /**
-     * Ends a conversation this send started for a message whose files the store
-     * then refused (an exhausted quota), so it is not left open and empty.
+     * Stores the peer mark on the conversation before the message's files are
+     * stored and its turn is queued. The turn marks it too, but only when it is
+     * stored: until then a file could be saved to a document library, and a
+     * cancelled turn would leave no mark at all. The mark stays if the message is
+     * then refused.
+     */
+    private void markPeer(String conversationId) {
+        conversationService.markA2aPeer(conversationId);
+    }
+
+    /**
+     * Ends a conversation this send started for a message that then could not be
+     * taken (the peer mark or its files could not be stored), so it is not left
+     * open and empty.
      */
     private void endRefusedConversation(String conversationId, String principal) {
         try {
@@ -535,7 +550,10 @@ public class A2ATaskHandler {
         // Owned by the calling peer. Passing null would let ConversationService
         // substitute a random anonymous-* id, leaving the conversation owned by a
         // principal that can never authenticate.
-        return conversationService.startConversation(Environment.production, agentId, principal, Map.of()).conversationId();
+        // Marked as a peer conversation from its start, before any file is stored in
+        // it: an A2A principal gets no document library (A2AConversations).
+        return conversationService.startConversation(Environment.production, agentId, principal,
+                Map.of(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"))).conversationId();
     }
 
     /**

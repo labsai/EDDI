@@ -54,6 +54,19 @@ public final class EmailThreads {
     }
 
     /**
+     * Whether the processor's {@code mail} map names no earlier message (no
+     * {@code References}, no {@code In-Reply-To}): the mail is then the root of its
+     * own thread.
+     */
+    public static boolean startsThread(Map<String, Object> mail) {
+        if (mail == null) {
+            return false;
+        }
+        boolean references = mail.get("references") instanceof List<?> list && list.stream().anyMatch(String.class::isInstance);
+        return !references && asString(mail.get("inReplyTo")) == null && asString(mail.get("messageId")) != null;
+    }
+
+    /**
      * The ledger's thread key: {@code sha256(integrationId + "\n" + threadRoot)},
      * or null without a root.
      */

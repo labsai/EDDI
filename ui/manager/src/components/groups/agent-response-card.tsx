@@ -278,7 +278,7 @@ export function AgentResponseCard({ entry, isSpeaking, toolName, allowHtml, disc
                   dangerouslySetInnerHTML={{ __html: sanitizeAgentHtml(parsedContent) }}
                 />
               ) : (
-                <div className="prose prose-sm dark:prose-invert max-w-none text-foreground/90 [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
+                <div dir="auto" className="prose prose-sm dark:prose-invert max-w-none text-foreground/90 [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs">
                   {/* Deliberately NO rehypeRaw: agent output is attacker-influenceable
                       (prompt injection). Raw HTML must stay escaped. The opt-in
                       HTML path above uses DOMPurify for explicit sanitization. */}

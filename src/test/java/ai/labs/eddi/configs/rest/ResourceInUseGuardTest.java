@@ -355,7 +355,7 @@ class ResourceInUseGuardTest {
         when(conversations.loadOpenConversationActivity("a1", 1, "c3", 500)).thenReturn(List.of());
         when(restConversations.endActiveConversationsLeavingPaused(any(), anyString())).thenReturn(Response.ok().build());
 
-        guard.endOpenConversations("a1", new ResourceInUseGuard.OpenConversations(Map.of(1, 2L)));
+        guard.endOpenConversations("a1", List.of(1));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<ConversationStatus>> pages = ArgumentCaptor.forClass(List.class);
@@ -372,7 +372,7 @@ class ResourceInUseGuardTest {
         when(restConversations.endActiveConversationsLeavingPaused(any(), anyString())).thenReturn(Response.serverError().build());
 
         assertThrows(IllegalStateException.class,
-                () -> guard.endOpenConversations("a1", new ResourceInUseGuard.OpenConversations(Map.of(1, 1L))));
+                () -> guard.endOpenConversations("a1", List.of(1)));
     }
 
     @Test

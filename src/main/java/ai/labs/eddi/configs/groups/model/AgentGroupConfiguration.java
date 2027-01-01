@@ -60,6 +60,31 @@ public class AgentGroupConfiguration {
     private String description;
 
     /**
+     * {@code true} when whoever saved this version held one of
+     * {@code eddi.caller-identity.author-roles}, {@code false} otherwise, absent
+     * only on a version saved before 6.8. Owned by {@code AgentGroupStore}, which
+     * sets it on every create and update and ignores what the body says.
+     * <p>
+     * The group decides where its members' answers go — the moderator and every
+     * later speaker read the transcript — so a member turn runs with the chatting
+     * user's credentials only when an author saved the group
+     * ({@code CallerTokenChainPolicy}); otherwise its {@code ${caller:token}} calls
+     * fail closed.
+     *
+     * @since 6.8.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean callerTokenAuthor;
+
+    public Boolean getCallerTokenAuthor() {
+        return callerTokenAuthor;
+    }
+
+    public void setCallerTokenAuthor(Boolean callerTokenAuthor) {
+        this.callerTokenAuthor = callerTokenAuthor;
+    }
+
+    /**
      * Whether this group appears in the end-user catalog
      * ({@code GET /catalog/groups}). Opt-in, default {@code false}, exactly like
      * {@code AgentConfiguration.listed}: listing decides what is offered, the
@@ -174,10 +199,9 @@ public class AgentGroupConfiguration {
      * <p>
      * {@code null} or {@code enabled != true}: the split does not run (a switch,
      * not a defaults block). Keys whose behaviour has not shipped yet —
-     * {@code assign: "BID"}, {@code merge.*}, {@code maxCostPerUnit},
-     * {@code onUnitFailure}, {@code retryOnOtherMember} — exist in the model so a
-     * client may send the full shape, but are refused at save until their package
-     * makes them available.
+     * {@code assign: "BID"}, {@code merge.strategy: "HIERARCHICAL"},
+     * {@code merge.maxInputTokens} — exist in the model so a client may send the
+     * full shape, but are refused at save until their package makes them available.
      *
      * @param enabled
      *            {@code true} turns the split on; anything else leaves it off
@@ -203,14 +227,19 @@ public class AgentGroupConfiguration {
      *            computed (default {@code true}); today the structure is always
      *            computed inline
      * @param merge
-     *            how the results are merged (not available yet)
+     *            how the results are merged: {@code strategy}
+     *            {@code MODERATOR_SYNTHESIS} (default: the moderator synthesizes
+     *            the results in document order) or {@code CONCATENATE} (the results
+     *            in document order are the answer, with no model call)
      * @param maxCostPerUnit
-     *            dollar ceiling for one chapter (not available yet)
+     *            dollar bound on one chapter over all its attempts (default 0.40,
+     *            above 0); a chapter that reaches it gets no further attempt
      * @param onUnitFailure
-     *            {@code NOTE_GAP} or {@code FAIL} (not available yet)
+     *            {@code NOTE_GAP} (default: the merge names the missing chapter) or
+     *            {@code FAIL} (the discussion fails)
      * @param retryOnOtherMember
-     *            whether a failed chapter is retried once on another member (not
-     *            available yet)
+     *            whether a failed chapter is retried once on another member
+     *            (default {@code true})
      * @since 6.7.0
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -226,7 +255,10 @@ public class AgentGroupConfiguration {
         public record Split(String strategy, Integer pagesPerUnit, Integer maxUnitTokens, Integer minUnitTokens, Integer maxUnits) {
         }
 
-        /** How chapter results are merged (WP 3.3; not available yet). */
+        /**
+         * How chapter results are merged (WP 3.3). {@code HIERARCHICAL} and
+         * {@code maxInputTokens} are not available yet.
+         */
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public record Merge(String strategy, Integer maxInputTokens) {
         }
@@ -952,6 +984,57 @@ public class AgentGroupConfiguration {
     }
 
     /**
+     * Whether members may hand files of their own conversations to the discussion
+     * with the {@code shareWithGroup} tool (WP 3.4). See {@link AttachmentConfig}.
+     * <p>
+     * <b>A switch, not a defaults block:</b> {@code null} means the tool is never
+     * assembled, and so does a block whose {@code allowMemberSharing} is not
+     * {@code true}.
+     *
+     * @since 6.7.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private AttachmentConfig attachmentConfig;
+
+    public AttachmentConfig getAttachmentConfig() {
+        return attachmentConfig;
+    }
+
+    public void setAttachmentConfig(AttachmentConfig attachmentConfig) {
+        this.attachmentConfig = attachmentConfig;
+    }
+
+    /**
+     * The {@code attachmentConfig} block (WP 3.4): members sharing files with the
+     * discussion. Boxed and nullable like {@link DocumentSplitConfig}, so a group
+     * that sets nothing saves byte-identical.
+     * <p>
+     * {@code null}: the {@code shareWithGroup} tool is never assembled. Non-null
+     * with {@code allowMemberSharing != true}: still not assembled. Even then the
+     * member agent's own {@code documents.sharing.delegation} must be on — the
+     * stricter of the two wins.
+     *
+     * @param allowMemberSharing
+     *            {@code true} offers members the tool; anything else does not
+     * @param maxSharedPerDiscussion
+     *            how many files members may share with one discussion in total
+     *            (default 20, at least 1, at most
+     *            {@code eddi.documents.sharing.max-shared-per-discussion})
+     * @since 6.7.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record AttachmentConfig(Boolean allowMemberSharing, Integer maxSharedPerDiscussion) {
+
+        /** The cap when {@code maxSharedPerDiscussion} is unset. */
+        public static final int DEFAULT_MAX_SHARED_PER_DISCUSSION = 20;
+
+        /** Whether the block turns member sharing on. */
+        public boolean sharingAllowed() {
+            return Boolean.TRUE.equals(allowMemberSharing);
+        }
+    }
+
+    /**
      * A member of the group. Members can be individual agents, nested groups, or
      * humans (I6).
      * <p>
@@ -1085,7 +1168,13 @@ public class AgentGroupConfiguration {
      *            they are recorded, not budgeted
      * @param escalateTo
      *            principal id that {@link FacilitatorMove#ESCALATE_HUMAN} pauses
-     *            for — required at save time when that move is allowed
+     *            for — required at save time when that move is allowed. They are
+     *            shown a question written from the transcript, so while the move is
+     *            allowed the discussion counts as one other people read from its
+     *            start, unless they started it themselves: its member agents then
+     *            use nothing that is the starter's own (personal memories, library,
+     *            linked accounts). Not while the group runs as a GROUP member of
+     *            another discussion, where the move is refused
      */
     public record FacilitatorConfig(boolean enabled, String agentId, List<FacilitatorMove> allowedMoves,
             FacilitatorCheckpoint checkAfter, int maxMovesPerDiscussion, String escalateTo) {
@@ -1140,6 +1229,8 @@ public class AgentGroupConfiguration {
         /**
          * Pause the discussion for input from the configured {@code escalateTo}
          * principal, carrying the facilitator's question (I6 pending-input machinery).
+         * Not offered while the group runs as a GROUP member's turn of another
+         * discussion, which cannot pause.
          */
         ESCALATE_HUMAN
     }
@@ -2077,11 +2168,45 @@ public class AgentGroupConfiguration {
         }
 
         /**
+         * How much of what the caller has left under its cost ceiling one delegation is
+         * handed, from above 0 to 1. The rest stays with the caller: a delegate that
+         * times out keeps its allowance, and with 1 the caller's turn ends right there.
+         * Ignored when no ceiling applies. Values outside the range fall back to the
+         * default.
+         */
+        private double delegationBudgetShare = DEFAULT_DELEGATION_BUDGET_SHARE;
+
+        public static final double DEFAULT_DELEGATION_BUDGET_SHARE = 0.8;
+
+        public double getDelegationBudgetShare() {
+            return delegationBudgetShare > 0.0 && delegationBudgetShare <= 1.0 ? delegationBudgetShare : DEFAULT_DELEGATION_BUDGET_SHARE;
+        }
+
+        public void setDelegationBudgetShare(double delegationBudgetShare) {
+            this.delegationBudgetShare = delegationBudgetShare;
+        }
+
+        /**
          * Agent IDs this agent may delegate to via {@code converse_with_agent}.
          * {@code null} or empty means "any deployed agent" (the previous, unrestricted
          * behavior).
          */
         private List<String> allowedDelegationTargets;
+
+        /**
+         * Group ids this group's members may start a discussion with through
+         * {@code delegate_to_group}. {@code null} or empty means <em>none</em>: the
+         * tool is not assembled at all. Unlike {@link #allowedDelegationTargets},
+         * absence never means "any" — starting a whole discussion is a larger step than
+         * consulting one agent, so it is offered only for groups named here.
+         * <p>
+         * Bounded at save by {@link #MAX_ALLOWED_GROUP_TARGETS}. A configuration stored
+         * before the field existed has none, and so keeps working as before: no tool.
+         */
+        private List<String> allowedGroupTargets;
+
+        /** How many entries {@link #allowedGroupTargets} may hold, checked at save. */
+        public static final int MAX_ALLOWED_GROUP_TARGETS = 50;
 
         /** Allowed LLM providers for created agents. Null = inherit parent. */
         private List<String> allowedProviders;
@@ -2156,6 +2281,12 @@ public class AgentGroupConfiguration {
         }
         public void setAllowedDelegationTargets(List<String> allowedDelegationTargets) {
             this.allowedDelegationTargets = allowedDelegationTargets;
+        }
+        public List<String> getAllowedGroupTargets() {
+            return allowedGroupTargets;
+        }
+        public void setAllowedGroupTargets(List<String> allowedGroupTargets) {
+            this.allowedGroupTargets = allowedGroupTargets;
         }
         public List<String> getAllowedProviders() {
             return allowedProviders;

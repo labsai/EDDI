@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.Capability;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.utils.RestUtilities;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -112,6 +113,10 @@ public class CapabilityRegistryService {
      * </p>
      */
     void onStartup(@Observes StartupEvent event) {
+        OrgJobs.run("startup:CapabilityRegistryService.onStartup", () -> onStartupBound(event));
+    }
+
+    private void onStartupBound(StartupEvent event) {
         populateFromStore();
     }
 

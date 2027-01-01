@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.PeerBinding;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
@@ -286,7 +287,7 @@ class A2AToolsProvider implements ToolSourceProvider {
                 egressGate.recordSent(memory, outcome, "a2a", destinationOf(peer));
                 a2aToolProviderManager.countOutboundFiles(outcome.files().size());
             }
-            return result.text();
+            return result.sent() ? ToolExecutionService.answerOfRemote(result.text()) : result.text();
         }, true);
     }
 

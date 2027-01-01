@@ -307,7 +307,7 @@ test.describe("Orphans Page", () => {
   test("shows orphan resources from MSW mock data", async ({ page }) => {
     // MSW returns 5 orphan resources
     await expect(
-      page.getByText(/orphan/i).first()
+      page.getByText(/unused resource/i).first()
     ).toBeVisible({ timeout: 5000 });
   });
 });

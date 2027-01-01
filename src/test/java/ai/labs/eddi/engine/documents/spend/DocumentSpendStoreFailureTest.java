@@ -112,6 +112,7 @@ class DocumentSpendStoreFailureTest {
         when(rows.next()).thenReturn(true);
         when(rows.getDouble(1)).thenReturn(0.5);
         when(rows.getLong(2)).thenReturn(1L);
+        when(upsert.executeUpdate()).thenReturn(1);
         when(delete.executeUpdate()).thenThrow(new SQLException("lock timeout"));
         @SuppressWarnings("unchecked")
         Instance<DataSource> instance = mock(Instance.class);

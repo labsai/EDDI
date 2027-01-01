@@ -1114,6 +1114,7 @@ class DynamicAgentToolsTest {
             // conversation the bound user owns.
             var ownSnapshot = new ConversationMemorySnapshot();
             ownSnapshot.setUserId(USER_ID);
+            ownSnapshot.setAgentId(AGENT_ID);
             lenient().when(conversationService.getConversationMemorySnapshot(anyString())).thenReturn(ownSnapshot);
             tool = new ConverseWithAgentTool(conversationService, USER_ID);
         }

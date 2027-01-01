@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
@@ -31,9 +32,6 @@ import java.util.function.DoubleSupplier;
  */
 final class LoopSideCallSpend {
 
-    /** Refusal reason: the conversation's cost ceiling is reached. */
-    static final String CONVERSATION_CEILING = "conversation_ceiling";
-
     /** Refusal reason: the tenant budget refuses (or could not be checked). */
     static final String TENANT_BUDGET = "tenant_budget";
 
@@ -50,8 +48,11 @@ final class LoopSideCallSpend {
     static String refusal(IConversationMemory memory, TenantQuotaService tenantQuotaService, double unsettled) {
         if (memory != null) {
             OptionalDouble ceiling = LlmSpendGate.effectiveCeiling(memory);
-            if (LlmSpendGate.ceilingApplies(ceiling) && LlmSpendGate.conversationCost(memory) + unsettled >= ceiling.getAsDouble()) {
-                return CONVERSATION_CEILING;
+            if (LlmSpendGate.ceilingApplies(ceiling)) {
+                double spent = LlmSpendGate.committedSpend(memory) + unsettled;
+                if (spent >= ceiling.getAsDouble()) {
+                    return LlmSpendGate.ceilingRefusal(ceiling.getAsDouble(), spent).reason();
+                }
             }
         }
         if (tenantQuotaService == null) {
@@ -59,7 +60,8 @@ final class LoopSideCallSpend {
         }
         try {
             return tenantQuotaService
-                    .checkCostBudget(tenantQuotaService.getDefaultTenantId(), Math.max(0.0, LlmSpendGate.unmeteredStepCost(memory) + unsettled))
+                    .checkCostBudget(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()),
+                            Math.max(0.0, LlmSpendGate.unmeteredStepCost(memory) + unsettled))
                     .allowed() ? null : TENANT_BUDGET;
         } catch (RuntimeException e) {
             // Fail closed, as every other tenant check.

@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
+import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.mail.PlainTextMailRenderer;
@@ -37,6 +38,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -59,6 +62,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -106,6 +110,32 @@ class EmailChannelPiecesTest {
         }
 
         @Test
+        @DisplayName("a consulted agent's id is one-off, reserved, memory-less, and names its integration but no sender")
+        void consultIdentity() {
+            String first = EmailUserIdentity.consult("int1");
+            String second = EmailUserIdentity.consult("int1");
+            assertTrue(first.startsWith("email-consult:int1:"), first);
+            assertNotEquals(first, second, "one-off");
+            assertTrue(ReservedPrincipals.isReserved(first), "no signed-in user may carry it");
+            assertTrue(ReservedPrincipals.hasNoPersistentMemory(first));
+            assertTrue(EmailUserIdentity.isConsultIdentity(first));
+            assertFalse(EmailUserIdentity.isEmailIdentity(first), "not a sender: no reply, no pause notice is ever addressed to it");
+            assertTrue(EmailUserIdentity.originatesFromEmail(first));
+            assertEquals(Optional.of("int1"), EmailUserIdentity.integrationIdOf(first));
+            assertEquals(Optional.of("int1"), EmailUserIdentity.integrationIdOf("email:int1:alice@x.com"));
+            assertEquals(Optional.of("int1"), EmailUserIdentity.integrationIdOf("email:int1"));
+            assertEquals(Optional.empty(), EmailUserIdentity.integrationIdOf(EmailUserIdentity.anonymous()));
+            assertEquals(Optional.empty(), EmailUserIdentity.addressOf(first));
+            String keyed = EmailUserIdentity.consult("int1", "alice@x.com");
+            assertEquals(keyed, EmailUserIdentity.consult("int1", "alice@x.com"), "an address keeps one consult identity per integration");
+            assertNotEquals(keyed, EmailUserIdentity.consult("int2", "alice@x.com"));
+            assertFalse(keyed.contains("alice"), "the address is hashed");
+            assertTrue(ReservedPrincipals.hasNoPersistentMemory(keyed));
+            assertTrue(EmailUserIdentity.originatesFromEmail("email-thread:int1:abc"));
+            assertTrue(ReservedPrincipals.isReserved("email-thread:int1:abc"));
+        }
+
+        @Test
         @DisplayName("thread identities (email v2 plan §9.2): reserved, memory-less, bound to one integration and one thread")
         void threadIdentities() {
             String thread = EmailUserIdentity.thread("int1", "<root@x.com>");
@@ -124,6 +154,12 @@ class EmailChannelPiecesTest {
             assertFalse(EmailUserIdentity.isThreadIdentityOf(thread, "int"), "another integration's id that starts the same way");
             assertFalse(EmailUserIdentity.isThreadIdentityOf(EmailUserIdentity.thread("int12", "<root@x.com>"), "int1"));
             assertFalse(EmailUserIdentity.isThreadIdentityOf("email-thread:int1:not-a-digest", "int1"));
+            String answer = EmailUserIdentity.sendOut("int1", "<sent@x.com>");
+            assertTrue(EmailUserIdentity.isSendOutIdentityOf(answer, "int1"));
+            assertFalse(EmailUserIdentity.isSendOutIdentityOf(answer, "int"), "another integration's id that starts the same way");
+            assertFalse(EmailUserIdentity.isSendOutIdentityOf(EmailUserIdentity.sendOut("int12", "<sent@x.com>"), "int1"));
+            assertFalse(EmailUserIdentity.isSendOutIdentityOf(thread, "int1"));
+            assertFalse(EmailUserIdentity.isThreadIdentityOf(answer, "int1"), "reply audience logic keeps treating it as no thread");
             assertFalse(EmailUserIdentity.isThreadIdentityOf(EmailUserIdentity.perSender("int1", "alice@x.com"), "int1"));
             assertEquals(Optional.empty(), EmailUserIdentity.addressOf(thread), "names no address");
         }
@@ -180,8 +216,14 @@ class EmailChannelPiecesTest {
             assertFalse(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.BUDGET, now.plusSeconds(60)));
             assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.THROTTLED, now));
 
-            verify(mailer, times(2)).send(any(), anyList());
-            assertEquals(2, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE && r.state() == State.SENT).count());
+            assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.FAILED, now));
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer, times(3)).send(sent.capture(), anyList());
+            String text = new String(sent.getAllValues().get(2).mime(), StandardCharsets.UTF_8);
+            assertTrue(text.contains("could not process a mail"), text);
+            assertFalse(text.contains("stopped taking mail"), text);
+            assertEquals(3, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE && r.state() == State.SENT).count());
             assertTrue(ledger.all().stream().allMatch(r -> "ops@contoso.com".equals(r.recipient())), "outside the sender's domain: not mailed");
         }
 
@@ -206,6 +248,7 @@ class EmailChannelPiecesTest {
             verify(mailer).send(sent.capture(), anyList());
             String text = new String(sent.getValue().mime(), StandardCharsets.UTF_8);
             assertTrue(text.contains("2026-11-23T14:00"), text);
+            assertTrue(text.contains("1 is waiting for a decision"), "one held mail: singular - " + text);
             assertFalse(text.contains("7 day(s)"), text);
         }
 
@@ -264,6 +307,27 @@ class EmailChannelPiecesTest {
         }
 
         @Test
+        @DisplayName("an unconfirmed send-out: the notice says the mail may have gone out and that mail keeps being processed")
+        void unconfirmedSendOut() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), new InMemoryEmailMessageLedger(),
+                    new SimpleMeterRegistry(), Optional.empty(), Duration.ofDays(30));
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "ops@contoso.com"));
+
+            assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.SENDOUT_UNCONFIRMED, Instant.now()));
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer, times(1)).send(sent.capture(), anyList());
+            String text = new String(sent.getValue().mime(), StandardCharsets.UTF_8).replaceAll("=?\\R", " ");
+            assertTrue(text.contains("send-out unconfirmed"), text);
+            assertTrue(text.contains("Mail keeps being processed"), text);
+        }
+
+        @Test
         @DisplayName("without a system mailer the notice is a log line only")
         void noMailer() throws Exception {
             SystemMailer mailer = mock(SystemMailer.class);
@@ -307,15 +371,45 @@ class EmailChannelPiecesTest {
             when(usersInstance.get()).thenReturn(users);
             var participant = new EmailIdentityGdprParticipant(instance, directory, ledger, new EmailLedgerGdprParticipant(ledger, usersInstance));
 
-            assertEquals(Set.of("email:current:alice@x.com", "email:deleted-since:alice@x.com"), participant.emailUserIdsOf("Alice@X.com"));
-            assertEquals(4, participant.erase("alice@x.com"));
+            String consultedCurrent = EmailUserIdentity.consult("current", "alice@x.com");
+            String consultedDeleted = EmailUserIdentity.consult("deleted-since", "alice@x.com");
+            assertEquals(Set.of("email:current:alice@x.com", consultedCurrent, "email:deleted-since:alice@x.com", consultedDeleted),
+                    participant.emailUserIdsOf("Alice@X.com"), "the conversations of the agents her mail consulted too");
+            String spelled = "\"a\\lice\"@x.com";
+            assertTrue(
+                    participant.emailUserIdsOf(spelled).containsAll(Set.of("email:current:" + spelled, EmailUserIdentity.consult("current", spelled),
+                            "email:current:\"alice\"@x.com", "email:current:alice@x.com")),
+                    "and the spelling the request uses");
+            var quotedRows = new InMemoryEmailMessageLedger();
+            quotedRows.insertIfAbsent(new LedgerEntry("r2", "earlier", Kind.TRIGGER, Direction.IN, "<q@x.com>", null, null, "in:2",
+                    "\"alice\"@x.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            assertTrue(new EmailIdentityGdprParticipant(instance, directory, quotedRows, new EmailLedgerGdprParticipant(quotedRows, usersInstance))
+                    .emailUserIdsOf("alice@x.com").contains("email:earlier:\"alice\"@x.com"), "and one mail came in under");
+            assertEquals(8, participant.erase("alice@x.com"));
+            verify(service).deleteUserData(consultedCurrent);
+            verify(service).deleteUserData(consultedDeleted);
+            assertTrue(participant.emailUserIdsOf(consultedCurrent).isEmpty(), "a consult identity is not expanded");
             verify(service).deleteUserData("email:current:alice@x.com");
             verify(service).deleteUserData("email:deleted-since:alice@x.com");
             assertTrue(participant.emailUserIdsOf("email:current:alice@x.com").isEmpty(), "an email identity is not expanded again");
             assertTrue(participant.emailUserIdsOf("alice").isEmpty());
 
+            when(result.outstanding()).thenReturn(List.of("vectors of a knowledge base"));
+            assertEquals(List.of("vectors of a knowledge base"), participant.eraseReporting("alice@x.com").outstanding(),
+                    "what a nested erasure still owes, once");
+
             when(result.failedSteps()).thenReturn(List.of("conversations"));
-            assertThrows(IllegalStateException.class, () -> participant.erase("alice@x.com"), "an incomplete nested erasure is reported");
+            var partly = assertThrows(IGdprParticipant.PartlyErasedException.class, () -> participant.eraseReporting("alice@x.com"),
+                    "an incomplete nested erasure is reported");
+            assertEquals(List.of("vectors of a knowledge base"), partly.outstanding(), "and what is owed with it");
+
+            // One identity's erasure throws: the others are erased all the same.
+            when(result.failedSteps()).thenReturn(List.of());
+            doThrow(new IllegalStateException("down")).when(service).deleteUserData("email:current:alice@x.com");
+            clearInvocations(service);
+            partly = assertThrows(IGdprParticipant.PartlyErasedException.class, () -> participant.eraseReporting("alice@x.com"));
+            assertEquals(List.of("vectors of a knowledge base"), partly.outstanding());
+            verify(service, times(4)).deleteUserData(anyString());
         }
 
         @Test
@@ -349,7 +443,8 @@ class EmailChannelPiecesTest {
             assertEquals(null, participant.export("alice@x.com"));
             verify(service, never()).deleteUserData(anyString());
             verify(service, never()).exportUserData(anyString());
-            assertEquals(Set.of("email:current:bob@x.com"), participant.emailUserIdsOf("bob@x.com"));
+            assertEquals(Set.of("email:current:bob@x.com", EmailUserIdentity.consult("current", "bob@x.com")),
+                    participant.emailUserIdsOf("bob@x.com"));
         }
 
         @Test
@@ -412,7 +507,9 @@ class EmailChannelPiecesTest {
                     instanceOf(conversationService),
                     instanceOf(audit));
 
-            assertEquals(Set.of("email:int1:alice@x.com"), participant.emailUserIdsOf("alice@x.com"), "never the shared thread identity");
+            assertEquals(Set.of("email:int1:alice@x.com", EmailUserIdentity.consult("int1", "alice@x.com")),
+                    participant.emailUserIdsOf("alice@x.com"),
+                    "the sender's own and consulted-agent identities, never the shared thread identity");
             assertEquals(Map.of("conv-started", "int1", "conv-copied", "int1"), participant.threadConversationsOf("alice@x.com"));
 
             @SuppressWarnings("unchecked")
@@ -490,6 +587,31 @@ class EmailChannelPiecesTest {
             var order = inOrder(purge, service);
             order.verify(purge).purge("conv-t");
             order.verify(service).deleteUserData("email:int1:alice@x.com");
+        }
+
+        @Test
+        @DisplayName("a send-out answer's conversation is reached through the ledger, only as that integration's own send-out identity")
+        void sendOutAnswerConversations() throws Exception {
+            EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+            var ledger = new InMemoryEmailMessageLedger();
+            Instant now = Instant.now();
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<a1@x.com>", "conv-answer", null, "in:1",
+                    "jane@x.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            ledger.insertIfAbsent(new LedgerEntry("in-2", "int1", Kind.TRIGGER, Direction.IN, "<a2@x.com>", "conv-other", null, "in:2",
+                    "jane@x.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var answer = new ConversationMemorySnapshot();
+            answer.setUserId(EmailUserIdentity.sendOut("int1", "<sent@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-answer")).thenReturn(answer);
+            var other = new ConversationMemorySnapshot();
+            other.setUserId(EmailUserIdentity.sendOut("int2", "<sent@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-other")).thenReturn(other);
+            GdprComplianceService service = mock(GdprComplianceService.class);
+            var participant = new EmailIdentityGdprParticipant(instanceOf(service), directory, ledger,
+                    new EmailLedgerGdprParticipant(ledger, null, instanceOf(store)), instanceOf(store), null, null, null);
+
+            assertEquals(Map.of("conv-answer", "int1"), participant.threadConversationsOf("jane@x.com"),
+                    "another integration's send-out identity is not this address's conversation");
         }
 
         @Test
@@ -623,6 +745,39 @@ class EmailChannelPiecesTest {
             @SuppressWarnings("unchecked")
             var bob = (Map<String, Object>) participant.export("bob@x.com");
             return String.valueOf(bob == null ? null : bob.get("threadConversations"));
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = State.class, names = {"SENT", "FAILED"})
+        @DisplayName("export: a recipient stored with a quoted local part is the reply's To, and is not exported one that bounced")
+        void exportsQuotedRecipient(State state) throws Exception {
+            var ledger = new InMemoryEmailMessageLedger();
+            Instant now = Instant.now();
+            Instant later = now.plus(Duration.ofDays(30));
+            String quoted = "\"alice\"@x.com";
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<m1@x.com>", "conv-t", null, "in:1", quoted,
+                    State.DONE, 1, null, null, null, null, now, now, later));
+            ledger.insertIfAbsent(new LedgerEntry("out-1", "int1", Kind.REPLY, Direction.OUT, "<eddi.1@x.com>", "conv-t", "in-1|reply|0", "reply:1",
+                    quoted, state, 1, null, null, null, state == State.FAILED ? "BOUNCED: 5.1.1" : null, now, now, later));
+            ledger.addReplyRecipients(List.of(new ReplyRecipient("out-1", "int1", "conv-t", quoted, RecipientRole.TO, now, later)));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var memory = new ConversationMemorySnapshot();
+            memory.setUserId(EmailUserIdentity.thread("int1", "<m1@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-t")).thenReturn(memory);
+            IConversationService conversationService = mock(IConversationService.class);
+            var shared = new SimpleConversationMemorySnapshot();
+            shared.getConversationOutputs().add(step("Alice asks", "<m1@x.com>", "Ships Monday."));
+            when(conversationService.readConversation(eq("conv-t"), any(), any(), anyList())).thenReturn(shared);
+            var participant = new EmailIdentityGdprParticipant(instanceOf(mock(GdprComplianceService.class)), mock(EmailIntegrationDirectory.class),
+                    ledger, new EmailLedgerGdprParticipant(ledger, null, instanceOf(store)), instanceOf(store), null,
+                    instanceOf(conversationService), null);
+
+            @SuppressWarnings("unchecked")
+            var alice = (Map<String, Object>) participant.export("alice@x.com");
+            String exported = String.valueOf(alice.get("threadConversations"));
+            assertTrue(exported.contains("Alice asks"), exported);
+            assertEquals(state == State.SENT, exported.contains("Ships Monday."), exported);
+            assertEquals(state == State.SENT, exported.contains("role=TO"), exported);
         }
 
         @SuppressWarnings("unchecked")

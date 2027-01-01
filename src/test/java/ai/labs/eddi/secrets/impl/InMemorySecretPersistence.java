@@ -3,20 +3,24 @@
  */
 package ai.labs.eddi.secrets.impl;
 
+import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 import ai.labs.eddi.secrets.persistence.PersistenceException;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A persistence that actually stores things, so a write can be followed by a
@@ -51,6 +55,9 @@ final class InMemorySecretPersistence implements ISecretPersistence {
      */
     RuntimeException metaReadFailure;
 
+    /** When set, the next {@link #getMetaValue} of this key fails, once. */
+    String failNextMetaReadOf;
+
     /**
      * When set, the next {@link #getMetaValue} of this key reports "absent" even
      * though a value is stored — the read-then-create window another node's first
@@ -67,8 +74,25 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     /** The key {@link #metaWriteFailure} applies to; null = every key. */
     String metaWriteFailureKey;
 
-    /** When true, the double behaves like a store that keeps no metadata at all. */
+    /** When true, the double is a store that by its type keeps no metadata. */
     boolean noMetadata;
+
+    /**
+     * Metadata entries that exist and hold no text, as MongoDB can: reading one
+     * fails, insert-if-absent leaves it, a write or a delete ends it.
+     */
+    final Set<String> damagedMeta = new HashSet<>();
+
+    /** Turns the stored entry into one that holds no text. */
+    void damageMeta(String key) {
+        meta.remove(key);
+        damagedMeta.add(key);
+    }
+
+    @Override
+    public boolean keepsMetadata() {
+        return !noMetadata;
+    }
 
     /**
      * Runs once, immediately after the next {@link #findSecret} has taken its copy
@@ -101,10 +125,14 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     }
 
     static EncryptedSecret copyOf(EncryptedSecret s) {
-        return new EncryptedSecret(s.getId(), s.getTenantId(), s.getKeyName(), s.getEncryptedValue(), s.getIv(), s.getDekId(), s.getChecksum(),
-                s.getDescription(), s.getAllowedAgents() == null ? null : List.copyOf(s.getAllowedAgents()),
-                s.getAllowedHosts() == null ? null : List.copyOf(s.getAllowedHosts()), s.getCreatedAt(), s.getLastAccessedAt(),
+        EncryptedSecret copy = new EncryptedSecret(s.getId(), s.getTenantId(), s.getKeyName(), s.getEncryptedValue(), s.getIv(), s.getDekId(),
+                s.getChecksum(), s.getDescription(), s.getAllowedAgents() == null ? null : SecretMetadata.copyOf(s.getAllowedAgents()),
+                s.getAllowedHosts() == null ? null : SecretMetadata.copyOf(s.getAllowedHosts()), s.getCreatedAt(), s.getLastAccessedAt(),
                 s.getLastRotatedAt());
+        copy.setAllowedAgentsTag(s.getAllowedAgentsTag());
+        copy.setAllowedHostsTag(s.getAllowedHostsTag());
+        copy.setUnreadableFields(s.getUnreadableFields());
+        return copy;
     }
 
     static EncryptedDek copyOf(EncryptedDek d) {
@@ -122,14 +150,17 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         EncryptedSecret written = copyOf(secret);
         if (existing != null) {
             written.setCreatedAt(existing.getCreatedAt());
+            // As both production stores: a list that is kept keeps its tag.
             if (secret.getAllowedAgents() == null) {
                 written.setAllowedAgents(existing.getAllowedAgents());
+                written.setAllowedAgentsTag(existing.getAllowedAgentsTag());
             }
             if (secret.getDescription() == null) {
                 written.setDescription(existing.getDescription());
             }
             if (secret.getAllowedHosts() == null) {
                 written.setAllowedHosts(existing.getAllowedHosts());
+                written.setAllowedHostsTag(existing.getAllowedHostsTag());
             }
         } else if (secret.getAllowedAgents() == null) {
             written.setAllowedAgents(List.of(SecretMetadata.WILDCARD_AGENT));
@@ -211,47 +242,186 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     Runnable beforeUpdateIfPresent;
 
     @Override
-    public boolean updateSecretIfPresent(EncryptedSecret secret) {
+    public Optional<EncryptedSecret> updateSecretIfPresent(EncryptedSecret secret) {
         if (beforeUpdateIfPresent != null) {
             beforeUpdateIfPresent.run();
         }
-        if (!secrets.containsKey(key(secret.getTenantId(), secret.getKeyName()))) {
-            return false;
+        EncryptedSecret stored = secrets.get(key(secret.getTenantId(), secret.getKeyName()));
+        if (stored == null) {
+            return Optional.empty();
         }
+        EncryptedSecret replaced = copyOf(stored);
         upsertSecret(secret);
-        return true;
+        loseAcknowledgement();
+        return Optional.of(replaced);
     }
 
     @Override
-    public boolean updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description) {
+    public Optional<EncryptedSecret> updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
+                                                       String allowedAgentsTag) {
         updateSecretGrantCalls++;
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null) {
-            return false;
+            return Optional.empty();
         }
+        EncryptedSecret replaced = copyOf(stored);
         stored.setAllowedAgents(allowedAgents == null ? null : List.copyOf(allowedAgents));
         stored.setDescription(description);
-        return true;
+        stored.setAllowedAgentsTag(allowedAgentsTag);
+        loseAcknowledgement();
+        return Optional.of(replaced);
     }
 
+    /**
+     * Thrown once by the next write of a secret's lists, after it is stored — an
+     * acknowledgement that got lost.
+     */
+    RuntimeException loseNextAcknowledgement;
+
+    private void loseAcknowledgement() {
+        RuntimeException lost = loseNextAcknowledgement;
+        loseNextAcknowledgement = null;
+        if (lost != null) {
+            throw lost;
+        }
+    }
+
+    /** Runs once, at the start of the next {@link #bindSecretGrantTag}. */
+    Runnable beforeNextBindTag;
+
+    int bindTagCalls;
+
+    /** Thrown by every {@link #bindSecretGrantTag} while set. */
+    RuntimeException bindTagFailure;
+
     @Override
-    public boolean updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts) {
+    public boolean bindSecretGrantTag(String tenantId, String keyName, VaultGrantBinding.Field field, List<String> listAsRead, String tagAsRead,
+                                      String newTag) {
+        bindTagCalls++;
+        if (bindTagFailure != null) {
+            throw bindTagFailure;
+        }
+        Runnable hook = beforeNextBindTag;
+        beforeNextBindTag = null;
+        if (hook != null) {
+            hook.run();
+        }
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null) {
             return false;
         }
-        stored.setAllowedHosts(allowedHosts == null ? List.of() : List.copyOf(allowedHosts));
+        if (field == VaultGrantBinding.Field.AGENTS) {
+            if (!SecretMetadata.sameGrant(stored.getAllowedAgents(), listAsRead) || !Objects.equals(stored.getAllowedAgentsTag(), tagAsRead)) {
+                return false;
+            }
+            stored.setAllowedAgentsTag(newTag);
+        } else {
+            if (!sameHosts(stored.getAllowedHosts(), listAsRead) || !Objects.equals(stored.getAllowedHostsTag(), tagAsRead)) {
+                return false;
+            }
+            stored.setAllowedHostsTag(newTag);
+        }
         return true;
     }
 
+    /** Runs once, at the start of the next {@link #confirmSecretGrantTags}. */
+    Runnable beforeNextConfirm;
+
     @Override
-    public boolean updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents, List<String> allowedAgents,
-                                                String description) {
+    public boolean confirmSecretGrantTags(String tenantId, String keyName, List<String> agentsAsRead, String agentsTagAsRead,
+                                          String newAgentsTag, List<String> hostsAsRead, String hostsTagAsRead, String newHostsTag) {
+        Runnable hook = beforeNextConfirm;
+        beforeNextConfirm = null;
+        if (hook != null) {
+            hook.run();
+        }
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
-        if (stored == null || !SecretMetadata.sameGrant(stored.getAllowedAgents(), expectedAllowedAgents)) {
+        if (stored == null || !SecretMetadata.sameGrant(stored.getAllowedAgents(), agentsAsRead)
+                || !sameHosts(stored.getAllowedHosts(), hostsAsRead) || !Objects.equals(stored.getAllowedAgentsTag(), agentsTagAsRead)
+                || !Objects.equals(stored.getAllowedHostsTag(), hostsTagAsRead)) {
             return false;
         }
-        return updateSecretGrant(tenantId, keyName, allowedAgents, description != null ? description : stored.getDescription());
+        stored.setAllowedAgentsTag(newAgentsTag);
+        stored.setAllowedHostsTag(newHostsTag);
+        Runnable after = afterNextConfirm;
+        afterNextConfirm = null;
+        if (after != null) {
+            after.run();
+        }
+        return true;
+    }
+
+    /** Runs once, right after the next confirmation that was written. */
+    Runnable afterNextConfirm;
+
+    @Override
+    public Optional<EncryptedSecret> updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                                         List<String> allowedHosts, String allowedHostsTag) {
+        EncryptedSecret stored = secrets.get(key(tenantId, keyName));
+        if (stored == null || !sameHosts(stored.getAllowedHosts(), expectedAllowedHosts)) {
+            return Optional.empty();
+        }
+        return updateSecretAllowedHosts(tenantId, keyName, allowedHosts, allowedHostsTag);
+    }
+
+    /**
+     * When set, the next {@link #findDek(String, int)} throws it — a store that is
+     * briefly unreachable.
+     */
+    RuntimeException failNextFindDek;
+
+    private static boolean sameHosts(List<String> left, List<String> right) {
+        return new HashSet<>(left == null ? List.<String>of() : left).equals(new HashSet<>(right == null ? List.<String>of() : right));
+    }
+
+    /**
+     * What a node from before grant tags, or anybody with database access, does:
+     * changes a list and leaves its tag as it was.
+     */
+    void writeListWithoutTag(String tenantId, String keyName, VaultGrantBinding.Field field, List<String> list) {
+        EncryptedSecret stored = secrets.get(key(tenantId, keyName));
+        if (field == VaultGrantBinding.Field.AGENTS) {
+            stored.setAllowedAgents(list);
+        } else {
+            stored.setAllowedHosts(list);
+        }
+    }
+
+    /** Removes both tags of a row: the shape of a row from before tags existed. */
+    void stripTags(String tenantId, String keyName) {
+        EncryptedSecret stored = secrets.get(key(tenantId, keyName));
+        stored.setAllowedAgentsTag(null);
+        stored.setAllowedHostsTag(null);
+    }
+
+    /** The stored row itself, not a copy: for assertions and for tampering. */
+    EncryptedSecret stored(String tenantId, String keyName) {
+        return secrets.get(key(tenantId, keyName));
+    }
+
+    @Override
+    public Optional<EncryptedSecret> updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
+        EncryptedSecret stored = secrets.get(key(tenantId, keyName));
+        if (stored == null) {
+            return Optional.empty();
+        }
+        EncryptedSecret replaced = copyOf(stored);
+        stored.setAllowedHosts(allowedHosts == null ? List.of() : List.copyOf(allowedHosts));
+        stored.setAllowedHostsTag(allowedHostsTag);
+        loseAcknowledgement();
+        return Optional.of(replaced);
+    }
+
+    @Override
+    public Optional<EncryptedSecret> updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents,
+                                                                  List<String> allowedAgents,
+                                                                  String description, String allowedAgentsTag) {
+        EncryptedSecret stored = secrets.get(key(tenantId, keyName));
+        if (stored == null || !SecretMetadata.sameGrant(stored.getAllowedAgents(), expectedAllowedAgents)) {
+            return Optional.empty();
+        }
+        return updateSecretGrant(tenantId, keyName, allowedAgents, description != null ? description : stored.getDescription(),
+                allowedAgentsTag);
     }
 
     @Override
@@ -323,6 +493,11 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     @Override
     public Optional<EncryptedDek> findDek(String tenantId, int generation) {
         findDekCalls++;
+        RuntimeException failure = failNextFindDek;
+        failNextFindDek = null;
+        if (failure != null) {
+            throw failure;
+        }
         return Optional.ofNullable(deks.get(dekKey(tenantId, generation))).map(InMemorySecretPersistence::copyOf);
     }
 
@@ -347,9 +522,16 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         if (metaReadFailure != null) {
             throw metaReadFailure;
         }
+        if (key.equals(failNextMetaReadOf)) {
+            failNextMetaReadOf = null;
+            throw new PersistenceException("store unreachable");
+        }
         if (key.equals(hideMetaOnceFor)) {
             hideMetaOnceFor = null;
             return null;
+        }
+        if (damagedMeta.contains(key)) {
+            throw new DamagedMetadataException(key);
         }
         return noMetadata ? null : meta.get(key);
     }
@@ -360,6 +542,7 @@ final class InMemorySecretPersistence implements ISecretPersistence {
             throw metaWriteFailure;
         }
         if (!noMetadata) {
+            damagedMeta.remove(key);
             meta.put(key, value);
         }
     }
@@ -391,6 +574,9 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         if (noMetadata) {
             return null;
         }
+        if (damagedMeta.contains(key)) {
+            throw new DamagedMetadataException(key);
+        }
         meta.putIfAbsent(key, value);
         return meta.get(key);
     }
@@ -405,6 +591,7 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         if (failure != null) {
             throw failure;
         }
+        damagedMeta.remove(key);
         meta.remove(key);
     }
 

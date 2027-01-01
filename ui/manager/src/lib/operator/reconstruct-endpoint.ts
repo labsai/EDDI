@@ -10,11 +10,14 @@ export interface ReconstructedEndpoint {
 /**
  * Maps every operation's `operationId` to its method + path.
  *
- * Mirrors the backend's own naming exactly: `McpApiToolBuilder.buildApiCall`
- * names a generated tool `operation.getOperationId()` (falling back to a slug
- * only when the spec omits one). Reading `operationId` back out of the same
- * spec is therefore not a guess — it is the identical lookup the backend
- * performed when it built the tool, run again on the client.
+ * Mirrors the backend's own naming: `McpApiToolBuilder.buildApiCall` names a
+ * generated tool after `operation.getOperationId()` (falling back to a slug
+ * only when the spec omits one). It rewrites an id outside 1-64 characters of
+ * `[A-Za-z0-9_-]`, which never happens for EDDI's own spec (its ids are Java
+ * method names), and a rewritten name simply finds no match here. Reading
+ * `operationId` back out of the same spec is therefore not a guess — it is the
+ * identical lookup the backend performed when it built the tool, run again on
+ * the client.
  */
 export function buildOperationIdIndex(spec: FetchedSpec): Record<string, ReconstructedEndpoint> {
   // Null-prototype: the lookup key is a tool name from the pause payload, not a

@@ -1,8 +1,10 @@
 # Upgrading from EDDI 6.5
 
-This guide is for an existing **EDDI 6.5.x deployment** moving to 6.6 or 6.7. Everything up to
-[Changes in 6.7](#changes-in-67) applies from 6.6 on; the last section adds what 6.7 changes on top. It
-collects the changes that a working 6.5 client notices. It is written as the changes land, so
+This guide is for an existing **EDDI 6.5.x deployment** moving to 6.6, 6.7 or 6.8, and for a 6.6 or
+6.7 deployment moving on. Everything up to [Changes in 6.7](#changes-in-67) applies from 6.6 on; that
+section adds what 6.7 changes on top, and [Changes after 6.7.0](#changes-after-670) what changed after
+6.7.0, for 6.8. The behaviour changes of the 6.7.1 patch release are listed in
+[its release notes](https://github.com/labsai/EDDI/releases/tag/6.7.1). It collects the changes that a working 6.5 client notices. It is written as the changes land, so
 read it again before you upgrade. For an older deployment, start with
 [Upgrading from 6.4](upgrading-from-6.4.md).
 
@@ -275,7 +277,7 @@ Applies only if you run more than one node.
   refuses to start without a key. Without a key only a WARN is logged. During a rolling upgrade
   keep `required=false` until every node carries the key. With a key, a node never forgets a nonce
   before its message expires; one that already remembers `eddi.cluster.signing.max-remembered-nonces`
-  (500,000) refuses further signed messages instead (`reason="nonce_capacity"`).
+  (500,000 unless the event retention is longer than an hour) refuses further signed messages instead (`reason="nonce_capacity"`).
 - **Webhook de-duplication fails closed** (`503`) while NATS is unreachable, under
   `eddi.cluster.degraded.nonces=reject` (the default).
 - **Duplicate node ids are detected.** A twin stops announcing, and the new `cluster-node-identity`
@@ -324,34 +326,13 @@ Applies only if you run more than one node.
   alert rule): the log shows `Created the alerts-maintenance system schedule`, and the schedule is listed
   again under Schedules.
 
-### Slack channels still declared on an agent
-
-Applies only if a deployed agent still carries the deprecated `channels` list
-([Slack integration](slack-integration.md)). The startup migration that turns those connectors into
-channel integrations runs once more on the first 6.7 start, because the configs it created before
-were never listed: Slack kept routing through the legacy connector, and the integrations did not
-appear in the Manager, the REST listing or `list_channel_integrations`. After this start each
-channel has one integration, owned like the agent it routes to by default (its visibility narrowed
-to `space` unless the agent is `private`), and Slack routes through it: the default target is the
-first agent by id (or, if that agent's connector sets a `groupId`, that group), and every other
-agent sharing the channel is reached through its trigger keyword, the slug of its name. An agent
-whose name slugs to the reserved `help` gets no trigger; give it another one. The configs the
-earlier run created stay in the database unreferenced; nothing reads them. A channel that already
-has an integration is left alone.
-
-If the default agent has no descriptor, the integration is unowned, and under the default `shared`
-legacy policy other editors can read its configuration (literal Slack credentials are redacted for
-non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; explicit grants still
-apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
-startup continues: check the migration log, fix the cause and restart to retry.
-
 ### New opt-in features
 
 None of these changes behaviour until configured; each has its own page.
 
 | Feature | Switch | Read |
 | --- | --- | --- |
-| White-label branding | Admin → Branding in the Manager | [white-labeling](white-labeling.md) |
+| White-label branding | System → Branding in the Manager | [white-labeling](white-labeling.md) |
 | `toolQuotas` — per-subject, per-window tool-call caps | `toolQuotas` on the LLM task | [langchain](langchain.md) |
 | Tool-call guardrails | `toolCallGuardrails` | [langchain](langchain.md) |
 | Edit-on-approve and decision audit v2 | `hitlConfig.review` | [hitl](hitl.md) |
@@ -448,7 +429,9 @@ See [security.md](security.md#ssrf-protection--urlvalidationutils) and [httpcall
 In email conversation mode, `maxRepliesPerThreadPerHour` used to count the replies of one *conversation*. A thread
 with several allowed senders has one conversation per sender, so it could get that many times the cap. It now counts
 the replies of the mail *thread* (its first `References` id, else `In-Reply-To`, else the mail itself) across all of
-its conversations, and a conversation's own count still applies as well. The cap can only get stricter: a busy
+its conversations, and a conversation's own count still applies as well. A reply joins the thread's count only when the
+integration's ledger holds the thread's first message and the sender takes part in that thread; anyone else is counted
+per conversation, as before. The cap can only get stricter: a busy
 thread with several participants may now get fewer replies per hour than before. Replies written before the upgrade
 carry no thread key and do not count, so the first hour after the upgrade allows at most one extra round. Nothing to
 migrate: PostgreSQL adds the `thread_key` column on first use and then builds its index `CONCURRENTLY` in the
@@ -456,9 +439,43 @@ background, so a large ledger keeps taking writes (until it is built, the thread
 the index. See
 [Email Integration](email-integration.md#delivery-retries-limits).
 
-Everything else of the email addressing release is opt-in: `actWhen` defaults to `always` (every mail runs, as
+The rest of the email addressing release is opt-in: `actWhen` defaults to `always` (every mail runs, as
 before), and the new per-target `mentions`, `addresses` and `allowedSenders` do nothing until set. The Manager
-preselects `actWhen: addressed` for **new** email integrations only.
+does not preselect `actWhen: addressed` for a new email integration: choose it knowingly, since saving it warns
+`email.addressed-needs-signed-to`. Five things do change for existing integrations:
+
+- **Routing reads signed headers only.** For an authenticated mail, `To`, `Cc`, `Subject` and `Reply-To` count only
+  as far as the aligned DKIM signature lists them in `h=`. A sender whose provider does not sign `To` therefore no
+  longer reaches a plus-tag target (`invoices+urgent@…`): unless a signed `Cc`, a mention or a signed subject routes it
+  elsewhere, the mail runs on the default target (the fallback when no other rule matches). With
+  `actWhen: addressed`, such a sender's first mail to the mailbox is not addressed either — it needs a mention, or a
+  reply to EDDI's mail. Check which providers your senders use before relying on plus-tags or `actWhen: addressed`.
+- **Unsigned content headers.** A mail whose signature leaves out `Content-Type` authenticates only when the signed body
+  matches the header it arrives with: a multipart body must begin with its boundary (a preamble such as "This is a
+  multi-part message in MIME format." before it makes the mail unauthenticated; the ledger records it as
+  `unauthenticated:multipart_preamble` and `eddi_email_inbound_total` counts it under `outcome="unauthenticated_preamble"`,
+  so affected senders can be found), and a single-part type over a body that begins with a MIME delimiter, or holds a
+  MIME part after a preamble, is refused. A signature older than the limit does not authenticate: seven days by default, set with
+  `eddi.email.dkim.max-signature-age`, and `0` turns the age check off.
+- **The strict rule refuses every unsigned `Content-Type`.** With `eddi.email.dkim.require-signed-content-headers=true`,
+  a mail whose signature leaves out `Content-Type` no longer authenticates, whatever its value: it used to refuse only an
+  unsigned multipart type and pass a single-part one. A deployment that set it now also refuses single-part mail from
+  providers that do not sign `Content-Type` (Gmail among them).
+- **An unknown stored `emailControl.smime.sign` value reads as `required`** (it read as `true`). With a signing
+  connection named, outgoing mail is signed or held and the owners are told; with none, the integration no longer
+  validates and its mailbox is not polled until it is saved again with `true`, `false` or `"required"`. This matters
+  after a rollback from a later version, or for a hand-edited value.
+- **A continuation whose conversation cannot be read** waits, retried every five minutes, for at most one day; past
+  that it is refused (`blocked:owner_unreadable`). It used to wait without a bound.
+
+### Alerts: single-agent rules post only into the agent's own Slack channels
+
+An alert rule scoped to one agent may post only into a Slack channel served by a Slack integration that targets that
+agent; this is checked at save and again at every delivery. A rule stored before this release carries no record of
+having been saved by an administrator, so a **single-agent** rule is checked like an editor's whoever saved it: if it
+posts into a channel of another integration (an ops channel, say), that Slack delivery now ends `FAILED`; the rule's
+other targets still receive the alert. An administrator re-saving the rule records the exemption. Rules covering several or all agents
+are not affected. See [Alerts](alerts.md).
 
 ### Behavior rules with `tagMatches` or a reference-less `dependency`
 
@@ -482,6 +499,59 @@ ruleset. Repair the two conditions differently:
   do.
 
 See [behavior-rules.md](behavior-rules.md#deployment-context).
+
+### `${caller:token}` agents must be saved again by an administrator
+
+Applies only with authorization on. Saving a **workflow or agent** that runs an httpcalls, mcpcalls
+or LLM configuration containing `${caller:token}` now needs `eddi.caller-identity.author-roles`
+(default `eddi-admin`), like saving that configuration already did; an editor gets **403**. And the
+token is sent only from an agent version and workflow version an author saved after the upgrade:
+versions stored before it carry no record of who wrote them, so **every existing caller-token agent
+stops sending the token** (its calls fail with a message naming the version) until an administrator
+saves its workflow and agent again and redeploys — a save without changes is enough (a save of each
+document itself: the agent cascade and MCP `apply_agent_changes` keep the old mark), but **check
+what the agent and its workflows run first**: re-saving vouches for every call in them, including
+one an editor added to forward data, and an editor's chain re-saved unread leaks again. For the
+**Platform Operator**, upgrade it from the Manager, which re-provisions it as the administrator; see
+[the next section](#an-operator-set-up-by-65-or-earlier-must-be-upgraded-before-you-can-chat-with-it)
+for one set up by 6.5 or earlier. The same holds for a
+**group**: its member turns carry the chatting user's credentials only when an administrator saved
+the group after the upgrade **and every agent it seats**, in its current and each deployed version.
+Until then they run with the credentials withheld, which stops more than `${caller:token}` calls:
+`CALLER_SUPPLIED` connections and tools that call EDDI back (such as creating a sub-agent) fail too,
+whether or not a member uses the caller's token. **For a group, a successful re-save and redeploy is
+not the end of it**: deploying a re-saved agent does not undeploy the version deployed before it, and
+that older version keeps the group withheld until it is undeployed; a discussion that was already
+running keeps the group version it started with. Find the blocking deployments, retire them and
+verify with a new discussion as described in
+[Restoring credentials to a group](httpcalls.md#restoring-credentials-to-a-group). At startup EDDI logs
+`[CALLER-TOKEN]` warnings naming every agent and every group affected, each group with the versions
+that block it. If you know no editor ever assembled a caller-token chain,
+`eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts every version **without a mark**
+instead. That is every version saved before the upgrade, and also a version an administrator's agent
+cascade or a signing-key rotation writes afterwards over one of them, because those keep the absent
+mark — so the upgrade date is not a boundary. An ordinary save always records who saved, so the switch
+never covers an edit of a workflow or an agent. It leaves any chain an editor did assemble before the
+upgrade exploitable. See
+[Who may assemble around it](httpcalls.md#who-may-assemble-around-it).
+
+### An operator set up by 6.5 or earlier must be upgraded before you can chat with it
+
+Since 6.6 the Manager marks the Platform Operator it sets up, and opens a chat only with an operator that
+carries the mark. One set up by 6.5 or earlier has none, so its chat, its history, **Delete operator** and
+the connection checks are off until it is replaced. What you see depends on the release you run:
+
+- **6.6.0 to 6.7.1** say the operator *could not be verified* and offer no upgrade. Use **Reconfigure** on
+  the operator page: it creates a new operator with your settings. It leaves the old agent deployed, so
+  delete that one from the Agents list afterwards. If the operator's model key is restricted to
+  certain agents, the Manager asks to add the new one.
+- **Later releases** recognise such an operator and offer **Upgrade** on the operator page, which keeps the
+  settings, hands the model key's grant to the new agent and removes the old one.
+
+An old operator is recognised by its name, its verified approval gate and tools that call this EDDI at the
+address EDDI reports for itself (`eddi.self.base-url`, or loopback) or at the one you opened the Manager on. If
+its *platform base URL* was set by hand to some other address, it stays *could not be verified*: set
+`eddi.self.base-url` to that address, or use **Reconfigure** and delete the old agent as above.
 
 ### Helm chart 3.0.0: TLS on an authenticated Ingress, SSRF protection on by default
 
@@ -541,11 +611,71 @@ Two steps may need doing **before** a replica of this release serves traffic:
   ```
 
   first. Replicas of the previous release name their columns and are unaffected, so the column can be added while
-  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing.
+  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing. The same table and
+  `connection_name_claims` need more columns for such a role;
+  [the next section](#postgresql-16-tables-get-an-org_id-column-at-the-first-start) has all of them, this one included.
 - **Authorization-code grants without a refresh token have to be linked again.** Such a grant cannot be renewed
   under the current credential, so on its first use after the upgrade it is marked `REFRESH_FAILED`, even while its
   access token is still valid. The queries that list them, and the rest of the cutover, are in
   [Connections](connections.md#a-stored-token-belongs-to-the-credential-that-obtained-it).
+
+### PostgreSQL: 16 tables get an `org_id` column at the first start
+
+The groundwork for organizations adds `org_id TEXT NOT NULL DEFAULT 'default'` to 16 PostgreSQL tables. Each
+store adds it when it creates its schema, at start-up or on first use. The change rewrites nothing, existing rows
+read as the `default` org, and replicas of the previous release keep working beside it. MongoDB needs nothing.
+Two situations need a step **before the first replica of this release starts**:
+
+- **The database role EDDI runs as may not run DDL, or does not own the tables.** Only a table's owner can add a
+  column to it, and every insert of the new release names the column, so a store whose table lacks it refuses to
+  work. The error names the table, the missing columns and the statements to run. For a role without any DDL rights,
+  the connection grant and name-claim stores are the ones below that accept a table prepared by its owner. They need
+  every column added since 6.7.1, not only `org_id`:
+
+  ```sql
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS relied_on_connection_id VARCHAR(64);
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS withdrawing_connection_id VARCHAR(64);
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS reliants TEXT[];
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS abandoned_connection_id VARCHAR(64);
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ```
+
+  A role that may create tables in the schema but does not own the existing ones needs the statements above, and
+  the column on the others as well. Leave out a table your database does not have yet; EDDI creates it complete.
+
+  ```sql
+  ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE branding ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE branding_assets ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE connection_settings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_checkpoints ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_memories ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_ratings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE global_variables ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE hitl_tool_execution_journal ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE resources ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE resources_history ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE team_budget_months ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE user_conversations ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE workspace_settings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ```
+
+  This block covers the column only. The indexes of `conversation_memories`, `conversation_checkpoints`,
+  `conversation_ratings`, `team_budget_months` and `user_conversations` only have to exist: a role that does not
+  own these tables starts with them. A missing one is logged with its `CREATE INDEX` statement and left out;
+  queries are slower until the owner creates it. The other DDL these stores run at start-up needs the same rights
+  as before.
+- **A long transaction holds the tables at that moment, `pg_dump` for example.** Adding the column takes a brief
+  exclusive lock. While EDDI waits for it, other queries on the table queue behind it. EDDI therefore waits at most
+  1 second at a time, pauses in between so that the queue drains, and gives up after 4 attempts (about 7 seconds
+  per table, whether one column is missing or several). Up to five replicas can start together while a table is locked; a further one may give up waiting for
+  the others first. The store then reports the failure and tries again on a later call; a store that creates its schema
+  during start-up fails the start. Do not run a long dump during the first start, or add the columns beforehand
+  with the statements above: when a table has all its columns, EDDI does not alter it. The `CREATE INDEX IF NOT EXISTS`
+  statements still run at every start, as in earlier releases. A dump does not block them, but a transaction that has
+  written to the table does, and they wait for it for up to 60 seconds.
 
 ### The image runs G1 with G1's own heap sizing: set the heap-free ratios as a pair
 
@@ -583,3 +713,254 @@ path, where the missing agent is refused, and, after `eddi.schedule.max-retries`
   is not run as the checkpoint job and not adopted at startup. A schedule that holds the reserved name
   `audit-checkpoints` without being the server's row blocks creation: EDDI logs a warning and writes no
   checkpoints until you rename or delete it.
+
+### New agent signing keys are ML-DSA-65: generate them only after every node runs 6.8
+
+6.8 adds a way to generate, supersede and revoke agent signing keys, in the Manager and under
+`POST /agentstore/agents/{id}/signing-keys`. A new key is post-quantum by default (`ML-DSA-65`); up to 6.7
+every key was Ed25519. Existing keys keep signing and verifying, and nothing is rotated by the upgrade.
+
+- **Rollout order.** Do not generate, supersede or revoke any key, of any algorithm, until every node runs
+  6.8. A 6.7 node gives no clear error:
+  - It cannot sign with an ML-DSA key, so it sends the agent's messages **unsigned** and logs only a
+    warning. It cannot verify ML-DSA signatures either.
+  - When it rewrites an agent, it drops the key fields it does not know: `revoked`, `supersededAtMs` and
+    `algorithm`, and the agent's `minimumSignatureAlgorithm`. **A revoked key is then no longer marked as
+    revoked.**
+  - It answers `400` to a save whose body was read from a 6.8 node and holds those fields.
+- **Rolling back to 6.7** has the same effects on every agent whose keys were changed on 6.8.
+- **Storage.** A signing agent writes about 13 KB more audit data per turn with ML-DSA-65 than unsigned,
+  and its group transcripts reach MongoDB's 16 MB document limit sooner. See
+  [Agent Signing → Storage](agent-signing.md#storage).
+
+### Slack integrations that share a token or a signing secret
+
+Saving a Slack integration whose `botToken` or `signingSecret` reference (or `teamId`) another Slack integration already
+uses now needs edit access to that other integration; for a new or changed reference that the `channels` connector of a
+deployed agent uses, it needs edit access to that agent. Stored integrations keep running, and administrators are not affected: if a save
+is refused with `400`, have the other integration or the agent shared with you for editing, or let an administrator save it
+([Slack user identity](slack-integration.md#slack-user-identity)).
+
+### Slack: replies between people, and the declared workspace
+
+- **Unmentioned thread replies.** With `message.channels` subscribed, the bot answers a reply without
+  an @mention only in a thread it already takes part in. A thread between people stays between people;
+  mention the bot once to bring it in ([When the bot answers](slack-integration.md#when-the-bot-answers)).
+- **`platformConfig.teamId` is checked against the bot token.** EDDI asks Slack (`auth.test`) which
+  workspace the token belongs to. If the declared `teamId` is another one, the integration's events are
+  answered with 403 and a WARN names the workspace. Before upgrading, compare the `teamId` of each Slack
+  integration with its bot token, and let EDDI reach `slack.com`: while Slack cannot be reached, events
+  are answered 503 and Slack delivers them again.
+
+### Slack channels still declared on an agent
+
+Applies only if a deployed agent still carries the deprecated `channels` list
+([Slack integration](slack-integration.md)). The startup migration that turns those connectors into
+channel integrations runs once more on the first 6.8 start, because the configs it created before
+were never listed: Slack kept routing through the legacy connector, and the integrations did not
+appear in the Manager, the REST listing or `list_channel_integrations`. After this start each
+channel has one integration, owned like the agent it routes to by default (its visibility narrowed
+to `space` unless the agent is `private`), and Slack routes through it: the default target is the
+first agent by id (or, if that agent's connector sets a `groupId`, that group), and every other
+agent sharing the channel is reached through its trigger keyword, the slug of its name. An agent
+whose name slugs to the reserved `help` gets no trigger; give it another one. The configs the
+earlier run created stay in the database unreferenced; nothing reads them. A channel that already
+has an integration is left alone.
+
+If the default agent has no descriptor, the integration is unowned, and under the default `shared`
+legacy policy other editors can read its configuration (literal Slack credentials are redacted for
+non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; explicit grants still
+apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
+startup continues: check the migration log, fix the cause and restart to retry.
+
+### Vault grants are checked at every resolution: knowledge-base keys must be open to every agent
+
+6.7 checked a secret's `allowedAgents` grant only when an agent was deployed. It is now checked again
+whenever the secret is resolved ([Deploy time and resolution time](secrets-vault.md#deploy-time-and-resolution-time)).
+Under `eddi.vault.grant-enforcement=enforce`, the default, a deployment that worked on 6.7 notices it in two ways:
+
+- **Knowledge bases whose keys are granted to particular agents stop working outside a conversation.** The
+  standalone knowledge-base endpoints (ingestion with `POST /ragstore/rags/{id}/ingest`, search, document
+  chunks, and the source run, preview, files and history endpoints) and scheduled source runs resolve the
+  knowledge base's embedding and vector-store secrets for no agent, so they admit only a grant open to every
+  agent: `["*"]`, or an empty or absent list. A secret whose `allowedAgents` names particular agents is refused
+  there whoever calls, an administrator included. Search answers `403` naming the secret; ingestion still
+  answers `202`, and the ingestion's status then reads `failed: Vault secret … is not resolved for knowledge
+  base ingestion …`. The same rule now covers the other work that runs without an agent: re-embedding, the
+  MCP discovery probe of the configuration editor, and group-level models such as team lesson consolidation
+  and group window and stance summaries (the SERVICE convergence judge already required it). Grant such a key
+  to every agent (`PUT /secretstore/secrets/{tenantId}/{keyName}/grant` with `{"allowedAgents": ["*"], "allowedHosts": ["api.example.com"]}`, both fields in one request so the key is never open to every host) and
+  restrict where it may be sent with [`allowedHosts`](secrets-vault.md#destination-allow-list-allowedhosts)
+  instead. Retrieval inside a conversation runs for the agent and still needs only that agent on the grant.
+- **A narrowed grant cuts off agents that are already deployed.** On 6.7 an agent kept resolving a secret
+  whose grant was narrowed until it was redeployed. Now its next turn that needs the secret is refused as soon
+  as the narrowed grant reaches the node's cache: at once through the cluster's secret-changed event, at the
+  latest after the cache TTL. An LLM task, an HTTP call or a connection then fails the turn; an MCP server or
+  A2A peer is left out of the agent's tools. Before narrowing a grant, send it with `?dryRun=true`: the answer
+  names the deployed agents that would lose access. Add one back with
+  `POST /secretstore/secrets/{tenantId}/{keyName}/grant/agents/{agentId}`.
+
+To find the affected keys before the upgrade, list each tenant's secrets (`GET /secretstore/secrets/{tenantId}`,
+for example `default`) and look for keys whose `allowedAgents` is neither `["*"]` nor empty and that a
+knowledge-base (RAG) configuration references, directly or through a `${vars:…}` or `${connection:…}`. Under
+`warn` such uses are logged instead of refused; under `off` neither check runs.
+
+### Start-up now needs the database, and 6.8 is the floor release for organizations
+
+EDDI now reads a data-layout record before anything else at start-up and refuses to start on a layout it
+does not support.
+
+- **Start-up needs the database.** If the database cannot be reached, or refuses the read, EDDI retries for
+  `eddi.org.layout-guard.wait` (default `PT60S`) and then **exits non-zero**. 6.7 started anyway and stayed
+  not ready until the database came back. On Kubernetes a database outage at pod start now shows as restarts
+  rather than a not-ready pod. Raise the wait if your database routinely becomes reachable after EDDI does
+  ([configuration reference](configuration-reference.md)).
+- **A record it cannot interpret is refused at once**, without retrying.
+- **The floor release.** 6.8 is the first release that checks the layout, and every later release does too.
+  Nothing in 6.8 writes a layout record and organizations cannot be enabled in it, so an upgrade from 6.7
+  writes none and the layout check itself does not stand in the way of a rollback (the other rollback notes in
+  this section still apply). Once a later release has enabled organizations, rolling back below 6.8 is not
+  supported: an older binary has no check, and on
+  MongoDB it would read every organization's data without org filters.
+
+### Personal knowledge bases and SharePoint folder scopes need every node on 6.8
+
+A 6.7 (or earlier) server does not know a knowledge base's `audience` or `owner`, nor the `folders` and
+`excludeFolders` of a SharePoint source, and it ignores fields it does not know instead of refusing them. On a
+shared database it therefore retrieves from a personal knowledge base **for anybody** who talks to an agent bound
+to it, and applies no folder scope. Saving such a configuration through an older server may also drop these
+fields.
+
+- Create knowledge bases with `audience: "OWNER"`, and add folder scopes, only once **every** server runs 6.8.
+- **Before a rollback**, delete them or unbind them from every workflow, and purge the sources with a folder scope
+  if what lies outside it must not be answered.
+
+**A personal knowledge base needs its owner's approval of the agent.** It is searched only for an agent whose content
+its owner approved, once per agent and again only when the agent does something else. No release before 6.8 has
+personal knowledge bases, so nothing is migrated. A deployment built from `main` that already holds some needs one
+approval per agent: until then the agent answers without that knowledge base and says why. See
+[Approving an agent for a personal knowledge base](rag.md#approving-an-agent-for-a-personal-knowledge-base).
+
+### Export again: backups made with 6.7.1 or earlier can carry `${vault:REDACTED}`
+
+The export's secret scrubber in 6.7.1 and earlier mistook some ordinary values for keys and wrote
+`${vault:REDACTED}` in their place: dotted template paths such as a behavior rule's `valuePath` or an LLM
+task's `postResponse.qrBuildInstructions[].pathToTargetArray`, relative httpcall request paths, and an httpcall
+`request.body` template that also carried a `${vault:…}` reference. Only the ZIP was affected; the stored
+configurations are intact. An agent imported from such a ZIP carries the placeholder instead of the value and
+does not work. Search old export ZIPs for `${vault:REDACTED}`, and after the upgrade export the agents again
+from the running instance instead of relying on those files. The scrubber still redacts a few values that are
+not secrets (model names offered as quick replies, an OAuth `clientId` placeholder), so check a new export for
+`${vault:REDACTED}` as well. See [Import and export](import-export-an-agent.md).
+
+### OpenAI: some models now use the Responses API
+
+Some OpenAI models call tools only through the Responses API. For those, `openai` tasks on OpenAI's own endpoint now
+use it automatically, because `api` defaults to `auto`: `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`,
+`gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `o1-pro` and `o3-pro`. `gpt-6.3-astra` uses the Responses
+API too, but as a precaution: OpenAI does not say whether its function tools work on Chat Completions. Other models
+and OpenAI-compatible servers stay on Chat Completions.
+
+The Responses API has no field for `customParameters`, `customQueryParams`, `stopSequences`, `seed`, `metadata`,
+`user`, `logitBias`, `sendThinking` and the two penalty settings. EDDI leaves them out and logs a warning that names
+them. If an agent needs one of them, set `"api": "chat-completions"` on the task; tool calls may then fail on these
+models. See [Chat Completions or the Responses API](langchain.md#chat-completions-or-the-responses-api).
+
+### The Chat UI widget shows HTML in replies as text unless the agent enables it
+
+Up to 6.7.1 the Chat UI widget rendered HTML in every agent's replies (through its sanitizer). Agents now
+carry `conversationControls`, and the widget follows `conversationControls.rawHtml`, which defaults to
+`false`: HTML in a reply of an agent that does not set it appears as literal text, while markdown renders as
+before. If an agent's replies are meant to contain HTML, set `"conversationControls": { "rawHtml": true }` on
+it and deploy the new version. See
+[Chat UI embedding](chat-ui-embedding.md#upgrading-html-in-replies-is-off-by-default).
+
+### Vault grant lists are tagged
+
+*Affects every deployment with a secrets vault.* Each secret's `allowedAgents` and `allowedHosts` now carry a keyed
+tag. A normal upgrade needs nothing: the first 6.8 start opens a window in which untagged lists are tagged.
+
+- If a rolling upgrade can take longer than 24 hours, set `eddi.vault.binding-settle-period` higher before it starts.
+- After restoring secrets from another copy, or rolling back to 6.7 and editing grants there, the changed secrets are
+  marked "Access needs review" and are not handed out. Confirm each on the Secrets page, or all at once with
+  `POST /secretstore/secrets/admin/accept-stored-grants`.
+- To restore a database copy from before the upgrade, stop every EDDI server first.
+
+See [Grant lists are tagged](secrets-vault.md#grant-lists-are-tagged).
+
+### Agents that use people's own accounts need approval
+
+*Affects deployments with authorization on and a `PER_USER` or `CALLER_SUPPLIED` connection.* Such a connection now
+resolves only for agent and workflow versions saved by an author role (`eddi.caller-identity.author-roles`, default
+`eddi-admin`). Versions saved by others, or before the upgrade, are refused; a `[PERSONAL-ACCOUNT]` warning at
+startup lists the agents.
+
+Approve each one (`POST /agentstore/agents/{id}/personal-accounts/approval?version=N`, or the dialog in the Manager)
+and deploy the approved version. `eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts all versions
+saved before the upgrade instead, without anyone having checked them. See
+[Per-user accounts](connections.md#per-user-accounts).
+
+### An open email mailbox has a daily turn limit
+
+*Affects `email` integrations in conversation mode with an empty `senderAllowlist`.* `maxTurnsPerDay` now defaults
+to 1000 turns for all senders together; further mail waits for the next UTC day. Set `maxTurnsPerDay` if you expect
+more (`0` means no limit). See [Email integration](email-integration.md#every-key).
+
+### Slack integrations without `teamId`
+
+*Affects Slack integrations and legacy `channels` connectors that declare no `teamId`.* Users are now named
+`slack:<team_id>:<user_id>`, so the bot token must be valid: while Slack does not confirm its workspace, events are
+answered with `403`. New conversations do not read memories stored under `slack:<user_id>`; an administrator can
+copy them. A `[SLACK]` warning at startup lists the integrations. See
+[Slack user identity](slack-integration.md#slack-user-identity).
+
+### A weak `/v1` API key stops a production start
+
+*Affects deployments with authorization on that use `/v1` with `eddi.openai-compat.api-key`.* An example key (such
+as `sk-eddi-demo`), a key under 16 characters or one with too few different characters is refused. Set a new key
+(`openssl rand -hex 32`) and give it to the client. `eddi.openai-compat.allow-weak-api-key=true` lets EDDI start on the
+old key while it is set. See [Open WebUI integration](open-webui-integration.md).
+
+### Some LLM providers can only be set up by an administrator
+
+*Affects deployments that use `bedrock`, `gemini-vertex`, `oracle-genai` or `jlama`, or `bedrock` or `vertex`
+embeddings.*
+
+- **With authorization on**, only an administrator can add or re-point one of these. Editors get `403`.
+- **With authorization on or off**, a model is no longer built when its `type` names one of these four providers only
+  through `${vars:…}`. The same goes for a model, region, endpoint, profile, deployment or credential parameter of
+  such a provider that comes from a variable editors can write. Write these values literally, and check the judges of
+  your model cascades too.
+
+See [Security](security.md#llm-provider-settings-only-an-administrator-may-author).
+
+### Values a model puts into an HTTP call body are escaped
+
+*Affects `httpcalls` that agents use as tools with a JSON, form or XML body.* A template or prompt that already
+escapes or percent-encodes these values now encodes them twice: remove that encoding, or set
+`"escapeToolArguments": false` on the call and keep it. Leave `{json:serialize(…)}` as it is: it reads the original
+value and is not encoded twice. See
+[Arguments the model supplies](httpcalls.md#exception-arguments-the-model-supplies-as-an-llm-tool).
+
+### Client context has size limits
+
+*Affects API clients that send large `context` objects.* By default a turn takes 100 entries, 200,000 characters per
+value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.client-context.max-entries`,
+`max-entry-chars` or `max-total-chars` if you need it. See
+[Size limits](passing-context-information.md#size-limits).
+
+### Saving the model price catalog needs every field
+
+*Affects scripts that call `PUT /administration/model-prices`.* A request with a field missing is refused with `400`.
+Read the catalog with `GET`, change it and send all of it back.
+
+### Deployment files, installer and Helm chart
+
+| If you run | Do this |
+|---|---|
+| An install made by `install.ps1` or `install.sh` | Run the current installer once with `-RepairPermissions -EddiDir <folder>` (PowerShell) or `--repair-permissions` (bash); `eddi update` does not do it. See [Security](security.md) |
+| The Keycloak overlay | Back up the Keycloak volume, then update: Keycloak moves from 26.8.2 to 26.8.4 |
+| Helm with `keycloak.enabled` and your own `keycloak.image` | Update `tag` and `digest` together; the digest wins |
+| Helm with `eddi.datastore.externalJdbcUsername` or `externalJdbcPassword` | Write the plain value. One pre-escaped for the old file (a doubled backslash, or two dollar signs before a brace) is escaped again and the login fails |
+| The monitoring overlay | Grafana moves from 11 to 13.4.1. Back up its volume first if you keep your own dashboards |
+| The Open WebUI demo | Open WebUI moves from 0.6.5 to 0.14.3. Back up its volume first if you want to go back |

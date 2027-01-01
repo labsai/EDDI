@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.alerts.TurnOutcome;
 import ai.labs.eddi.engine.alerts.model.ErrorKind;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationNotFoundException;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
@@ -36,6 +37,7 @@ import ai.labs.eddi.engine.runtime.ILeaseAwareTask;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.security.CallerIdentity;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.jboss.logging.Logger;
@@ -64,6 +66,7 @@ import java.util.function.UnaryOperator;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemorySnapshot;
+import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.refreshContinuationWithdrawal;
 
 /**
  * Running one conversation turn (R3 step 2): dispatch the step onto the
@@ -199,9 +202,15 @@ class ConversationStepRunner {
         //
         // The captured identity is kept (not just the bound callable) because a turn
         // rebuilt over a reloaded memory on the pool thread needs the same binding.
-        final CallerIdentity callerIdentity = conversationService.callerIdentityContext.captureOrCurrent();
+        // Decided once, for the identity, the turn and its dead letter. Kept apart from
+        // the identity: a turn without a caller can be withheld too.
+        final boolean withheld = conversationService.turnRunsWithheld();
+        final CallerIdentity callerIdentity = conversationService.callerForTurn(withheld);
+        if (withheld && turnDescriptor != null) {
+            turnDescriptor.put("credentialsWithheld", true);
+        }
         final UnaryOperator<Callable<Void>> bindIdentity = work -> conversationService.callerIdentityContext.withIdentity(callerIdentity,
-                work);
+                () -> CallerIdentityContext.withCredentialsWithheldIf(withheld, work::call));
         final Callable<Void> identityBoundExecution = bindIdentity.apply(executeConversation);
 
         return new TurnTask() {
@@ -641,6 +650,12 @@ class ConversationStepRunner {
             }
         }
 
+        if (reloaded == null && persisted != null) {
+            // A cancel moves no revision, so this turn was not reloaded over one that
+            // landed while it was queued; what it decides must count as decided after it.
+            refreshContinuationWithdrawal(conversationMemory, persisted.withdrawal());
+        }
+
         // Zombie-pause guard: the state loaded WITH the snapshot at request
         // time — on a backend whose snapshot state diverged from the CAS'd
         // state column, this can still claim AWAITING_HUMAN even though the
@@ -660,6 +675,30 @@ class ConversationStepRunner {
         // is unregistered straight away.
         boolean abandoned = true;
         try {
+            // A continuation withdrawn (cancel, end) while its turn was queued: its fire
+            // checked before that, and the withdrawal moves no revision, so nothing above
+            // sees it. Asked only now that the turn is registered: a cancel writes the
+            // withdrawal and then looks for a registered turn once more, so one of the two
+            // always sees the other.
+            if (conversationMemory.isContinuationWithdrawn()) {
+                abandoned = false;
+                conversationService.contextLogger.setLoggingContext(loggingContext);
+                LOGGER.infof("Skipping queued continuation of conversation %s: it was withdrawn", sanitize(conversationId));
+                if (skipNotifier != null) {
+                    skipNotifier.accept(conversationMemory);
+                }
+                return null;
+            }
+            if (processingTurn != null && processingTurn.refusesHistory(conversationMemory)) {
+                abandoned = false;
+                conversationService.contextLogger.setLoggingContext(loggingContext);
+                LOGGER.infof("Skipping queued turn for conversation %s: its history may not be read by the discussion the turn answers "
+                        + "into; the input was not consumed", sanitize(conversationId));
+                if (skipNotifier != null) {
+                    skipNotifier.accept(conversationMemory);
+                }
+                return null;
+            }
             if (lease != null && lease.fence() != null) {
                 // Cluster mode (inside the try for the reason given below): every write of
                 // this turn carries the lease's fencing token, so the store refuses it if
@@ -1066,6 +1105,7 @@ class ConversationStepRunner {
         // whichever
         // gives up on the turn before its store call started keeps it from starting.
         DeferredDelivery writeGate = processingTurn != null ? processingTurn.deferredDelivery : new DeferredDelivery();
+        tellTurnItsEnd(conversationMemory, processingTurn != null ? processingTurn.callerGivesUpAtEpochMs() : 0);
         return waitForExecutionFinishOrTimeout(loggingContext, conversationId, conversationMemory,
                 runtime.submitCallable(executeConversation, new IRuntime.IFinishedExecution<>() {
                     @Override
@@ -1130,6 +1170,14 @@ class ConversationStepRunner {
                                 }
                                 settleCancelledTurn(conversationId);
                                 tearDownSubAgentsIfEnded(conversationId, conversationMemory);
+                                // An end (or a delete) won: its caller is told the turn is not
+                                // stored (410 conversation_ended), never answered with the
+                                // output this turn discarded. A plain cancel keeps its answer.
+                                if (conversationEndedOrGone(conversationId)) {
+                                    conversationService.forgetUnpersistedTurn(conversationId);
+                                    notStored = reportTurnNotStored(loggingContext, conversationMemory, TurnNotStored.Reason.CONVERSATION_ENDED,
+                                            "the conversation was ended while the turn ran");
+                                }
                                 return;
                             }
                             boolean awaitingHuman = conversationMemory.getConversationState() == ConversationState.AWAITING_HUMAN;
@@ -1299,17 +1347,18 @@ class ConversationStepRunner {
                                     }
                                     // Written, then the turn's long-term memory writes (A5) — the
                                     // marker clean-up waits until the caller has its answer (F3).
-                                    storeOnly(conversationMemory, environment, true);
+                                    // Marked stored as soon as the write is in: if the agent timeout
+                                    // runs out in what follows it, the backstop flush delivers this
+                                    // turn as stored — never as fenced or outcome_unknown.
+                                    storeOnly(conversationMemory, environment, true, () -> {
+                                        if (processingTurn != null) {
+                                            processingTurn.deferredDelivery.markStored(null);
+                                        }
+                                    });
                                     written = true;
                                     committed.set(true);
                                 } finally {
                                     commitLock.unlock();
-                                }
-                                // Stored: if the agent timeout runs out during the long-term
-                                // writes below, the backstop flush delivers this turn as
-                                // stored — never as fenced or outcome_unknown.
-                                if (processingTurn != null) {
-                                    processingTurn.deferredDelivery.markStored(null);
                                 }
                                 clearMarkers = runDeferredWork(conversationMemory);
                                 conversationService.armContinuation(conversationId, conversationMemory, environment);
@@ -1886,10 +1935,36 @@ class ConversationStepRunner {
         }
     }
 
+    /**
+     * Whether the store confirms that the conversation was ended or no longer
+     * exists. Gone is judged as the queued-say guard judges it: no state and no
+     * revision in one read, which a store that cannot answer both at once never
+     * claims. A state that cannot be read is neither: that turn is answered as
+     * before rather than told something the store did not say.
+     */
+    boolean conversationEndedOrGone(String conversationId) {
+        try {
+            IConversationMemoryStore.StateAndRevision stored = conversationMemoryStore.getStateAndRevision(conversationId);
+            if (stored != null) {
+                return stored.state() == ConversationState.ENDED || (stored.state() == null && stored.revision() == null);
+            }
+            return conversationMemoryStore.getConversationState(conversationId) == ConversationState.ENDED;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the state of conversation %s after its turn was cancelled: %s", sanitize(conversationId),
+                    e.getMessage());
+            return false;
+        }
+    }
+
     void settleCancelledTurn(String conversationId) {
         try {
             ConversationState runningState = conversationMemoryStore.getConversationState(conversationId);
-            if ((runningState == ConversationState.READY || runningState == ConversationState.IN_PROGRESS)
+            // ERROR is the state a say turn runs in after a failed turn (the say path
+            // never persists IN_PROGRESS). Leaving it stood told a client that verifies
+            // its Stop nothing: the conversation read the same before and after the
+            // cancel, so the stop could not be confirmed until its re-reads ran out.
+            if ((runningState == ConversationState.READY || runningState == ConversationState.IN_PROGRESS
+                    || runningState == ConversationState.ERROR)
                     && conversationMemoryStore.compareAndSetState(conversationId,
                             runningState, ConversationState.EXECUTION_INTERRUPTED)) {
                 cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);
@@ -2052,6 +2127,24 @@ class ConversationStepRunner {
             }
         }
         return ceiling ? ErrorKind.COST_CEILING : ErrorKind.TENANT_BUDGET;
+    }
+
+    /**
+     * Tells the memory of a turn about to be submitted when it is given up on, so
+     * work that may take long can leave time for the rest of the turn.
+     */
+    void tellTurnItsEnd(IConversationMemory memory, long callerGivesUpAtMs) {
+        memory.setTurnAbandonedAtEpochMs(abandonedAtEpochMs(System.currentTimeMillis(), agentTimeout, callerGivesUpAtMs));
+    }
+
+    /**
+     * When a turn that starts at {@code nowMs} is given up on: after the watchdog's
+     * {@code agentTimeoutSeconds}, or when its caller stops waiting
+     * ({@code callerGivesUpAtMs}, 0 = not known) if that is earlier.
+     */
+    static long abandonedAtEpochMs(long nowMs, int agentTimeoutSeconds, long callerGivesUpAtMs) {
+        long watchdog = nowMs + TimeUnit.SECONDS.toMillis(Math.max(0, agentTimeoutSeconds));
+        return callerGivesUpAtMs > 0 ? Math.min(watchdog, callerGivesUpAtMs) : watchdog;
     }
 
     private TurnWait awaitTurn(Map<String, String> loggingContext, String conversationId, IConversationMemory memory, Future<Void> future,
@@ -2367,12 +2460,24 @@ class ConversationStepRunner {
      *            apply {@link #requireWithinDocumentLimit}
      */
     String storeOnly(IConversationMemory conversationMemory, Environment environment, boolean sizeGuarded) throws ResourceStoreException {
+        return storeOnly(conversationMemory, environment, sizeGuarded, () -> {
+        });
+    }
+
+    /**
+     * As above; {@code onWritten} runs as soon as the snapshot is written, before
+     * anything that follows the write.
+     */
+    String storeOnly(IConversationMemory conversationMemory, Environment environment, boolean sizeGuarded, Runnable onWritten)
+            throws ResourceStoreException {
         var memorySnapshot = convertConversationMemory(conversationMemory);
         memorySnapshot.setEnvironment(environment);
         if (sizeGuarded) {
             requireWithinDocumentLimit(memorySnapshot);
         }
         var conversationId = conversationMemoryStore.storeConversationMemorySnapshot(memorySnapshot);
+        onWritten.run();
+        DelegationLedger.callerStored(conversationMemory, memorySnapshot);
         // The store stamped the revision it created. Carry it back so a second write
         // from this same live memory (a start turn that stores and is then stored
         // again, a resume that commits twice) presents the revision it just created
@@ -2494,6 +2599,7 @@ class ConversationStepRunner {
             if (onStored != null) {
                 onStored.run();
             }
+            DelegationLedger.callerStored(conversationMemory, memorySnapshot);
             // A resumed turn's long-term writes (A5).
             if (runDeferredWork(conversationMemory)) {
                 clearOwedMarkers(conversationMemory, environment);

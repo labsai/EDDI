@@ -25,12 +25,12 @@ import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.org.OrgBound;
-import ai.labs.eddi.engine.org.PlatformPlane;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.ConversationTitles;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
@@ -41,6 +41,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.ConversationStatus;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.runtime.ThreadContext;
+import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
@@ -48,9 +49,9 @@ import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.inject.Inject;
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
 import ai.labs.eddi.utils.PageBounds;
@@ -218,6 +219,10 @@ public class RestConversationStore implements IRestConversationStore {
     // (CDI overwrites it with the real registry in production).
     @Inject
     MeterRegistry meterRegistry = new SimpleMeterRegistry();
+
+    /** The caller; nullable in unit tests, which are then told no detail. */
+    @Inject
+    SecurityIdentity identity;
 
     /**
      * Optional so the unit tests that construct this store directly need no vault.
@@ -1040,33 +1045,18 @@ public class RestConversationStore implements IRestConversationStore {
             // here, which JAX-RS renders as 204 No Content — indistinguishable from a
             // conversation that exists and happens to be empty.
             var snapshot = redactRawPendingToolCallsForRead(requireSnapshot(conversationId));
-            // The compiled system prompt (audit:compiled_prompt) is the agent's
-            // configuration, which a caller who may only USE the agent must not read —
-            // the detailed view and MCP read_audit_trail withhold it on the same terms.
-            // An admin, or anyone with workspaces off, has VIEW and sees it.
-            if (!mayViewAgentOf(snapshot)) {
+            // Which vault references the agent uses, and the compiled system prompt
+            // (audit:compiled_prompt, which a paused turn still holds): the agent's
+            // configuration, so for its administrators and the editors who may view it.
+            // An owner who only chats reads neither, also with workspaces off. The errors
+            // before stripAuditData, which removes the record strip() judges entries by.
+            if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
+                RestrictedTaskErrors.strip(snapshot);
                 ConversationMemoryUtilities.stripAuditData(snapshot);
             }
             return snapshot;
         } catch (ResourceStoreException | ResourceNotFoundException e) {
             throw sneakyThrow(e);
-        }
-    }
-
-    /**
-     * Whether the caller has VIEW on the agent the conversation runs on. A snapshot
-     * that names no agent, or a guard that cannot answer, is treated as no.
-     */
-    private boolean mayViewAgentOf(ConversationMemorySnapshot snapshot) {
-        String agentId = snapshot.getAgentId();
-        if (agentId == null || resourceAccessGuard == null) {
-            return resourceAccessGuard == null;
-        }
-        try {
-            return resourceAccessGuard.hasAccess(agentId, AccessLevel.VIEW);
-        } catch (RuntimeException e) {
-            log.debugf("Could not decide VIEW on agent %s: %s", sanitize(agentId), sanitize(e.getMessage()));
-            return false;
         }
     }
 
@@ -1088,7 +1078,7 @@ public class RestConversationStore implements IRestConversationStore {
             if (review) {
                 snapshot.setConversationProperties(null);
             }
-            return snapshot;
+            return ConfigurationDetailAudience.of(identity, resourceAccessGuard).render(snapshot);
 
         } catch (ResourceStoreException | ResourceNotFoundException e) {
             throw sneakyThrow(e);
@@ -1160,16 +1150,16 @@ public class RestConversationStore implements IRestConversationStore {
         // A pre-v5.1.6 descriptor without a userId resolves its owner from the
         // snapshot (the same fallback the listing uses), so
         // the recorded owner can still delete their own legacy conversation.
-        conversationAccessGuard.requireConversationOwnerStrict(conversationId, id -> {
-            var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(id);
-            return snapshot != null ? snapshot.getUserId() : null;
-        });
-
         if (deletePermanently) {
-            // The caller was checked above; the delete itself lives outside the REST
-            // layer, so this resource exposes no unchecked purge.
+            // The delete itself lives outside the REST layer, so this resource exposes
+            // no unchecked purge.
+            conversationAccessGuard.requireConversationOwnerForPermanentDelete(conversationId);
             purgeService().purge(conversationId);
         } else {
+            conversationAccessGuard.requireConversationOwnerStrict(conversationId, id -> {
+                var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(id);
+                return snapshot != null ? snapshot.getUserId() : null;
+            });
             softDelete(conversationId);
         }
     }
@@ -1240,8 +1230,10 @@ public class RestConversationStore implements IRestConversationStore {
         }
     }
 
-    @Scheduled(every = "24h")
-    @PlatformPlane("a cleanup job across all conversations, not a request: binds per item later (plan §7.4)")
+    /**
+     * The ended-conversation retention sweep; {@link ConversationRetentionJobs}
+     * fires it.
+     */
     public void deleteEndedConversationsOlderThanXDays() {
         if (deleteEndedConversationsOnceOlderThanDays == null || deleteEndedConversationsOnceOlderThanDays < MIN_RETENTION_DAYS) {
             log.debugf("Ended-conversation retention sweep disabled (deleteEndedConversationsOnceOlderThanDays < %d)", MIN_RETENTION_DAYS);
@@ -1325,8 +1317,9 @@ public class RestConversationStore implements IRestConversationStore {
         return eligible;
     }
 
-    @Scheduled(every = "24h", delayed = "2m")
-    @PlatformPlane("a cleanup job across all user memories, not a request: binds per item later (plan §7.4)")
+    /**
+     * The user-memory retention sweep; {@link ConversationRetentionJobs} fires it.
+     */
     void cleanupOldUserMemories() {
         if (deleteMemoriesOlderThanDays == null || deleteMemoriesOlderThanDays <= 0) {
             return; // Disabled

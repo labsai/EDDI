@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgLayout;
+import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -51,6 +54,9 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
 
     private static final int RESULT_CAPPED_MAX_BYTES = 32 * 1024;
 
+    /** {@code claimed_at} of an entry whose pause can still be open. */
+    static final long RETENTION_NOT_STARTED = Long.MAX_VALUE;
+
     private static final String CREATE_TABLE = """
             CREATE TABLE IF NOT EXISTS hitl_tool_execution_journal (
                 conversation_id VARCHAR(255) NOT NULL,
@@ -84,8 +90,9 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
             return;
         }
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresHitlToolJournalStore", stmt -> {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresHitlToolJournalStore", (conn, stmt) -> {
                 stmt.execute(CREATE_TABLE);
+                OrgSql.ensureOrgColumn(conn, "hitl_tool_execution_journal");
             });
             schemaInitialized = true;
             LOGGER.info("PostgresHitlToolJournalStore schema initialized");
@@ -102,6 +109,8 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
     }
 
     private void cleanupExpired() {
+        // org-scoped: a platform retention sweep: it deletes every org's completed
+        // rows past retention, the same rule for all of them, and reads nothing back
         long cutoff = Instant.now().toEpochMilli() - retentionMillis;
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn
@@ -122,27 +131,25 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
         ensureSchema();
         String sql = """
                 INSERT INTO hitl_tool_execution_journal
-                    (conversation_id, pause_epoch, call_id, tool_name, status, claimed_at, decided_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (conversation_id, pause_epoch, call_id, tool_name, status, claimed_at, decided_by, org_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (conversation_id, pause_epoch, call_id) DO NOTHING
                 """;
+        int rows;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
             ps.setString(2, pauseEpoch);
             ps.setString(3, callId);
             ps.setString(4, toolName);
             ps.setString(5, Status.EXECUTING.name());
-            ps.setLong(6, Instant.now().toEpochMilli());
+            // No retention clock yet: startRetention sets it once the pause is consumed
+            // for good. The column is NOT NULL, so "never" is the largest value.
+            ps.setLong(6, RETENTION_NOT_STARTED);
             // Persist the approver identity at claim time (parity with the Mongo store):
             // without this, find() reads decidedBy back as null on Postgres.
             ps.setString(7, decidedBy);
-            int rows = ps.executeUpdate();
-            if (rows == 0) {
-                LOGGER.infof("HITL tool journal: claim already exists for conversationId=%s pauseEpoch=%s callId=%s — not re-executing",
-                        sanitize(conversationId), sanitize(pauseEpoch), sanitize(callId));
-                return false;
-            }
-            return true;
+            ps.setString(8, OrgSql.stampValue());
+            rows = ps.executeUpdate();
         } catch (SQLException e) {
             // A connectivity/timeout failure is NOT a duplicate and must never be
             // conflated with "already claimed". Propagate so the caller fails cleanly
@@ -151,24 +158,36 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
                     sanitize(conversationId), sanitize(pauseEpoch), sanitize(callId));
             throw new RuntimeException("Failed to claim HITL tool execution", e);
         }
+        if (rows > 0) {
+            return true;
+        }
+        if (OrgLayout.predicatesActive() && find(conversationId, pauseEpoch, callId).isEmpty()) {
+            // The key is taken, but not by this org: no attempt of ours ran.
+            throw OrgCollisionException.refused("HITL journal claim " + conversationId + "/" + pauseEpoch + "/" + callId);
+        }
+        LOGGER.infof("HITL tool journal: claim already exists for conversationId=%s pauseEpoch=%s callId=%s — not re-executing",
+                sanitize(conversationId), sanitize(pauseEpoch), sanitize(callId));
+        return false;
     }
 
     @Override
     public void markExecuted(String conversationId, String pauseEpoch, String callId, String resultCapped) {
         ensureSchema();
         String capped = capUtf8(resultCapped, RESULT_CAPPED_MAX_BYTES);
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = """
                 UPDATE hitl_tool_execution_journal
                 SET status = ?, result_capped = ?, executed_at = ?
                 WHERE conversation_id = ? AND pause_epoch = ? AND call_id = ?
                 """;
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, Status.EXECUTED.name());
             ps.setString(2, capped);
             ps.setLong(3, Instant.now().toEpochMilli());
             ps.setString(4, conversationId);
             ps.setString(5, pauseEpoch);
             ps.setString(6, callId);
+            org.bind(ps, 7);
             int rows = ps.executeUpdate();
             if (rows == 0) {
                 LOGGER.warnf("HITL tool journal: markExecuted found no claimed entry for conversationId=%s pauseEpoch=%s callId=%s",
@@ -184,15 +203,17 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
     @Override
     public Optional<JournalEntry> find(String conversationId, String pauseEpoch, String callId) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = """
                 SELECT conversation_id, pause_epoch, call_id, tool_name, status, result_capped, executed_at, decided_by
                 FROM hitl_tool_execution_journal
                 WHERE conversation_id = ? AND pause_epoch = ? AND call_id = ?
                 """;
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
             ps.setString(2, pauseEpoch);
             ps.setString(3, callId);
+            org.bind(ps, 4);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return Optional.empty();
@@ -219,11 +240,48 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
     }
 
     @Override
+    public void releaseClaim(String conversationId, String pauseEpoch, String callId) {
+        ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = """
+                DELETE FROM hitl_tool_execution_journal
+                WHERE conversation_id = ? AND pause_epoch = ? AND call_id = ? AND status = 'EXECUTING'
+                """;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
+            ps.setString(1, conversationId);
+            ps.setString(2, pauseEpoch);
+            ps.setString(3, callId);
+            org.bind(ps, 4);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to release HITL tool claim", e);
+        }
+    }
+
+    @Override
+    public void startRetention(String conversationId, String pauseEpoch) {
+        ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "UPDATE hitl_tool_execution_journal SET claimed_at = ? WHERE conversation_id = ? AND pause_epoch = ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
+            ps.setLong(1, Instant.now().toEpochMilli());
+            ps.setString(2, conversationId);
+            ps.setString(3, pauseEpoch);
+            org.bind(ps, 4);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to start the retention of HITL tool journal entries", e);
+        }
+    }
+
+    @Override
     public long deleteByConversationId(String conversationId) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("DELETE FROM hitl_tool_execution_journal WHERE conversation_id = ?")) {
+                PreparedStatement ps = conn.prepareStatement("DELETE FROM hitl_tool_execution_journal WHERE conversation_id = ?" + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             return ps.executeUpdate();
         } catch (SQLException e) {
             LOGGER.errorf(e, "HITL tool journal: failed to delete entries for conversationId=%s", sanitize(conversationId));

@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.descriptors.model.SimpleDocumentDescriptor;
 import jakarta.annotation.security.RolesAllowed;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
+import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 
 import jakarta.ws.rs.*;
@@ -40,6 +41,7 @@ public interface IRestDocumentDescriptorStore {
     @GET
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "Read list of descriptors.")
+    @APIResponse(responseCode = "200", description = "List of document descriptors")
     List<DocumentDescriptor> readDescriptors(@QueryParam("type")
     @DefaultValue("") String type, @QueryParam("filter")
     @DefaultValue("") String filter,
@@ -61,6 +63,8 @@ public interface IRestDocumentDescriptorStore {
     @Path("/{id}")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "Read descriptor.")
+    @APIResponse(responseCode = "200", description = "Document descriptor retrieved")
+    @APIResponse(responseCode = "404", description = "Document descriptor not found")
     DocumentDescriptor readDescriptor(@PathParam("id") String id,
                                       @Parameter(name = "version", required = true, example = "1")
                                       @QueryParam("version") Integer version);

@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.properties.mongo;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.MemorySearchTerms;
 import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
@@ -163,6 +164,10 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         memoriesCollection.createIndex(Indexes.compoundIndex(Indexes.ascending(FIELD_USER_ID), Indexes.ascending(FIELD_CATEGORY)),
                 new IndexOptions().name("idx_user_category").background(true));
 
+        // The document cards of all users in id order (pageOfDocumentCards)
+        memoriesCollection.createIndex(Indexes.ascending(FIELD_CATEGORY, FIELD_ID), new IndexOptions().name("idx_document_cards").background(true)
+                .partialFilterExpression(eq(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY)));
+
         // Ordering index for "most_accessed" recall — without it the top-k is an
         // in-memory sort over every entry of the user on every conversation init.
         memoriesCollection.createIndex(Indexes.compoundIndex(Indexes.ascending(FIELD_USER_ID), Indexes.descending(FIELD_ACCESS_COUNT)),
@@ -236,9 +241,10 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
     public void deleteProperties(String userId) throws IResourceStore.ResourceStoreException {
         RuntimeUtilities.checkNotNull(userId, FIELD_USER_ID);
         // Delete all global entries for this user — except the GDPR bookkeeping keys,
-        // which only the admin unrestrict path and the erasure cascade may remove.
+        // which only the admin unrestrict path and the erasure cascade may remove,
+        // and a document library's memory cards, which go with their documents.
         memoriesCollection.deleteMany(and(eq(FIELD_USER_ID, userId), eq(FIELD_VISIBILITY, Visibility.global.name()),
-                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX))));
+                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX)), ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY)));
     }
 
     // === Structured entries ===
@@ -360,13 +366,21 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
                 ? Updates.setOnInsert(FIELD_SOURCE_AGENT_ID, entry.sourceAgentId())
                 : Updates.set(FIELD_SOURCE_AGENT_ID, entry.sourceAgentId());
 
+        // A document card (written only by the library) never clears a stored taint: a
+        // card write with no origin leaves the field as it is, atomically, so a clean
+        // rewrite that read the card before a mail-started one committed cannot
+        // overwrite that taint. Every other write keeps its overwrite semantics.
+        Bson originUpdate = entry.origin() == null && UserMemoryWriteRules.DOCUMENT_CATEGORY.equals(entry.category())
+                ? Updates.combine()
+                : Updates.set(FIELD_ORIGIN, entry.origin());
+
         return Updates.combine(Updates.set(FIELD_VALUE, entry.value()), Updates.set(FIELD_CATEGORY, entry.category()),
                 Updates.set(FIELD_VISIBILITY, entry.visibility().name()), sourceAgentUpdate,
                 Updates.set(FIELD_LAST_WRITER_AGENT_ID, writerOf(entry)),
                 Updates.set(FIELD_GROUP_IDS, entry.groupIds()), Updates.set(FIELD_SOURCE_CONVERSATION_ID, entry.sourceConversationId()),
                 Updates.set(FIELD_CONFLICTED, entry.conflicted()), Updates.set(FIELD_ASSESSMENT, entry.assessment().name()),
                 Updates.set(FIELD_SUPERSEDED_BY, entry.supersededBy()), Updates.set(FIELD_SOURCE_ENTRY_IDS, entry.sourceEntryIds()),
-                Updates.set(FIELD_ORIGIN, entry.origin()),
+                originUpdate,
                 Updates.set(FIELD_UPDATED_AT, now.toString()), Updates.setOnInsert(FIELD_USER_ID, entry.userId()),
                 Updates.setOnInsert(FIELD_KEY, entry.key()),
                 Updates.setOnInsert(FIELD_CREATED_AT, now.toString()), Updates.setOnInsert(FIELD_ACCESS_COUNT, 0));
@@ -488,6 +502,61 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
                 maxEntries);
     }
 
+    @Override
+    public List<UserMemoryEntry> getGroupEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
+                                                 boolean includeTainted, boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        RuntimeUtilities.checkNotNull(userId, FIELD_USER_ID);
+        if (groupIds == null || groupIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return visibleEntries(groupEntriesFilter(userId, agentId, groupIds, includeTainted, verifyingReader), recallOrder, maxEntries);
+    }
+
+    @Override
+    public List<UserMemoryEntry> searchGroupEntries(String userId, String agentId, List<String> groupIds, String query, boolean includeTainted,
+                                                    boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        RuntimeUtilities.checkNotNull(userId, FIELD_USER_ID);
+        if (groupIds == null || groupIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Bson scope = and(groupEntriesFilter(userId, agentId, groupIds, includeTainted, verifyingReader),
+                ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY));
+        boolean everything = query == null || query.isBlank();
+        List<String> terms = everything ? List.of() : MemorySearchTerms.tokenize(query);
+        if (!everything && terms.isEmpty()) {
+            return new ArrayList<>();
+        }
+        // A plain find: a search raises no access count. One page, also for a blank
+        // query: what a model is handed stays bounded.
+        Bson filter = everything ? scope : and(scope, and(termFilters(terms)));
+        List<UserMemoryEntry> entries = new ArrayList<>();
+        for (Document doc : memoriesCollection.find(filter).sort(descending(FIELD_UPDATED_AT)).limit(MAX_FILTER_RESULTS)) {
+            entries.add(documentToEntry(doc));
+        }
+        return entries;
+    }
+
+    /**
+     * The recall filter of {@link #buildVisibilityFilter} narrowed to the entries
+     * the groups share: the user's own {@code group} entries and the team's
+     * lessons. Part of the query, so every limit after it counts those alone.
+     * Package-private static so the filter's shape is directly assertable.
+     */
+    static Bson groupEntriesFilter(String userId, String agentId, List<String> groupIds, boolean includeTainted, boolean verifyingReader) {
+        return and(withOriginFilter(buildVisibilityFilter(userId, agentId, groupIds, verifyingReader), includeTainted),
+                eq(FIELD_VISIBILITY, Visibility.group.name()));
+    }
+
+    /** One filter per search term: it appears in the key or in the value. */
+    private static List<Bson> termFilters(List<String> terms) {
+        return terms.stream().map(term -> {
+            Pattern pattern = Pattern.compile(Pattern.quote(term), Pattern.CASE_INSENSITIVE);
+            return or(Filters.regex(FIELD_KEY, pattern), Filters.regex(FIELD_VALUE, pattern));
+        }).toList();
+    }
+
     /**
      * {@code filter} restricted to untainted entries unless {@code includeTainted}
      * — in the query, so the recall limit counts only entries the reader is shown.
@@ -498,7 +567,12 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         return includeTainted ? filter : and(filter, eq(FIELD_ORIGIN, null));
     }
 
-    private List<UserMemoryEntry> visibleEntries(Bson filter, String recallOrder, int maxEntries) {
+    private List<UserMemoryEntry> visibleEntries(Bson visibility, String recallOrder, int maxEntries) {
+        // A document library's memory cards are not recalled as memories: they would
+        // take places in the recall window, and Conversation loads them on their own,
+        // capped, through getEntriesByCategory (WP-5a.3). Same rule as the PostgreSQL
+        // store.
+        Bson filter = and(visibility, ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY));
 
         if (!RECALL_ORDER_MOST_ACCESSED.equals(recallOrder)) {
             List<UserMemoryEntry> entries = new ArrayList<>();
@@ -576,6 +650,10 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
      * answer this recall order identically), and the {@code accessCount} increments
      * are applied in ONE batched write AFTER both cursors are drained — never
      * per-document inside an open cursor.
+     * <p>
+     * The recency query leaves out what the access query already recalled. Dropping
+     * those entries only after its limit was applied left their slots empty, and
+     * the recall came back short although more entries were visible.
      */
     private List<UserMemoryEntry> mostAccessedWithRecencyReservation(Bson filter, int maxEntries) {
         var window = RecallWindow.forMaxEntries(maxEntries);
@@ -583,7 +661,8 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         Map<ObjectId, UserMemoryEntry> recalled = new LinkedHashMap<>();
         List<UserMemoryEntry> ordered = new ArrayList<>();
         collectInto(recalled, ordered, filter, descending(FIELD_ACCESS_COUNT), window.accessSlots());
-        collectInto(recalled, ordered, filter, descending(FIELD_UPDATED_AT), window.recencySlots());
+        Bson notYetRecalled = recalled.isEmpty() ? filter : and(filter, nin(FIELD_ID, List.copyOf(recalled.keySet())));
+        collectInto(recalled, ordered, notYetRecalled, descending(FIELD_UPDATED_AT), window.recencySlots());
 
         if (!recalled.isEmpty()) {
             memoriesCollection.updateMany(in(FIELD_ID, recalled.keySet()), Updates.inc(FIELD_ACCESS_COUNT, 1));
@@ -629,11 +708,7 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         if (terms.isEmpty()) {
             return new ArrayList<>();
         }
-        List<Bson> termFilters = terms.stream().map(term -> {
-            Pattern pattern = Pattern.compile(Pattern.quote(term), Pattern.CASE_INSENSITIVE);
-            return or(Filters.regex(FIELD_KEY, pattern), Filters.regex(FIELD_VALUE, pattern));
-        }).toList();
-        Bson filter = and(eq(FIELD_USER_ID, userId), and(termFilters));
+        Bson filter = and(eq(FIELD_USER_ID, userId), and(termFilters(terms)));
 
         List<UserMemoryEntry> entries = new ArrayList<>();
         for (Document doc : memoriesCollection.find(filter).sort(descending(FIELD_UPDATED_AT)).limit(MAX_FILTER_RESULTS)) {
@@ -649,6 +724,17 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
 
         List<UserMemoryEntry> entries = new ArrayList<>();
         for (Document doc : memoriesCollection.find(filter).sort(descending(FIELD_UPDATED_AT))) {
+            entries.add(documentToEntry(doc));
+        }
+        return entries;
+    }
+
+    @Override
+    public List<UserMemoryEntry> pageOfDocumentCards(String afterEntryIdOrNull, int limit) throws IResourceStore.ResourceStoreException {
+        Bson cards = eq(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY);
+        Bson filter = afterEntryIdOrNull == null ? cards : and(cards, gt(FIELD_ID, new ObjectId(afterEntryIdOrNull)));
+        List<UserMemoryEntry> entries = new ArrayList<>();
+        for (Document doc : memoriesCollection.find(filter).sort(Sorts.ascending(FIELD_ID)).limit(limit)) {
             entries.add(documentToEntry(doc));
         }
         return entries;
@@ -732,8 +818,22 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         // Same refusal as upsert: reserved keys are written only through
         // upsertReserved.
         IUserMemoryStore.rejectReservedKey(entry.key());
-        entry = entry.asStatement();
         String now = Instant.now().toString();
+        return insertIfAbsent(entry.asStatement(), 0, now, now);
+    }
+
+    @Override
+    public String insertCopyIfAbsent(UserMemoryEntry entry) throws IResourceStore.ResourceStoreException {
+        RuntimeUtilities.checkNotNull(entry, "entry");
+        RuntimeUtilities.checkNotNull(entry.userId(), FIELD_USER_ID);
+        RuntimeUtilities.checkNotNull(entry.key(), FIELD_KEY);
+        IUserMemoryStore.rejectReservedKey(entry.key());
+        String now = Instant.now().toString();
+        return insertIfAbsent(entry.withAssessment(entry.assessment(), entry.supersededBy()), entry.accessCount(),
+                entry.createdAt() != null ? entry.createdAt().toString() : now, entry.updatedAt() != null ? entry.updatedAt().toString() : now);
+    }
+
+    private String insertIfAbsent(UserMemoryEntry entry, int accessCount, String createdAt, String updatedAt) {
         Bson insertOnly = Updates.combine(Updates.setOnInsert(FIELD_USER_ID, entry.userId()), Updates.setOnInsert(FIELD_KEY, entry.key()),
                 Updates.setOnInsert(FIELD_VALUE, entry.value()), Updates.setOnInsert(FIELD_CATEGORY, entry.category()),
                 Updates.setOnInsert(FIELD_VISIBILITY, entry.visibility().name()),
@@ -742,8 +842,8 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
                 Updates.setOnInsert(FIELD_SOURCE_CONVERSATION_ID, entry.sourceConversationId()),
                 Updates.setOnInsert(FIELD_CONFLICTED, entry.conflicted()), Updates.setOnInsert(FIELD_ASSESSMENT, entry.assessment().name()),
                 Updates.setOnInsert(FIELD_SUPERSEDED_BY, entry.supersededBy()), Updates.setOnInsert(FIELD_SOURCE_ENTRY_IDS, entry.sourceEntryIds()),
-                Updates.setOnInsert(FIELD_ORIGIN, entry.origin()), Updates.setOnInsert(FIELD_ACCESS_COUNT, 0),
-                Updates.setOnInsert(FIELD_CREATED_AT, now), Updates.setOnInsert(FIELD_UPDATED_AT, now));
+                Updates.setOnInsert(FIELD_ORIGIN, entry.origin()), Updates.setOnInsert(FIELD_ACCESS_COUNT, accessCount),
+                Updates.setOnInsert(FIELD_CREATED_AT, createdAt), Updates.setOnInsert(FIELD_UPDATED_AT, updatedAt));
         BsonValue upserted;
         try {
             upserted = memoriesCollection.updateOne(buildUpsertFilter(entry), insertOnly, new UpdateOptions().upsert(true)).getUpsertedId();

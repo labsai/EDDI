@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.parser.rest.RestParserStore;
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IResourceSource.*;
 import ai.labs.eddi.backup.model.ImportPreview;
@@ -23,6 +25,8 @@ import ai.labs.eddi.configs.output.IRestOutputStore;
 import ai.labs.eddi.configs.parser.IRestParserStore;
 import ai.labs.eddi.configs.propertysetter.IRestPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.model.PromptSnippet;
@@ -88,6 +92,17 @@ import java.util.*;
 @ApplicationScoped
 public class StructuralMatcher {
 
+    /**
+     * Leaves out what only the owner of a knowledge base with audience
+     * {@code OWNER} may see.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
+
     private static final Logger LOGGER = Logger.getLogger(StructuralMatcher.class);
 
     private final IRestAgentStore agentStore;
@@ -117,6 +132,9 @@ public class StructuralMatcher {
 
     @Inject
     RestRagStore ragStore;
+
+    @Inject
+    RestParserStore parserStore;
 
     /** Field-injected like the stores above; null in direct test constructions. */
     @Inject
@@ -256,7 +274,8 @@ public class StructuralMatcher {
         // the Manager moves the agent's workflow URIs, and that is not an edit to
         // the agent's own settings.
         DiffAction action;
-        if (contentEquals(withoutStoreOwnedAgentFields(sourceJson), withoutStoreOwnedAgentFields(targetJson))) {
+        if (isUnchanged(AbstractBackupService.AGENT_EXT, serializeSafe(sourceAgent.config()), withoutStoreOwnedAgentFields(sourceJson),
+                withoutStoreOwnedAgentFields(targetJson))) {
             action = DiffAction.SKIP;
         } else if (targetVersion != null && changedLocally(targetAgentId, targetVersion, targetJson,
                 version -> adoptableAgentJson(RestAgentStore.readUnredacted(agentStore, targetAgentId, version), targetConfig))) {
@@ -337,22 +356,24 @@ public class StructuralMatcher {
         Map<String, ExtensionSourceData> sourceExtensions = sourceWf.extensions();
         Map<String, TargetExtension> targetExtensions = readTargetExtensions(targetId, targetVersion);
 
-        // Workflow-level diff, on the source's steps pointed at the target's own
-        // resources. Compared as written, the two name each other's ids and never
-        // agree, so every workflow read as changed on every sync even when its
-        // pipeline was identical.
-        String sourceJson = repointedWorkflowJson(sourceWf.config(), targetExtensions);
-        String targetJson = readTargetWorkflowJson(targetId, targetVersion);
+        // Workflow-level diff, on the document the upgrade would write. Compared as
+        // the source has it, the two name each other's ids and hold each other's
+        // credentials, so a workflow read as changed even when its pipeline was
+        // identical.
+        WorkflowConfiguration targetWorkflow = readTargetWorkflow(targetId, targetVersion);
+        String sourceJson = serializeSafe(WorkflowOnTarget.of(sourceWf.config(), targetWorkflow));
+        String targetJson = serializeSafe(targetWorkflow);
         // A step added or reconfigured here would be dropped by adopting the source's
         // steps, so a structural edit on this instance is a CONFLICT too. The synced
         // version's steps are pointed at today's resources before comparing: an
         // extension edited in the Manager moves a step's URI, and that is not a
         // change to the pipeline.
         DiffAction wfAction;
-        if (contentEquals(sourceJson, targetJson)) {
+        if (isUnchanged(AbstractBackupService.WORKFLOW_EXT, serializeSafe(sourceWf.config()), sourceJson, targetJson)) {
             wfAction = DiffAction.SKIP;
         } else if (changedLocally(targetId, targetVersion, targetJson,
-                version -> repointedWorkflowJson(workflowStore.readWorkflow(targetId, version), targetExtensions))) {
+                version -> serializeSafe(
+                        WorkflowOnTarget.of(RestWorkflowStore.readUnredacted(workflowStore, targetId, version), targetWorkflow)))) {
             wfAction = DiffAction.CONFLICT;
         } else {
             wfAction = DiffAction.UPDATE;
@@ -421,7 +442,7 @@ public class StructuralMatcher {
                         : sourceExt.contentJson();
                 String comparable = secretNeutral(srcContent, tgtContent);
                 DiffAction extAction;
-                if (contentEquals(comparable, tgtContent)) {
+                if (isUnchanged(sourceExt.type(), srcContent, comparable, tgtContent)) {
                     extAction = DiffAction.SKIP;
                 } else {
                     extAction = changedLocally(targetExt.id, targetExt.version, tgtContent,
@@ -496,35 +517,6 @@ public class StructuralMatcher {
     }
 
     /**
-     * The source workflow's JSON with every reference the target also has pointed
-     * at the target's copy, exactly as the target workflow names it. What is left
-     * different is what a sync would actually change: a step added, removed,
-     * reordered or reconfigured.
-     */
-    private String repointedWorkflowJson(WorkflowConfiguration source, Map<String, TargetExtension> targetExtensions) {
-        String raw = serializeSafe(source);
-        if (raw == null) {
-            return null;
-        }
-        try {
-            WorkflowConfiguration copy = jsonSerialization.deserialize(raw, WorkflowConfiguration.class);
-            if (copy == null) {
-                return raw;
-            }
-            for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(copy)) {
-                TargetExtension counterpart = targetExtensions.get(ref.key());
-                if (counterpart != null && counterpart.uri != null) {
-                    ref.repointTo(counterpart.uri);
-                }
-            }
-            return serializeSafe(copy);
-        } catch (Exception e) {
-            LOGGER.debugf("Could not repoint the source workflow onto the target's resources: %s", e.getMessage());
-            return raw;
-        }
-    }
-
-    /**
      * A REMOVE row for a workflow the target agent has past the end of the source
      * agent's list, or null when the URI names no resource.
      */
@@ -536,7 +528,7 @@ public class StructuralMatcher {
         return new ResourceDiff(
                 resId.getId(), "workflow", readDescriptorName(resId.getId()),
                 DiffAction.REMOVE, resId.getId(), resId.getVersion(), "position",
-                null, includeContent ? readTargetWorkflowJson(resId.getId(), resId.getVersion()) : null, position);
+                null, includeContent ? serializeSafe(readTargetWorkflow(resId.getId(), resId.getVersion())) : null, position);
     }
 
     /** Reads one version of a target resource as JSON; throws when it cannot. */
@@ -604,9 +596,10 @@ public class StructuralMatcher {
 
         if (existing != null) {
             String targetJson = readTargetSnippetJson(existing.getId(), existing.getVersion());
-            String sourceJson = secretNeutral(serializeSafe(sourceSnippet.snippet()), targetJson);
+            String snippetJson = serializeSafe(sourceSnippet.snippet());
+            String sourceJson = secretNeutral(snippetJson, targetJson);
             DiffAction action;
-            if (contentEquals(sourceJson, targetJson)) {
+            if (isUnchanged(AbstractBackupService.SNIPPET_EXT, snippetJson, sourceJson, targetJson)) {
                 action = DiffAction.SKIP;
             } else {
                 action = changedLocally(existing.getId(), existing.getVersion(), targetJson,
@@ -696,10 +689,11 @@ public class StructuralMatcher {
     private record TargetAgent(AgentConfiguration config, int version) {
     }
 
-    private String readTargetWorkflowJson(String workflowId, int version) {
+    private WorkflowConfiguration readTargetWorkflow(String workflowId, int version) {
         try {
-            WorkflowConfiguration config = workflowStore.readWorkflow(workflowId, version);
-            return serializeSafe(config);
+            // Unredacted: this is compared with the source, and PreviewRedaction hides
+            // literals again in the preview an editor sees.
+            return RestWorkflowStore.readUnredacted(workflowStore, workflowId, version);
         } catch (Exception e) {
             LOGGER.warnf(e, "Could not read target workflow %s v%d", workflowId, version);
             return null;
@@ -710,8 +704,7 @@ public class StructuralMatcher {
      * One resource the target workflow references.
      *
      * @param uri
-     *            the reference exactly as the target workflow holds it — what a
-     *            repointed source step must equal for the two to compare equal
+     *            the reference exactly as the target workflow holds it
      * @param type
      *            the file-extension label, for a REMOVE row
      */
@@ -749,7 +742,7 @@ public class StructuralMatcher {
 
         WorkflowConfiguration wfConfig;
         try {
-            wfConfig = workflowStore.readWorkflow(workflowId, version);
+            wfConfig = RestWorkflowStore.readUnredacted(workflowStore, workflowId, version);
         } catch (Exception e) {
             LOGGER.warnf(e, "Could not read target workflow config %s v%d", workflowId, version);
             return result;
@@ -802,9 +795,9 @@ public class StructuralMatcher {
             throw new IllegalStateException("No store authority for resource " + id);
         }
         return switch (authority) {
-            case "ai.labs.parser" -> restInterfaceFactory.get(
-                    IRestParserStore.class)
-                    .readParser(id, version);
+            case "ai.labs.parser" -> parserStore != null
+                    ? parserStore.readUnredacted(id, version)
+                    : restInterfaceFactory.get(IRestParserStore.class).readParser(id, version);
             case "ai.labs.dictionary" -> restInterfaceFactory.get(
                     IRestDictionaryStore.class)
                     .readRegularDictionary(id, version, "", "", 0, 0);
@@ -827,11 +820,17 @@ public class StructuralMatcher {
                     ? mcpCallsStore.readUnredacted(id, version)
                     : restInterfaceFactory.get(IRestMcpCallsStore.class).readMcpCalls(id, version);
             case "ai.labs.rag" -> ragStore != null
-                    ? ragStore.readUnredacted(id, version)
+                    ? hiddenFromOthers(ragStore.readUnredacted(id, version))
                     : restInterfaceFactory.get(IRestRagStore.class).readRag(id, version);
             default -> throw new IllegalStateException(
                     "No typed store read is registered for extension type " + authority);
         };
+    }
+
+    /** A preview shows the caller what it compares. */
+    private RagConfiguration hiddenFromOthers(RagConfiguration knowledgeBase) {
+        ownerGuard.hideFromOthers(knowledgeBase);
+        return knowledgeBase;
     }
 
     private String readTargetSnippetJson(String snippetId, int version) {
@@ -1038,6 +1037,45 @@ public class StructuralMatcher {
     private static final String COMPATIBILITY_GENERATION_FIELD = "compatibilityGeneration";
 
     /**
+     * {@code AgentConfiguration} / {@code WorkflowConfiguration#callerTokenAuthor}.
+     */
+    private static final String CALLER_TOKEN_AUTHOR_FIELD = "callerTokenAuthor";
+
+    /**
+     * {@code AgentConfiguration} / {@code WorkflowConfiguration#savedBy}:
+     * store-owned in the same way.
+     */
+    private static final String SAVED_BY_FIELD = "savedBy";
+
+    /**
+     * Whether writing a source resource would leave the target as it is.
+     * <p>
+     * A source that brings a plaintext credential of its own always counts as a
+     * change, whatever the target holds. An export brings none: it has placeholders
+     * there, and by now they are the target's own values.
+     *
+     * @param original
+     *            the source's content before the target's values were put back
+     * @param sourceJson
+     *            what would be written
+     */
+    private boolean isUnchanged(String resourceType, String original, String sourceJson, String targetJson) {
+        return !bringsCredential(resourceType, original) && contentEquals(sourceJson, targetJson);
+    }
+
+    private boolean bringsCredential(String resourceType, String json) {
+        if (json == null) {
+            return false;
+        }
+        try {
+            return PreviewRedaction.hidesPartOf(resourceType, jsonSerialization.<Object>deserialize(json));
+        } catch (Exception e) {
+            LOGGER.debugf("Could not look for credentials in a %s: %s", LogSanitizer.sanitize(resourceType), LogSanitizer.sanitize(e.getMessage()));
+            return true;
+        }
+    }
+
+    /**
      * Compares two configs for equality of <em>content</em>, not of text.
      * <p>
      * The two sides are produced by different pipelines: source content is the
@@ -1068,6 +1106,16 @@ public class StructuralMatcher {
             Object tree = jsonSerialization.deserialize(json);
             if (tree == null) {
                 return json;
+            }
+            if (tree instanceof Map<?, ?> map && (map.containsKey(CALLER_TOKEN_AUTHOR_FIELD) || map.containsKey(SAVED_BY_FIELD))) {
+                // Store-owned on agents and workflows: it records who saved THIS version on
+                // THIS instance, which a source document cannot speak for and a sync never
+                // writes. Compared as content, a source's `true` against a local `false`
+                // made every such agent and workflow read as changed on every sync.
+                Map<Object, Object> copy = new LinkedHashMap<>(map);
+                copy.remove(CALLER_TOKEN_AUTHOR_FIELD);
+                copy.remove(SAVED_BY_FIELD);
+                tree = copy;
             }
             String canonical = jsonSerialization.serialize(sortKeys(tree));
             return canonical != null ? canonical : json;

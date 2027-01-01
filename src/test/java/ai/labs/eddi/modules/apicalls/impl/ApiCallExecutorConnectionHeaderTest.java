@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.httpclient.IRequest;
 import ai.labs.eddi.engine.httpclient.IResponse;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -32,6 +33,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -40,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
@@ -71,6 +74,8 @@ class ApiCallExecutorConnectionHeaderTest {
     private ConnectionResolver connectionResolver;
     private ApiCallExecutor executor;
     private PrePostUtils prePostUtils;
+    private SecretResolver secretResolver;
+    private GlobalVariableResolver globalVariableResolver;
 
     private IConversationMemory memory;
     private IRequest mockRequest;
@@ -83,8 +88,8 @@ class ApiCallExecutorConnectionHeaderTest {
         prePostUtils = mock(PrePostUtils.class);
         connectionResolver = mock(ConnectionResolver.class);
 
-        SecretResolver secretResolver = mock(SecretResolver.class);
-        GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
+        secretResolver = mock(SecretResolver.class);
+        globalVariableResolver = mock(GlobalVariableResolver.class);
         CallerIdentityResolver callerIdentityResolver = mock(CallerIdentityResolver.class);
         CallerIdentityContext callerIdentityContext = mock(CallerIdentityContext.class);
         // Pass-through: these tests carry no ${vault:…}, ${vars:…} or ${caller:…}
@@ -171,6 +176,18 @@ class ApiCallExecutorConnectionHeaderTest {
         }
 
         @Test
+        @DisplayName("resolution is told which variable the header's reference came from")
+        void resolutionCarriesTheVariable() throws Exception {
+            when(globalVariableResolver.resolveValue("${vars:auth}")).thenReturn(JIRA_REF);
+            givenConnectionResolvesToJiraCredential();
+
+            executor.execute(callWithHeaders(Map.of("Authorization", "${vars:auth}")), memory, templateData("alice"), SERVER);
+
+            verify(connectionResolver).resolve(eq(JIRA_REF), eq(TARGET), eq("alice"),
+                    argThat(access -> access.configuredVariables().equals(Set.of("${vars:auth}"))));
+        }
+
+        @Test
         @DisplayName("a header naming something other than the connection's header is refused before the call goes out")
         void headerNameDisagreesWithConnection() throws Exception {
             givenConnectionResolvesToJiraCredential();
@@ -225,6 +242,52 @@ class ApiCallExecutorConnectionHeaderTest {
                     "the message must name the header and say a second reference is present; was: " + failure.getMessage());
             verify(mockRequest, never()).send();
             verify(connectionResolver, never()).resolve(anyString(), any(), any(), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("Only a reference the configuration wrote is resolved")
+    class ReferenceFromAStoredValue {
+
+        private void givenVaultValue(String plaintext) {
+            when(secretResolver.resolveValue(eq("${vault:slot}"), any())).thenReturn(plaintext);
+        }
+
+        @Test
+        @DisplayName("a vaulted value that reads like a connection reference is not resolved as one")
+        void vaultValueIsNotScannedForConnections() throws Exception {
+            givenConnectionResolvesToJiraCredential();
+            givenVaultValue(JIRA_REF);
+
+            var failure = assertThrows(LifecycleException.class,
+                    () -> executor.execute(callWithHeaders(Map.of("Authorization", "${vault:slot}")), memory, templateData("alice"), SERVER));
+
+            assertInstanceOf(ConfigReferenceRefusedException.class, failure.getCause());
+            assertTrue(failure.getMessage().contains("Header 'Authorization'"), failure.getMessage());
+            assertEquals(StoredReferenceRefusedException.CHAT_MESSAGE, RestrictedTaskErrors.genericMessage(failure, failure.getMessage()));
+            verify(connectionResolver, never()).resolve(anyString(), any(), any(), any());
+            verify(mockRequest, never()).send();
+        }
+
+        @Test
+        @DisplayName("an ordinary vaulted value is sent as it is")
+        void plainVaultValueIsSent() throws Exception {
+            givenVaultValue("Bearer my-own-key-123");
+
+            executor.execute(callWithHeaders(Map.of("Authorization", "${vault:slot}")), memory, templateData("alice"), SERVER);
+
+            assertEquals(Map.of("Authorization", "Bearer my-own-key-123"), capturedHeaders());
+        }
+
+        @Test
+        @DisplayName("a connection reference held in a global variable still resolves")
+        void connectionInAVariableResolves() throws Exception {
+            givenConnectionResolvesToJiraCredential();
+            when(globalVariableResolver.resolveValue(eq("${vars:cred}"))).thenReturn(JIRA_REF);
+
+            executor.execute(callWithHeaders(Map.of("Authorization", "${vars:cred}")), memory, templateData("alice"), SERVER);
+
+            assertEquals(Map.of("Authorization", "Bearer live-token-42"), capturedHeaders());
         }
     }
 

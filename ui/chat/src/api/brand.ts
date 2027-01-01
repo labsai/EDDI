@@ -16,12 +16,15 @@
      1. URL parameters (`?title=`, `?accentColor=` …) — ChatWidget dispatches
         them over the initial config on mount
      2. the embedder's `<ChatProvider config={…}>`
-     3. (later) the agent's own appearance — the agentAppearanceLayer() seam
+     3. the agent's own appearance (profile `appearance`) — agentAccent() and
+        shownAgentName(); it arrives after mount, so it fills only what neither
+        the URL nor the embedder set
      4. the deployment brand — brandConfigLayer()
      5. the built-in defaults — chat-store's defaultConfig
    ────────────────────────────────────────────── */
 
 import type { ChatConfig } from "@/types";
+import type { AgentAppearance } from "@eddi/core";
 
 export interface ChatBrand {
   /** Whether anything differs from the EDDI brand. */
@@ -72,15 +75,23 @@ export const UNBRANDED_LOGO_URL = "/img/logo_eddi.png";
 export const UNBRANDED_DOCUMENT_TITLE = "EDDI Chat";
 
 /**
- * SEAM — the agent's own appearance (`appearance {displayName, avatarUrl,
- * accentColor}` from `GET /agents/{id}/profile`, white-label plan §4.6), which
- * slots in above the brand and below the embedder's config and the URL. Not
- * built: it always answers nothing. The profile arrives after mount, so when it
- * is built it must fill only keys that neither the URL nor the embedder set — a
- * plain SET_CONFIG of it would override them.
+ * The accent in effect (precedence 3 above): the URL's or the embedder's when
+ * either set one, else the agent's own, else whatever the config holds (the
+ * brand's, or none). The agent's profile arrives after mount, so it is merged
+ * here rather than into the config, where it would override them.
  */
-export function agentAppearanceLayer(): Partial<ChatConfig> {
-  return {};
+export function agentAccent(
+  configAccent: string | undefined,
+  accentOverridden: boolean,
+  appearance: AgentAppearance | null,
+): string | undefined {
+  if (accentOverridden) return configAccent;
+  return appearance?.accentColor ?? configAccent;
+}
+
+/** The agent name to show: the name the agent's appearance gives, else the conversation's. */
+export function shownAgentName(agentName: string | null, appearance: AgentAppearance | null): string | null {
+  return appearance?.displayName ?? agentName;
 }
 
 function str(value: unknown): string | null {

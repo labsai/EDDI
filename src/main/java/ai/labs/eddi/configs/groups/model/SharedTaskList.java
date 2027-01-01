@@ -21,6 +21,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 
 /**
  * Runtime task list for task-oriented group conversations. Embedded in
@@ -1330,5 +1331,151 @@ public class SharedTaskList {
         TaskItem reset = resetFromAnyToAssigned(taskId, verifierFeedback);
         reworkCounts.merge(taskId, 1, Integer::sum);
         return reset;
+    }
+
+    // ==================== WP 3.3 — chapter tasks of a documentSplit
+    // ====================
+
+    /**
+     * What the engine knows about a task the group's {@code documentSplit} filed
+     * for one chapter (WP 3.3): where it sits in the document, and how its unit
+     * failure policy and cost bound have been applied so far. Persisted with the
+     * discussion, so a resumed discussion merges in the same order and does not
+     * retry a chapter twice.
+     *
+     * @param batch
+     *            which filing of chapter tasks this is (each PLAN that runs the
+     *            split files a new batch); the merge reads only the latest
+     * @param order
+     *            the chapter's position in the document (0 = first)
+     * @param label
+     *            {@code u3}, or {@code u3–u5} for merged chapters
+     * @param title
+     *            the chapter title, already made safe to show; never {@code null}
+     * @param pages
+     *            the authoritative page range, {@code "12-19"}
+     * @param splitHash
+     *            the hash of the split the chapter comes from, or {@code null}
+     * @param retried
+     *            whether the chapter was already handed to another member once
+     * @param spentUsd
+     *            what the chapter's turns have cost so far, over every attempt
+     * @param capped
+     *            whether {@code spentUsd} reached {@code maxCostPerUnit}: the
+     *            chapter gets no further attempt (no retry, no rework)
+     * @param gapReason
+     *            why the chapter has no result, in the engine's own words, or
+     *            {@code null}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ChapterTask(int batch, int order, String label, String title, String pages, String splitHash, boolean retried,
+            double spentUsd, boolean capped, String gapReason) {
+
+        /** A chapter as filed: no attempt yet. */
+        public static ChapterTask filed(int batch, int order, String label, String title, String pages, String splitHash) {
+            return new ChapterTask(batch, order, label, title, pages, splitHash, false, 0.0, false, null);
+        }
+
+        public ChapterTask withRetried() {
+            return new ChapterTask(batch, order, label, title, pages, splitHash, true, spentUsd, capped, gapReason);
+        }
+
+        public ChapterTask withSpent(double spent, boolean reachedCap) {
+            return new ChapterTask(batch, order, label, title, pages, splitHash, retried, spent, capped || reachedCap, gapReason);
+        }
+
+        public ChapterTask withGap(String reason) {
+            return new ChapterTask(batch, order, label, title, pages, splitHash, retried, spentUsd, capped, reason);
+        }
+    }
+
+    /** A chapter task with its chapter record. */
+    public record ChapterView(TaskItem task, ChapterTask chapter) {
+    }
+
+    /** taskId → its chapter record. Absent = not a chapter task. */
+    private Map<String, ChapterTask> chapters = new ConcurrentHashMap<>();
+
+    /** How many batches of chapter tasks were filed in this discussion. */
+    private int chapterBatch;
+
+    public Map<String, ChapterTask> getChapters() {
+        return chapters;
+    }
+
+    public void setChapters(Map<String, ChapterTask> chapters) {
+        this.chapters = chapters != null ? new ConcurrentHashMap<>(chapters) : new ConcurrentHashMap<>();
+    }
+
+    public synchronized int getChapterBatch() {
+        return chapterBatch;
+    }
+
+    public synchronized void setChapterBatch(int chapterBatch) {
+        this.chapterBatch = chapterBatch;
+    }
+
+    /** Starts a new batch of chapter tasks and returns its number. */
+    public synchronized int nextChapterBatch() {
+        return ++chapterBatch;
+    }
+
+    /** Records that {@code taskId} is the task of {@code chapter}. */
+    public synchronized void markChapter(String taskId, ChapterTask chapter) {
+        if (taskId != null && chapter != null) {
+            chapters.put(taskId, chapter);
+        }
+    }
+
+    /** The chapter record of {@code taskId}, or {@code null}. */
+    public synchronized ChapterTask chapterOf(String taskId) {
+        return taskId != null ? chapters.get(taskId) : null;
+    }
+
+    /**
+     * Replaces the chapter record of {@code taskId}; a no-op ({@code null}) for a
+     * task that is not a chapter task.
+     */
+    public synchronized ChapterTask updateChapter(String taskId, UnaryOperator<ChapterTask> change) {
+        ChapterTask current = chapterOf(taskId);
+        if (current == null) {
+            return null;
+        }
+        ChapterTask updated = change.apply(current);
+        chapters.put(taskId, updated);
+        return updated;
+    }
+
+    /**
+     * The chapter tasks of the latest batch, in document order — empty when the
+     * split never filed any. (Not named as a getter: it is no stored property.)
+     */
+    public synchronized List<ChapterView> latestChapterTasks() {
+        List<ChapterView> found = new ArrayList<>();
+        for (TaskItem task : tasks) {
+            ChapterTask chapter = chapters.get(task.id());
+            if (chapter != null && chapter.batch() == chapterBatch) {
+                found.add(new ChapterView(task, chapter));
+            }
+        }
+        found.sort(Comparator.comparingInt((ChapterView v) -> v.chapter().order()).thenComparing(v -> v.task().id()));
+        return found;
+    }
+
+    /**
+     * FAILED → ASSIGNED to another member: the unit failure policy's one retry (WP
+     * 3.3). Like a rework it clears the result and carries the file parts forward;
+     * unlike one it is <b>not</b> counted in {@link #reworkCount}, so
+     * {@code maxReworks} keeps governing only what VERIFY sends back.
+     */
+    public synchronized TaskItem reassignFailed(String taskId, String agentId, String displayName, String note) {
+        TaskItem t = requireTask(taskId);
+        requireStatus(t, TaskStatus.FAILED, "reassign");
+        TaskItem u = new TaskItem(t.id(), t.subject(), t.description(), TaskStatus.ASSIGNED, agentId, displayName, t.dependsOnIds(), null,
+                note, false, t.priority(), t.createdAt(), null, t.createdByAgentId(), t.bet(), t.attachments());
+        replaceTask(taskId, u);
+        reviewerEdits.remove(taskId);
+        approvals.remove(taskId);
+        return u;
     }
 }

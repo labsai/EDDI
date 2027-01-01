@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { AgentDetailPage } from "@/pages/agent-detail";
+import { openTab } from "./open-tab";
 
 /**
  * Under a finite timeout policy an approval timeout that is not ISO-8601 is
@@ -58,6 +59,7 @@ describe("AgentDetailPage: an invalid tool-approval timeout", () => {
     const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
+    await openTab("safety");
 
     const timeout = await screen.findByTestId("hitl-tool-approval-timeout");
     fireEvent.change(timeout, { target: { value: "PT30M" } });
@@ -86,6 +88,7 @@ describe("AgentDetailPage: an invalid approval timeout", () => {
     const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
+    await openTab("safety");
 
     const timeout = await screen.findByTestId("hitl-approval-timeout");
     // A valid edit first, so there is something to save.

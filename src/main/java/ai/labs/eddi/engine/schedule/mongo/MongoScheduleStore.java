@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
@@ -374,7 +375,16 @@ public class MongoScheduleStore implements IScheduleStore {
         fields.append("conversationStrategy", literal(schedule.getConversationStrategy()));
         fields.append("maxCostPerFire", literal(schedule.getMaxCostPerFire()));
         fields.append("allowSelfScheduling", literal(schedule.isAllowSelfScheduling()));
-        fields.append(METADATA, literal(schedule.getMetadata()));
+        // A stored email approval gate is sticky like the taint it travels with: the
+        // decision is the write's own, so a caller's copy read before the gate was
+        // armed cannot write it away.
+        String storedGate = "$" + METADATA + "." + EmailApprovalGate.SCHEDULE_METADATA_KEY;
+        Document edited = literal(schedule.getMetadata());
+        fields.append(METADATA, new Document("$cond", List.of(
+                new Document("$ne", Arrays.asList(new Document("$ifNull", Arrays.asList(storedGate, null)), null)),
+                new Document("$mergeObjects", Arrays.asList(new Document("$ifNull", Arrays.asList(edited, new Document())),
+                        new Document(EmailApprovalGate.SCHEDULE_METADATA_KEY, storedGate))),
+                edited)));
         fields.append(UPDATED_AT, literal(epochMillis(now)));
         fields.append(NEXT_FIRE, new Document("$cond", List.of(
                 new Document("$in", List.of(new Document("$ifNull", Arrays.asList("$" + FIRE_STATUS, null)), UNRESOLVED_RUN_STATUSES)),
@@ -1154,6 +1164,18 @@ public class MongoScheduleStore implements IScheduleStore {
         }
     }
 
+    @Override
+    public void releaseClaim(String scheduleId, String expectedFireId, Instant nextRetryAt) throws IResourceStore.ResourceStoreException {
+        try {
+            long nowMs = epochMillis(Instant.now());
+            Bson update = combine(set(FIRE_STATUS, FireStatus.FAILED.name()), set(NEXT_RETRY_AT, epochMillis(nextRetryAt)), set(CLAIMED_BY, null),
+                    set(CLAIMED_AT, null), set(UPDATED_AT, nowMs));
+            scheduleCollection.updateOne(claimedBy(scheduleId, expectedFireId), update);
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to release claim: " + scheduleId, e);
+        }
+    }
+
     /**
      * Note what is NOT written here: no {@code failCount} (neither reset nor
      * incremented), no {@code lastFired}, no {@code nextRetryAt}. A skipped turn
@@ -1211,7 +1233,7 @@ public class MongoScheduleStore implements IScheduleStore {
             if (result.getMatchedCount() == 0) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule " + scheduleId + " not found or not in DEAD_LETTERED state");
             }
-            LOGGER.infof("Requeued dead-lettered schedule %s", scheduleId);
+            LOGGER.infof("Requeued dead-lettered schedule %s", sanitize(scheduleId));
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw e;
         } catch (Exception e) {

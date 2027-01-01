@@ -1,0 +1,1 @@
+Knows what the audit verdict SIGNATURE_REMOVED means.

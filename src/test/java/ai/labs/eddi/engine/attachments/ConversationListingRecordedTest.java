@@ -8,12 +8,16 @@ import ai.labs.eddi.engine.memory.model.Attachment;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /**
  * The listing's recorded derived entries: parts and views a conversation's
@@ -63,6 +67,27 @@ class ConversationListingRecordedTest {
     }
 
     @Test
+    void aPartTheStoreDoesNotAnswerFor_marksTheListingIncomplete() throws Exception {
+        var outage = new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"));
+        List<Attachment> recorded = List.of(recorded(VIEW, null, PDF));
+        assertFalse(ConversationListing.of(A, store, Set.of(), recorded).incomplete());
+
+        IAttachmentStore noRoot = spy(store);
+        doThrow(outage).when(noRoot).rootOf(any(), any());
+        IAttachmentStore noDerivation = spy(store);
+        doThrow(outage).when(noDerivation).getDerivation(any(), any());
+        for (IAttachmentStore away : List.of(noRoot, noDerivation)) {
+            ConversationListing l = ConversationListing.of(A, away, Set.of(), recorded);
+            assertEquals(List.of("report.pdf"), l.displayNames());
+            assertTrue(l.incomplete());
+        }
+
+        IAttachmentStore gone = spy(store);
+        doThrow(new IAttachmentStore.AttachmentStoreException("not found")).when(gone).rootOf(any(), any());
+        assertFalse(ConversationListing.of(A, gone, Set.of(), recorded).incomplete(), "a deleted view is not an outage");
+    }
+
+    @Test
     void aRecordedRootClaim_isNotTrusted() {
         // The step claims the view belongs to the conversation's own PDF, but the view
         // is the stranger's file: the store's answer wins, and A cannot read it.
@@ -100,6 +125,10 @@ class ConversationListingRecordedTest {
     void partName_formats() {
         assertEquals("a.pdf — u3, p.4–9", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "4-9", "u3", "s")));
         assertEquals("a.pdf — p.4–9", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "4-9", null, null)));
+        // One page is named as one page, not p.7–7.
+        assertEquals("a.pdf — p.7", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "7-7", null, null)));
+        assertEquals("a.pdf — u2, p.7", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "7-7", "u2", "s")));
+        assertEquals("a.pdf — p.17–71", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "17-71", null, null)));
         assertEquals("a.pdf", ConversationListing.partName("a.pdf", AttachmentSelector.wholeFile("r")));
         assertEquals(ConversationListing.UNNAMED + " — u1", ConversationListing.partName(" ", new AttachmentSelector("r", null, "u1", null)));
     }

@@ -36,7 +36,7 @@ File one wherever a task is filed:
 | MCP | `add_team_task` with the same four arguments |
 | Agent tool | `addGroupTask` (members of a group discussion, when `taskListConfig.allowAgentTaskCreation` is on) |
 | Handoff | `handoff_to_team` accepts the same four fields; a REVIEW-mode handoff keeps the bet in the inbox until a person accepts it |
-| Manager | the workspace page: tick **File as a bet** |
+| Manager | the **Backlog & schedule** page: tick **File as a bet** |
 
 The bet survives every task transition (assigned, completed, verified, failed, reworked, a cadence writeback) and a
 dependency rewrite when another task is deleted.
@@ -52,7 +52,7 @@ POST /groupstore/groups/{groupId}/workspace/backlog/{taskId}/bet/review   {}    
 POST /groupstore/groups/{groupId}/workspace/backlog/{taskId}/bet/review   {"rescheduleTo": "2027-01-15"}  # reopen it
 ```
 
-MCP: `list_team_backlog` with `dueForReview: true`. The Manager's workspace page shows a **Bets due for review** section
+MCP: `list_team_backlog` with `dueForReview: true`. The Manager's **Backlog & schedule** page shows a **Bets due for review** section
 (only while one is due) with *Mark reviewed* and *Reschedule*.
 
 ## Outcomes
@@ -122,7 +122,7 @@ GET /hitl/analytics/outcomes?groupId=…[&from=…&to=…]
 Per approval category: decided units, how many have an outcome recorded against them, the outcomes by kind. An outcome
 attaches to a decision directly (`DECISION`) or through the task a group-task decision approved (`TASK`). The join is
 scoped to the team: another team's outcomes never count. Roles as the rest of the analytics (approver or admin). The
-Manager shows it on the workspace page, under the due reviews.
+Manager shows it on the **Backlog & schedule** page, under the due reviews.
 
 ### What it does not do
 

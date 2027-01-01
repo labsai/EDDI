@@ -26,9 +26,30 @@ tenant's per-tenant `enabled` flag. Nothing is enforced for a tenant until its r
 | `maxMonthlyCostUsd` | Dollar spend in the current calendar month | `-1` |
 | `enabled` | Whether enforcement is active for this tenant at all | — |
 
-Windows are **calendar-aligned, not sliding**. The daily counter resets at the start of the day in
-the store's clock, the per-minute counter at the start of the minute, and the cost counter at the
-start of the month.
+Windows are **calendar-aligned, not sliding**. The daily counter resets at midnight UTC, the
+per-minute counter at the start of the minute, and the cost counter at the start of the month in UTC.
+Each server decides this by its own clock, not by the database's: see
+[Clocks of the servers](#clocks-of-the-servers).
+
+## Clocks of the servers
+
+Keep the clocks of all servers in agreement, for example with NTP. The difference has to stay well under
+the 10 minutes that a reserved place of an agent and a cost reservation last
+(`eddi.tenant.quota.cost-reservation.ttl`, if you changed it), because each server compares their expiry
+with its own clock. If one server's clock is ahead by about that much, it treats a place or a
+reservation that another server still uses as expired. Then:
+
+- the agent limit can be exceeded by one agent for each deployment affected, and
+- the spending ceiling can be exceeded by the amount that was reserved.
+
+A server whose clock is ahead also starts a new day, minute or month earlier than the others.
+
+## While servers are being upgraded
+
+A server of the previous version reserves no place when it deploys an agent. While one still runs, agents
+that are deployed at the same time through old and new servers can exceed the agent limit. Finish the
+upgrade on all servers before you rely on the limit. If there are more agents than allowed afterwards,
+undeploy some; until then every further new agent is refused.
 
 ## The monthly cost budget
 
@@ -44,7 +65,7 @@ start of the month.
   priced calls directly.
 - **Gating (before the next spend).** Once the month's total reaches the limit, every LLM task
   skips its model call and serves its configured fallback answer (`responseValidation.fallbackMessage`,
-  or the default sentence), recording `llm:spend_refused:<taskId>` on the step; a task already
+  or, when none is configured, "I'm sorry, I can't answer this because a usage limit has been reached."), recording `llm:spend_refused:<taskId>` on the step; a task already
   running sends no further re-ask, cascade escalation or guardrail reprompt, and a `classifier`
   guardrail does not call its model (reason `spend_refused`); tool calls are
   refused with an error result; and Dream stops consolidating. Nothing already running is cut
@@ -81,10 +102,49 @@ Bedrock cache tokens and Gemini thinking tokens are counted — see
 Group transcript window summaries, stance summaries and the
 [SERVICE convergence judge](group-service-judge.md) are charged to the tenant too. Once the budget is
 spent the summaries are skipped (plain truncation, an extracted stance) and the judge is not run — that
-check counts as "not converged" and the discussion goes on. If the quota store is
-unreadable when one is charged, the amount is carried to the next group system charge on that node
-and its spend event is withheld until the tenant counter takes it; a carried amount is held in memory,
-so a node that restarts before the store recovers loses it.
+check counts as "not converged" and the discussion goes on.
+
+### Charges the store could not take
+
+A system charge (the calls above, and [document work](langchain.md)) that the tenant counter cannot
+take is written to the `spend_outbox` collection (MongoDB) or table (PostgreSQL) with the time it was
+incurred. The daily user and team counters of document spend use the same outbox. Any node posts the
+waiting charges, once a minute:
+
+- **Into its own period.** A charge is added to the UTC month (tenant) or UTC day (user, team) it was
+  incurred in, not to the one in which the store recovers. The tenant counter holds one month only:
+  if it has already moved on, the charge is not added to any month — it would use up a budget it does
+  not belong to — but its spend event is still delivered, dated when the spend happened. A daily
+  charge older than `eddi.documents.spend.retention-days` is dropped with the day it belonged to.
+- **Once.** Each charge has an id that the counter stores together with the amount, so a charge whose
+  answer was lost, or that two nodes post, counts once however long it waited. A counter keeps an id
+  for as long as it would still take that charge. A month takes charges until 30 days after it ended
+  and keeps their ids 10 days longer; a later one is treated like one for a month the counter has
+  already left. A day's counter keeps its ids until the retention deletes it. Resetting a tenant's
+  usage does not forget ids: a waiting charge that was already counted is not added to the new total.
+  Where the ids are: MongoDB in the `tenant_usage` document (the latest) and the `tenant_charge_ids`
+  collection (the others), and in the `document_spend_days` document; PostgreSQL in
+  `tenant_cost_charges` and `document_spend_charges`.
+- **Only into a unique counter.** On MongoDB, `tenant_usage` can hold two documents for one tenant,
+  written by an early release; its unique `tenantId` index then cannot be built. Until the duplicates
+  are removed, charges stay in the outbox (an ERROR names the collection, and
+  `eddi_tenant_quota_unavailable_total{type="cost"}` rises). The index is tried again every minute, so
+  no restart is needed. A charge still waiting 30 days after its month ended is no longer added.
+- **Spend events** (attribution for analytics; per-team budgets do not use them) are withheld until
+  the counter has taken the charge. They carry no such id, so one can be delivered twice when the answer
+  to storing a charge was lost and another node had posted it by the time it was stored again.
+
+**What can still be lost.** The outbox is in the same database as the counters, so in a full outage it
+cannot be written either. Such charges wait in the node's memory and are stored by the next sweep or
+an orderly shutdown. A node that is killed during the outage loses them, and past 256 waiting charges
+the oldest are dropped; each of these is logged with its amount. A spend event is lost, though the
+amount is counted, when a node dies between posting a waiting charge and delivering its event, or when
+the answer to removing the posted charge from the outbox is lost. A user's daily charge (never a tenant
+charge) is lost when, right after it was written, both the check whether that user was
+[erased](gdpr-compliance.md) and the removal that follows a failed check fail.
+
+Conversation turns do not use the outbox: an unposted turn charge is stored with the conversation and
+charged at its next turn, in the month of that turn.
 
 These calls are **not** metered today, priced or not:
 
@@ -111,7 +171,23 @@ same message, `Quota accounting unavailable — denying request for safety`, sur
 caller cannot tell which backend refused and cannot get a different answer by retrying against
 another node.
 
-The agent gate (`maxAgentsPerTenant`) also counts the deployed agents, from the deployment records and every node's runtime registry (any `READY` version, not only the newest — a failed newer version does not hide a live older one). When that count cannot be read the deploy is refused with the same `503`, counted on `eddi_tenant_quota_unavailable_total{type="agent"}` — but only while an agent limit is in force; with no quota, a disabled one or `maxAgentsPerTenant: -1` the outage blocks nothing.
+The [Admin API](#admin-api) reports such an outage, too. Listing the quotas, reading the usage and
+resetting it answer `503` with a message that says what to do, never an empty list, zero usage or a reset
+that was not made. `read_tenant_quota` over MCP returns the same message as an error.
+
+The agent gate (`maxAgentsPerTenant`) is exact (with four exceptions, below, and once [every server runs this release](#while-servers-are-being-upgraded)), also when several agents are deployed at once or through several nodes. A deployment first reserves its place in the tenant's usage record (MongoDB: `agentSlots` in `tenant_usage`; PostgreSQL: `tenant_agent_reservations`) and gives it back once the deployment is recorded or has failed. While the deployment runs, its server extends the place every minute, so a deployment that takes long keeps it; a place whose server died, or could not reach the database, is free again 10 minutes after it was last extended. Before the loaded agent goes into service the deployment checks that the place is still its own, and asks for a new one if it is not. If the limit is full by then, or cannot be checked, the deployment ends in `ERROR` with the reason, and the agent serves nobody. This includes the update of an agent that is deployed already: while a limit is in force and the usage record cannot be read or written, it is refused with a `503` too, and the deployed version keeps serving. A new version of an agent that is deployed already reserves a place as well, but the agent counts only once: at the limit it can still be updated, and it keeps its place when the earlier version is undeployed while the new one loads. A deployment that hangs on a running server keeps its place until it ends or the server is restarted. A refused deployment answers `429` and says how many agents are allowed, how many are in use and what to do: undeploy one, or ask an administrator to raise the limit. When the last places are only reserved by deployments still running, it says to try again in a minute.
+
+The gate counts the deployed agents, from the deployment records and every node's runtime registry (any `READY` version, not only the newest — a failed newer version does not hide a live older one). When that count cannot be read the deploy is refused with the same `503`, counted on `eddi_tenant_quota_unavailable_total{type="agent"}` — but only while an agent limit is in force; with no quota, a disabled one or `maxAgentsPerTenant: -1` the outage blocks nothing.
+
+If the agent already serves when the database does not take its deployment record, the deployment ends as failed, but the agent is not taken out of service: its status on this server is `READY`, and the server's log says that it runs and is not recorded. A deploy with `waitForCompletion=true` answers `READY` with that text in `error`; when the wait ends while the record is still being written, `error` says that recording is not confirmed yet. The MCP tools return `error` as `deployError`, and the Manager and Workforce show it as a warning after deploying. Such an agent keeps its place, but it is not deployed on the other nodes or after a restart, and schedules that an undeploy switched off stay off. Nothing writes the record later by itself, because somebody may have undeployed the agent on another node meanwhile. Once the database answers again, deploy the agent again, which records it, or undeploy it. Its server looks once a minute and gives the place back when the agent no longer serves there or is recorded as deployed.
+
+One case counts less than there is, and only in a cluster: an agent deployed with `autoDeploy=false` is not in the deployment records, only in the cluster's shared list of such deployments. While that list cannot be read, a server counts the recorded deployments and the agents it serves itself, writes a warning to its log and does not refuse; an unrecorded agent that only another server serves is then missing from the count, and the limit can be exceeded by it.
+
+The second case needs a server that stands still, for example a paused virtual machine: if it stops right after a deployment confirmed its place, before the deployment is recorded, and stays stopped for more than the 10 minutes a place lasts, the place is free and another deployment can take it. When the server runs again it finishes the first deployment, and the tenant has one agent more than the limit. Undeploy one of them; until then every further new agent is refused.
+
+The third case is an agent that serves without a record, as described above, while the database takes no writes for more than 10 minutes: its place cannot be extended and lapses. If the database answers again but the record still cannot be written, the other nodes do not count this agent.
+
+The fourth case needs three steps that follow each other closely: a new agent reserves its place, then an update of a deployed agent reserves one, and then the deployed version of that agent is undeployed, all before the new agent is counted. The new agent does not see the place of the update, because it was reserved later, so both go into service and the tenant can have one agent more than the limit. Undeploy one of them; until then every further new agent is refused.
 
 The monthly cost gate is the exception to the `503`, because it runs inside a turn: when the
 month's spend cannot be read, an LLM task skips its model call and serves its fallback answer
@@ -240,6 +316,13 @@ or disabling it is filed for an administrator's approval in the Manager — see
 
 `-1` means unlimited for any of the four numeric limits. A `PUT` rejects a negative value other
 than `-1` with a `400`.
+
+A `PUT` replaces the whole quota, so all four limits and `enabled` are required; `tenantId` is
+optional (the path names the tenant). A body that leaves one out is refused with a `400` naming
+the missing fields — an omitted limit used to be stored as `0`, so a `PUT` that named only
+`maxMonthlyCostUsd` set `maxAgentsPerTenant` to 0 and every deployment in the tenant was refused
+with a `429`. To change one limit without restating the others, use the MCP tool
+`update_tenant_quota`, which keeps every limit it is not given.
 
 ### Raising one tenant's ceiling
 

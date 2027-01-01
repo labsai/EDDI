@@ -1,4 +1,4 @@
 {
-  "revision": 128,
-  "fingerprint": "8f745eadeff02f80"
+  "$comment": "Do not edit. The operator revision is baseRevision plus the number of notes in revisions/ - add a note there instead (revisions/README.md). Read by operator-revision.ts and, from the classpath, by the backend's OperatorRevisionCheck.",
+  "baseRevision": 127
 }

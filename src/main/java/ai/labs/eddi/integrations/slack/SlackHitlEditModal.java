@@ -72,6 +72,10 @@ public final class SlackHitlEditModal {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** Why the card of a call with a masked value offers no edit. */
+    private static final String REDACTED_CALL_HINT = "This call holds a redacted value, so it can be approved or rejected here and edited in "
+            + "the Manager's approval inbox.";
+
     private SlackHitlEditModal() {
     }
 
@@ -99,11 +103,17 @@ public final class SlackHitlEditModal {
             // toolApprovals.allowArgumentAmendments=false: every edit submission carries
             // amendedArguments, which the resume path refuses — no Edit button for it
             boolean amendable = ToolApprovalsConfig.amendmentsAllowed(batch != null ? batch.getEffectiveToolApprovals() : null);
-            if (amendable && calls.size() == 1 && calls.get(0) != null && !HitlToolCallPreview.argsTruncated(calls.get(0))) {
+            HitlToolCallPreview.Shown only = amendable && calls.size() == 1 && calls.get(0) != null ? HitlToolCallPreview.shown(calls.get(0)) : null;
+            if (only != null && !only.truncated()) {
                 // the same pretty-printed text the modal will show, so the button never
                 // appears for a modal that would not open
-                String raw = shownArguments(calls.get(0));
+                String raw = only.text();
                 String shown = pretty(raw);
+                // a masked value would be sent with whatever is changed beside it, so such a
+                // call is edited where the whole of it can be judged
+                if (raw != null && raw.contains(SecretRedactionFilter.REDACTED) && !raw.equals(calls.get(0).getArgumentsRaw())) {
+                    return new CardEdits(false, true, REDACTED_CALL_HINT);
+                }
                 // arguments that are not a JSON object (a model's malformed call) would open
                 // a modal whose every submission the merge refuses
                 if (shown != null && shown.length() <= SLACK_INPUT_MAX && isJsonObjectOrBlank(raw)) {
@@ -128,12 +138,9 @@ public final class SlackHitlEditModal {
         return new CardEdits(true, true, null);
     }
 
-    /**
-     * The arguments a modal shows: the redacted arguments, re-redacted through the
-     * current filter.
-     */
+    /** The arguments a modal shows: what the card itself lists. */
     static String shownArguments(PendingToolCallBatch.PendingToolCall call) {
-        return call != null ? SecretRedactionFilter.redact(call.getArgumentsRedacted()) : null;
+        return HitlToolCallPreview.shownArguments(call);
     }
 
     // === private_metadata ===
@@ -225,12 +232,15 @@ public final class SlackHitlEditModal {
         String callId = null;
         if (SlackHitlSupport.PAUSE_TYPE_TOOL_CALL.equals(snapshot.getHitlPauseType())) {
             var batch = snapshot.getHitlPendingToolCalls();
-            if (batch == null || batch.getCalls() == null || batch.getCalls().size() != 1
-                    || HitlToolCallPreview.argsTruncated(batch.getCalls().get(0))) {
+            if (batch == null || batch.getCalls() == null || batch.getCalls().size() != 1) {
                 return null;
             }
             var call = batch.getCalls().get(0);
-            initial = pretty(shownArguments(call));
+            HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
+            if (shown.truncated()) {
+                return null;
+            }
+            initial = pretty(shown.text());
             label = "Arguments of " + (call.getToolName() != null ? call.getToolName() : "the call") + " (JSON)";
             callId = call.getCallId();
         } else {

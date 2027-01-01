@@ -1,5 +1,6 @@
 import { api, apiErrorFromResponse } from "@eddi/app-kit/lib/api-client";
 import { seg } from "@eddi/app-kit/lib/api/path-segment";
+import type { MediaCounts, MediaSourceSettings } from "@/lib/media-status";
 
 /**
  * Ingestion sources — where a knowledge base pulls its own documents from.
@@ -31,6 +32,24 @@ export interface UploadSource {
   maxFiles?: number;
   maxFileBytes?: number;
   maxTotalBytes?: number;
+}
+
+/**
+ * A `sitemap` source: exactly the pages the sitemaps list, no link followed
+ * (`IngestionSource.SitemapSource`). The site is the origin of the first sitemap.
+ */
+export interface SitemapSource {
+  sitemapUrls?: string[];
+  sameSiteOnly?: boolean;
+  includeSubdomains?: boolean;
+  pathPrefix?: string;
+  excludePatterns?: string[];
+  /** Pages one run reads, 1–5000; the server's default is 2000. */
+  maxUrls?: number;
+  requestDelayMs?: number;
+  timeoutSeconds?: number;
+  userAgent?: string;
+  respectRobots?: boolean;
 }
 
 /** The formats a `googleDrive` source may list in `mimeTypes` (`GoogleDriveSource.FORMATS`). */
@@ -86,6 +105,50 @@ export interface GoogleDriveSource {
   maxFileBytes?: number;
   /** Refused when true: per-document access control is not built yet. */
   captureAcl?: boolean;
+  /** Read Drive's change feed between full listings; absent means on. Kept as is on save. */
+  changeFeed?: boolean;
+  /** Days between full listings while the feed is healthy; absent means 30. */
+  fullRelistEveryDays?: number;
+  /**
+   * Google Drive quota units the source may spend per UTC day (a listing 100, a
+   * download 200); absent means no ceiling.
+   */
+  maxQuotaUnitsPerDay?: number;
+}
+
+/**
+ * A `microsoft365Files` source: one SharePoint document library read through
+ * Microsoft Graph (`IngestionSource.Microsoft365FilesSource`). The library is named
+ * by `site` (+ `driveName`) or by `driveId`, never both.
+ */
+export interface Microsoft365FilesSource {
+  /**
+   * A SERVICE-bound OAUTH2_CLIENT_CREDENTIALS connection to Entra; with
+   * `drive: "me"`, a PER_USER one the owner has linked their account to.
+   */
+  connection?: string;
+  /**
+   * `me` reads the knowledge base owner's own OneDrive instead of a library.
+   * Only a knowledge base with `audience: "OWNER"` may hold it.
+   */
+  drive?: "me";
+  /** `contoso.sharepoint.com:/sites/HR`, or a bare host for the root site. */
+  site?: string;
+  /** The library on `site`; `Documents` when absent. */
+  driveName?: string;
+  /** The library's drive id, instead of `site` — for a grant on the library only. */
+  driveId?: string;
+  /** Folders to read, by path from the library's root or by id; empty means all. */
+  folders?: DriveFolder[];
+  /** Folders whose whole subtree is not read. Exclusion wins over inclusion. */
+  excludeFolders?: DriveFolder[];
+  includeSubfolders?: boolean;
+  /** The first run takes `token=latest` and ingests only later changes. Refused with a folder scope. */
+  startFromLatest?: boolean;
+  /** Files one run downloads at most (server default 2000). */
+  maxFiles?: number;
+  /** Bytes one file may be (server default 25 MB, at most 50 MB). */
+  maxFileBytes?: number;
 }
 
 /** Limits that apply to the ingestion rather than to the crawl. */
@@ -94,8 +157,20 @@ export interface IngestionSettings {
   tombstoneAfterMissedRuns?: number;
   maxSegmentsPerRun?: number;
   costPerThousandSegments?: number;
+  /** USD per million embedding tokens; overrides the model price catalog. */
+  costPerMillionTokens?: number;
+  /** The most the source may spend on embedding per calendar month (UTC), in USD. */
+  maxCostPerMonthUsd?: number;
+  /** For sources that keep a change cursor: days between full listings (default 7). */
+  fullResyncEveryDays?: number;
+  /** Dollar ceiling on one run's embedding, its continuations included; absent means none. A stop is never a failure. */
+  maxCostPerRunUsd?: number;
+  /** Dollar ceiling on the source's embedding per UTC calendar day (resets at midnight UTC), across the cluster; absent means none. */
+  maxCostPerDayUsd?: number;
   maxBytesPerPage?: number;
   timeBudgetMinutes?: number;
+  /** The source's opt-in to media (images); off when absent. */
+  media?: MediaSourceSettings;
 }
 
 export interface IngestionSource {
@@ -104,13 +179,16 @@ export interface IngestionSource {
   name?: string;
   enabled?: boolean;
   /**
-   * `web` crawls a site; `upload` reads files stored on the source;
-   * `googleDrive` reads a Google Shared Drive.
+   * `web` crawls a site; `upload` reads files stored on the source; `sitemap`
+   * reads exactly the pages a site's sitemaps list; `googleDrive` reads a Google
+   * Shared Drive; `microsoft365Files` reads a SharePoint document library.
    */
   type?: string;
   web?: WebSource;
   upload?: UploadSource;
+  sitemap?: SitemapSource;
   googleDrive?: GoogleDriveSource;
+  microsoft365Files?: Microsoft365FilesSource;
   settings?: IngestionSettings;
   /** Standard cron; absent means the source only runs when triggered by hand. */
   cron?: string;
@@ -135,7 +213,7 @@ export interface IngestionRun {
   error?: string | null;
   /** Documents with no text worth embedding. Absent from servers older than this field. */
   documentsSkipped?: number;
-  /** The crawler's stop reason (`COMPLETED`, `PAGE_LIMIT`, `TIME_LIMIT`, …), once the run ended. */
+  /** The stop reason (`COMPLETED`, `PAGE_LIMIT`, `TIME_LIMIT`, `THROTTLED`, `BUDGET_EXHAUSTED`, …), once the run ended. */
   stopReason?: string | null;
   /** What started the run; absent on runs recorded before it was. */
   trigger?: "MANUAL" | "SCHEDULED" | "CONTINUATION" | null;
@@ -144,9 +222,31 @@ export interface IngestionRun {
    * stopped this one — neither failed nor removed. Absent from older servers.
    */
   documentsThrottled?: number;
-  /** When the provider said it takes calls again, on a run with stop reason `THROTTLED`. */
+  /**
+   * When the provider said it takes calls again, on a run with stop reason
+   * `THROTTLED`; when the daily budget's day is over, on a run with stop reason
+   * `BUDGET_EXHAUSTED` (absent for a run's own, a monthly or a tenant ceiling,
+   * even if the run also met a throttle).
+   */
   resumeAfter?: string | null;
+  /**
+   * What the run did with the source's change feed (Google Drive); absent for a
+   * source without one, with the feed turned off, and on older runs.
+   */
+  changeFeed?: IngestionChangeFeed | null;
+  /** The change-feed entries the run read. */
+  changesSeen?: number;
+  /** What the run did with media files; absent from older servers. */
+  media?: MediaCounts | null;
 }
+
+/**
+ * `STARTED` — listed in full and took the feed's starting point; `APPLIED` — read
+ * only the changes; `APPLIED_THEN_LISTED` — read the changes, then listed in
+ * full; `RESET` — the cursor was unusable, listed in full from a new one;
+ * `STOPPED` — stopped reading early, the next run reads on.
+ */
+export type IngestionChangeFeed = "STARTED" | "NOT_STARTED" | "APPLIED" | "APPLIED_THEN_LISTED" | "RESET" | "STOPPED";
 
 /** What a preview says a run would do. */
 export interface IngestionReport {
@@ -291,6 +391,14 @@ export function listDriveFolders(
   const params = new URLSearchParams({ version: String(version), parentId });
   if (pageToken) params.set("pageToken", pageToken);
   return api.get<DriveFolderPage>(`${base(kbId, sourceId)}/drive/folders?${params.toString()}`);
+}
+
+/**
+ * Forgets where the source's change feed resumes, so its next run lists it in full.
+ * The server answers 409 while a run is in flight.
+ */
+export function resetSourceCursor(kbId: string, sourceId: string, version: number) {
+  return api.post<{ status: string; sourceId: string }>(`${base(kbId, sourceId)}/reset-cursor?version=${version}`);
 }
 
 // ── Uploaded files ───────────────────────────────────────────────────────────
@@ -463,7 +571,7 @@ export function deleteSourceFile(
  * report how far an upload has got, and a 25 MB PDF on a slow connection with
  * no feedback reads as a hung page.
  */
-export function uploadSourceFile(
+export async function uploadSourceFile(
   kbId: string,
   sourceId: string,
   version: number,
@@ -474,58 +582,61 @@ export function uploadSourceFile(
   form.append("files", file, file.name);
   const url = `${api.getBaseUrl()}${base(kbId, sourceId)}/files?version=${version}`;
 
-  return new Promise<UploadFilesResult>((resolve, reject) => {
-    const request = new XMLHttpRequest();
-    request.open("POST", url);
-    for (const [header, value] of Object.entries(api.getAuthHeader())) {
-      request.setRequestHeader(header, value);
-    }
+  const stopIfCancelled = () => {
+    if (options.signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
+  };
 
-    request.upload.onprogress = (event) => {
-      if (event.lengthComputable && options.onProgress) {
-        options.onProgress(event.loaded / event.total);
+  const send = async (noteHeaders?: Record<string, string>) => {
+    // An XHR renews no token itself, and the second attempt waited on a person
+    // typing a reason. A cancel before or during the renewal sends nothing.
+    stopIfCancelled();
+    await api.ensureFreshToken();
+    stopIfCancelled();
+    return new Promise<XMLHttpRequest>((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("POST", url);
+      for (const [header, value] of Object.entries({ ...api.getAuthHeader(), ...noteHeaders })) {
+        request.setRequestHeader(header, value);
       }
-    };
 
-    request.onload = () => {
-      // 400 is what the server answers when nothing in the request could be
-      // stored, and its body says why per file — which is the message worth
-      // showing. Only a response with no such body is a bare failure.
-      const parsed = parseUploadBody(request.responseText);
-      if (parsed) {
-        resolve(parsed);
-        return;
-      }
-      if (request.status >= 200 && request.status < 300) {
-        resolve({ stored: [], rejected: [] });
-        return;
-      }
-      if (request.status === 413) {
-        // The server refused the request before the code that knows this
-        // source's limit could answer, so "Request Entity Too Large" is all the
-        // response carries. Saying it in words beats passing that through.
-        reject(
-          new Error(
-            "This file is too large for the server to accept. Ask an operator to raise " +
-              "quarkus.http.limits.max-body-size, or upload a smaller file.",
-          ),
-        );
-        return;
-      }
-      void apiErrorFromResponse(
-        new Response(request.responseText || null, { status: request.status }),
-        request.statusText,
-        url,
-      ).then(reject);
-    };
+      request.upload.onprogress = (event) => {
+        if (event.lengthComputable && options.onProgress) {
+          options.onProgress(event.loaded / event.total);
+        }
+      };
 
-    request.onerror = () =>
-      reject(new Error("Network error: unable to reach server"));
-    request.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
+      request.onload = () => resolve(request);
+      request.onerror = () =>
+        reject(new Error("Network error: unable to reach server"));
+      request.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
 
-    options.signal?.addEventListener("abort", () => request.abort(), { once: true });
-    request.send(form);
-  });
+      options.signal?.addEventListener("abort", () => request.abort(), { once: true });
+      request.send(form);
+    });
+  };
+
+  const request = await api.withChangeNote(send, async (r) => (r.status === 400 ? r.responseText : null));
+
+  // 400 is what the server answers when nothing in the request could be
+  // stored, and its body says why per file — which is the message worth
+  // showing. Only a response with no such body is a bare failure.
+  const parsed = parseUploadBody(request.responseText);
+  if (parsed) return parsed;
+  if (request.status >= 200 && request.status < 300) return { stored: [], rejected: [] };
+  if (request.status === 413) {
+    // The server refused the request before the code that knows this
+    // source's limit could answer, so "Request Entity Too Large" is all the
+    // response carries. Saying it in words beats passing that through.
+    throw new Error(
+      "This file is too large for the server to accept. Ask an operator to raise " +
+        "quarkus.http.limits.max-body-size, or upload a smaller file.",
+    );
+  }
+  throw await apiErrorFromResponse(
+    new Response(request.responseText || null, { status: request.status }),
+    request.statusText,
+    url,
+  );
 }
 
 function parseUploadBody(body: string): UploadFilesResult | null {

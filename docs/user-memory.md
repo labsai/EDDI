@@ -80,6 +80,8 @@ Attaching the memory tools is a three-way conjunction across the two configurati
 
 > **Note:** `enableMemoryTools` gates exactly one thing: attaching the LLM `UserMemoryTool` (and with it the `guardrails`, which only that tool enforces). Everything else in `userMemoryConfig` applies whenever the block is declared, with or without the flag — `defaultVisibility` and the recall settings govern the `longTerm` property path that **every** agent uses, and Dream is switched on by `dream.enabled` plus a schedule. Earlier releases ignored the whole block unless `enableMemoryTools` was on, so a rule-based agent's `"defaultVisibility": "self"` silently persisted as `global`.
 
+In the Manager these settings are on the agent's page, **Memory** tab, under **User Memory**. An agent without memory tools can declare them there too (*Set rules for what this agent remembers without the tools*). `autoRecallCategories` has no field, because it is not applied.
+
 ### Configuration Reference
 
 | Field | Type | Default | Description |
@@ -114,7 +116,7 @@ Attaching the memory tools is a three-way conjunction across the two configurati
 | `summarizeTargetEntries` | `int` | `2` | Target number of entries per group after consolidation. It is passed to the model; an answer above it (but below the original count) is kept whole — never truncated, because the originals are deleted |
 | `summarizeGroupBy` | `String` | `"category"` | Grouping strategy: `"category"` or `"all"` |
 | `preserveAgentProvenance` | `boolean` | `false` | Sub-group by `sourceAgentId` (preserves per-agent provenance) |
-| `maxSummarizationCalls` | `int` | `10` | **Deprecated** — prefer `maxCostPerRun`. Still honoured as a secondary backstop *if you set it explicitly*, because silently dropping a bound an operator wrote is worse than enforcing a redundant one. A call count is a poor budget: consolidations differ wildly in cost. |
+| `maxSummarizationCalls` | `int` | `10` | **Deprecated** — prefer `maxCostPerRun`. Still honoured as a secondary backstop *if you set it explicitly*, because silently dropping a bound an operator wrote is worse than enforcing a redundant one. A failed call counts too: it may have been billed. A call count is a poor budget: consolidations differ wildly in cost. |
 | `summarizationPrompt` | `String` | *(built-in)* | Custom LLM instructions for consolidation |
 | `maxCostPerRun` | `double` | `0.50` | Maximum dollar cost per dream cycle — the primary ceiling. A soft cap: it is checked before each consolidation call against the **estimated** spend so far (see `inputPricePer1M`) |
 | `inputPricePer1M` | `Double` | *(unset)* | USD price per 1M input tokens of `llmModel`, used to estimate spend against `maxCostPerRun`. Unset: an upper bound of **$15** is assumed — the input list price of the most expensive mainstream tier (Claude Opus) — so the estimate errs high and a run stops early rather than late. Set both prices to make the budget accurate |
@@ -227,9 +229,45 @@ discussion named on that step is running on this instance, this conversation is 
 members, and it belongs to that group. Otherwise the turn is self-scoped, so a value a
 client forged before reserved keys were filtered does not keep working.
 
+### In a discussion other people take part in
+
+A member's turn in a group discussion that somebody other than the person who started it takes part in, for example
+as a HUMAN member, works on that person's **group** memories only (see
+[Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in)):
+
+- At the start of the member's conversation only `group` entries are loaded as properties, and no document
+  library cards. A conversation that already holds the user's own memories when another person joins gives them
+  up at its next turn.
+- `recallMemories` and `searchMemory` return only `group` entries of this group, `rememberFact` stores only with
+  visibility `group` (which `allowedVisibilities` must still permit), and `forgetFact` removes only such entries.
+  Anything else is answered with a text that says why, so the agent can tell the user and suggest a private chat.
+- At the end of the turn a `longTerm` property is persisted only when its visibility is `group`
+  (`eddi_turn_long_term_writes_total{outcome="skipped_shared_discussion"}` counts the others).
+- What the user said before another person joined is still theirs. If its write was still owed then (the turn
+  waited for an approval, or the memory store failed), it is written when the discussion turns shared, unless the
+  store holds a newer value; the discussion does not see it. If that write fails, the memory is lost, with a
+  warning in the log and `outcome="dropped_shared_discussion"`. A conversation that gets no further turn writes what
+  it owes as well, but not while [processing is restricted](gdpr-compliance.md) for the user: the memories then stay
+  owed. What the user said before their data was erased is not written at all (`outcome="skipped_erased"`).
+- A conversation the member hands work to (`converse_with_agent`, a sub-agent) belongs to no group, so it gets no
+  memory tool and loads no memories at all. That is deliberate: group memory is for the agents that are members of
+  the group, and the agent a member turns to need not be one. The member has the group's memories and puts what
+  the other agent needs into its message.
+
+Every 1:1 conversation, and a group discussion that only its starter reads, uses the user's memories in full. A
+group whose only HUMAN member is the starter still counts as one other people take part in when
+
+- it names somebody else to decide a tied vote (`HUMAN_DECIDES`), or as the facilitator's `escalateTo` while
+  `ESCALATE_HUMAN` is an allowed move (not for a group that runs as a member of another discussion, whose
+  facilitator cannot escalate),
+- it was started from a discussion that other people take part in, or
+- the people taking part cannot be read at that moment.
+
+For a team with several people, store what all of them should know with visibility `group`.
+
 ## REST API
 
-Base path: `/usermemorystore/memories`. Roles: `eddi-admin` or `eddi-user`; with authorization on, a non-admin may only address their own `userId` (`403` otherwise).
+Base path: `/usermemorystore/memories`. Roles: `eddi-admin`, `eddi-editor` or `eddi-user`; with authorization on, a non-admin may only address their own `userId` (`403` otherwise).
 
 **Your own memories, without an id.** `GET` and `DELETE /usermemorystore/self/memories` list and forget the *caller's* memories; the user is the authenticated principal, never a parameter, so they cannot reach anyone else's. They exist for a principal that cannot be put in a URL path: since Quarkus 4.0.2.1 a path holding a backslash (an AD-style `DOMAIN\user`), a NUL or a dot segment gets `400` before EDDI sees it, with no switch to turn that off. Workforce's "What I remember about you" uses them for such a principal and the `{userId}` routes otherwise. An administrator who needs another user's memories under such an id has the MCP `list_user_memories` tool and the GDPR export (`POST /admin/gdpr-subject/export`).
 
@@ -251,7 +289,8 @@ REST `PUT` and MCP `upsert_user_memory` share one rule set (`UserMemoryWriteRule
 
 - `userId`, `key` and `visibility` are required; keys are at most 255 characters and values at most 64 KiB of JSON;
 - `self` and `group` entries need a `sourceAgentId` (MCP: `agentId`), and `group` entries need `groupIds` — an entry without them could never be read by anyone;
-- `category` must be one of `preference`, `fact`, `context`, `legacy`, `property`; an absent category is stored as `fact`.
+- `category` must be one of `preference`, `fact`, `context`, `legacy`, `property`; an absent category is stored as `fact`;
+- keys starting with `doc:` belong to the [document library](#document-library-cards) and are refused, for writes and for deletes, as is the category `document`.
 
 ### Example: Upsert a memory
 
@@ -309,12 +348,31 @@ A signed-in person reviews and deletes their own memory in Workforce, at `/workf
 | Forget one | `DELETE /entry/{entryId}` |
 | Forget everything, after a confirm that names the consequence | `DELETE /{userId}` |
 
-- **Only the person's own.** Every endpoint is open to `eddi-user`, and `OwnershipValidator` answers 403 when the `userId` is not the caller's principal name, so the page can only ever show its user their own entries. An administrator using the page sees their own memory there too. The Manager's **User Data → Memory** tab is where an administrator works on any user's.
+- **Only the person's own.** Every endpoint the page calls is open to the roles that can use Workforce (`eddi-admin`, `eddi-editor`, `eddi-user`), and `OwnershipValidator` answers 403 when the `userId` is not the caller's principal name, so the page can only ever show its user their own entries. An administrator using the page sees their own memory there too. The Manager's **User Data → Memory** tab is where an administrator works on any user's.
 - **Attribution and scope.** Each entry shows the agent that wrote it (`sourceAgentId`, by its catalog name where the person may use it, otherwise its id; legacy global entries without one say so) and its visibility in plain words: *Private* for `self` (only that agent reads it), *Team* for `group` (the agents of the teams in `groupIds`, by name), *All agents* for `global`.
 - **What may be deleted.** The person may delete any of their own entries, whatever the visibility. Deleting a `global` or `group` entry removes it for every agent that reads it, and the page says so. The reserved `_gdpr_` rows are not listed at all: `DELETE /entry/{id}` refuses them (400) and `DELETE /{userId}` keeps them, so the page names their existence without offering a button that would fail. Team lessons a RETRO writes are stored under the group's own id (`group:<id>`), not the person's, so they are not part of anyone's personal memory.
 - **Search** is done in the browser over what the page shows (the key, the value, the agent and team names, the category), not with `GET /{userId}/search`, which matches keys and string values only, newest 200.
 - **Values are shown as text.** A stored value is rendered as a plain text child, never as markdown or HTML, and JSON values as compact JSON.
 - With sign-in off there is no principal, so the page explains that there is no personal memory instead of requesting one.
+
+## Document library cards
+
+A document saved to the user's [personal document library](document-handover.md#memory-cards) gets one memory entry of its own, a **card**, so that agents know at the start of a conversation which documents the user keeps:
+
+```json
+{
+  "key": "doc:3f9a1c0b7e2d4a65",
+  "value": { "name": "mine/annual-report", "title": "Annual report 2025", "pages": 84, "savedAt": "2026-12-01T10:00:00Z" },
+  "category": "document",
+  "visibility": "global"
+}
+```
+
+- **Written by the library only.** The key is `doc:` and 16 hex characters of a hash of the document's owner and storage reference — never the reference itself, which is a capability. The value is metadata only, at most 1,000 characters; the title is the one the document was saved under, never text from inside the PDF. `document` is not among the categories a writer may use: `rememberFact`, `forgetFact`, REST, MCP and the flat properties API refuse `doc:` keys and the category, a property setter's `longTerm` property named `doc:…` is not persisted, `evict_oldest` never evicts a card, and Dream consolidation skips cards (no stale prune, no merge, no consolidated entry under a `doc:` key).
+- **Visibility** follows the document: `self` (owned by the agent it was saved for) or `global`. `group` is not used.
+- **Recall is separate.** The stores leave category `document` out of every recall (`getVisibleEntries`, `recallMemories`, the visible-memories REST and MCP calls), so cards never take the place of a memory in `maxRecallEntries`. At the start of a conversation of a verified user, an agent with `documents.library.memoryCard` on loads up to `documents.library.maxCardsRecalled` (5) of the cards it may see into the conversation property `{properties.document_library}` — see [Document Handover → Memory cards](document-handover.md#memory-cards). The full list (`GET /usermemorystore/memories/{userId}`, MCP `list_user_memories`) still shows cards.
+- **Lifecycle:** saving writes the card, opening rewrites it, removing the document hides it, restoring brings it back, deleting the document for good deletes it. A GDPR erasure of the user deletes the cards with the other memories; the documents themselves are erased by the library. "Delete all memories" (REST and MCP) and `DELETE` on the flat properties leave cards alone. The memory retention sweep does not: a card older than the retention is deleted like any memory, and the next open of the document writes it again.
+- **Origin:** a card saved or opened from a [mail-started conversation](email-integration.md#a-mail-cannot-change-its-own-rules) carries its taint like any memory, an untainted open does not clear it, and an untainted conversation does not recall it.
 
 ## Dream Consolidation
 
@@ -498,7 +556,7 @@ Skipped keys are logged by name and count, never by value, and they don't count 
 db.usermemories.deleteMany({ category: "legacy", key: "userInfo" })
 ```
 
-Once the migration is verified, consider dropping `properties_migrated_v6`, since it keeps the legacy values, credentials included.
+Once the migration is verified, consider dropping `properties_migrated_v6`, since it keeps the legacy values, credentials included. Until then a GDPR erasure removes the erased user's documents from it as well.
 
 > **Note:** PostgreSQL deployments do not need migration — the `properties` table only existed in MongoDB (v5).
 

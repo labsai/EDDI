@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.PendingHumanInput;
@@ -78,6 +79,8 @@ class RestGroupConversationApproverScopeTest {
     @BeforeEach
     void setUp() throws Exception {
         groupService = mock(IGroupConversationService.class);
+        // The pending member is still in the group, as far as these tests go.
+        when(groupService.pendingMember(any())).thenReturn(GroupHumanMembers.PendingMember.MEMBER);
         identity = mock(SecurityIdentity.class);
         resourceAccessGuard = mock(ResourceAccessGuard.class);
         var jsonSerialization = mock(IJsonSerialization.class);

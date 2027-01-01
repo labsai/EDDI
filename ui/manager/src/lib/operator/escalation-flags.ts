@@ -1,4 +1,5 @@
 import { gateLooksInstalled } from "@/lib/api/operator";
+import { isTrue } from "@/lib/operator/cascade-preview";
 import { parseLeadingJson, parseRedactedJson } from "@/lib/redacted-json";
 import type { Agent } from "@eddi/app-kit/lib/api/agents";
 
@@ -34,6 +35,9 @@ export interface EscalationFlag {
     | "agentCreatedWithoutGate"
     | "agentCreatedWithBroadEndpoints"
     | "agentCreatedWithExternalTools"
+    | "agentGrantedSecrets"
+    | "agentSecretHostsChosen"
+    | "agentSecretHostsUnrestricted"
     | "inlineCredential";
   /** Dotted path of the setting within the body, shown verbatim so the approver
    *  can find it in the JSON below. For `inlineCredential` — a string-level
@@ -154,7 +158,42 @@ const CHECKS: readonly {
       return value.split(",").some((entry) => !entry.trim().startsWith("GET "));
     },
   },
+  {
+    // The new agent is added to the grant of every restricted vault secret it
+    // names. Off by default, and normally an administrator's own choice.
+    id: "agentGrantedSecrets",
+    path: "grantReferencedSecrets",
+    matches: (value, body) => isAgentCreationBody(body) && isTrue(value),
+  },
+  {
+    // Where the keys stored by this request may be sent. The backend derives the
+    // list from the request's own URLs; naming it here replaces that. Two flags,
+    // because "these hosts" and "any host" ask for different judgements.
+    id: "agentSecretHostsUnrestricted",
+    path: "allowedHosts",
+    matches: (value, body) => isAgentCreationBody(body) && hostsNamed(value).includes("*"),
+  },
+  {
+    id: "agentSecretHostsChosen",
+    path: "allowedHosts",
+    matches: (value, body) => {
+      if (!isAgentCreationBody(body)) return false;
+      const hosts = hostsNamed(value);
+      return hosts.length > 0 && !hosts.includes("*");
+    },
+  },
 ];
+
+/**
+ * The entries an `allowedHosts` value names. A string counts as its own
+ * comma-separated entries, and an entry that is not a string counts as written:
+ * whatever is not plainly empty is shown to the approver.
+ */
+function hostsNamed(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  const entries = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [value];
+  return entries.map((entry) => (typeof entry === "string" ? entry.trim() : JSON.stringify(entry))).filter((entry) => entry !== "");
+}
 
 /**
  * Whether a resolved body is shaped like a setup_agent / create_api_agent

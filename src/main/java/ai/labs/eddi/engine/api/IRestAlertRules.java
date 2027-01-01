@@ -43,6 +43,11 @@ import java.util.List;
  * returns a masked or empty URL keeps the stored URL of the target with the
  * same {@code targetId}, and a masked or empty URL without a known id is
  * refused.
+ *
+ * <h3>{@code version}</h3> Counts the saves of a rule. An update that sends the
+ * version it was made from is refused with 409 ({@code RULE_MODIFIED}) when the
+ * rule has moved on; one that sends none replaces whatever is stored, which is
+ * what clients written before the field existed do.
  */
 @Path("/alerts/rules")
 @Tag(name = "Alerts", description = "Alert rules and the alert inbox")
@@ -98,13 +103,16 @@ public interface IRestAlertRules {
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "Replace an alert rule", description = "A webhook target sent with its masked URL (or none) keeps the stored URL "
-            + "of the target with the same targetId; without a known targetId it is refused. New targets get a targetId from the server.")
+            + "of the target with the same targetId; without a known targetId it is refused. New targets get a targetId from the server. "
+            + "version is the version the change was made from, as a read returned it: the update is refused when the rule was changed since. "
+            + "Without a version the stored rule is replaced whatever it holds.")
     @APIResponse(responseCode = "200", description = "The updated rule.")
     @APIResponse(responseCode = "400", description = "The rule is not valid (INVALID_RULE).")
     @APIResponse(responseCode = "403", description = "The caller may not change this rule, or the new one.")
     @APIResponse(responseCode = "404", description = "No such rule.")
     @APIResponse(responseCode = "409", description = "The new scope adds an agent that already has eddi.alerts.max-rules-per-agent rules, or widens "
-            + "the rule to every agent when those have reached it (RULE_LIMIT_REACHED).")
+            + "the rule to every agent when those have reached it (RULE_LIMIT_REACHED); or the rule was changed since the version sent "
+            + "(RULE_MODIFIED).")
     AlertRule updateRule(@PathParam("ruleId") String ruleId, AlertRule rule);
 
     @DELETE

@@ -17,7 +17,9 @@ public class AuditCheckpointTestProfile extends IntegrationTestProfile {
     /** The checkpoint settings both database variants of the test run with. */
     public static Map<String, String> checkpointOverrides() {
         return Map.of("eddi.audit.checkpoints.enabled", "true", "eddi.audit.checkpoints.interval", "PT1M",
-                "eddi.audit.checkpoints.settle-delay", "PT0S", "eddi.schedule.poll-interval", "5s");
+                "eddi.audit.checkpoints.settle-delay", "PT0S", "eddi.schedule.poll-interval", "5s", "eddi.audit.checkpoints.publish.log.enabled",
+                "true",
+                "quarkus.log.category.\"eddi.audit.checkpoint.publication\".level", "INFO");
     }
 
     @Override

@@ -4,23 +4,29 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.utils.StringUtilities;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.SelectorText;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
+import ai.labs.eddi.utils.UnicodeText;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 
-import java.util.ArrayList;
+import java.util.function.BooleanSupplier;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -54,6 +60,19 @@ public class LibrarySaveTool {
     private final Set<Scope> offeredScopes;
     private final TurnCounter changes;
     private final int maxChangesPerTurn;
+    private final boolean memoryCard;
+    private final String origin;
+    private final Integer retentionDays;
+    private BooleanSupplier sharedDiscussion = () -> false;
+
+    /**
+     * Asked on every call: whether somebody other than the conversation's user
+     * reads what this turn produces; see {@link LibraryTools#refuseWhen}.
+     */
+    public LibrarySaveTool refuseWhen(BooleanSupplier sharedDiscussion) {
+        this.sharedDiscussion = sharedDiscussion != null ? sharedDiscussion : () -> false;
+        return this;
+    }
 
     /**
      * @param offeredScopes
@@ -65,6 +84,36 @@ public class LibrarySaveTool {
      */
     public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
             Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn) {
+        this(memory, store, library, caller, offeredScopes, changes, maxChangesPerTurn, true,
+                memory != null ? TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()) : null);
+    }
+
+    /**
+     * @param memoryCard
+     *            the agent's {@code library.memoryCard}: whether a saved document
+     *            gets a memory card
+     * @param origin
+     *            the origin taint of the conversation
+     *            ({@code TurnOrigin#ofConversation}, computed on the turn's thread
+     *            when the tools are assembled), which the memory card carries;
+     *            {@code null} when no mail started it
+     */
+    public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
+            Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn, boolean memoryCard, String origin) {
+        this(memory, store, library, caller, offeredScopes, changes, maxChangesPerTurn, memoryCard, origin, null);
+    }
+
+    /**
+     * @param retentionDays
+     *            the retention a saved document gets
+     *            ({@code DocumentSettings#libraryRetentionFor} of the agent's
+     *            {@code library.retentionDays}); {@code null} for the deployment's
+     */
+    public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
+            Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn, boolean memoryCard, String origin, Integer retentionDays) {
+        this.retentionDays = retentionDays;
+        this.memoryCard = memoryCard;
+        this.origin = origin == null || origin.isBlank() ? null : origin;
         this.memory = Objects.requireNonNull(memory, "memory");
         this.store = Objects.requireNonNull(store, "store");
         this.library = Objects.requireNonNull(library, "library");
@@ -84,6 +133,9 @@ public class LibrarySaveTool {
                                         + "default",
                                    required = false) String scope,
                                 @P(value = "Title to save it under; empty to use the file name", required = false) String title) {
+        if (sharedDiscussion.getAsBoolean()) {
+            return LibraryTools.SHARED_DISCUSSION_REFUSAL;
+        }
         Scope chosen = defaultScope();
         if (scope != null && !scope.isBlank()) {
             Optional<Scope> parsed = Scope.parse(scope);
@@ -99,17 +151,23 @@ public class LibrarySaveTool {
         }
         changes.increment();
 
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory);
-        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld,
-                AttachmentContextExtractor.recordedDerived(memory));
-        Lookup lookup = lookup(file, listing);
+        WithheldFiles withheldFiles = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheldFiles.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: none is moved.
+            return library.refuse(Reason.UNAVAILABLE, "Not saved: whether this file may be saved could not be checked just now. Try again.")
+                    .getMessage();
+        }
+        Set<String> withheld = withheldFiles.refs();
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld);
+        Lookup lookup = lookup(library, file, listing, "Not saved");
         if (lookup.refusal() != null) {
             return lookup.refusal();
         }
         ConversationListing.Entry root = lookup.root();
         LibraryEntry saved;
         try {
-            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName());
+            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName(), memoryCard, origin, retentionDays);
         } catch (LibraryRefusal e) {
             return "Not saved: " + e.getMessage();
         }
@@ -130,50 +188,65 @@ public class LibrarySaveTool {
     }
 
     /** A file the model named: its root entry, or a refusal for the model. */
-    private record Lookup(ConversationListing.Entry root, String refusal) {
+    public record Lookup(ConversationListing.Entry root, String refusal) {
     }
 
     /**
      * The file {@code file} names in the listing: an exact display name, then a
-     * unique case-insensitive one, then a 1-based listing number. A part or a
-     * recorded view names its root file. Anything else is "not found" — the same
-     * answer whether the file exists elsewhere or nowhere.
+     * unique case-insensitive one, then a number of the listing's numbering (a text
+     * that names one file and numbers another picks neither). A part or a recorded
+     * view names its root file. Anything else is "not found" — the same answer
+     * whether the file exists elsewhere or nowhere.
      */
-    private Lookup lookup(String file, ConversationListing listing) {
+    public static Lookup lookup(DocumentLibraryService library, String file, ConversationListing listing, String refusedPrefix) {
         String name = SelectorText.parse(file, listing.displayNames()).name();
         Optional<ConversationListing.Entry> entry = Optional.empty();
         if (!name.isEmpty()) {
             List<ConversationListing.Entry> exact = listing.entries().stream().filter(e -> e.displayName().equals(name)).toList();
             if (exact.isEmpty()) {
-                exact = listing.entries().stream().filter(e -> e.displayName().equalsIgnoreCase(name)).toList();
+                exact = listing.entries().stream().filter(e -> UnicodeText.equalsIgnoreCase(e.displayName(), name)).toList();
+            }
+            Optional<String> clash = listing.nameNumberClash(name,
+                    exact.stream().map(ConversationListing.Entry::rootRef).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                return new Lookup(null, refusedPrefix + ": " + clash.get());
             }
             if (exact.stream().map(ConversationListing.Entry::rootRef).distinct().count() > 1) {
-                List<String> numbers = new ArrayList<>();
-                for (int i = 0; i < listing.entries().size(); i++) {
-                    if (exact.contains(listing.entries().get(i))) {
-                        numbers.add(String.valueOf(i + 1));
-                    }
-                }
-                return new Lookup(null, "Not saved: '" + LibraryTools.echo(file) + "' is ambiguous; " + exact.size()
-                        + " files have this name. Name one by its number (" + String.join(", ", numbers) + ").");
+                List<Integer> numbers = listing.numbersOf(exact);
+                return new Lookup(null, refusedPrefix + ": '" + LibraryTools.echo(file) + "' is ambiguous; " + exact.size()
+                        + " files have this name. "
+                        + (numbers.isEmpty()
+                                ? "Call listAttachments and name one by its number."
+                                : "Name one by its number (" + numbers.stream().map(String::valueOf).collect(Collectors.joining(", ")) + ")."));
             }
-            entry = !exact.isEmpty() ? Optional.of(exact.get(0)) : number(name, listing);
+            if (!exact.isEmpty()) {
+                entry = Optional.of(exact.get(0));
+            } else {
+                ConversationListing.Numbered numbered = listing.byNumber(name).orElse(null);
+                if (numbered != null && numbered.entry() == null && !listing.incomplete()) {
+                    if (library != null) {
+                        library.countRefusal(Reason.NOT_FOUND);
+                    }
+                    return new Lookup(null, refusedPrefix + ": " + numbered.gone());
+                }
+                entry = Optional.ofNullable(numbered).map(ConversationListing.Numbered::entry);
+            }
         }
         Optional<ConversationListing.Entry> root = entry
                 .flatMap(found -> found.derived() ? listing.entryForRoot(found.rootRef()) : Optional.of(found));
+        if (root.isEmpty() && listing.incomplete()) {
+            if (library != null) {
+                library.countRefusal(Reason.UNAVAILABLE);
+            }
+            return new Lookup(null, refusedPrefix + ": " + StringUtilities.endSentence(StoredFileProblem.UNREACHABLE.sentence()));
+        }
         if (root.isEmpty()) {
-            library.countRefusal(Reason.NOT_FOUND);
-            return new Lookup(null, "Not saved: no file named '" + LibraryTools.echo(file) + "' was found in this conversation. "
+            if (library != null) {
+                library.countRefusal(Reason.NOT_FOUND);
+            }
+            return new Lookup(null, refusedPrefix + ": no file named '" + LibraryTools.echo(file) + "' was found in this conversation. "
                     + "Call listAttachments to see what is available.");
         }
         return new Lookup(root.get(), null);
-    }
-
-    private static Optional<ConversationListing.Entry> number(String name, ConversationListing listing) {
-        if (name.length() > 9 || !name.chars().allMatch(Character::isDigit)) {
-            return Optional.empty();
-        }
-        int n = Integer.parseInt(name);
-        return n >= 1 && n <= listing.entries().size() ? Optional.of(listing.entries().get(n - 1)) : Optional.empty();
     }
 }

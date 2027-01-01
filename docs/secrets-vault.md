@@ -281,7 +281,7 @@ The way through is to not send what does not change. `PATCH /{store}/{id}?versio
 ```bash
 curl -X PATCH "$EDDI/llmstore/llms/$ID?version=2" \
   -H "Content-Type: application/json-patch+json" \
-  -d '[{"op":"replace","path":"/tasks/0/parameters/modelName","value":"claude-sonnet-4-5"}]'
+  -d '[{"op":"replace","path":"/tasks/0/parameters/modelName","value":"claude-sonnet-5-5"}]'
 ```
 
 The reference already in the document is untouched, and a patch that tried to *introduce* one is refused by the same check as any other call — so a caller restricted this way can edit everything in the document **except** its credentials. `add`, `replace`, `remove` and `test` all work; `test` makes an edit conditional on what it expects to find.
@@ -309,13 +309,13 @@ applies on top. See [Secrets and variables that belong to a space](workspaces.md
 
 Every stored secret carries an `allowedAgents` list — the agent IDs permitted to use it, or `["*"]` for all agents. It is checked **twice**: when an agent is deployed, so a misconfigured agent does not come up, and **whenever a secret is resolved**, so the grant holds on a cluster and as soon as a narrowed grant reaches each node's cache (immediately through the cluster's secret-changed event, at the latest after the cache TTL). What a violation costs is set by [the enforcement mode](#modes) — blocked, logged, or not checked at all.
 
-**Nothing is granted by default.** Under `enforce` (the shipped default) a `PUT /secretstore/secrets/{tenantId}/{keyName}` that *creates* a secret must carry `allowedAgents` — the agent ids, or `["*"]` to grant every agent out loud — and a create without it is a **400** that says so. A secret used to be granted to every agent by a default three layers down when the field was left out; that is the one grant an operator running in enforce mode has said they do not want applied silently. The provider itself refuses a create without a grant in every mode, so no code path reaches the old default: the setup wizard and the conversation auto-vaulting pass their lists explicitly (`["*"]` and the agent's own id respectively). Under `warn` and `off` the REST endpoint still fills in `["*"]` for an omitted list, since those modes have opted out of the control. A **rotation** may omit the list in every mode and keeps the stored grant — the Manager's rotate dialog relies on that, and it can never widen anything. A rotation that races a delete of the same key fails with nothing written rather than re-creating the key: re-created that way, it skipped the checks a create runs, and a rotation that named no host list brought it back sendable to any host. Store it again to create it. The grant endpoint (`PUT …/grant`) has always required the list.
+**Nothing is granted by default.** Under `enforce` (the shipped default) a `PUT /secretstore/secrets/{tenantId}/{keyName}` that *creates* a secret must carry `allowedAgents` — the agent ids, or `["*"]` to grant every agent out loud — and a create without it is a **400** that says so. A secret used to be granted to every agent by a default three layers down when the field was left out; that is the one grant an operator running in enforce mode has said they do not want applied silently. The provider itself refuses a create without a grant in every mode, so no code path reaches the old default: the setup wizard and the conversation auto-vaulting pass their lists explicitly (`["*"]` and the agent's own id respectively). Under `warn` and `off` the REST endpoint still fills in `["*"]` for an omitted list, since those modes have opted out of the control. A **rotation** may omit the list in every mode and keeps the stored grant — the Manager's rotate dialog relies on that, and it can never widen anything. A rotation that races a delete of the same key fails with nothing written rather than re-creating the key: re-created that way, it skipped the checks a create runs, and a rotation that named no host list brought it back sendable to any host. Store it again to create it. The grant endpoint (`PUT …/grant`) has always required the list. Of concurrent `PUT`s that create the same key, only the one that inserted it answers **201**; the others replace its value and answer **200**. Under grant enforcement `warn` or `off`, such a request that named no agent list keeps the stored grant instead of writing the `["*"]` default over it.
 
 ### Deploy time and resolution time
 
 The **deploy-time** check runs once, before any user is affected: in `enforce` mode a misconfigured agent simply does not come up — and the API says why (see [When a deploy is refused](#when-a-deploy-is-refused)), not only the server log. It is the one you normally meet.
 
-It cannot be the whole control. On a cluster it reads the shared deployment records and its own node's runtime registry, and two deployments slipped past it ([#1179](https://github.com/labsai/EDDI/issues/1179)): one that passed the gate on another node after the secret's grant was written or narrowed, and one made with `autoDeploy=false` on another node, which no shared record names. An agent deployed before its grant was narrowed also used to keep resolving the secret until it was redeployed. So `SecretResolver` checks the grant **again at every resolution**, for the agent it resolves for, before its own cache and before every cache downstream that holds a client built from a secret — chat and embedding models, embedding stores, MCP sessions, A2A peers and connection tokens are all keyed on the configuration and shared by every agent that uses it. Refused under `enforce`, the resolution fails with a message naming the secret, the asker and what fixes it — the `POST …/grant/agents/{agentId}` call when the asker is an agent, a grant open to every agent (`["*"]`) when it is work that runs without one (knowledge-base ingestion and inspection, group-level models) — and the counter `eddi.vault.grant.refusals` counts it. What that does to the turn depends on what needed the secret: the LLM task, an HTTP call or a connection fails the turn; a cascade step escalates to the next step, and the turn fails only when no step is left; an MCP server or A2A peer is left out of the agent's tools, with the refusal logged; a guardrail whose model is refused cannot decide, so its `failMode` applies and the refusal is logged in full. Under `warn` it is logged (once per secret and agent within an hour) and resolved; under `off` neither check runs. A reference to a secret that **does not exist** is refused under `enforce` and `warn` where a downstream cache would otherwise serve a client built from its old value — as a configuration error (`400` where it reaches a REST caller), not as a grant refusal, and not counted as one. Under `off` nothing is checked. A refusal that escapes a REST endpoint (the knowledge-base inspection, search, evaluation and delete endpoints, a connection used directly) is answered with `403`.
+It cannot be the whole control. On a cluster it reads the shared deployment records and its own node's runtime registry, and two deployments slipped past it ([#1179](https://github.com/labsai/EDDI/issues/1179)): one that passed the gate on another node after the secret's grant was written or narrowed, and one made with `autoDeploy=false` on another node, which no shared record names. An agent deployed before its grant was narrowed also used to keep resolving the secret until it was redeployed. So `SecretResolver` checks the grant **again at every resolution**, for the agent it resolves for, before its own cache and before every cache downstream that holds a client built from a secret — chat and embedding models, embedding stores, MCP sessions, A2A peers and connection tokens are all keyed on the configuration and shared by every agent that uses it. Refused under `enforce`, the resolution fails with a message naming the secret, the asker and what fixes it — the `POST …/grant/agents/{agentId}` call when the asker is an agent, a grant open to every agent (`["*"]`) when it is work that runs without one (knowledge-base ingestion and inspection, group-level models) — and the counter `eddi.vault.grant.refusals` counts it. What that does to the turn depends on what needed the secret: the LLM task, an HTTP call or a connection fails the turn; a cascade step escalates to the next step, and the turn fails only when no step is left; an MCP server or A2A peer is left out of the agent's tools, with the refusal logged; a guardrail whose model is refused cannot decide, so its `failMode` applies and the refusal is logged in full. Under `warn` it is logged (once per secret and agent within an hour) and resolved; under `off` neither check runs. A reference to a secret that **does not exist** is refused under `enforce` and `warn` where a downstream cache would otherwise serve a client built from its old value — as a configuration error (`400` where it reaches a REST caller), not as a grant refusal, and not counted as one. Under `off` nothing is checked. A refusal that escapes a REST endpoint (the knowledge-base inspection, search, evaluation and delete endpoints, a connection used directly) is answered with `403`. On an agent's `CONVERSATION_START` turn, `POST /agents/{agentId}/start` answers in its own `{"error", "message", "retryable"}` envelope and creates no conversation: `403 secret_not_granted` when the grant leaves the agent out, `422 agent_misconfigured` when the secret does not exist (an LLM task's key that was deleted, for example), and `503 secret_changing` (retryable, with `Retry-After`) when the secret was being changed or its grant could not be read. The message names the reference and the fix only for a caller with `eddi-admin`, or with `eddi-editor` and permission to view the agent; anyone else gets the code with a generic sentence. On a later turn the same refusal fails the turn (`conversationState: ERROR` and a task error that omits the reference; the server log names it).
 
 A value the resolver reads from the vault, rather than from its own cache, is released only on a grant read from the vault with it, never on a cached grant: a node that missed the cluster's event for a narrowed grant then holds it only for values it still has cached.
 
@@ -329,7 +329,7 @@ The resolver has no way to resolve without naming the caller, so every place tha
 | --- | --- | --- |
 | **agent** | the grant must list the agent, or be open to all (`["*"]`, empty or absent) | the agent's own configuration in a conversation: LLM tasks and every model they build (cascade steps and judge, guardrails, the tool-response summarizer, the rolling conversation summary), `httpcalls`, `mcpcalls` and the LLM task's MCP servers, A2A peers, RAG retrieval, connection credentials, and the scheduled **Dream** cycle (for the agent whose schedule it is) |
 | **no agent** | the grant must be open to every agent | editor-written configuration that runs without an agent: knowledge-base ingestion, inspection and re-embedding (REST, schedules, file uploads; a re-embed's probe, vector removal and table drop), the MCP discovery probe of the configuration editor, and group-level models (SERVICE convergence judge, team lesson consolidation, group window and stance summaries). The same rule `ServiceJudgeVaultGrants` already applied to group judges, now applied where the value is resolved. The SERVICE judge keeps its own check as well, and that one ignores the enforcement mode: a judge whose key is no longer open to every agent reports *not converged* under `warn` and `off` too, so switching the mode does not bring it back — widen the grant |
-| **outside agent grants** | the grant is not read | deployment infrastructure the agent grant has never governed: outbound HTTP proxy credentials, the system mailer, alert delivery, channel integrations (Slack, Teams, webhook and email-channel credentials), the token endpoint of an OAuth connection, and a pgvector store's catalogue lookups (does the knowledge base's table exist, its vector size), which hand nothing out and run next to the caller's own grant check of the store |
+| **outside agent grants** | the grant is not read | deployment infrastructure the agent grant has never governed: outbound HTTP proxy credentials, the system mailer, alert delivery, the audit checkpoint webhook ([publication](audit-ledger.md#publishing-checkpoints)), channel integrations (Slack, Teams, webhook and email-channel credentials), the token endpoint of an OAuth connection, and a pgvector store's catalogue lookups (does the knowledge base's table exist, its vector size), which hand nothing out and run next to the caller's own grant check of the store |
 
 An agent access without an agent id (a memory that carries none) is not an exemption: it is treated as an agent no restricted grant names, so only secrets open to every agent resolve. A cached client shared by several agents (an MCP session, an A2A peer, an OAuth connection's token) resolves its own credential as *outside agent grants*, because the agent grant has already been read for the asking agent at the moment the client is handed out — at tool assembly, or when the connection is resolved — on every turn, cached or not. Two places read it a second time, so that an edit landing between the check and the use cannot slip through: an OAuth connection reads the grant of the credential that mints its token again after the token is obtained, and an MCP tool call carries the calling agent into the request, whose `${connection:…}` credential is resolved for that agent from the same connection document it sends.
 
@@ -344,6 +344,8 @@ One path uses an agent's configuration without deploying it: a scheduled **Dream
 ### Knowledge bases run outside an agent
 
 A knowledge base's standalone endpoints — `POST /ragstore/rags/{id}/ingest`, search, document chunks, and the source run, preview, files and history endpoints — build its embedding model and vector store on the spot, outside any agent, so they resolve its secrets as `knowledge base ingestion`: work that runs for [no agent](#on-whose-behalf-a-secret-is-resolved). Under `enforce` such a resolution admits **only a grant open to every agent** (`["*"]`, or no list). A secret whose `allowedAgents` lists particular agents is refused for these endpoints, whoever calls them — an administrator, or an editor of an agent on the grant, included. Grant such a key to every agent and restrict where it may go with [`allowedHosts`](#destination-allow-list-allowedhosts) instead. Under `warn` the use is logged and let through; under `off` it is not checked. Unlike the deploy gate this fails **closed**: a grant, variable or connection that cannot be read refuses the call, because no later check would catch it. A `${vars:…}` is expanded and a `${connection:…}` followed, as at deployment. The retrieval an agent's own LLM task performs runs for that agent and needs only that agent on the grant.
+
+The grant is asked **before** anything is opened, on every path: retrieval, search, ingestion and a removal check it before they read the store's catalogue, so under `enforce` a secret that is not granted is never sent anywhere. Deleting a knowledge base whose store secret is restricted to particular agents therefore does not remove its vectors then; the delete completes, says so in its answer, and the removal of what is on record is made by itself once the grant is opened, in the store it was recorded for: a global variable changed since has to lead there again. Documents ingested directly into a personal knowledge base are on record only after a permanent delete. What a permanent delete by somebody who may not open the store left is not retried: once the grant is open, a permitted caller repeats that delete. No list of agent ids is enough for the removal; when the secret is otherwise meant for particular agents, narrow the grant again once nothing else waits for it (see [rag.md](rag.md#configuration-management)). Under `warn` such a use is logged and goes ahead, and under `off` it is not checked, so the store is opened and the vectors are removed. Saving a knowledge base that names a *space's* secret needs membership of that space, see [workspaces.md](workspaces.md#secrets-and-variables-that-belong-to-a-space).
 
 ### Modes
 
@@ -489,7 +491,7 @@ This exists because `PUT /{tenantId}/{keyName}` — the other way to write `allo
 Three properties are worth knowing:
 
 - **`allowedAgents` is required and must not be empty.** Unlike the store endpoint, an omitted list is a `400` rather than a silent default to `["*"]`, and so is `[]` — which every other layer reads as "unrestricted": on an edit, a field missing from a JSON body, or a list filtered down to nothing, must not be able to open a narrowed secret to every agent. Send `["*"]` to mean "all agents". A list that mixes the wildcard with agent IDs, such as `["*", "someAgent"]`, is stored as plain `["*"]`, because that is what it already means to the deploy-time check — so a grant never *reads* narrower than it behaves.
-- **Concurrent edits can be refused instead of lost.** Every edit replaces the whole list, so two operators editing from what they each loaded would otherwise overwrite each other without either finding out — the later write quietly reinstating an agent the earlier one removed. Send the list you loaded as `expectedAllowedAgents` and the write is applied only while the grant is still that list (compared as a set; every spelling of the wildcard is equal). Otherwise the answer is **409** with the grant as it now stands, and nothing is written. A dry run checks the precondition too. An `allowedHosts` list in the same request is written only after the precondition has held, so a stale request changes neither list; an edit landing in the moment between that check and the grant write is still refused by the grant write, after the host list. Omitting the field keeps the old unconditional behaviour.
+- **Concurrent edits can be refused instead of lost.** Every edit replaces the whole list, so two operators editing from what they each loaded would otherwise overwrite each other without either finding out — the later write quietly reinstating an agent the earlier one removed. Send the list you loaded as `expectedAllowedAgents` and the write is applied only while the grant is still that list (compared as a set; every spelling of the wildcard is equal). Otherwise the answer is **409** with the grant as it now stands, and nothing is written. A dry run checks the precondition too. An `allowedHosts` list in the same request is written only after the precondition has held, so a stale request changes neither list; an edit landing in the moment between that check and the grant write is still refused by the grant write, after the host list: that 409 has `hostsWritten: true` and says that the hosts were written and the agents and the description were not. Omitting the field keeps the old unconditional behaviour.
 - **Absent means null.** Like every EDDI response, fields whose value is null are omitted — a secret that has never been rotated has no `lastRotatedAt` in the response, rather than `"lastRotatedAt": null`.
 - **It is not a rotation.** `createdAt` and `lastRotatedAt` keep their values and the checksum is unchanged; all three are echoed back so you can see that for yourself. The `SecretResolver`'s cached grant **is** evicted — on this node at once, on the others when the cluster's secret-changed event reaches them, and on a node that misses the event when its cache TTL expires — so from then on every resolution is checked against the new grant. Only the grant is evicted: the value and the clients built from it are unchanged, so no other agent's MCP session or model is dropped. Deployments read the grant from the store, so the next deployment sees the new grant regardless. The append endpoint (`POST …/grant/agents/{agentId}`) does the same.
 - **Narrowing a grant is reported, not silently applied.** The response lists every *deployed* agent that references the secret and is no longer granted it:
@@ -540,11 +542,162 @@ curl -X PUT "$EDDI/secretstore/secrets/default/openai-key/grant" \
 - **A `${connection:…}` is held to the secrets behind it.** A STATIC connection's `valueTemplate` and a BASIC connection's `passwordRef` name vault secrets with lists of their own; when the connection is resolved for a call, every one of them is checked against that call's target — after the connection's `baseUrlAllowlist`, and after `${vars:…}` expansion — before anything is decrypted. Both lists must admit the target; a refusal is a `TARGET_NOT_ALLOWED` connection failure naming the secret. (An OAuth connection's client secret goes to the token endpoint, which `credentialEndpointAllowlist` governs.)
 - **A Slack integration's `botToken` is held to `slack.com`.** The channel router checks a vaulted `botToken` against `https://slack.com/api/` before resolving it, for channel integrations and legacy agent channel connectors alike; a token whose list does not name `slack.com` is withheld — the integration cannot post, and a `[SECURITY]` WARN names the secret and the integration. Signing secrets are never sent anywhere and are not checked.
 - **Enforced where the reference is resolved for an outbound request**, because that is the only moment the destination is known: an HTTP call (`httpcalls.json` — URL, headers, body and query parameters are all collected and checked against the fully resolved target URL before anything is sent), an LLM provider's configured endpoint (every parameter in `langchain.json` that names one: any key ending in `url` such as `baseUrl` or `serverUrl`, `uri`, `endpoint`, Vertex's `apiEndpoint`, `apiBase`, `api_base`, `host` or `hostname`, compared case-insensitively; for an OpenAI-compatible preset without `baseUrl`, the preset URL its `region` selects), an embedding model's endpoint parameters in a RAG configuration (the same keys; one the provider does not honour is checked first, then refused as unsupported), every host a vector store connects to (pgvector and Qdrant `host:port`, the Elasticsearch `serverUrl`, the Chroma `baseUrl`, each host of a MongoDB Atlas connection string, its `proxyHost` included — checked after the string is decrypted, since it is often the secret itself, and before anything connects; for `mongodb+srv://` that is the SRV name, which is the entry to list: the driver resolves it to replica-set hosts only within that name's parent domain, so the list trusts whoever controls that DNS zone), an MCP server's `url` for a static `apiKey`, and an A2A peer's URL — for a task call, the endpoint the peer's agent card announced, which need not be the configured host. A refusal names the reference, the destination and the list — none of them a secret — and the `PUT …/grant` call that fixes it; the call, the build or the discovery fails (an MCP server is reported as `INVALID_CONFIGURATION`), the key is not sent. A list that cannot be read is treated the same way: a key whose destinations are unknown is not a key that may go anywhere.
+- **A restricted secret cannot be a test secret.** An agent test suite hands the value of a `secretContext` reference to the agent under test in plain text, so a secret with a host list is refused there, when the suite is saved, when a run is started and again before a case resolves it — see [Agent testing](agent-testing.md).
 - **Absent or empty means any destination.** That is what every secret stored before the field existed has, so adding the field changes nothing for those until an operator sets it. `[]` or `["*"]` on the grant endpoint removes a restriction; an omitted field on a rotation or a grant edit keeps the stored list.
 - **Changing the list evicts what was built with the old one.** Models, embedding models and stores and MCP clients are checked when they are built and then cached, so a grant edit that sets `allowedHosts` also invalidates the secret's cache entry, and every cache listening for that rebuilds — re-checking — on next use. A cached chat model whose parameters reach a secret through a `${vars:…}` variable cannot be matched to the secret, so every variable-bearing chat model is evicted along with it.
 - **A provider's default endpoint is checked too.** An LLM or embedding configuration with *no* endpoint parameter sends to the provider's own default host — and the editor chooses the provider `type`, so a key restricted to `api.openai.com` could otherwise go to `api.anthropic.com` by switching the type and leaving `baseUrl` out. The default is checked like a configured endpoint: `api.openai.com` (`openai`; `azure-openai` whenever `nonAzureApiKey` is set, which sends there even with an `endpoint`, and without an `endpoint`), `api.anthropic.com`, `generativelanguage.googleapis.com` (`gemini`), `api.mistral.ai`, `router.huggingface.co` (`huggingface`), `huggingface.co` (`jlama`'s model download, which `authToken` authenticates), `bedrock-runtime.<region>.amazonaws.com` (`us-east-1` when no `region`), `<location>-aiplatform.googleapis.com` (`gemini-vertex`), `localhost:11434` (`ollama`); for embeddings also `api.cohere.ai` and Vertex's `us-central1` default. An OpenAI-compatible preset is checked against the URL its `region` selects — also when the configuration carries an `endpoint`-style key the preset does not read. A secret **without** `allowedHosts` is unaffected.
 - **Returned in the metadata** (`GET …/{tenantId}/{keyName}`, the list endpoint, the grant response, and a space's secret list) as `allowedHosts`. The Manager's Secrets page shows a restricted secret's hosts under its agent grant and edits them in the **Access** dialog, which sends the list only when it changed (removing every host sends `[]`).
 - **Secrets that are still open are named at startup.** Every secret vaulted before the setup wizard started setting `allowedHosts` — and any an admin stored without it — may still be sent anywhere. Nothing narrows them automatically (only you know which host a key belongs to, and a wrong guess breaks a working agent). Instead, when the vault is enabled, `UnrestrictedSecretsCheck` scans the current version of every LLM, MCP-calls, RAG, httpcalls, parser and channel configuration for `${vault:…}` references after boot and logs **one** `[SECURITY]` WARN listing each referenced secret without `allowedHosts` as `tenant/key`, the configurations that use it, and the `PUT …/grant` call above. The list endpoint (`GET /secretstore/secrets/{tenantId}`) carries the same information per entry: `unrestrictedDestination: true` when `allowedHosts` is empty (live), and `referencedBy`, the configurations the last complete scan found (absent until one has finished — also after a scan that could not read every configuration, which says so in a second `[SECURITY]` WARN rather than report a shorter list as complete). The scan does not follow `${vars:…}` or `${connection:…}` indirection and reads current configuration versions only.
+
+### Grant lists are tagged
+
+`allowedAgents` and `allowedHosts` both read "no limit" when they are empty, and they
+are ordinary columns that a grant edit rewrites without touching the value. So each
+list is stored with a keyed tag (HMAC-SHA256 under a key only a node with the master
+key can derive, over the tenant, the key name and the list). A list that changes
+without its tag — directly in the database, or by restoring another copy of the
+secrets — is noticed, and **the secret is not handed out** until an administrator has
+looked at the grant and confirmed it. Value rotations, DEK rotations and KEK rotations
+leave the tags valid.
+
+- **What you see.** `GET /secretstore/secrets/{tenantId}` marks the secret
+  `grantUnverified: true`, the Manager's Secrets page shows "Access needs review" on
+  its row, and the startup log names every such secret in one `[SECURITY]` line. An
+  agent that uses it fails as it does for a secret that cannot be read.
+- **How to settle it.** Check the allowed agents and hosts shown. If they are right,
+  confirm them: the **Confirm as shown** button on the row, or
+  `POST /secretstore/secrets/{tenantId}/{keyName}/grant/accept` with the two lists you
+  looked at as the body (`{"allowedAgents": […], "allowedHosts": […]}`). The grant is
+  confirmed only if those are still the stored lists; if they changed meanwhile the
+  answer is `409` with the lists as they are now and nothing is confirmed. If the lists
+  are not right, change them with `PUT …/grant` as usual. Send `expectedAllowedHosts`
+  (the host list you loaded) with `allowedHosts` and the hosts are written only if the
+  stored list is still that one (`409` with the current list otherwise), as
+  `expectedAllowedAgents` does for the agents. A save confirms **the lists
+  it carries and no other**: a request that sends only `allowedAgents` leaves a changed
+  `allowedHosts` awaiting confirmation, and the answer says so (`grantUnverified` and a
+  note naming the call). The Manager's access dialog shows both lists and sends both
+  for such a secret, so one save there settles it. After restoring the secrets from
+  another copy, `POST /secretstore/secrets/admin/accept-stored-grants` confirms every
+  secret in one call and returns, under `accepted`, each secret it confirmed with the
+  two lists exactly as it confirmed them (taken when the confirmation was written, so
+  a list changed a moment later does not show up there; such a secret is marked for
+  review again), and separately the secrets it could not confirm because a list
+  changed while it ran or holds an entry that is not text (`unresolved`): those are
+  still not handed out and need confirming, or their lists replacing, one by one. Each secret is confirmed on its own. If the call fails
+  part-way it answers `500` and still lists under `accepted` what it had confirmed
+  by then; repeat it for the rest. A repeat lists only what it confirms itself, so
+  keep the first answer: it is the only one that names those secrets. If an answer
+  is lost altogether (the connection dropped), the server log has one `[SECURITY]`
+  line per confirmed secret with both lists, and `GET /secretstore/secrets/{tenantId}`
+  shows every grant as it now stands. A confirmation is one decision on both lists: either the
+  stored pair is the pair that was reviewed and both are confirmed, or neither is.
+- **Who confirmed what.** Every confirmed secret is written to the log (`[SECURITY]`,
+  with the account and the call) and to the audit ledger (`taskType: vault`,
+  `taskId: vault.grant.confirm`): the actor, the secret, the two lists as confirmed, and
+  where it came from (`grant/accept`, `accept-stored-grants` or `adopt-master-key`).
+  An edit through `PUT …/grant` is written there too (`taskId: vault.grant.update`), with
+  the actor and both lists before and after: names only, never a value. So is storing an
+  existing secret again with lists, here (`origin: rest`) or for a space
+  (`origin: space`). The lists come from the write itself: what it replaced and what it
+  stored, whoever else edits the secret at that moment. An edit of both lists is two
+  writes and leaves two entries. If a write fails and nobody can tell whether it was
+  stored, the entry says `result: "attempted, outcome unknown"` with the lists that were
+  asked for (`requestedAllowedAgents`, `requestedAllowedHosts`); compare it with the
+  secret's lists. An edit that was refused leaves no entry. Every server is told to drop its
+  cached copies before the entry is written, so a slow ledger delays no revocation.
+  The ledger is best effort here, as it is for every other administrative action: a change
+  that is stored is not undone or answered with an error because the ledger did not take
+  its entry (its queue is full, for example). The server log then has the entry as JSON in a
+  `[SECURITY]` line (each list is cut after 16384 characters, which a field `…Cut` beside it says), `eddi_vault_grant_audit_lost_total` counts it (attempts with an unknown outcome
+  included), and the answer to a stored change carries
+  a `warning` (for a space secret in the `X-Eddi-Warnings` header).
+- **Confirming needs the current key.** A server that was not restarted after the vault's
+  key was replaced (an adoption, a master key rotation) answers a confirm call with `409`
+  and asks for its restart, because the other servers would refuse what it confirms.
+- **A list with an entry that is not text** (`null` or a number, from old data or another
+  tool) cannot be verified or confirmed. That secret alone is refused, also inside the
+  upgrade period, and marked `grantUnverified`; the listing and every other secret are not
+  affected. The confirm call answers `409` (`conflict: grantMalformed`), and
+  `accept-stored-grants` returns it under `unresolved`. Replace the lists with
+  `PUT …/grant`; the listing shows such an entry as `null`. For a `null` entry a save in
+  the Manager's access dialog does it. A number, or a value that is not a list at all, is
+  shown as `null` too but does not match it, so there send the `PUT` without
+  `expectedAllowedAgents` and `expectedAllowedHosts`. An agent list that contains
+  `*` means every agent whatever else it holds, and is not affected.
+- **A record with another field that is not text** (its encrypted value, initialisation
+  vector, tag, …) is refused alone as well, whatever `eddi.vault.grant-binding` says, and
+  is listed and marked like the others. There is nothing in it to confirm: store the secret
+  again with its value, description, allowed agents and allowed hosts. A MongoDB document
+  whose key name is not text is listed as `(unreadable name, _id …)` and can only be
+  removed in the database.
+- **If the tag key itself is unusable** (the vault metadata value `vault-checksum-key`
+  is stored but damaged, or does not open with the node's master key; or there is none and
+  the master key check `vault-kek-check` does not open), nothing can be
+  verified. Every secret is refused then, with or without a tag, in `auto` and `enforce`
+  alike. A metadata entry that exists but holds no text counts as damaged, never as
+  missing. The log says so once with `[SECURITY]`, the listing still works and marks the
+  secrets, and the confirm calls answer `409` with what to do:
+  - a node on the wrong master key: restart it with the right one;
+  - a KEK rotation that did not finish: run `rotate-kek` again with the same two keys;
+  - otherwise `POST /secretstore/secrets/admin/adopt-master-key?confirm=true` replaces
+    the key, tags every grant as it is stored and returns those grants for review. Then
+    restart every other server (see [Lost master key](#lost-master-key)). If the answer
+    says `grantsNeedConfirmation: true`, confirm the grants with `accept-stored-grants` as well.
+    A damaged record of the upgrade period (`vault-grant-binding`) does not stop the
+    adoption: a sound one replaces it.
+- **While the database does not answer**, no secret can be read from it, whatever its tag. The
+  check itself goes on with the tag key a server has already loaded, so the failure leaves no
+  verified grant refused or marked for review. A server that could not load the key yet refuses
+  every secret with "try again". Nothing has to be repaired: it ends by itself as soon as the
+  database answers.
+- **A store that by its type keeps no vault metadata** never has a key. MongoDB and
+  PostgreSQL both keep it, so this concerns custom stores only: a row without a tag is handed
+  out unchecked, which the log says once as a warning, and a row that carries a tag is
+  refused; under `enforce` everything is. The same warning is logged once with `off`.
+- **Upgrading.** Nothing to run. The first node that starts with this check records
+  when it did, and for `eddi.vault.binding-settle-period` (24 hours by default, set it
+  longer if a rolling upgrade takes longer) a list that has no valid tag yet is
+  accepted, tagged and logged (if the tag cannot be written just then, the secret is still
+  handed out and tagged at a later read) — that covers every existing secret and every grant
+  edit a node of the previous version still makes while the cluster is mixed. Every
+  start also tags what is left, so secrets nobody uses are tagged too.
+  The end of the period does not refuse anything by itself. When it ends, **one last
+  pass** runs over every secret (on one node of a cluster; a node that starts after
+  the deadline runs it at its start) and tags what an older node still edited late in
+  the period, including secrets nobody has read since. When that pass has finished it
+  records so, and from that record on a list without a valid tag is refused. A pass
+  that could not finish (the database was unreachable, a list changed under it) records
+  nothing and is repeated; until it has finished, such a list keeps being accepted, except
+  while the record of the last pass cannot be read: then it is refused until it can.
+  The pass is owed for one more period at most: a deployment that reaches twice the
+  period without it (it was switched off the whole time) refuses from then on, and
+  the secrets concerned need confirming.
+  If you roll back to the previous version, edit grants there, and upgrade again
+  after the last pass, those secrets need confirming.
+- **`eddi.vault.grant-binding`**: `auto` (default, as described), `enforce` (checked,
+  and no upgrade window is ever opened), `off` (tags are written, nothing is checked).
+  It is read at startup; blank means `auto`, and with any other value EDDI does not
+  start, as for `eddi.vault.grant-enforcement`.
+  The record of when the window opened lives in the same database as the secrets.
+  Removing it while any secret carries a tag does not open a new window, with or
+  without the tag key (that is refused and logged). Neither does a record that is there
+  and cannot be read, nor one that disappears while a server that has read it is running.
+  But somebody who can write the
+  database could remove the record *and* every tag, which looks to the next server that
+  starts like a deployment that has not been upgraded. A window opened on a vault that
+  already holds secrets is therefore logged as a `[SECURITY]` warning with their number:
+  expect it once, at the first start of this version. The record of the last pass lives there too: taking it
+  away, or putting an earlier copy of the vault metadata back, makes the pass look
+  owed again, but only until twice the period has passed since the window opened,
+  because that instant comes from the signed record and cannot be moved. `enforce`
+  closes both: it never waits for a window or a pass. Set it once the upgrade has
+  settled.
+  To put a database back to a copy from before the upgrade, stop every EDDI server first;
+  the next start then tags the secrets as at the first upgrade. If a server was running
+  meanwhile and refuses them, review them and confirm them with `accept-stored-grants`.
+- **What a tag does not show.** That a list is the newest one. An older list put back
+  together with its own older tag still verifies.
 
 ### Required on a create
 
@@ -605,18 +758,43 @@ grant's context is its connection name, its principal and `access`/`refresh`.
 *Migration — nothing to run.* Grants sealed before this keep opening: the bound
 form is tried first and the unbound one only if it fails, exactly as for secrets.
 Every grant **written** from this release on (a new link, every token refresh) is
-bound, and the next `POST /{tenantId}/rotate-dek` re-seals every remaining one in the
-bound form. Until a grant has been rewritten or swept, it can still be opened
-unbound — run a DEK rotation if you want that window closed now.
+bound. **Every start** re-seals what is left, in the background and on the generation
+each value is on: named secrets nobody has read yet, and every OAuth grant still
+holding an unbound token. A `POST /{tenantId}/rotate-dek` does the same.
 
-*Retiring the fallback.* Every attempt that needed the unbound form, secret or sealed
-data, is counted in `eddi_vault_legacy_unbound_opened_count_total` (Micrometer name `eddi.vault.legacy.unbound.opened.count`) — a cumulative counter,
-and one that is refused once the fallback is off still counts. `rotate-dek` itself opens
-legacy rows, so it raises the counter; take a baseline after the rotation has finished
-on every tenant, and once the counter's rate stays at zero over your observation period, set `eddi.vault.accept-unbound-legacy-data=false`
-(default `true`): the fallback is then gone for good, and an unbound value fails like
-any other tampered ciphertext instead of opening. Turn it back on, rotate and turn it
-off again if a value was missed.
+*The fallback retires itself.* A start that finds nothing unbound left records that in
+the vault's metadata (signed, so it cannot be moved in time). For
+`eddi.vault.binding-settle-period` (24 hours by default) from then, an unbound value
+that still shows up is accepted, because a node of an older version may still be
+writing. When the period ends, **one last pass** runs (the same one as for the grant
+tags) and re-seals what such a node wrote late, including values nobody has read
+since. Once that pass has found nothing unbound left it records so, and from that
+record on an unbound value is no longer opened: it fails like any other ciphertext
+that does not authenticate. A last pass that could not finish, or still found a value
+it could not re-seal, records nothing and is repeated a few times and at every start;
+until it has finished, unbound values keep opening. The startup log says when the
+last pass is due. Reading an unbound value never changes these records.
+
+`eddi.vault.accept-unbound-legacy-data` is **unset** by default, which means "follow
+that record". An explicit value wins:
+
+- `true` always opens unbound values, and keeps re-sealing them. This is how a copy
+  restored from before the binding is brought back: set it, restart (the start
+  re-seals everything), remove it again.
+- `false` never opens them, whatever the database says. The record lives in the same
+  database as the data, so somebody who can write the database can remove it and
+  unbound values are accepted again until a clean start and the last pass a period after it; `false` is the one
+  state that cannot be undone from the database. Set it once the startup log has
+  reported that every sealed value is bound.
+
+A read or a DEK rotation that needed the unbound form, secret or sealed data, is counted
+in `eddi_vault_legacy_unbound_opened_count_total` (Micrometer name
+`eddi.vault.legacy.unbound.opened.count`), refused ones included. The pass at each
+start is not counted there: it reports what it re-sealed, and what it could not confirm
+as bound, in the startup log. A row the database did not deliver or did not store counts
+as not confirmed, so an interrupted pass never starts the countdown. A named secret that
+the current keys cannot open at all does not count: no pass can re-seal it, and reading
+it fails in either form.
 
 **One generation per row.** A grant stores both tokens under a single `dekId`. They
 are now sealed in one call (`sealAll`), against one active-DEK lookup. Sealed one
@@ -653,15 +831,44 @@ The installer offers two options during the "Security" wizard step:
 1. **Auto-generate** (recommended) — creates a strong 32-character base64 key via `openssl rand`
 2. **Custom passphrase** — enter your own passphrase (minimum 16 characters)
 
-You can also provide a key non-interactively:
+You can also provide the key of a **new** installation in the environment, which keeps it out of
+the process list and the shell history:
 
 ```bash
-# Bash
-bash install.sh --vault-key=your-strong-passphrase-here
-
-# PowerShell
-.\install.ps1 -VaultKey "your-strong-passphrase-here"
+# Bash (type the key, it is not shown)
+read -rs EDDI_VAULT_KEY && export EDDI_VAULT_KEY
+bash install.sh --defaults; unset EDDI_VAULT_KEY
 ```
+
+```powershell
+# PowerShell
+$env:EDDI_VAULT_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Vault key' -AsSecureString)).Password
+.\install.ps1 -Defaults
+```
+
+An installation that already has a key keeps it, and the installer says that `EDDI_VAULT_KEY` was
+ignored. `--vault-key=<key>` and `-VaultKey <key>` still work and also replace a stored key; other
+users of the machine can see them in the process list while the installer runs.
+
+##### Vault passphrase characters
+
+Use at least 16 characters, and any character except `$` and `\`. The installer stores the key in
+double quotes in `.env`, where Docker Compose replaces `$name` and processes backslashes, so
+`Correct$Horse-Battery` would become `Correct-Battery`. The prompt refuses the two characters.
+
+A key that contains them and is **already in use** keeps working: the installer stores
+it exactly as before and warns, because writing it differently would be a different key and make
+the stored secrets unreadable. To move to a stronger key:
+
+1. Read the key EDDI really uses: `docker compose --env-file .env -f docker-compose.yml config`
+   in the install folder shows it as `EDDI_VAULT_MASTER_KEY` (a `$$` there stands for one `$`).
+2. Rotate to a new key without `$` and `\` ([KEK rotation](#kek-rotation)), with the value from
+   step 1 as the old key.
+3. Write the new key into `.env` and restart with `eddi restart`.
+
+Moving an existing vault to another machine works the same way as before: pass the same
+passphrase, in `EDDI_VAULT_KEY` or with `--vault-key` / `-VaultKey`. The prompt is for new
+passphrases only.
 
 **Master key requirements.** In production, startup is refused for a master key shorter than 16 characters, with too few distinct characters, or equal to a known demo value, unless `eddi.vault.allow-weak-master-key=true` is set. Dev and test profiles are not held to this, which is why a short `%dev.` passphrase boots.
 
@@ -896,12 +1103,14 @@ A request carrying `vaultKeyName` is the exception: it fails with a clear error 
 
 ### Endpoints
 
-All endpoints are under the base path `/secretstore/secrets`. All endpoints require the `eddi-admin` role.
+All endpoints in this table are under the base path `/secretstore/secrets` and require the `eddi-admin` role. The [key names for agent authors](#key-names-for-agent-authors) are a separate endpoint.
 
 | Method   | Path                         | Description                                            |
 | -------- | ---------------------------- | ------------------------------------------------------ |
 | `PUT`    | `/{tenantId}/{keyName}`      | Store a secret (JSON body: `{"value": …, "description": …, "allowedAgents": …, "allowedHosts": …}`). A create under `enforce` must carry `allowedAgents` and `allowedHosts` |
 | `PUT`    | `/{tenantId}/{keyName}/grant` | Replace `allowedAgents` (and optionally the description and `allowedHosts`) **without** the value — see [Changing a grant](#changing-a-grant-without-the-secrets-value) and [Destination allow-list](#destination-allow-list-allowedhosts). `?dryRun=true` previews the impact without writing |
+| `POST`   | `/{tenantId}/{keyName}/grant/accept` | Confirm the `allowedAgents` and `allowedHosts` of a secret the listing marks `grantUnverified`. Body (optional): the two lists you reviewed; `409` with the current lists if they are no longer the stored ones — see [Grant lists are tagged](#grant-lists-are-tagged) |
+| `POST`   | `/admin/accept-stored-grants` | Confirm the stored grant of every secret that needs it, in every tenant, and return them — for after a restore |
 | `POST`   | `/{tenantId}/{keyName}/grant/agents/{agentId}` | Add one agent to `allowedAgents`, atomically and idempotently; never changes a `*` grant — see [Adding one agent](#adding-one-agent-to-a-grant). `?dryRun=true` previews |
 | `DELETE` | `/{tenantId}/{keyName}`      | Delete a secret                                        |
 | `GET`    | `/{tenantId}/{keyName}`      | Get secret **metadata only** (never returns plaintext) |
@@ -910,9 +1119,51 @@ All endpoints are under the base path `/secretstore/secrets`. All endpoints requ
 | `POST`   | `/{tenantId}/rotate-dek`     | Install the tenant's next DEK generation and sweep rows onto it |
 | `POST`   | `/admin/rotate-kek`          | Rotate the Master Key (KEK) — send over TLS only (EDDI does not enforce this) |
 | `POST`   | `/{tenantId}/reset?confirm=true` | Delete **ALL** secrets and the DEK for a tenant — destructive; use when the master key changed and the old key is unavailable. Without `confirm=true` it is a `400` and nothing is deleted |
-| `POST`   | `/admin/adopt-master-key?confirm=true` | Make the configured master key the vault's after the previous one was **lost** — never during an unfinished rotation. Lists the tenants that still need a reset |
+| `POST`   | `/admin/adopt-master-key?confirm=true` | Make the configured master key the vault's after the previous one was **lost** — never during an unfinished rotation. Lists the tenants that still need a reset and, when the checksum key was replaced, the grants it tagged anew |
 
-> **⚠️ Important:** The `GET` endpoints return **metadata only** (`tenantId`, `keyName`, `createdAt`, `lastAccessedAt`, `lastRotatedAt`, `description`, `allowedAgents`, `allowedHosts`; the list endpoint adds `unrestrictedDestination` and `referencedBy`). Secret values are **write-only** — they can be stored and used by the engine but never retrieved via API. The integrity **checksum is not returned over REST**: it is a value keyed to the plaintext, and exposing it would give an offline attacker a target to test guesses against. It is kept internally only for de-duplication and value-match.
+> **⚠️ Important:** The `GET` endpoints return **metadata only** (`tenantId`, `keyName`, `createdAt`, `lastAccessedAt`, `lastRotatedAt`, `description`, `allowedAgents`, `allowedHosts`; the list endpoint adds `unrestrictedDestination`, `referencedBy` and, on a secret whose grant awaits confirmation, `grantUnverified`). Secret values are **write-only** — they can be stored and used by the engine but never retrieved via API. The integrity **checksum is not returned over REST**: it is a value keyed to the plaintext, and exposing it would give an offline attacker a target to test guesses against. It is kept internally only for de-duplication and value-match.
+
+### Key names for agent authors
+
+`GET /secretstore/keys` lists the names of the shared vault's keys for whoever builds agents (`eddi-admin` and `eddi-editor`). It is a separate resource: everything under `/secretstore/secrets` stays `eddi-admin` only.
+
+```json
+{
+  "keys": [
+    { "keyName": "anthropic-key", "state": "AVAILABLE", "description": "Shared by all teams" },
+    { "keyName": "billing-key", "state": "AGENT_NOT_GRANTED" },
+    { "keyName": "old-key", "state": "NO_HOST_LIMIT" }
+  ],
+  "incomplete": false,
+  "workspacesEnforced": false
+}
+```
+
+| State | Meaning | What an administrator does |
+| --- | --- | --- |
+| `AVAILABLE` | Open to every agent, or granted to the agent in `?agentId=`, and limited to named hosts (no host limit is asked of `signing`) | Nothing |
+| `AGENT_NOT_GRANTED` | Granted to other agents only | [Adds the agent](#adding-one-agent-to-a-grant) |
+| `NO_HOST_LIMIT` | May be sent to any host | Sets [`allowedHosts`](#destination-allow-list-allowedhosts) |
+
+What a key is for decides which checks apply, so a client names it in `?usage=`:
+
+| `usage` | Agent grant | Host limit |
+| --- | --- | --- |
+| `agent` (default) | The agent in `agentId` must be granted | Required |
+| `knowledge-base` | The key must be open to every agent, because ingestion runs outside one | Required |
+| `channel` | Not checked | Required |
+| `signing` | Not checked | Not checked: a signing secret is never sent anywhere |
+
+- It never returns a value, a grant list or a host list. The description comes only with an `AVAILABLE` key.
+- The answer depends on the caller, so it is sent with `Cache-Control: private, no-store`.
+- `agentId` counts only if the caller may edit that agent.
+- With [workspaces](workspaces.md) enforced, a non-administrator gets neither the locked keys, nor keys reserved for other agents under any `usage`, nor the ones agent setup named after an agent (`setup.<agent>.….apiKey`).
+- Never listed: secrets that users typed into a conversation, agents' private signing keys, and a space's own secrets, which its members see on the space endpoints.
+- `incomplete` is `true` when keys may exist that are not in the answer. A client must not call such a key missing.
+- `AGENT_NOT_GRANTED` appears only while `eddi.vault.grant-enforcement` is `enforce`. In the other modes a grant does not stop an agent from deploying or running. Group-level models and agent-test secrets check it in every mode.
+- `workspacesEnforced` tells a client that members can store keys of their own in a workspace.
+- `AVAILABLE` does not say that the key suits the provider you chose. A key limited to one provider's host fails at run time with another provider.
+- The state is advice for the person choosing a key, not a control. A reference typed by hand is still checked at deploy time and whenever it is resolved, by the rules above.
 
 ### Response Examples
 
@@ -1146,7 +1397,9 @@ automatically.
 
 When the previous master key is **gone for good**:
 
-1. Start EDDI with the new `EDDI_VAULT_MASTER_KEY`.
+1. Stop every replica that still runs with the previous key, then start EDDI with the new
+   `EDDI_VAULT_MASTER_KEY` on all of them. A replica left on the previous key can write
+   grant tags the others refuse, until the grants are confirmed again (step 2).
 2. `POST /secretstore/secrets/admin/adopt-master-key?confirm=true`. This does the
    following:
    - re-announces the check value with the configured key;
@@ -1159,9 +1412,24 @@ When the previous master key is **gone for good**:
      conversation deletes then fail closed until it is resolved as
      [The tombstone key](gdpr-compliance.md#the-tombstone-key) describes, and the
      answer's `message` says so;
+   - when the keyed-checksum key was discarded, tags the grant lists of every secret
+     anew as they are stored (their tags were made with that key) and returns them as
+     `accept-stored-grants` does: `accepted` with the two lists each was tagged with,
+     `unresolved` with those that were not. Review the `accepted` ones: nothing could
+     check those lists. If that does not reach every secret, the answer carries `grantsNeedConfirmation: true` and says so
+     in `message`: confirm them with `POST /secretstore/secrets/admin/accept-stored-grants`.
+     Until then a secret it did not reach is refused. The adoption opens no new acceptance
+     window and ends one that was still open: from then on a list changed outside EDDI is
+     refused, in `auto` as in `enforce`;
    - answers with `tenantsNeedingReset`, the tenants whose DEKs the key cannot open.
-3. `POST /secretstore/secrets/{tenantId}/reset?confirm=true` for each of them, then store the
-   secrets again.
+3. If the answer says `checksumKeyReset: true`, **restart every other server**. A server
+   reads that key once and keeps it in memory. One that still holds the replaced key cannot
+   check the secrets tagged anew: it refuses them, or, if it was still inside its own upgrade
+   period, goes on accepting them until its restart. It leaves the shared record and the new
+   tags as they are, but what is stored or edited through it is refused by the others. If the
+   listing marks a secret after the restarts, confirm it as above.
+4. `POST /secretstore/secrets/{tenantId}/reset?confirm=true` for each tenant in
+   `tenantsNeedingReset`, then store the secrets again.
 
 Never call it while a KEK rotation is merely unfinished, or because one replica was
 not restarted: in both cases the previous key still exists and `rotate-kek`
@@ -1230,7 +1498,9 @@ The vault emits metrics under the `eddi.vault.*` namespace for Grafana/Prometheu
 | `eddi.vault.errors.count`    | Counter | Total error count (persistence + crypto)   |
 | `eddi.vault.resolve.duration`| Timer   | Duration of resolve operations             |
 | `eddi.vault.store.duration`  | Timer   | Duration of store operations               |
-| `eddi.vault.legacy.unbound.opened.count` | Counter | Values that opened only through the no-AAD legacy fallback — see [Retiring the fallback](#envelope-encryption) |
+| `eddi.vault.legacy.unbound.opened.count` | Counter | Values that opened only through the no-AAD legacy fallback — see [Envelope encryption](#envelope-encryption) |
+| `eddi.vault.grant.binding.tagged.count` | Counter | Secrets whose grant lists were given their tags after the fact (existing rows during the upgrade window, or an administrator's confirmation) |
+| `eddi.vault.grant.binding.refused.count` | Counter | Reads refused because a grant list has no valid tag — see [Grant lists are tagged](#grant-lists-are-tagged) |
 | `eddi.vault.reseal.failures` | Counter | Rows a DEK-rotation sweep could not open, tagged `participant` (`connection-grants` for OAuth grants) |
 
 ## Manager — Secrets Admin Page
@@ -1244,6 +1514,8 @@ The EDDI Manager includes a dedicated **Secrets Admin** page at `/manage/secrets
 - **Add Secret** — dialog with masked password input (eye toggle, `autoComplete="new-password"`)
 - **Delete Secret** — confirmation dialog before permanent deletion
 - **Vault Health** — live status badge showing vault online/offline state
+
+The page itself is for administrators. In the configuration editors, an editor picks from the [key names](#key-names-for-agent-authors) instead. A locked key is not inserted; the picker says why and offers a request text to copy for an administrator.
 
 ### Security
 

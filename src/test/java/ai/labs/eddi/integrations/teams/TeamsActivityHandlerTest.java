@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChatThreadConversations;
+import ai.labs.eddi.integrations.slack.SlackHitlSupport;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore.TeamsConversationReference;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -174,7 +176,7 @@ class TeamsActivityHandlerTest {
     void personalChat() throws Exception {
         integration("dm", APP, null, "agent-dm");
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
-        verify(threads).open(eq("agent-dm"), eq("teams:" + TENANT + ":" + USER), anyString());
+        verify(threads).open(eq("agent-dm"), eq("teams:" + APP + ":" + TENANT + ":" + USER), anyString());
         verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"));
         verify(references).upsert(any());
     }
@@ -186,7 +188,7 @@ class TeamsActivityHandlerTest {
         long nowMs = Instant.parse("2026-12-17T12:00:00Z").toEpochMilli();
         handler.clock = () -> nowMs;
         Instant recent = Instant.ofEpochMilli(nowMs).minusSeconds(3_600);
-        String user = "teams:" + TENANT + ":" + USER;
+        String user = "teams:" + APP + ":" + TENANT + ":" + USER;
         var same = new TeamsConversationReference(APP, "a:personal-1", "personal", SERVICE_URL, TENANT, "28:" + APP, user, recent);
 
         when(references.find(APP, "a:personal-1")).thenReturn(Optional.of(same));
@@ -225,6 +227,33 @@ class TeamsActivityHandlerTest {
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         handler.handle(APP, message(CHANNEL + ";messageid=1700000000000", "channel", TENANT, "<at>Bot</at> what's up"));
         verify(threads).open(eq("agent-general"), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("the conversation a message opens leads back to the reference stored for it, so an approval's outcome finds its way")
+    void intentLeadsToTheStoredReference() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        integration("general", APP, CHANNEL, "agent-general");
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(answer("hi"));
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+        handler.handle(APP, message(CHANNEL + ";messageid=17", "channel", TENANT, "<at>Bot</at> hello"));
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+
+        var userIds = ArgumentCaptor.forClass(String.class);
+        var intents = ArgumentCaptor.forClass(String.class);
+        var stored = ArgumentCaptor.forClass(TeamsConversationReference.class);
+        verify(threads, times(2)).open(anyString(), userIds.capture(), intents.capture());
+        verify(references, times(2)).upsert(stored.capture());
+        for (int i = 0; i < 2; i++) {
+            var route = TeamsHitlResumeObserver.parseIntent(intents.getAllValues().get(i));
+            assertEquals(stored.getAllValues().get(i).appId(), route.appId());
+            assertEquals(stored.getAllValues().get(i).conversationId(), route.conversationId());
+            assertEquals(stored.getAllValues().get(i).tenantId(), TeamsUserIdentity.tenantOf(userIds.getAllValues().get(i)));
+        }
+        assertEquals(CHANNEL + ";messageid=17", stored.getAllValues().get(0).conversationId(), "the thread, not only its channel");
     }
 
     @Test
@@ -366,6 +395,44 @@ class TeamsActivityHandlerTest {
         verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("took longer"));
         verify(threads, never()).replaceEnded(anyString(), anyString(), anyString(), anyString(), any());
         verify(conversationService, times(1)).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    @DisplayName("text in italics said before a pause is posted; the no-text placeholder is not")
+    void italicTextBeforeAPauseIsPosted() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        var said = new AtomicReference<>("_Checking with a colleague._");
+        doAnswer(inv -> {
+            var snapshot = answer(said.get());
+            snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        said.set(SlackHitlSupport.NO_TEXT_OUTPUT);
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello again"));
+
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("_Checking with a colleague._"));
+        verify(connector, times(2)).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq(TeamsActivityHandler.AWAITING_NOTICE));
+        verify(connector, never()).sendText(any(), any(), any(), any(), eq(SlackHitlSupport.NO_TEXT_OUTPUT));
+    }
+
+    @Test
+    @DisplayName("an answer whose post was cut off is not reported as undelivered: it may be there")
+    void unknownDeliveryGetsItsOwnNotice() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(answer("The answer"));
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        when(connector.sendText(any(), any(), any(), any(), eq("The answer")))
+                .thenThrow(new TeamsDeliveryException("connection lost", new IOException("reset"), true));
+
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq(TeamsActivityHandler.DELIVERY_UNKNOWN_TEXT));
+        verify(connector, never()).sendText(any(), any(), any(), any(), eq(TeamsActivityHandler.DELIVERY_FAILED_TEXT));
     }
 
     @Test

@@ -6,20 +6,15 @@ import { ContentEditor } from "@eddi/app-kit/components/editors/content-editor";
 import { ProviderSelect } from "@eddi/app-kit/components/shared/provider-select";
 import { offeredWithoutBaseUrl } from "@eddi/app-kit/lib/model-suggestions";
 import type { TaskSectionProps } from "./task-section-props";
-import { TaskToolContextSection } from "./task-tool-context-section";
 
-/**
- * Conversation Memory (Rolling Summary) + Retry Configuration sections.
- * Grouped together as they're both operational concerns for a single LLM task.
- */
-export function TaskMemorySection({ task, onChange, readOnly }: TaskSectionProps) {
+/** Token-aware context window: how much history is packed into a request. */
+export function TaskTokenWindowSection({ task, onChange, readOnly }: TaskSectionProps) {
   const { t } = useTranslation();
 
   return (
-    <>
-      {/* ══════ Token-Aware Context Window ══════ */}
       <EditorSection
-        label={t("llmEditor.tokenWindow", "Token-Aware Context Window")}
+        label={t("llmEditor.tokenWindow", "History size (token window)")}
+        toggleTestId="llm-section-tokenWindow-toggle"
         icon={ScrollText}
         accent="text-cyan-500"
         defaultOpen={task.maxContextTokens != null && task.maxContextTokens > 0}
@@ -72,10 +67,17 @@ export function TaskMemorySection({ task, onChange, readOnly }: TaskSectionProps
           </div>
         </div>
       </EditorSection>
+  );
+}
 
-      {/* ══════ Conversation Memory (Rolling Summary) ══════ */}
+/** Rolling summary of older turns. */
+export function TaskSummarySection({ task, onChange, readOnly }: TaskSectionProps) {
+  const { t } = useTranslation();
+
+  return (
       <EditorSection
-        label={t("llmEditor.conversationMemory", "Conversation Memory")}
+        label={t("llmEditor.conversationMemory", "Summarize older turns")}
+        toggleTestId="llm-section-summary-toggle"
         icon={ScrollText}
         accent="text-teal-500"
         defaultOpen={!!(task.conversationSummary?.enabled)}
@@ -275,12 +277,17 @@ export function TaskMemorySection({ task, onChange, readOnly }: TaskSectionProps
           )}
         </div>
       </EditorSection>
+  );
+}
 
-      <TaskToolContextSection task={task} onChange={onChange} readOnly={readOnly} />
+/** Retries of failed model calls. */
+export function TaskRetrySection({ task, onChange, readOnly }: TaskSectionProps) {
+  const { t } = useTranslation();
 
-      {/* ══════ Retry Configuration ══════ */}
+  return (
       <EditorSection
-        label={t("llmEditor.retryConfig", "Retry Configuration")}
+        label={t("llmEditor.retryConfig", "Retries")}
+        toggleTestId="llm-section-retry-toggle"
         icon={RotateCcw}
         accent="text-orange-500"
         defaultOpen={false}
@@ -347,6 +354,5 @@ export function TaskMemorySection({ task, onChange, readOnly }: TaskSectionProps
           </div>
         </div>
       </EditorSection>
-    </>
   );
 }

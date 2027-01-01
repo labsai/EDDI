@@ -1,4 +1,4 @@
-## 🐛 fix(teams): no double posts on retry, one delivery deadline, conversation references cleaned up (2026-12-17)
+## 🐛 fix(teams): one delivery deadline, conversation references cleaned up (2026-12-17)
 
 **Repo:** EDDI (`fix/teams-t1-delivery`)
 
@@ -6,11 +6,6 @@ The findings of the local review of the Teams integration (#1588) that the merge
 
 ### What changed
 
-- **No retry after the request went out** (`TeamsConnectorClient.failedBeforeSending`). Any `IOException` used to be
-  retried, including a read timeout and a connection dropped after sending. A POST to the Bot Connector is not
-  idempotent, so the user could see the answer twice. Now only failures that cannot have reached Teams are retried:
-  connection refused, unknown host, no route, connect timeout, TLS handshake. The engines sometimes wrap the cause in
-  a plain `IOException`, so the check walks the cause chain.
 - **One delivery deadline per message** (`DELIVERY_BUDGET`, 60 s). Pacing waits, attempts and backoffs used to add up
   to several minutes under repeated 429s, holding an in-flight slot. A wait that would end past the deadline is no
   longer started, and each attempt's timeout is the shorter of `OutboundHttp.DEFAULT_REQUEST_TIMEOUT` and the time
@@ -26,13 +21,13 @@ The findings of the local review of the Teams integration (#1588) that the merge
     prefix is compared literally: the Mongo regex escapes every non-alphanumeric character, and Postgres uses
     `left(…)` instead of `LIKE`, because Teams ids contain `_`.
   - The key is unchanged (one row per thread in a channel): the HITL branch reads references by thread id.
-- **Signing keys** (`TeamsSigningKeys`). A failed 24-hour refresh used to wait another 24 hours (only an unknown key
-  id fetched sooner). It is now retried after five minutes. While a scheduled refresh is in flight, callers that
-  already hold keys no longer queue on the lock. Callers with no keys, or looking for an unknown key id, still wait
-  for the fetch.
+- **A cyclic chain of causes cannot loop** (`RequestDelivery.mayHaveBeenAccepted`): the search is bounded.
 - **Docs** (`docs/teams-integration.md`): retry and deadline rules, the reference lifecycle, and a "Known limits"
   section. It covers an accepted activity lost on `identity_unverified` or shutdown, the de-duplication key blocking
   a redelivery, and the per-node pacing and proof caches. These are accepted, not fixed.
+
+Two findings of that review were fixed on `main` first and are no longer part of this branch: a send whose outcome is
+unknown is not repeated (#1780), and the signing keys are renewed in the background (#1797).
 
 ### Design decisions
 
@@ -45,10 +40,8 @@ The findings of the local review of the Teams integration (#1588) that the merge
 
 ### Tests
 
-- `TeamsConnectorClientTest`: no retry after a read timeout, reset or response timeout; retry for wrapped and unwrapped
-  pre-send failures; one budget per activity; shrinking attempt timeout; pacing past the deadline; a `Retry-After`
+- `TeamsConnectorClientTest`: one budget per activity; shrinking attempt timeout; pacing past the deadline; a `Retry-After`
   past the deadline.
-- `TeamsSigningKeysTest` (new): the five-minute retry, holders not waiting, and callers on a cold start waiting.
 - `TeamsActivityHandlerTest`: write only on change (each field, the age, a missing date), and bot removal by base id.
 - `TeamsConversationReferenceStore{Mongo,Postgres}ContainerTest` (new) run one contract against real databases:
   thread rows go, while another app's rows, prefix look-alikes and wildcard or regex look-alikes stay.

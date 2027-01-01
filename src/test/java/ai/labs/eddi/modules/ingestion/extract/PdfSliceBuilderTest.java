@@ -7,15 +7,12 @@ package ai.labs.eddi.modules.ingestion.extract;
 import ai.labs.eddi.modules.ingestion.extract.PdfSliceBuilder.SliceTooLargeException;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
-import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.FileSystems;
@@ -182,9 +179,9 @@ class PdfSliceBuilderTest {
         @Test
         void anEncryptedDocumentIsRefused() {
             var e = assertThrows(UnreadableDocumentException.class,
-                    () -> builder.slice(encrypted(), 1, 1, 10L * 1024 * 1024, workDir));
-
-            assertTrue(e.getMessage().contains("encrypted"), e.getMessage());
+                    () -> builder.slice(PdfFixtures.ownerProtected(PdfFixtures.plain(2), ""), 1, 1, 10L * 1024 * 1024, workDir));
+            assertEquals(PdfWindowReader.PROTECTED, e.getMessage(), "no password is needed: the refusal must not say so");
+            assertTrue(e.getMessage().startsWith("This PDF is protected: it opens without a password"), e.getMessage());
             assertNoWorkFiles();
         }
 
@@ -283,19 +280,5 @@ class PdfSliceBuilderTest {
         stripper.setStartPage(page);
         stripper.setEndPage(page);
         return stripper.getText(document).strip().lines().findFirst().orElse("");
-    }
-
-    private static byte[] encrypted() {
-        try (PDDocument document = Loader.loadPDF(PdfFixtures.plain(2))) {
-            // No user password: the file opens, so the builder sees it is encrypted.
-            var policy = new StandardProtectionPolicy("owner", "", new AccessPermission());
-            policy.setEncryptionKeyLength(128);
-            document.protect(policy);
-            var out = new ByteArrayOutputStream();
-            document.save(out);
-            return out.toByteArray();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 }

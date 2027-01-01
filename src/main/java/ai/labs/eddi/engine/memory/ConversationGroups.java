@@ -115,6 +115,26 @@ public final class ConversationGroups {
     }
 
     /**
+     * Whether any step of this conversation was a member's turn in a group
+     * discussion. Unlike {@link #resolveGroupIds} nothing has to confirm it: it is
+     * only ever used to withhold.
+     */
+    public static boolean tookPartInDiscussion(IConversationMemory memory) {
+        return hasContext(memory, CONTEXT_KEY) || hasContext(memory, DISCUSSION_KEY);
+    }
+
+    /** Whether any step carries this {@code context:…} key with a value. */
+    public static boolean hasContext(IConversationMemory memory, String key) {
+        var currentStep = memory.getCurrentStep();
+        if (currentStep != null && contextValueAsString(currentStep.getData(key)) != null) {
+            return true;
+        }
+        var allSteps = memory.getAllSteps();
+        List<IData<Object>> earlier = allSteps == null ? null : allSteps.getExactDataPerStep(key);
+        return earlier != null && earlier.stream().anyMatch(data -> contextValueAsString(data) != null);
+    }
+
+    /**
      * The visibility a {@code longTerm} property is persisted with: its own, else
      * the agent's {@code userMemoryConfig.defaultVisibility}, else {@code global}
      * (the legacy unscoped behaviour). A {@code group} property outside any group

@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.ConfigResourceTypes;
 import ai.labs.eddi.engine.security.spaces.AccessScope;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.configs.descriptors.DescriptorModifyStub;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.SimpleDocumentDescriptor;
@@ -28,7 +29,6 @@ import jakarta.ws.rs.WebApplicationException;
 import java.net.URI;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -41,8 +41,9 @@ class RestDocumentDescriptorStoreTest {
     private RestDocumentDescriptorStore restStore;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         MockitoAnnotations.openMocks(this);
+        DescriptorModifyStub.applyChanges(documentDescriptorStore);
         restStore = new RestDocumentDescriptorStore(documentDescriptorStore, listingGuard(),
                 ConfigResourceTypes.of("agent", "ai.labs.agent", "ai.labs.workflow"));
     }
@@ -135,7 +136,7 @@ class RestDocumentDescriptorStoreTest {
         var thrown = assertThrows(WebApplicationException.class, () -> restStore.patchDescriptor("id1", 1, rename("stale")));
 
         assertEquals(409, thrown.getResponse().getStatus());
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(documentDescriptorStore, never()).modifyDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -150,21 +151,16 @@ class RestDocumentDescriptorStoreTest {
 
         restStore.patchDescriptor("id1", 2, rename("renamed"));
 
-        verify(documentDescriptorStore).setDescriptor("id1", 1, current, ChangeKind.RENAME);
+        verify(documentDescriptorStore).modifyDescriptor(eq("id1"), eq(1), any(), eq(ChangeKind.RENAME));
         assertEquals("renamed", current.getName());
     }
 
     @Test
     @DisplayName("patchDescriptor — a PUT that moves the descriptor on during the write is a 409, not a 204 into history")
     void patchRacingAPutIsAConflict() throws Exception {
-        var written = new AtomicBoolean();
-        when(documentDescriptorStore.getCurrentResourceId("id1")).thenAnswer(i -> resourceId("id1", written.get() ? 2 : 1));
-        var current = new DocumentDescriptor();
-        when(documentDescriptorStore.readDescriptor("id1", 1)).thenReturn(current);
-        doAnswer(i -> {
-            written.set(true);
-            return null;
-        }).when(documentDescriptorStore).setDescriptor(eq("id1"), eq(1), any(), any());
+        when(documentDescriptorStore.getCurrentResourceId("id1")).thenReturn(resourceId("id1", 1));
+        doThrow(new IResourceStore.ResourceModifiedException("moved on")).when(documentDescriptorStore)
+                .modifyDescriptor(eq("id1"), eq(1), any(), any());
 
         var thrown = assertThrows(WebApplicationException.class, () -> restStore.patchDescriptor("id1", 1, rename("late")));
 
@@ -211,7 +207,7 @@ class RestDocumentDescriptorStoreTest {
 
         restStore.patchDescriptor("id1", 1, instruction);
 
-        verify(documentDescriptorStore).setDescriptor("id1", 1, existing, ChangeKind.RENAME);
+        verify(documentDescriptorStore).modifyDescriptor(eq("id1"), eq(1), any(), eq(ChangeKind.RENAME));
         assertEquals("new name", existing.getName());
         assertEquals("new desc", existing.getDescription());
     }
@@ -230,7 +226,7 @@ class RestDocumentDescriptorStoreTest {
 
         restStore.patchDescriptor("id1", 1, instruction);
 
-        verify(documentDescriptorStore).setDescriptor("id1", 1, existing, ChangeKind.RENAME);
+        verify(documentDescriptorStore).modifyDescriptor(eq("id1"), eq(1), any(), eq(ChangeKind.RENAME));
         assertEquals("", existing.getName());
         assertEquals("", existing.getDescription());
     }
@@ -357,7 +353,7 @@ class RestDocumentDescriptorStoreTest {
         assertTrue(refused.getMessage().contains("visibility"), refused.getMessage());
         assertTrue(refused.getMessage().contains("PUT /descriptorstore/descriptors/{id}/shares/visibility"), refused.getMessage());
         assertTrue(refused.getMessage().contains("nothing was changed"), refused.getMessage());
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(documentDescriptorStore, never()).modifyDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -373,7 +369,7 @@ class RestDocumentDescriptorStoreTest {
         assertTrue(message.contains("/shares/space?spaceId="), message);
         assertTrue(message.contains("/shares/owner?ownerId="), message);
         assertTrue(message.contains("maintained by EDDI"), message);
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(documentDescriptorStore, never()).modifyDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -386,7 +382,7 @@ class RestDocumentDescriptorStoreTest {
         assertTrue(message.contains("'resourceVisibility'"), message);
         assertTrue(message.contains("'evil_key'"), "a caller's key is echoed only sanitised: " + message);
         assertFalse(message.contains("\n"), message);
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(documentDescriptorStore, never()).modifyDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -413,7 +409,7 @@ class RestDocumentDescriptorStoreTest {
         instruction.setDocument(REST_MAPPER.readValue("{\"grants\":[]}", DocumentDescriptor.class));
 
         assertThrows(BadRequestException.class, () -> restStore.patchDescriptor("id1", 1, instruction));
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(documentDescriptorStore, never()).modifyDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -427,7 +423,7 @@ class RestDocumentDescriptorStoreTest {
         restStore.patchDescriptor("id1", 1,
                 setFromJson("{\"name\":\"n\",\"description\":\"d\",\"deleted\":false,\"callerLevel\":\"OWN\",\"ownerName\":\"Alice\"}"));
 
-        verify(documentDescriptorStore).setDescriptor("id1", 1, existing, ChangeKind.RENAME);
+        verify(documentDescriptorStore).modifyDescriptor(eq("id1"), eq(1), any(), eq(ChangeKind.RENAME));
         assertEquals("n", existing.getName());
         assertEquals("d", existing.getDescription());
     }
@@ -503,7 +499,7 @@ class RestDocumentDescriptorStoreTest {
         conversationDescriptorStored();
 
         assertThrows(NotFoundException.class, () -> restStore.patchDescriptor(CONVERSATION_ID, 0, rename("x")));
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(documentDescriptorStore, never()).modifyDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -528,7 +524,7 @@ class RestDocumentDescriptorStoreTest {
 
         restStore.patchDescriptor("0a0a0a0a0a0a0a0a0a0a0a0a", 1, rename("renamed"));
 
-        verify(documentDescriptorStore).setDescriptor("0a0a0a0a0a0a0a0a0a0a0a0a", 1, agent, ChangeKind.RENAME);
+        verify(documentDescriptorStore).modifyDescriptor(eq("0a0a0a0a0a0a0a0a0a0a0a0a"), eq(1), any(), eq(ChangeKind.RENAME));
         assertEquals("renamed", agent.getName());
         assertEquals("keep me", agent.getDescription());
         assertEquals("alice", agent.getOwnerId());

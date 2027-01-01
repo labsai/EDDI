@@ -13,6 +13,7 @@ import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.exc.InvalidTypeIdException;
 import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.exc.UnrecognizedPropertyException;
+import tools.jackson.databind.exc.ValueInstantiationException;
 
 import java.util.List;
 
@@ -35,6 +36,14 @@ final class Jackson3BodyErrors {
         if (e instanceof DatabindException && !(e instanceof MismatchedInputException) && e.getCause() instanceof JacksonException cause
                 && cause != e) {
             return describe(cause);
+        }
+        if (e instanceof ValueInstantiationException instantiation && instantiation.getType() != null
+                && instantiation.getType().isEnumType() && instantiation.getCause() instanceof IllegalArgumentException) {
+            // An enum's own creator refused the value (a JSON spelling it does not
+            // know): name the field and the accepted values, never the creator's text.
+            String path = jsonPath(instantiation.getPath(), instantiation.getPath().size());
+            return "Cannot read the request body" + (path.isEmpty() ? "" : " at " + path) + ": "
+                    + StrictConfigurationParser.expected(instantiation.getType().getRawClass()) + ".";
         }
         if (e instanceof StreamConstraintsException) {
             return "The request body exceeds the JSON parser's limits (nesting depth, document size, "

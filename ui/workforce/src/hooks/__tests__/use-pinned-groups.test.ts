@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { usePinnedGroups } from "@/hooks/use-pinned-groups";
 
@@ -50,7 +50,7 @@ describe("usePinnedGroups", () => {
     });
     
     // Check if it's in local storage
-    const stored = localStorage.getItem("workforce-pinned-groups");
+    const stored = localStorage.getItem("workforce-pinned-groups:anonymous");
     expect(stored).toBe(JSON.stringify(["group-1"]));
 
     // Check if another hook instance reads it
@@ -58,8 +58,45 @@ describe("usePinnedGroups", () => {
     expect(result2.current.pinned.has("group-1")).toBe(true);
   });
 
+  it("a toggle keeps what another tab stored meanwhile, and does what the pin on screen says", () => {
+    const key = "workforce-pinned-groups:anonymous";
+    localStorage.setItem(key, '["a"]');
+    const { result } = renderHook(() => usePinnedGroups());
+    localStorage.setItem(key, '["a","b"]');
+    act(() => result.current.togglePin("c"));
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(["a", "b", "c"]);
+    // Pinned here, already unpinned elsewhere: the click still means "unpin".
+    localStorage.setItem(key, '["b","c"]');
+    act(() => result.current.togglePin("a"));
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(["b", "c"]);
+  });
+
+  it("shows what another tab pinned", () => {
+    const { result } = renderHook(() => usePinnedGroups());
+    localStorage.setItem("workforce-pinned-groups:anonymous", '["b"]');
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: "workforce-pinned-groups:anonymous" })));
+    expect(result.current.isPinned("b")).toBe(true);
+  });
+
+  it("still pins on screen when the browser stores nothing", () => {
+    const { result } = renderHook(() => usePinnedGroups());
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    act(() => result.current.togglePin("a"));
+    act(() => result.current.togglePin("b"));
+    act(() => result.current.togglePin("a"));
+    full.mockRestore();
+    expect([...result.current.pinned]).toEqual(["b"]);
+    // Stored with the next change that succeeds, on top of what another tab did meanwhile.
+    localStorage.setItem("workforce-pinned-groups:anonymous", '["other"]');
+    act(() => result.current.togglePin("c"));
+    expect(JSON.parse(localStorage.getItem("workforce-pinned-groups:anonymous")!)).toEqual(["other", "b", "c"]);
+    expect([...result.current.pinned]).toEqual(["other", "b", "c"]);
+  });
+
   it("Handles corrupt localStorage gracefully", () => {
-    localStorage.setItem("workforce-pinned-groups", "invalid json");
+    localStorage.setItem("workforce-pinned-groups:anonymous", "invalid json");
     const { result } = renderHook(() => usePinnedGroups());
     expect(result.current.pinned.size).toBe(0);
   });

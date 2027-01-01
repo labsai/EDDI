@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@eddi/app-kit/lib/api-client";
+import { personalKey, readPersonal, writePersonal } from "@eddi/app-kit/lib/personal-storage";
 import type { Ownership } from "@eddi/app-kit/lib/api/agents";
 import {
   getWorkspaceInfo,
   principalOf,
   WORKSPACES_UNAVAILABLE,
+  type ChangeNoteRules,
   type SpaceInfo,
   type WorkspaceInfo,
 } from "@/lib/api/workspaces";
@@ -13,7 +15,8 @@ import {
 /**
  * Where the chosen space is remembered.
  *
- * Per browser, not per server: which workspace you were last looking at is a
+ * Per person and browser (the key names the signed-in person, since a personal
+ * space's id does too), not per server: which workspace you were last looking at is a
  * view preference, and round-tripping it through the backend would make an
  * ordinary UI choice look like account state.
  */
@@ -39,7 +42,7 @@ let sessionChoice = ALL_SPACES;
 
 function readStored(): string {
   try {
-    return localStorage.getItem(STORAGE_KEY) ?? ALL_SPACES;
+    return readPersonal(STORAGE_KEY) ?? ALL_SPACES;
   } catch {
     return sessionChoice;
   }
@@ -48,8 +51,7 @@ function readStored(): string {
 function writeStored(spaceId: string) {
   sessionChoice = spaceId;
   try {
-    if (spaceId === ALL_SPACES) localStorage.removeItem(STORAGE_KEY);
-    else localStorage.setItem(STORAGE_KEY, spaceId);
+    writePersonal(STORAGE_KEY, spaceId === ALL_SPACES ? null : spaceId);
   } catch {
     // Not fatal: `sessionChoice` above already holds it for this session.
   }
@@ -100,7 +102,7 @@ const spaceStore = {
   },
 
   onStorage(event: StorageEvent) {
-    if (event.key === null || event.key === STORAGE_KEY) spaceStore.notify();
+    if (event.key === null || event.key === personalKey(STORAGE_KEY)) spaceStore.notify();
   },
 
   notify() {
@@ -199,6 +201,8 @@ export interface UseSpacesResult {
    * does — you create in the folder you are looking at.
    */
   createSpace: SpaceInfo | null;
+  /** The deployment's rules for change reasons; undefined while unknown. */
+  changeNotes: ChangeNoteRules | undefined;
 }
 
 /**
@@ -310,5 +314,6 @@ export function useSpaces(): UseSpacesResult {
     ownership: narrowingApplies ? storedOwnership : "",
     setOwnership,
     createSpace,
+    changeNotes: info.changeNotes,
   };
 }

@@ -33,7 +33,8 @@ export const EDDI_ROLES: readonly string[] = [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER
  *   `variables.manage`, `groups.*`, `channels.manage`, `triggers.manage`,
  *   `schedules.manage`, `capabilities.read`, `sync.run`, `chat.use`,
  *   `operator.use`, `conversations.monitor`, `alerts.manage`, `feedback.read`,
- *   `modelPrices.read`, `workspaces.read`, `connections.read` — from
+ *   `modelPrices.read`, `workspaces.read`, `connections.read`, `secrets.list`
+ *   (`IRestSecretKeys`: key names, never values or grants) — from
  *   `IRestAgentStore`, `IRestDocumentDescriptorStore`, `IRestWorkflowStore`,
  *   the extension stores, `IRestAgentGroupStore`, `IRestAgentAdministration`,
  *   `IRestDeploymentStore`, `IRestChannelIntegrationStore`,
@@ -62,10 +63,23 @@ export const EDDI_ROLES: readonly string[] = [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER
  *   `IRestAuditSamples`, `IRestAutonomy`.
  * - `approvals.decide`: admin, editor, user, approver — `IRestAgentEngine`'s
  *   approval methods.
- * - `userdata.own`: admin + user — `IRestUserMemoryStore`, `IRestPropertiesStore`;
- *   `userdata.conversations`: admin only — `IRestUserConversationStore`.
+ * - `workforce.use`: admin, editor, user — `IRestCatalog`, which every Workforce
+ *   screen reads first. A dedicated `eddi-viewer` or `eddi-approver` (the shipped
+ *   realm's `viewer` holds no `eddi-user`) is neither offered Workforce nor kept in it.
+ * - `teamLibraries.*`: `IRestDocumentLibrary` admits admin, editor and user, and
+ *   every member of a team reaches its library, which end users do in Workforce;
+ *   the Manager's page is for the authoring roles. Another team's library and the
+ *   settings are the administrator's (anyone else gets 404).
+ * - `userdata.own`: admin + user — `IRestPropertiesStore`, the narrower of the
+ *   User data page's stores (`IRestUserMemoryStore` also admits eddi-editor, for
+ *   Workforce's "My memory"); `userdata.conversations`: admin only —
+ *   `IRestUserConversationStore`.
+ * - `updates.read`: admin, editor, user, viewer — `IRestUpdateCheck.read`.
  *
- * So `eddi-viewer` opens ONE Manager screen: the cluster console. It also reads
+ * The pending-approvals lists (`IRestAgentEngine`, `IRestGroupConversation`) admit
+ * exactly the `approvals.decide` roles, so the hooks that poll them ask only for those.
+ *
+ * So `eddi-viewer` opens TWO Manager screens: the cluster console and Updates. It also reads
  * documentation, agent usage, workspace info and team budgets, which have no
  * screen of their own.
  *
@@ -101,14 +115,18 @@ export const CAPABILITY_ROLES = {
   "oversight.read": [ROLE_ADMIN, ROLE_EDITOR, ROLE_APPROVER],
   "hitl.analyticsRebuild": [ROLE_ADMIN],
   "approvals.decide": [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER, ROLE_APPROVER],
+  "workforce.use": [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER],
   "connections.read": [ROLE_ADMIN, ROLE_EDITOR],
   "connections.manage": [ROLE_ADMIN],
   "modelPrices.read": [ROLE_ADMIN, ROLE_EDITOR],
   "modelPrices.manage": [ROLE_ADMIN],
   "workspaces.read": [ROLE_ADMIN, ROLE_EDITOR],
   "workspaces.manage": [ROLE_ADMIN],
+  "teamLibraries.read": [ROLE_ADMIN, ROLE_EDITOR],
+  "teamLibraries.manage": [ROLE_ADMIN],
   "teamBudgets.transfer": [ROLE_ADMIN],
   "secrets.manage": [ROLE_ADMIN],
+  "secrets.list": [ROLE_ADMIN, ROLE_EDITOR],
   "logs.read": [ROLE_ADMIN],
   "audit.read": [ROLE_ADMIN],
   "quotas.manage": [ROLE_ADMIN],
@@ -120,6 +138,7 @@ export const CAPABILITY_ROLES = {
   "userdata.own": [ROLE_ADMIN, ROLE_USER],
   // `IRestUserConversationStore` is class-level admin only (the other two tabs admit eddi-user).
   "userdata.conversations": [ROLE_ADMIN],
+  "updates.read": [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER, ROLE_VIEWER],
 } as const satisfies Record<string, readonly string[]>;
 
 export type Capability = keyof typeof CAPABILITY_ROLES;
@@ -168,6 +187,7 @@ const SCREENS: ReadonlyArray<{ path: string; capability: Capability; exact?: boo
   { path: "/manage/connections", capability: "connections.read" },
   { path: "/manage/model-prices", capability: "modelPrices.read" },
   { path: "/manage/workspaces", capability: "workspaces.read" },
+  { path: "/manage/team-libraries", capability: "teamLibraries.read" },
   { path: "/manage/secrets", capability: "secrets.manage" },
   { path: "/manage/logs", capability: "logs.read" },
   { path: "/manage/audit", capability: "audit.read" },
@@ -180,6 +200,7 @@ const SCREENS: ReadonlyArray<{ path: string; capability: Capability; exact?: boo
   // `IRestBrandingAdmin`: eddi-admin only — a brand is deployment identity.
   { path: "/manage/branding", capability: "branding.manage" },
   { path: "/manage/userdata", capability: "userdata.own" },
+  { path: "/manage/updates", capability: "updates.read" },
 ];
 // route-integrity:ignore-end
 
@@ -242,9 +263,10 @@ export function eddiRolesOf(roles: readonly string[]): string[] {
 /**
  * Where a signed-in person lands, by role: the one place their role is for.
  *
- * Every realm user also holds `eddi-user` (the realm's default composite), so
- * a viewer's real token is `[eddi-viewer, eddi-user, …]` and an approver's
- * `[eddi-approver, eddi-user, …]`. The explicit role wins over that default:
+ * A realm whose default composite grants `eddi-user` gives a viewer
+ * `[eddi-viewer, eddi-user, …]` and an approver `[eddi-approver, eddi-user, …]`;
+ * the shipped realm's `viewer` holds `eddi-viewer` alone and cannot use
+ * Workforce at all (`workforce.use`). The explicit role wins over that default:
  * a viewer lands on the cluster console, an approver on the approvals inbox —
  * both can still open Workforce as a user from the no-access page and the
  * landing chooser. Authors (admin, editor) land on the dashboard.

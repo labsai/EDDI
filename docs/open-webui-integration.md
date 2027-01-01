@@ -53,7 +53,7 @@ Two things worth knowing about it:
   EDDI_DEMO_LLM_API_KEY=sk-... docker compose -f docker-compose.openwebui.yml up --build
   ```
 
-  `EDDI_DEMO_LLM_TYPE` (default `openai`) and `EDDI_DEMO_LLM_MODEL` (default `gpt-4o-mini`) select the provider and model — see [`langchain.md`](langchain.md) for the supported types. Its system prompt references `{context.openai_system_message}`, so with `RAG_SYSTEM_CONTEXT=true` it can answer about files you upload.
+  `EDDI_DEMO_LLM_TYPE` (default `openai`) and `EDDI_DEMO_LLM_MODEL` (default `gpt-6-luna`) select the provider and model — see [`langchain.md`](langchain.md) for the supported types. Its system prompt references `{context.openai_system_message}`, so with `RAG_SYSTEM_CONTEXT=true` it can answer about files you upload.
 
   **The key goes into EDDI's Secrets Vault, not into the agent config.** The seeder stores it via `PUT /secretstore/secrets/default/demo-llm-api-key` and the config holds `${vault:demo-llm-api-key}`. That is the point of the vault: an agent config gets exported, diffed, rendered in the Manager UI and logged, and a literal key would travel with all of it. Verified on a clean run — the plaintext key appears in no MongoDB collection, and `GET /secretstore/secrets/default` returns metadata and a checksum, never the value.
 - **The rule-based agent** runs a short three-turn flow — it asks your name, remembers it, and refers back to it — because that is the thing this adapter exists to bridge: conversation state surviving a stateless HTTP protocol. Open a second chat and it asks again, which is the per-chat isolation.
@@ -98,6 +98,8 @@ services:
     ports: ["7070:7070"]
     environment:
       EDDI_OPENAI_COMPAT_ENABLED: "true"
+      # Replace it: `openssl rand -hex 32`. With authentication on, EDDI does not
+      # start in production on this example value.
       EDDI_OPENAI_COMPAT_API_KEY: "sk-eddi-change-me"
     depends_on: [mongodb]
 
@@ -105,7 +107,7 @@ services:
     image: mongo:7
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:main
+    image: ghcr.io/open-webui/open-webui:v0.14.3@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076
     ports: ["3000:8080"]
     environment:
       OPENAI_API_BASE_URL: http://eddi:7070/v1
@@ -265,7 +267,8 @@ Because every message goes through `IConversationService`, the whole pipeline ap
 | Property | Default | Purpose |
 |---|---|---|
 | `eddi.openai-compat.enabled` | `false` | Master switch. |
-| `eddi.openai-compat.api-key` | *(empty)* | Shared bearer secret. Required when `http-policy=permit` and authorization is on. |
+| `eddi.openai-compat.api-key` | *(empty)* | Shared bearer secret. Required when `http-policy=permit` and authorization is on. It is the only credential of `/v1` in that mode, so with authorization on a production start refuses a published example key (`sk-eddi-demo`, `sk-eddi-change-me`), a key shorter than 16 characters or one with too few distinct characters; without authorization, and in dev mode, the start warns instead. Generate one with `openssl rand -hex 32`. |
+| `eddi.openai-compat.allow-weak-api-key` | `false` | Starts on such a key anyway, with a warning — only to get a running deployment onto a new key. |
 | `eddi.openai-compat.http-policy` | `permit` | `permit` → the adapter authenticates; `authenticated` → Quarkus OIDC does, and with `authorization.enabled=true` the token must carry `eddi-admin`, `eddi-editor` or `eddi-user`. |
 | `eddi.openai-compat.trust-user-headers` | `true` | Believe `X-OpenWebUI-User-Id` as the EDDI userId. |
 | `eddi.openai-compat.allow-anonymous` | `false` | Serve callers with no resolvable identity. See the warning in §4. |
@@ -673,7 +676,7 @@ If what you want from EDDI is **vaulted API keys, an audit trail, tenant quotas 
 > [!IMPORTANT]
 > **Read the limits first.** This is genuinely useful for single-turn workloads (classification, extraction, summarisation, drafting). It is **not** a drop-in replacement for an OpenAI-compatible gateway such as LiteLLM or Portkey:
 > - **Single-turn only.** The adapter sends just the last user message, so a client that manages its own history gets no context from earlier turns (§2).
-> - **One agent per model.** A caller cannot send `model: "gpt-4o"` and have it routed; each model you want exposed is one agent config.
+> - **One agent per model.** A caller cannot send `model: "gpt-6.2-sol"` and have it routed; each model you want exposed is one agent config.
 > - **No caching, fallbacks, load balancing or virtual per-user keys.** Those are what a dedicated gateway is for.
 >
 > If you need any of the above, use a real gateway. If you want key custody and an audit trail on single-turn calls you are already making, this is a few config files.
@@ -723,7 +726,7 @@ Assembled from the standard shapes — see [`langchain.md`](langchain.md) for th
     "description": "Thin LLM gateway",
     "parameters": {
       "apiKey": "${vault:openai-key}",
-      "modelName": "gpt-4o",
+      "modelName": "gpt-6.2-sol",
       "systemMessage": "",
       "logSizeLimit": "-1",
       "addToOutput": "true"
@@ -752,7 +755,7 @@ Set `logSizeLimit: "0"` if you want each turn to carry no conversation history a
 { "workflows": ["eddi://ai.labs.workflow/workflowstore/workflows/…0001?version=1"], "channels": [] }
 ```
 
-Name the agent descriptor something client-facing — `gpt-4o-gateway` — since it becomes the model id (`gpt-4o-gateway-<last6>`).
+Name the agent descriptor something client-facing — `gpt-gateway` — since it becomes the model id (`gpt-gateway-<last6>`).
 
 ### Calling it
 
@@ -764,7 +767,7 @@ client = OpenAI(base_url="https://eddi.example.com/v1", api_key=os.environ["EDDI
                 default_headers={"X-OpenWebUI-User-Id": "svc-billing"})
 
 client.chat.completions.create(
-    model="gpt-4o-gateway-a3f9c1",
+    model="gpt-gateway-a3f9c1",
     messages=[{"role": "user", "content": "Classify: 'my card was declined'"}],
     extra_body={"stateless": True},      # throwaway conversation per call
 )

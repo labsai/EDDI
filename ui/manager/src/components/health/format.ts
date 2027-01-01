@@ -1,4 +1,4 @@
-import { activeLocale, formatDuration, formatUsd, type BadgeProps } from "./deps";
+import { activeLocale, formatDuration, formatUsd, isRtlLanguage, type BadgeProps } from "./deps";
 import type { TFunction } from "i18next";
 import {
   SECTION_IDS,
@@ -78,9 +78,16 @@ function percent(ratio: number): string {
   return number(ratio, { style: "percent", minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
+/**
+ * Below this a value is floating-point noise around zero, not a figure. The Wilson bound of 0 of n is
+ * computed as `2.7755575615628914E-17`, not 0, which printed "0.0%" next to the "0%" of every other zero.
+ */
+const ZERO_EPSILON = 1e-9;
+
 /** The value of a measure in its unit; "—" when there is none. */
 export function formatMeasureValue(value: number | null | undefined, unit: MeasureUnit): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (Math.abs(value) < ZERO_EPSILON) value = 0;
   switch (unit) {
     case "ratio":
       return percent(value);
@@ -107,11 +114,14 @@ export function formatDelta(delta: number | null | undefined, unit: MeasureUnit,
   if (delta === null || delta === undefined || !Number.isFinite(delta)) return "—";
   const sign = delta > 0 ? "+" : delta < 0 ? "−" : "±";
   const abs = Math.abs(delta);
+  // After Arabic letters the bidi rules turn digits into Arabic numbers, which leaves a sign on the
+  // wrong side ("12−"): the number keeps its sign in a left-to-right isolate, the unit label stays outside.
+  const ltr = (text: string) => (isRtlLanguage(activeLocale() ?? "en") ? `\u2066${text}\u2069` : text);
   if (unit === "ratio") {
     const pp = abs * 100;
-    return `${sign}${number(pp, { maximumFractionDigits: pp < 10 ? 1 : 0 })} ${ppLabel}`;
+    return `${ltr(`${sign}${number(pp, { maximumFractionDigits: pp < 10 ? 1 : 0 })}`)} ${ppLabel}`;
   }
-  return `${sign}${formatMeasureValue(abs, unit)}`;
+  return ltr(`${sign}${formatMeasureValue(abs, unit)}`);
 }
 
 /** A relative change with a sign ("−8%", "+12%"), for figures that are a ratio of themselves (session counts). */
@@ -268,6 +278,8 @@ export function measureLabel(t: TFunction, m: Pick<Measure, "id" | "label">): st
   if (m.id === "apdex") {
     const threshold = APDEX_T.exec(m.label)?.[1]?.trim();
     if (threshold) return t("health.measures.apdexWithT", { t: threshold, defaultValue: "Response time (Apdex, T = {{t}})" });
+    // Without a T (an agent with no timed turns) the label still says what the measure is, as the one beside it does.
+    return t("health.measures.apdexNoT", "Response time (Apdex)");
   }
   return t(`health.measures.${m.id.replace(/[^A-Za-z0-9]/g, "_")}`, m.label);
 }

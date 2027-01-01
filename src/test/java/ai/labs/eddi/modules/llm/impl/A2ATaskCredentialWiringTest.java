@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -51,7 +52,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
@@ -245,6 +248,23 @@ class A2ATaskCredentialWiringTest {
             verify(connectionResolver, never()).requireGrantedBinding(anyString(), eq(A2AToolProviderManager.A2A_SESSION));
             verify(connectionResolver).resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), eq(A2AToolProviderManager.A2A_SESSION),
                     any());
+        }
+
+        @Test
+        @DisplayName("carries the variable its connection came from, also when the variable changed after the tools were assembled")
+        void taskCallKeepsTheVariableItsConnectionCameFrom() {
+            when(globalVariableResolver.resolveValueWithin(eq("${vars:peer}"), anyInt())).thenReturn("${connection:sf}");
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.empty()));
+            when(connectionResolver.resolve(anyString(), any(URI.class), any(), any()))
+                    .thenReturn(new ResolvedCredential("Authorization", "Bearer task-token"));
+            var executor = manager().discoverTools(List.of(config("${vars:peer}")), AGENT_A).executors().get("peer_lookup");
+            when(globalVariableResolver.resolveValueWithin(eq("${vars:peer}"), anyInt())).thenReturn("https://api.example");
+
+            executor.execute(ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null);
+
+            verify(connectionResolver).resolve(eq("${connection:sf}"), any(URI.class), isNull(),
+                    argThat(access -> access.configuredVariables().equals(Set.of("${vars:peer}"))));
         }
 
         @Test

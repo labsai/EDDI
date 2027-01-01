@@ -1,9 +1,12 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { WorkspacesPage } from "@/pages/workspaces";
+
+const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
+vi.mock("sonner", () => ({ toast: toastMock }));
 
 const PERSONAL = { id: "user:alice@example.com", kind: "personal", label: "alice@example.com" };
 
@@ -199,6 +202,39 @@ describe("WorkspacesPage — storing a space secret", () => {
     expect(writes[0]).not.toHaveProperty("allowedAgents");
     expect(writes[0]).not.toHaveProperty("allowedHosts");
     expect(writes[0]).toMatchObject({ value: "sk-test" });
+  });
+
+  it("shows the backend's warning about a stored secret, whole and until dismissed, and success only without one", async () => {
+    enableWorkspaces();
+    captureSecretWrites([{ keyName: "openai-key", reference: "${vault:u.alice/openai-key}", allowedAgents: ["agent1"] }]);
+    let warning: string | null = "agent2, agent3 are not on the grant, so they are refused it.";
+    server.use(
+      http.put("*/spacestore/secrets/:key", () =>
+        HttpResponse.json(
+          { keyName: "openai-key", reference: "${vault:u.alice/openai-key}" },
+          { headers: warning ? { "X-Eddi-Warnings": warning } : {} },
+        ),
+      ),
+    );
+    toastMock.success.mockClear();
+    toastMock.warning.mockClear();
+    renderPage("/manage/workspaces", <WorkspacesPage />);
+    const user = userEvent.setup();
+    await screen.findByText("openai-key");
+    await fillNameAndValue(user);
+    await user.click(screen.getByTestId("space-secret-save"));
+
+    await waitFor(() =>
+      expect(toastMock.warning).toHaveBeenCalledWith(expect.any(String), { description: warning, duration: Infinity }),
+    );
+    expect(toastMock.success).not.toHaveBeenCalled();
+
+    warning = null;
+    await waitFor(() => expect(screen.getByTestId("space-secret-name")).toHaveValue(""));
+    await fillNameAndValue(user);
+    await user.click(screen.getByTestId("space-secret-save"));
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
+    expect(toastMock.warning).toHaveBeenCalledTimes(1);
   });
 
   it("shows a stored secret's destinations", async () => {

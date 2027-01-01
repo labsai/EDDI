@@ -94,6 +94,19 @@ describe("generateMarkdown", () => {
     expect(md).toContain("Ship on Friday.");
   });
 
+  it("writes a picture as a link and HTML as text, and keeps the formatting", () => {
+    const md = generateMarkdown(
+      conversation({
+        originalQuestion: "Which ![plan](https://pictures.example/q.png)?",
+        transcript: [entry({ content: '**Bold** ![x](https://pictures.example/a.png)\n\n<img src="https://pictures.example/b.png">' })],
+      }),
+    );
+    expect(md).toContain("**Bold** [x](https://pictures.example/a.png)");
+    expect(md).toContain('&lt;img src="https://pictures.example/b.png">');
+    expect(md).toContain("Which [plan](https://pictures.example/q.png)?");
+    expect(md).not.toMatch(/!\[/);
+  });
+
   it("writes the final answer when there is no SYNTHESIS entry at all", () => {
     const md = generateMarkdown(conversation({ synthesizedAnswer: "Ship on Friday." }));
 

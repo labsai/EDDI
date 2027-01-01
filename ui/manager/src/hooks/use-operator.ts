@@ -22,7 +22,6 @@ import {
   apiAuthForMode,
   unusableEndpointsFromResult,
   unusableEndpointsMessage,
-  defaultOperatorConfig,
   verifyGateInstalled,
   reportOperatorGateStatus,
   fetchPlatformSelfUrl,
@@ -40,6 +39,7 @@ import { ApiClientError, getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import {
   adoptOperatorAgent,
   findUnregisteredOperators,
+  isPreMarkerOperator,
   removeOperatorAgent,
   type DiscoveredOperator,
 } from "@/lib/api/operator-discovery";
@@ -51,7 +51,6 @@ import {
 import { endpointsForScope } from "@/lib/operator/tool-scopes";
 import { carryOverVaultGrants } from "@/lib/operator/carry-grants";
 import { assessOperatorTrust, type OperatorTrust } from "@/lib/operator/operator-trust";
-import { defaultOperatorPromptBody } from "@/lib/operator/system-prompt";
 import {
   OPERATOR_REVISION,
   assessOperatorUpgrade,
@@ -206,8 +205,9 @@ export interface ActivateParams {
    * Whether the agent this activation replaces may be retired — undeployed and
    * permanently deleted — once the replacement has passed every check. `true`
    * unless the caller says otherwise. The operator page passes `false` when the
-   * registered agent did not pass the trust checks (`useOperatorTrust`):
-   * `platform.operator` is editor-writable, so the id in it may name an agent
+   * registered agent did not pass the trust checks (`useOperatorTrust`) and is not
+   * an operator from before the marker either:
+   * the id in `platform.operator` may then name an agent
    * nobody provisioned as an operator, and the Manager then leaves it exactly as
    * it found it and says so in `supersededWarning` rather than destroying it.
    */
@@ -365,6 +365,9 @@ export function useActivateOperator() {
         // persisted on the config, so the operator screen can show it and a later
         // reconfigure reuses the admin's choice instead of re-deriving it.
         const apiBaseUrl = await resolveOperatorApiBaseUrl(config);
+        // On demand: the prompt text is not part of the first load. Inside this
+        // `try`, so a failed load counts as "not started" and touches no agent.
+        const { defaultOperatorPromptBody } = await import("@/lib/operator/system-prompt");
         effectiveConfig = {
           ...config,
           apiBaseUrl,
@@ -442,8 +445,8 @@ export function useActivateOperator() {
       // it inherits the vault grants its predecessor held, before its first
       // deploy, so the grant dialog below does not interrupt every upgrade — and
       // never offers "allow every agent" as the way out. Only for a predecessor
-      // that passed the trust checks: `platform.operator` is editor-writable, and
-      // copying the grants of whatever agent an editor names would hand them out.
+      // that passed the trust checks: the id may name an agent nobody provisioned
+      // as an operator, and copying that agent's grants would hand them out.
       if (config.agentId && config.agentId !== agentId && retirePredecessor) {
         onStage?.("deploying");
         await carryOverVaultGrants({
@@ -914,7 +917,8 @@ export function useVerifyOperatorGate(
 /**
  * Whether the agent `platform.operator` names may be chatted with.
  *
- * The variable is editor-writable, so the Manager checks two things it can read
+ * Only an admin can write the variable, but the agent it names can still be
+ * another than the one provisioned, so the Manager checks two things it can read
  * back from the agent store itself — the descriptor marker provisioning stamps,
  * and the verified approval gate — before any surface opens a conversation. See
  * `operator-trust.ts` for the reasoning, and for why a check that cannot finish
@@ -945,7 +949,7 @@ export function useOperatorTrust(
     queryKey: operatorKeys.marker(agentId),
     queryFn: async () => {
       // At the version the store reports, never at `config.version`: that number
-      // lives in the same editor-writable variable as the agent id, so whoever
+      // lives in the same variable as the agent id, so whoever
       // wrote the id also chose which version's descriptor would be inspected.
       // The current version is the one a new conversation is served by, and the
       // backend carries the descriptor forward on every edit of the agent
@@ -959,8 +963,20 @@ export function useOperatorTrust(
     staleTime: 30_000,
     retry: false,
   });
+  // An operator from before the marker existed fails the check above through no
+  // fault of its own. Asked only then: it reads the agent's workflows and tools.
+  const askPreMarker = live && marker.data === false && gate.data?.verified === true;
+  const recordedRevision = config?.provisionedRevision;
+  const preMarker = useQuery({
+    queryKey: [...operatorKeys.marker(agentId), "pre-marker", recordedRevision ?? 0],
+    queryFn: () => isPreMarkerOperator({ agentId, provisionedRevision: recordedRevision }),
+    enabled: askPreMarker,
+    staleTime: 30_000,
+    retry: false,
+  });
   const { refetch: refetchGate } = gate;
   const { refetch: refetchMarker } = marker;
+  const { refetch: refetchPreMarker } = preMarker;
 
   const trust = useMemo(
     () =>
@@ -976,13 +992,34 @@ export function useOperatorTrust(
           : gate.data === undefined
             ? { status: "pending" }
             : { status: "success", value: gate.data },
+        preMarker: !askPreMarker
+          ? undefined
+          : preMarker.isError
+            ? { status: "error", error: preMarker.error }
+            : preMarker.data === undefined
+              ? { status: "pending" }
+              : { status: "success", value: preMarker.data },
       }),
-    [live, marker.isError, marker.error, marker.data, gate.isError, gate.error, gate.data],
+    [
+      live,
+      marker.isError,
+      marker.error,
+      marker.data,
+      gate.isError,
+      gate.error,
+      gate.data,
+      askPreMarker,
+      preMarker.isError,
+      preMarker.error,
+      preMarker.data,
+    ],
   );
   const recheck = useCallback(() => {
     void refetchMarker();
     void refetchGate();
-  }, [refetchMarker, refetchGate]);
+    // Only where it was asked: refetch() runs even a disabled query.
+    if (askPreMarker) void refetchPreMarker();
+  }, [refetchMarker, refetchGate, refetchPreMarker, askPreMarker]);
   return { ...trust, recheck };
 }
 
@@ -1106,11 +1143,6 @@ export function useOperatorUpgradeAssessment(
 }
 
 /* ─── Helpers ─── */
-
-/** The config to seed the activation form with. */
-export function seedConfig(existing: OperatorConfig | null | undefined): OperatorConfig {
-  return existing ?? defaultOperatorConfig();
-}
 
 /**
  * Sets a freshly provisioned operator to `internal` visibility when workspaces

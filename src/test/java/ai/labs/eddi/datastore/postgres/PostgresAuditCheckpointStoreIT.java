@@ -8,6 +8,7 @@ import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointStoreContract;
+import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointPublicationStore;
 import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,6 +39,7 @@ class PostgresAuditCheckpointStoreIT extends PostgresTestBase implements AuditCh
 
     private PostgresAuditStore auditStore;
     private PostgresAuditCheckpointStore checkpointStore;
+    private PostgresAuditCheckpointPublicationStore publicationStore;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -50,7 +52,9 @@ class PostgresAuditCheckpointStoreIT extends PostgresTestBase implements AuditCh
         // The first call creates each schema; then start from empty tables.
         auditStore.countByConversation("none");
         checkpointStore.count();
-        truncateTables(DATA_SOURCE, "audit_ledger", "audit_checkpoints", "audit_checkpoint_leaves");
+        publicationStore = new PostgresAuditCheckpointPublicationStore(createDataSourceInstance());
+        publicationStore.latest("none");
+        truncateTables(DATA_SOURCE, "audit_ledger", "audit_checkpoints", "audit_checkpoint_leaves", "audit_checkpoint_publications");
     }
 
     @Override
@@ -61,6 +65,11 @@ class PostgresAuditCheckpointStoreIT extends PostgresTestBase implements AuditCh
     @Override
     public IAuditCheckpointStore checkpointStore() {
         return checkpointStore;
+    }
+
+    @Override
+    public IAuditCheckpointPublicationStore publicationStore() {
+        return publicationStore;
     }
 
     @Override

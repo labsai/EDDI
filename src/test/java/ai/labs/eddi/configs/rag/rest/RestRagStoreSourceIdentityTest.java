@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -77,7 +78,7 @@ class RestRagStoreSourceIdentityTest {
             // What the cleanup is handed decides what is deleted: a stored source the
             // new body does not contain loses its vectors, its state and its files.
             var updated = ArgumentCaptor.forClass(RagConfiguration.class);
-            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture());
+            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture(), any(), any());
             assertNotNull(updated.getValue().findSource(STORED_ID),
                     "the stored source must still be found in the new body, or its uploaded files are deleted");
         }
@@ -90,6 +91,20 @@ class RestRagStoreSourceIdentityTest {
             restRagStore.updateRag(KB_ID, 1, knowledgeBase(web("id-from-the-archive", "docs")));
 
             assertEquals(STORED_ID, written().getSources().get(0).getId());
+        }
+
+        @Test
+        @DisplayName("removals are on record before the update that causes them is stored")
+        void removalsAreAnnouncedBeforeTheWrite() throws Exception {
+            when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(knowledgeBase(web(STORED_ID, "docs")));
+
+            restRagStore.updateRag(KB_ID, 1, knowledgeBase(web(null, "blog")));
+
+            var order = inOrder(sourceIngestionService, ragStore);
+            order.verify(sourceIngestionService).requireRemovalAuthorized(any(), any(), any());
+            order.verify(sourceIngestionService).announceRemovals(eq(KB_ID), eq(1), any(), any(), any());
+            order.verify(ragStore).update(eq(KB_ID), anyInt(), any(RagConfiguration.class));
+            order.verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(), any(), any(), any());
         }
 
         @Test
@@ -114,7 +129,7 @@ class RestRagStoreSourceIdentityTest {
             assertNotNull(id);
             assertNotEquals(STORED_ID, id);
             var updated = ArgumentCaptor.forClass(RagConfiguration.class);
-            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture());
+            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture(), any(), any());
             assertNull(updated.getValue().findSource(STORED_ID), "a source the body no longer has is still removed");
         }
     }
@@ -146,6 +161,33 @@ class RestRagStoreSourceIdentityTest {
         }
 
         @Test
+        @DisplayName("a website switched to a sitemap source keeps its stored id: the two are one family")
+        void sitemapKeepsTheWebsiteId() {
+            var sitemap = web("new-id", "docs");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var updated = knowledgeBase(sitemap);
+
+            IngestionSourceIdentity.keep(KB_ID, knowledgeBase(web(STORED_ID, "docs")), updated);
+
+            assertEquals(STORED_ID, updated.getSources().get(0).getId());
+        }
+
+        @Test
+        @DisplayName("same-named sources keep their own ids by type, whatever order the body lists them in")
+        void sameNamedSourcesKeepTheirIdsByType() {
+            var storedSitemap = web("S", "docs");
+            storedSitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var sitemap = web(null, "docs");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var updated = knowledgeBase(sitemap, web(null, "docs"));
+
+            var kept = IngestionSourceIdentity.keep(KB_ID, knowledgeBase(web("W", "docs"), storedSitemap), updated);
+
+            assertEquals(List.of("S", "W"), ids(updated), "the family fallback would have swapped them");
+            assertEquals(List.of(sitemap, updated.getSources().get(1)), kept, "in the order of the body");
+        }
+
+        @Test
         @DisplayName("a stored source another source of the body names by id is not taken twice")
         void claimedSourceIsNotTakenAgain() {
             var updated = knowledgeBase(web(STORED_ID, "docs"), web("new-id", "docs"));
@@ -165,6 +207,22 @@ class RestRagStoreSourceIdentityTest {
 
             assertEquals(2, kept.size());
             assertEquals(List.of("first", "second", "z"), ids(updated));
+        }
+
+        @Test
+        @DisplayName("same-named sources of different types keep their own ids when the save lists them in another order")
+        void exactTypeBeatsListOrder() {
+            var storedWebsite = web("W", "docs");
+            var storedSitemap = web("S", "docs");
+            storedSitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var sitemap = web("n1", "docs");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var updated = knowledgeBase(sitemap, web("n2", "docs"));
+
+            var kept = IngestionSourceIdentity.keep(KB_ID, knowledgeBase(storedWebsite, storedSitemap), updated);
+
+            assertEquals(2, kept.size());
+            assertEquals(List.of("S", "W"), ids(updated));
         }
 
         @Test

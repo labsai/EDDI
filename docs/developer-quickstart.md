@@ -545,7 +545,7 @@ For a hosted provider, put the credential in the vault rather than in the
 configuration document:
 
 ```json
-"parameters": { "apiKey": "${vault:openai-key}", "modelName": "gpt-4o" }
+"parameters": { "apiKey": "${vault:openai-key}", "modelName": "gpt-6.2-sol" }
 ```
 
 ### 2. Add the LLM Step to the Workflow

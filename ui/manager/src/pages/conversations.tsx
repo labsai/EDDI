@@ -16,7 +16,6 @@ import {
   Bot,
   ChevronLeft,
   ChevronRight,
-  Radio,
   Hand,
   MessagesSquare,
 } from "lucide-react";
@@ -230,14 +229,6 @@ export function ConversationsPage() {
             {t("pages.conversations.subtitle")}
           </p>
         </div>
-        <Link
-          to="/manage/conversations/monitoring"
-          className="inline-flex items-center gap-2 rounded-lg border border-input bg-background px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-secondary/50"
-          data-testid="monitor-active-link"
-        >
-          <Radio className="h-4 w-4 text-primary" />
-          {t("conversations.monitorActive", "Monitor active")}
-        </Link>
       </div>
 
       {/* Search + Filter bar */}
@@ -379,7 +370,7 @@ export function ConversationsPage() {
           }
           description={
             !hasActiveFilters
-              ? t("conversations.emptyDescription", "Deploy an agent and start a conversation from the Chat page.")
+              ? t("conversations.emptyDescription", "Deploy an agent and start a conversation from the Test chat page.")
               : undefined
           }
           actionLabel={!hasActiveFilters ? t("nav.chat") : undefined}

@@ -542,10 +542,9 @@ public class ResourceInUseGuard {
     /**
      * Counts the active conversations of the agent's deployed versions and refuses
      * (409) when there are any, unless {@code endAll}. Ends nothing: the caller
-     * ends what this returns with {@link #endOpenConversations} once every other
-     * check that can refuse the delete has passed.
+     * does, with {@link #endOpenConversations}, once the agent is deleted.
      *
-     * @return what must be ended before the delete; empty when nothing
+     * @return the open conversations with {@code endAll}; empty when there are none
      */
     public OpenConversations requireNoOpenConversations(String agentId, Collection<Integer> deployedVersions, boolean endAll) {
         if (isUnguarded() || deployedVersions == null || deployedVersions.isEmpty()) {
@@ -596,49 +595,72 @@ public class ResourceInUseGuard {
     }
 
     /**
-     * Ends the active conversations counted by {@link #requireNoOpenConversations},
-     * page by page ({@value #END_BATCH_SIZE} at a time), with end reason
+     * Ends the active conversations of the agent's {@code versions}, page by page
+     * ({@value #END_BATCH_SIZE} at a time), with end reason
      * {@link IConversationService#END_REASON_AGENT_DELETED}. Conversations paused
      * for a human are left as they are.
+     * <p>
+     * Called once the agent is deleted: nothing can add a version to it any more,
+     * so {@code versions} is complete, and a delete that was refused has ended
+     * nothing. A version whose conversations cannot be ended does not keep the
+     * others from being ended.
      *
      * @throws IllegalStateException
-     *             when a conversation could not be ended — the caller must not
-     *             delete the agent then
+     *             when a conversation could not be ended
      */
-    public void endOpenConversations(String agentId, OpenConversations open) {
-        for (Integer version : open.byVersion().keySet()) {
-            String after = null;
-            while (true) {
-                List<ConversationStatus> page = new ArrayList<>();
-                String last;
-                try {
-                    var batch = conversationMemoryStore.loadOpenConversationActivity(agentId, version, after, END_BATCH_SIZE);
-                    if (batch.isEmpty()) {
-                        break;
-                    }
-                    for (var activity : batch) {
-                        if (activity.conversationState() == ConversationState.AWAITING_HUMAN) {
-                            continue;
-                        }
-                        var status = new ConversationStatus();
-                        status.setConversationId(activity.conversationId());
-                        status.setAgentId(agentId);
-                        status.setAgentVersion(version);
-                        status.setConversationState(activity.conversationState());
-                        page.add(status);
-                    }
-                    last = batch.getLast().conversationId();
-                } catch (IResourceStore.ResourceStoreException e) {
-                    throw new IllegalStateException("Could not list the open conversations of agent " + agentId + " - not deleting it", e);
+    public void endOpenConversations(String agentId, Collection<Integer> versions) {
+        if (isUnguarded()) {
+            return;
+        }
+        RuntimeException failure = null;
+        for (Integer version : versions) {
+            try {
+                endOpenConversationsOfVersion(agentId, version);
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
                 }
-                if (!page.isEmpty()) {
-                    Response ended = restConversationStore.endActiveConversationsLeavingPaused(page, IConversationService.END_REASON_AGENT_DELETED);
-                    if (ended != null && ended.getStatus() >= 300) {
-                        throw new IllegalStateException("Could not end every open conversation of agent " + agentId + " - not deleting it");
-                    }
-                }
-                after = last;
             }
+        }
+        if (failure != null) {
+            throw new IllegalStateException("Could not end every open conversation of agent " + agentId, failure);
+        }
+    }
+
+    private void endOpenConversationsOfVersion(String agentId, Integer version) {
+        String after = null;
+        while (true) {
+            List<ConversationStatus> page = new ArrayList<>();
+            String last;
+            try {
+                var batch = conversationMemoryStore.loadOpenConversationActivity(agentId, version, after, END_BATCH_SIZE);
+                if (batch.isEmpty()) {
+                    return;
+                }
+                for (var activity : batch) {
+                    if (activity.conversationState() == ConversationState.AWAITING_HUMAN) {
+                        continue;
+                    }
+                    var status = new ConversationStatus();
+                    status.setConversationId(activity.conversationId());
+                    status.setAgentId(agentId);
+                    status.setAgentVersion(version);
+                    status.setConversationState(activity.conversationState());
+                    page.add(status);
+                }
+                last = batch.getLast().conversationId();
+            } catch (IResourceStore.ResourceStoreException e) {
+                throw new IllegalStateException("Could not list the open conversations of version " + version, e);
+            }
+            if (!page.isEmpty()) {
+                Response ended = restConversationStore.endActiveConversationsLeavingPaused(page, IConversationService.END_REASON_AGENT_DELETED);
+                if (ended != null && ended.getStatus() >= 300) {
+                    throw new IllegalStateException("Ending the open conversations of version " + version + " answered " + ended.getStatus());
+                }
+            }
+            after = last;
         }
     }
 

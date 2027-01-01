@@ -609,6 +609,68 @@ class HitlTimeoutHandlerTest {
             assertThrows(HitlTimeoutHandler.RetryLaterException.class, () -> handler.handleTimeout(regular("AUTO_REJECT")));
         }
 
+        private void refuseLostGate() throws Exception {
+            var lost = new IGroupConversationService.GroupEmailGateLostException();
+            doThrow(lost).when(groupConversationService).resumeDiscussion(eq("gc-1"), any(), isNull());
+            doThrow(new IllegalStateException("skip failed", lost)).when(groupConversationService).skipHumanTurnOnTimeout(eq("gc-1"), any());
+            // Still waiting: without the special case the fire is retried for good.
+            when(groupConversationService.readGroupConversation("gc-1"))
+                    .thenReturn(groupPausedAt(GroupConversation.GroupConversationState.AWAITING_APPROVAL, 42));
+        }
+
+        @Test
+        @DisplayName("group approval: the email gate was lost → the pause is cancelled and counted, not retried")
+        void lostEmailGate_approvalTimeoutCancels() throws Exception {
+            refuseLostGate();
+            when(groupConversationService.cancelPausedDiscussion("gc-1", ControlSignal.CANCEL_GRACEFUL, "42")).thenReturn(true);
+
+            assertDoesNotThrow(() -> handler.handleTimeout(
+                    HitlSchedules.timeoutMetadata("AUTO_APPROVE", HitlSchedules.SURFACE_GROUP, "gc-1", "42")));
+
+            verify(groupConversationService).cancelPausedDiscussion("gc-1", ControlSignal.CANCEL_GRACEFUL, "42");
+            assertEquals(1.0, undecidable("group", HitlTimeoutHandler.REASON_EMAIL_GATE_LOST));
+        }
+
+        @Test
+        @DisplayName("human turn: the email gate was lost → the pause is cancelled and counted, not retried")
+        void lostEmailGate_humanTurnTimeoutCancels() throws Exception {
+            refuseLostGate();
+            when(groupConversationService.readGroupConversation("gc-1"))
+                    .thenReturn(groupPausedAt(GroupConversation.GroupConversationState.AWAITING_HUMAN_INPUT, 42));
+            when(groupConversationService.cancelPausedDiscussion("gc-1", ControlSignal.CANCEL_GRACEFUL, "42")).thenReturn(true);
+
+            assertDoesNotThrow(() -> handler.handleTimeout(
+                    HitlSchedules.timeoutMetadata("SKIP_TURN", HitlSchedules.SURFACE_GROUP_HUMAN, "gc-1", "42")));
+
+            assertEquals(1.0, undecidable(HitlSchedules.SURFACE_GROUP_HUMAN, HitlTimeoutHandler.REASON_EMAIL_GATE_LOST));
+        }
+
+        @Test
+        @DisplayName("lost email gate: a cancel that does not apply is retried while the pause waits; a newer pause completes")
+        void lostEmailGate_cancelNotApplied() throws Exception {
+            refuseLostGate();
+            when(groupConversationService.cancelPausedDiscussion("gc-1", ControlSignal.CANCEL_GRACEFUL, "42")).thenReturn(false);
+            var md = HitlSchedules.timeoutMetadata("AUTO_REJECT", HitlSchedules.SURFACE_GROUP, "gc-1", "42");
+            assertThrows(HitlTimeoutHandler.RetryLaterException.class, () -> handler.handleTimeout(md));
+
+            when(groupConversationService.readGroupConversation("gc-1"))
+                    .thenReturn(groupPausedAt(GroupConversation.GroupConversationState.AWAITING_APPROVAL, 99));
+            assertDoesNotThrow(() -> handler.handleTimeout(md));
+            assertEquals(0.0, undecidable("group", HitlTimeoutHandler.REASON_EMAIL_GATE_LOST));
+        }
+
+        @Test
+        @DisplayName("lost email gate: a timeout row that names no pause cancels nothing")
+        void lostEmailGate_unboundRowDoesNotCancel() throws Exception {
+            refuseLostGate();
+
+            assertDoesNotThrow(() -> handler.handleTimeout(
+                    HitlSchedules.timeoutMetadata("AUTO_REJECT", HitlSchedules.SURFACE_GROUP, "gc-1", null)));
+
+            verify(groupConversationService, never()).cancelPausedDiscussion(any(), any(), any());
+            assertEquals(1.0, undecidable("group", HitlTimeoutHandler.REASON_UNBOUND_EMAIL_GATE_LOST));
+        }
+
         @Test
         @DisplayName("group ABORT: the paused-only cancel returns false but the same pause still waits → retried")
         void groupAbortLostRace_isRetried() throws Exception {

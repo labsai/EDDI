@@ -19,11 +19,14 @@ import type {
   InputField,
   OutputImage,
   QuickReply,
+  ReadingDocument,
   ToolActivity,
 } from "@eddi/core";
 
 /** An attachment a sent message shows (name, type, size, a local preview). */
 export interface MessageAttachment {
+  /** The stored file, so a host can act on it (Workforce's "Save to library"). */
+  storageRef?: string;
   fileName: string;
   mimeType?: string;
   sizeBytes?: number;
@@ -31,6 +34,8 @@ export interface MessageAttachment {
   previewUrl?: string;
   /** False when the file was stored but is too large to inline for the model. */
   forwardableInline?: boolean;
+  /** A large document that is read in the background: its chip follows the reading. */
+  reading?: ReadingDocument;
 }
 
 /** A guardrail that fired on a reply: why its text is what it is. Never the screened text. */

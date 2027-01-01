@@ -6,6 +6,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
+import io.quarkus.runtime.ShutdownEvent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -1141,6 +1142,35 @@ class AuditLedgerServiceTest {
         verify(auditStore).appendBatch(any());
     }
 
+    /**
+     * CDI destroys beans in no defined order, so the pool may be closed before this
+     * bean's {@code @PreDestroy}. What was queued must be stored by then.
+     */
+    @Test
+    @DisplayName("ShutdownEvent — stores the queue before the store can close; @PreDestroy then has nothing left")
+    void shutdownEventFlushesBeforeTheStoreCloses() {
+        service = createService(true, null);
+        service.submit(entry("1", "conv1", "agent1"));
+
+        service.onShutdown(new ShutdownEvent());
+
+        verify(auditStore, times(1)).appendBatch(any());
+        doThrow(new IllegalStateException("This pool is closed")).when(auditStore).appendBatch(any());
+        service.shutdown();
+        verify(auditStore, times(1)).appendBatch(any());
+        verify(auditStore, never()).appendEntry(any());
+    }
+
+    @Test
+    @DisplayName("ShutdownEvent — does nothing when the ledger is disabled")
+    void shutdownEventWhenDisabled() {
+        service = createService(false, null);
+
+        assertDoesNotThrow(() -> service.onShutdown(new ShutdownEvent()));
+
+        verify(auditStore, never()).appendBatch(any());
+    }
+
     @Test
     @DisplayName("shutdown — handles null executor when disabled")
     void shutdownWhenDisabled() {
@@ -2105,7 +2135,7 @@ class AuditLedgerServiceTest {
      * <p>
      * {@code shutdown()} runs two flushes around a 5s {@code awaitTermination}
      * before {@code drainQueueToDeadLetter}, and the shipped Kubernetes manifests
-     * set {@code terminationGracePeriodSeconds: 30}. With the per-entry pass
+     * set {@code terminationGracePeriodSeconds: 35}. With the per-entry pass
      * calling an unreachable store once per entry — each call costing a
      * connection-acquisition timeout rather than a prompt refusal — a rolling
      * deploy during a database failover was SIGKILLed inside this loop, so the

@@ -253,6 +253,10 @@ public class McpMemoryTools {
             return errorJson("agentId is required");
         if (IUserMemoryStore.isRefusedWriteKey(key))
             return errorJson(safeMessage(new IUserMemoryStore.ReservedMemoryKeyException(key), "The key is reserved"));
+        // Checked before the category is normalised: fromToolCall would quietly turn
+        // "document" into "fact".
+        if (UserMemoryWriteRules.isDocumentCategory(category))
+            return errorJson("category must be one of " + UserMemoryWriteRules.CATEGORIES);
         try {
             var vis = visibility != null && !visibility.isBlank() ? Visibility.valueOf(visibility.trim().toLowerCase()) : Visibility.self;
             List<String> groups = groupIds == null || groupIds.isBlank()
@@ -293,6 +297,10 @@ public class McpMemoryTools {
                 // names nothing (a typo, an id from the other datastore) told the caller
                 // a deletion had happened.
                 return errorJson("Memory entry not found: " + entryId);
+            }
+            if (UserMemoryWriteRules.isDocumentCardKey(existing.get().key())) {
+                // A memory card goes with its library document.
+                return errorJson(UserMemoryWriteRules.documentCardKeyRefusal());
             }
             if (IUserMemoryStore.isReservedKey(existing.get().key())) {
                 // The Art. 18 flag is lifted through the GDPR admin unrestrict endpoint, which

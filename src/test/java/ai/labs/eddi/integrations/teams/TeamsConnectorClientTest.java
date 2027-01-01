@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundTimeoutException;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
+import ai.labs.eddi.integrations.channels.RequestDelivery;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -21,6 +22,7 @@ import org.mockito.ArgumentCaptor;
 import javax.net.ssl.SSLHandshakeException;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.SocketException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
@@ -120,6 +122,42 @@ class TeamsConnectorClientTest {
         }
         assertEquals(1, sleeps.size());
         assertTrue(sleeps.get(0) <= 1_001);
+    }
+
+    @Test
+    @DisplayName("a connection lost after the request may have left is not retried: Teams may have posted the message")
+    void lostConnectionIsNotRetried() throws Exception {
+        // The JDK client raises SSLHandshakeException also after the server has read
+        // the
+        // whole request (a TLS 1.2 renegotiation that fails), so it proves nothing.
+        for (IOException lost : List.of(new IOException("Connection reset"), new HttpTimeoutException("request timed out"),
+                new OutboundTimeoutException("Body read timeout exceeded"), new IOException("send failed", new SocketException("Broken pipe")),
+                new SSLHandshakeException("Remote host terminated the handshake"))) {
+            reset(http);
+            when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenThrow(lost);
+            var failure = assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));
+            assertTrue(failure.isOutcomeUnknown());
+            verify(http, times(1)).send(any(), any());
+        }
+        assertEquals(List.of(), sleeps);
+    }
+
+    @Test
+    @DisplayName("a connection that was never made is retried like a busy service")
+    void refusedConnectionIsRetried() throws Exception {
+        when(http.send(any(OutboundRequest.class), any(BodyMode.class)))
+                .thenThrow(new ConnectException("refused"))
+                .thenThrow(new HttpConnectTimeoutException("connect timed out"))
+                .thenThrow(new IOException("send failed", new UnknownHostException("smba")))
+                .thenReturn(new OutboundResponse<>(200, "", Map.of(), URI.create(SERVICE_URL), List.of(), "{}", false));
+        client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
+        verify(http, times(4)).send(any(), any());
+
+        reset(http);
+        when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenThrow(new ConnectException("refused"));
+        var failure = assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:2", null, "hi"));
+        assertFalse(failure.isOutcomeUnknown(), "nothing was sent");
+        verify(http, times(4)).send(any(), any());
     }
 
     @Test
@@ -266,7 +304,7 @@ class TeamsConnectorClientTest {
         var a = new IOException("a");
         var b = new IOException("b", a);
         a.initCause(b);
-        assertFalse(TeamsConnectorClient.failedBeforeSending(a));
+        assertTrue(RequestDelivery.mayHaveBeenAccepted(a));
     }
 
     @Test
@@ -279,34 +317,6 @@ class TeamsConnectorClientTest {
         assertTrue(sleeps.isEmpty());
         client.pace("k", now.get() + 5_000);
         assertEquals(1, sleeps.size());
-    }
-
-    @Test
-    @DisplayName("a read timeout or a reset after sending is not retried: Teams may already have posted the message")
-    void noRetryAfterSending() throws Exception {
-        for (IOException failure : List.of(new OutboundTimeoutException("Body read timeout exceeded"), new IOException("Connection reset"),
-                new HttpTimeoutException("request timed out"))) {
-            reset(http);
-            when(http.send(any(OutboundRequest.class), any())).thenThrow(failure);
-            assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));
-            verify(http, times(1)).send(any(), any());
-        }
-        assertTrue(sleeps.isEmpty());
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    @DisplayName("a failure before sending is retried, also when an engine wraps it")
-    void retryBeforeSending() throws Exception {
-        for (IOException failure : List.of(new IOException("connect failed", new ConnectException("Connection refused")),
-                new UnknownHostException("smba.trafficmanager.net"), new HttpConnectTimeoutException("connect timed out"),
-                new IOException("tls", new SSLHandshakeException("handshake")))) {
-            reset(http);
-            when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenThrow(failure)
-                    .thenReturn(new OutboundResponse<>(200, "", Map.of(), URI.create(SERVICE_URL), List.of(), "{\"id\":\"m\"}", false));
-            assertEquals("m", client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));
-            verify(http, times(2)).send(any(), any());
-        }
     }
 
     @Test

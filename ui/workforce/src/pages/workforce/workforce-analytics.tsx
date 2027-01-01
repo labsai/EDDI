@@ -266,19 +266,20 @@ function WorkforceAnalytics() {
             {analytics.groupCount > 0
               ? t(
                   "analyticsPage.emptyHaveGroups",
-                  "You have {{count}} task forces but no discussions yet. Start a discussion to see insights.",
+                  "You have {{count}} agent teams but no discussions yet. Start a discussion to see insights.",
                   { count: analytics.groupCount },
                 )
               : t(
                   "analyticsPage.emptyDescription",
-                  "Start a task force discussion to see analytics here.",
+                  "Start a discussion with an agent team to see analytics here.",
                 )}
           </p>
           <Link
             to="/workforce/new"
+            data-testid="analytics-new-team"
             className="inline-flex items-center gap-2 rounded-lg bg-primary ps-4 pe-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
           >
-            {t("analyticsPage.createFirst", "Assemble Task Force")}
+            {t("analyticsPage.createFirst", "New agent team")}
           </Link>
         </div>
         </div>
@@ -330,7 +331,7 @@ function WorkforceAnalytics() {
                   filtered: analytics.totalDiscussions,
                   total: analytics.unfilteredTotal,
                 })
-              : t("analyticsPage.acrossGroups", "across {{count}} task forces", {
+              : t("analyticsPage.acrossGroups", "across {{count}} agent teams", {
                   count: analytics.groupCount,
                 })
           }
@@ -340,13 +341,14 @@ function WorkforceAnalytics() {
           icon={CheckCircle2}
           label={t("analyticsPage.completionRate", "Completion Rate")}
           value={`${analytics.completionRate}%`}
-          subtitle={t("analyticsPage.sessionsCompleted", "sessions completed successfully")}
+          subtitle={t("analyticsPage.sessionsCompleted", "discussions completed successfully")}
           delay={60}
         />
         <StatCard
           icon={Users}
-          label={t("analyticsPage.activeExperts", "Active Experts")}
-          value={`${analytics.activeExperts} / ${analytics.totalExperts}`}
+          label={t("analyticsPage.activeExperts", "Active agents")}
+          // A count of a total: left-to-right, or right-to-left languages show 8 / 0.
+          value={<bdi dir="ltr">{`${analytics.activeExperts} / ${analytics.totalExperts}`}</bdi>}
           subtitle={t("analyticsPage.participatedRecently", "participated in discussions")}
           delay={120}
         />

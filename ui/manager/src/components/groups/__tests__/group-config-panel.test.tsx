@@ -77,7 +77,7 @@ describe("GroupConfigPanel", () => {
     expect(screen.getByText("⭐ Mod")).toBeInTheDocument();
 
     // Nested Group badge
-    expect(screen.getByText("Group")).toBeInTheDocument();
+    expect(screen.getByTestId("group-member-team-badge-2")).toHaveTextContent(/^Agent team$/);
   });
 
   it("renders protocol configuration details", () => {
@@ -123,7 +123,7 @@ describe("GroupConfigPanel", () => {
       <GroupConfigPanel config={mockConfig} groupId="grp-1" groupVersion={1} />
     );
 
-    const deleteBtn = screen.getByText("Delete Group + All Agents");
+    const deleteBtn = screen.getByTestId("group-delete-all-btn");
     expect(deleteBtn).toBeInTheDocument();
 
     await user.click(deleteBtn);
@@ -139,7 +139,7 @@ describe("GroupConfigPanel", () => {
     expect(screen.queryByTestId("group-delete-warning")).not.toBeInTheDocument();
 
     // Open again and confirm deletion
-    const deleteBtnFresh = screen.getByRole("button", { name: "Delete Group + All Agents" });
+    const deleteBtnFresh = screen.getByTestId("group-delete-all-btn");
     await user.click(deleteBtnFresh);
     const confirmBtn = screen.getByRole("button", { name: "Confirm" });
     await user.click(confirmBtn);
@@ -422,6 +422,24 @@ describe("GroupConfigPanel", () => {
 
       expect(screen.queryByTestId("group-advanced-none")).not.toBeInTheDocument();
       expect(screen.getByText("Transcript window")).toBeInTheDocument();
+    });
+
+    it("summarizes an enabled document split and member sharing instead of the empty state", () => {
+      renderWithProviders(
+        <GroupConfigPanel
+          config={{
+            ...mockConfig,
+            documentSplit: { enabled: true },
+            attachmentConfig: { allowMemberSharing: true, maxSharedPerDiscussion: 4 },
+          }}
+          groupId="g1"
+          groupVersion={2}
+        />,
+      );
+
+      expect(screen.queryByTestId("group-advanced-none")).not.toBeInTheDocument();
+      expect(screen.getByTestId("group-summary-document-split")).toHaveTextContent("one task per chapter, 6 per member");
+      expect(screen.getByTestId("group-summary-member-sharing")).toHaveTextContent("max 4 files/discussion");
     });
 
     it("keeps the advanced editor open when another editor is requested", async () => {

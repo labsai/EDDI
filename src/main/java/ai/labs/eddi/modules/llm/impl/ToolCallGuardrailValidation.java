@@ -96,7 +96,7 @@ final class ToolCallGuardrailValidation {
             List<String> tools = entry.getTools() != null ? entry.getTools() : List.of();
             if (DisclosureGuardrail.TYPE.equals(entry.getType())) {
                 disclosureTools.addAll(tools);
-            } else if (GuardrailAction.parse(entry.getAction()) == GuardrailAction.REDACT && overlaps(disclosureTools, tools)) {
+            } else if (GuardrailAction.parseToolCall(entry.getAction()) == GuardrailAction.REDACT && overlaps(disclosureTools, tools)) {
                 LOGGER.warnf("%sa rewriting entry after a disclosure entry on the same tools may rewrite the label away; put disclosure last",
                         where);
             }

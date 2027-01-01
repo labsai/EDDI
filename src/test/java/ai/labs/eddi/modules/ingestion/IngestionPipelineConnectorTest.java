@@ -490,18 +490,6 @@ class IngestionPipelineConnectorTest {
     }
 
     @Test
-    @DisplayName("more than one partition is refused rather than half-run")
-    void severalPartitionsRefused() {
-        var connector = new Scripted();
-        connector.partitions = List.of(new Partition("a", null), new Partition("b", null));
-
-        IngestionReport report = run(connector);
-
-        assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
-        assertTrue(report.message().contains("2 partitions"), report.message());
-    }
-
-    @Test
     @DisplayName("the connector's stop reason reaches the report under the same name")
     void stopReasonMapped() {
         var connector = new Scripted() {

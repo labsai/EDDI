@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.hitl.oversight.autonomy;
 
 import ai.labs.eddi.engine.hitl.oversight.OversightSettings;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import io.quarkus.runtime.StartupEvent;
@@ -41,6 +42,10 @@ public class HitlAutonomyMaintenanceSchedule {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:HitlAutonomyMaintenanceSchedule.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         ensure();
     }
 

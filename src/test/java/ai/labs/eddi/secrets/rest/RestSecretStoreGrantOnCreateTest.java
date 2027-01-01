@@ -49,6 +49,8 @@ class RestSecretStoreGrantOnCreateTest {
     @BeforeEach
     void setUp() throws Exception {
         secretProvider = mock(ISecretProvider.class);
+        when(secretProvider.store(any(), any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
+        when(secretProvider.storeGrantingAllOnCreate(any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
         secretResolver = mock(SecretResolver.class);
         grantImpactAnalyzer = mock(VaultGrantImpactAnalyzer.class);
         when(secretProvider.isAvailable()).thenReturn(true);
@@ -61,12 +63,14 @@ class RestSecretStoreGrantOnCreateTest {
     }
 
     private void noSuchSecret() throws Exception {
-        when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        when(secretProvider.getStoredMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
     }
 
     private SecretMetadata existing(List<String> hosts) throws Exception {
         var metadata = new SecretMetadata("default", "k", Instant.EPOCH, null, null, "cs", "desc", List.of("agentOne"), hosts);
-        when(secretProvider.getMetadata(any())).thenReturn(metadata);
+        when(secretProvider.getStoredMetadata(any())).thenReturn(metadata);
+        // A write over an existing row reports what it replaced.
+        when(secretProvider.store(any(), any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(metadata, metadata));
         return metadata;
     }
 
@@ -261,7 +265,7 @@ class RestSecretStoreGrantOnCreateTest {
         Response resp = rest(VaultGrantGate.Mode.WARN).storeSecret("default", "k", new IRestSecretStore.SecretRequest("v", null, null));
 
         assertEquals(201, resp.getStatus());
-        verify(secretProvider).store(any(SecretReference.class), eq("v"), isNull(), eq(List.of("*")), isNull());
+        verify(secretProvider).storeGrantingAllOnCreate(any(SecretReference.class), eq("v"), isNull(), isNull());
     }
 
     @Test
@@ -323,8 +327,9 @@ class RestSecretStoreGrantOnCreateTest {
             var withHosts = new SecretMetadata("default", "k", before.createdAt(), null, null, "cs", "desc", List.of("agentOne"),
                     List.of("api.openai.com:443"));
             // The grant update, which runs second, reads the row the host write left.
-            when(secretProvider.updateGrant(any(SecretReference.class), any(), any())).thenReturn(withHosts);
-            when(secretProvider.updateAllowedHosts(any(SecretReference.class), eq(List.of("api.openai.com:443")))).thenReturn(withHosts);
+            when(secretProvider.updateGrant(any(SecretReference.class), any(), any())).thenReturn(new ISecretProvider.GrantWrite(before, withHosts));
+            when(secretProvider.updateAllowedHosts(any(SecretReference.class), eq(List.of("api.openai.com:443"))))
+                    .thenReturn(new ISecretProvider.GrantWrite(before, withHosts));
 
             Response resp = rest(VaultGrantGate.Mode.ENFORCE).updateGrant("default", "k", false,
                     new IRestSecretStore.GrantRequest(List.of("agentOne"), null, null, List.of("API.openai.com:443")));
@@ -345,8 +350,9 @@ class RestSecretStoreGrantOnCreateTest {
         @DisplayName("the grant endpoint reads [\"*\"] as clearing the restriction, like []")
         void grantEndpointAcceptsAnyHost() throws Exception {
             SecretMetadata before = existing(List.of("api.openai.com"));
-            when(secretProvider.updateAllowedHosts(any(SecretReference.class), eq(List.of()))).thenReturn(before);
-            when(secretProvider.updateGrant(any(SecretReference.class), any(), any())).thenReturn(before);
+            when(secretProvider.updateAllowedHosts(any(SecretReference.class), eq(List.of())))
+                    .thenReturn(new ISecretProvider.GrantWrite(before, before));
+            when(secretProvider.updateGrant(any(SecretReference.class), any(), any())).thenReturn(new ISecretProvider.GrantWrite(before, before));
 
             Response resp = rest(VaultGrantGate.Mode.ENFORCE).updateGrant("default", "k", false,
                     new IRestSecretStore.GrantRequest(List.of("agentOne"), null, null, List.of("*")));
@@ -359,7 +365,7 @@ class RestSecretStoreGrantOnCreateTest {
         @DisplayName("a grant edit that does not mention the hosts leaves them alone, and a dry run writes nothing")
         void hostsKeptWhenOmitted() throws Exception {
             SecretMetadata before = existing(List.of("api.openai.com"));
-            when(secretProvider.updateGrant(any(SecretReference.class), any(), any())).thenReturn(before);
+            when(secretProvider.updateGrant(any(SecretReference.class), any(), any())).thenReturn(new ISecretProvider.GrantWrite(before, before));
 
             Response resp = rest(VaultGrantGate.Mode.ENFORCE).updateGrant("default", "k", false,
                     new IRestSecretStore.GrantRequest(List.of("agentOne"), null));

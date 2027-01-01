@@ -10,6 +10,8 @@ import jakarta.ws.rs.sse.Sse;
 import jakarta.ws.rs.sse.SseEventSink;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -62,6 +64,17 @@ import java.util.concurrent.locks.ReentrantLock;
  * keep-alive tick only {@code tryLock}s it, so one stream whose write is in
  * progress never delays another stream's heartbeat, backstop or close.
  * <p>
+ * <strong>One thread writes the response head.</strong> RESTEasy Reactive
+ * writes it with the first frame, or when the resource method returns. Both are
+ * check-then-act, so a first frame written by the turn's thread while the
+ * request thread returns can fail with "Response head already sent" and lose
+ * the whole stream. So the request thread writes the head first
+ * ({@link #openResponse()}, {@link SseResponseHead}), after the endpoint's last
+ * refusal. Where the last refusal is only known after the hand-off (a resume),
+ * the stream is held meanwhile ({@link #holdUntilOpened()}): frames wait in
+ * memory, within the per-stream limits, and a close is deferred, until the
+ * request thread opens the response.
+ * <p>
  * <strong>Certain cleanup.</strong> {@link #close(CloseReason)} runs its
  * release — the scheduled tick, the registry slot, the sink — exactly once,
  * whichever path gets there first: completion, error, cancel, disconnect,
@@ -74,6 +87,9 @@ final class SseChannel {
 
     /** The SSE comment text of a keep-alive frame ({@code : keep-alive}). */
     static final String KEEPALIVE_COMMENT = "keep-alive";
+
+    /** The comment text of the fallback frame, see {@link #writeOpeningFrame}. */
+    static final String OPENING_COMMENT = "open";
 
     /**
      * Why a stream ended — the {@code reason} tag of {@code eddi.streaming.closed}.
@@ -129,8 +145,23 @@ final class SseChannel {
     private volatile long lastWriteMillis;
     private volatile long lastEventMillis;
     private volatile boolean eventSent;
+    private volatile boolean admitted;
     private volatile ScheduledFuture<?> tick;
     private volatile Runnable onClientGoneNow;
+    /**
+     * The request thread wrote the opening frame: no plain HTTP answer any more.
+     */
+    private volatile boolean responseOpened;
+    /**
+     * Non-null while the stream is held: the frames waiting for the request thread
+     * to open the response. Changed only under {@link #writeLock}.
+     */
+    private volatile List<HeldFrame> held;
+    /** A held stream was closed: the sink is closed once the response is open. */
+    private boolean sinkCloseDeferred;
+
+    private record HeldFrame(OutboundSseEvent event, long bytes) {
+    }
 
     SseChannel(SseStreams streams, SseStreams.Kind kind, String name, SseEventSink sink, Sse sse, long keepAliveSeconds, long backstopSeconds,
             Runnable onClientGone, Runnable onBackstop) {
@@ -148,11 +179,83 @@ final class SseChannel {
     }
 
     /**
+     * The fallback of {@link SseResponseHead#open}: a comment frame, which puts the
+     * response head on the wire with it.
+     */
+    static void writeOpeningFrame(SseEventSink sink, Sse sse) {
+        try {
+            CompletionStage<?> stage = sink.send(sse.newEventBuilder().comment(OPENING_COMMENT).build());
+            if (stage != null) {
+                stage.exceptionally(failure -> {
+                    LOGGER.debugf("Failed to open an SSE response: %s", failure.getMessage());
+                    return null;
+                });
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Failed to open an SSE response: %s", e.getMessage());
+        }
+    }
+
+    /**
+     * Holds every frame and close until {@link #openResponse()}, for an endpoint
+     * that hands its stream to another thread while it can still refuse with a
+     * plain HTTP status. Call before that hand-off.
+     */
+    void holdUntilOpened() {
+        held = new ArrayList<>();
+    }
+
+    /** Whether frames still wait for {@link #openResponse()}. */
+    boolean isHeld() {
+        return held != null;
+    }
+
+    /**
+     * Writes the response head from the calling request thread, then whatever a
+     * held stream collected. Call once the endpoint's last refusal is behind it
+     * and, unless the stream is held, before another thread gets hold of it.
+     * <p>
+     * The head is not a frame: it counts against no buffer limit and is never
+     * refused, or the race this closes would return under load.
+     */
+    void openResponse() {
+        writeLock.lock();
+        try {
+            responseOpened = true;
+            streams.responseHead.open(sink, sse);
+            lastWriteMillis = clock.millis();
+            List<HeldFrame> frames = held;
+            if (frames == null) {
+                return;
+            }
+            for (HeldFrame frame : frames) {
+                CompletionStage<?> stage = null;
+                try {
+                    stage = sink.send(frame.event());
+                } catch (RuntimeException e) {
+                    LOGGER.debugf("Failed to send a held SSE event on %s: %s", name, e.getMessage());
+                }
+                settleWhenWritten(stage, frame.bytes());
+            }
+            held = null;
+            if (sinkCloseDeferred) {
+                closeSink();
+            }
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    /**
      * Starts the shared tick for this stream, unless keep-alive is off. The tick
      * runs every quarter interval and writes a comment only after a whole silent
      * interval, so the longest gap is about 1.25 intervals.
+     * <p>
+     * Called once the caller passed its checks, so it also marks the stream
+     * {@link #admitted()}.
      */
     void startKeepAlive() {
+        admitted = true;
         if (keepAliveMillis <= 0 || released.get()) {
             return;
         }
@@ -205,6 +308,15 @@ final class SseChannel {
      */
     boolean eventSent() {
         return eventSent;
+    }
+
+    /**
+     * Whether the stream may be written to by something other than its request: its
+     * caller passed the access checks, or its request already wrote an event. Until
+     * then a write would commit the response as 200 and hide a 403.
+     */
+    boolean admitted() {
+        return admitted || eventSent;
     }
 
     /** Events handed to the sink whose write has not completed. */
@@ -499,11 +611,19 @@ final class SseChannel {
             return false;
         }
         boolean written = false;
+        boolean queued = false;
         CompletionStage<?> stage = null;
         writeLock.lock();
         try {
             OutboundSseEvent event = sse.newEventBuilder().name(eventName).data(String.class, padded).build();
-            stage = sink.send(event);
+            List<HeldFrame> frames = held;
+            if (frames != null) {
+                // Stays counted as pending until openResponse writes it.
+                frames.add(new HeldFrame(event, bytes));
+                queued = true;
+            } else {
+                stage = sink.send(event);
+            }
             written = true;
             long now = clock.millis();
             lastWriteMillis = now;
@@ -517,7 +637,9 @@ final class SseChannel {
         } finally {
             writeLock.unlock();
         }
-        settleWhenWritten(stage, bytes);
+        if (!queued) {
+            settleWhenWritten(stage, bytes);
+        }
         if (!written) {
             if (sink.isClosed()) {
                 clientGone();
@@ -804,9 +926,14 @@ final class SseChannel {
     /**
      * Frees the registry slot of a stream that was refused before it wrote
      * anything, without closing the sink: the endpoint answers a plain HTTP error
-     * on it.
+     * on it. Frames a held stream collected are dropped. A response that was
+     * already opened can carry no HTTP error, so its stream is closed instead.
      */
     void releaseUnused() {
+        if (responseOpened) {
+            close(CloseReason.FAILED);
+            return;
+        }
         if (!released.compareAndSet(false, true)) {
             return;
         }
@@ -832,8 +959,8 @@ final class SseChannel {
         }
         try {
             stopTick();
-            if (!sink.isClosed()) {
-                sink.close();
+            if (!deferSinkClose(reason)) {
+                closeSink();
             }
         } catch (Throwable t) {
             // Whatever the sink throws, the slot below is released.
@@ -843,5 +970,41 @@ final class SseChannel {
             streams.release(this, kind, reason);
         }
         return true;
+    }
+
+    /**
+     * Closing a sink writes the response head too, so a held stream leaves it to
+     * {@link #openResponse()}. Its frames are kept while a client still reads it
+     * (completed, failed or cancelled): a vanished, slow or timed-out stream frees
+     * them at once.
+     */
+    private boolean deferSinkClose(CloseReason reason) {
+        if (held == null) {
+            return false;
+        }
+        writeLock.lock();
+        try {
+            List<HeldFrame> frames = held;
+            if (frames == null) {
+                return false;
+            }
+            if (reason == CloseReason.CLIENT_GONE || reason == CloseReason.BACKPRESSURE || reason == CloseReason.IDLE_TIMEOUT) {
+                frames.clear();
+            }
+            sinkCloseDeferred = true;
+            return true;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    private void closeSink() {
+        try {
+            if (!sink.isClosed()) {
+                sink.close();
+            }
+        } catch (Throwable t) {
+            LOGGER.debugf("Error closing SSE sink of %s: %s", name, t.getMessage());
+        }
     }
 }

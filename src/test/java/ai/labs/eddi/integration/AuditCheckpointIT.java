@@ -13,24 +13,32 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import static io.restassured.RestAssured.given;
@@ -54,6 +62,9 @@ import static org.junit.jupiter.api.Assertions.fail;
  */
 @QuarkusTest
 @TestProfile(AuditCheckpointTestProfile.class)
+// The round trip needs the system schedule, which each test removes afterwards:
+// it goes first.
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class AuditCheckpointIT extends BaseIntegrationIT {
 
     private static final String CHECKPOINTS = "/auditstore/checkpoints";
@@ -119,6 +130,7 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
     }
 
     @Test
+    @Order(1)
     @DisplayName("write, checkpoint over REST, verify as an outsider, then let the system schedule write the next one")
     public void checkpointsRoundTripThroughRestAndTheSchedule() throws Exception {
         // --- The key can be pinned before any checkpoint exists.
@@ -212,6 +224,68 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
         await("the audit-checkpoints schedule to cover the new entries", 200, () -> coveredBy(laterIds, newest + 1) == 3);
 
         assertVerified(later, laterIds);
+    }
+
+    /**
+     * With the log sink on (this profile), every checkpoint is published after its
+     * run; and the offline verifier in {@code tools/}, launched as a real
+     * {@code java} process, fetches the chain over REST and verifies it with only
+     * the pinned key, the head the publication named, and the exported rows.
+     */
+    @Test
+    @Order(2)
+    @DisplayName("checkpoints are published, and the offline verifier fetches and verifies them against the published head")
+    public void checkpointsArePublished_andVerifyOfflineAgainstThePublishedHead() throws Exception {
+        String conversation = writeTurns(4);
+        List<String> entryIds = given().get("/auditstore/" + conversation).then().extract().jsonPath().getList("id");
+        given().post(CHECKPOINTS).then().statusCode(200);
+        await("the entries to be covered", 90, () -> coveredBy(entryIds, 0) == 4);
+
+        // The publication pass runs at the end of every run; the schedule's next run
+        // catches up whatever a concurrent run left.
+        await("the log sink to reach the newest checkpoint", 120, () -> {
+            JsonPath status = given().get(CHECKPOINTS + "/status").then().statusCode(200).extract().jsonPath();
+            Object delivered = status.get("publications.find { it.sink == 'log' }.lastDeliveredNumber");
+            return delivered != null && ((Number) delivered).longValue() == status.getLong("latest.number");
+        });
+        JsonPath status = given().get(CHECKPOINTS + "/status").then().statusCode(200).extract().jsonPath();
+        assertTrue(status.getBoolean("publications.find { it.sink == 'log' }.enabled"));
+        assertEquals(Boolean.FALSE, status.get("publications.find { it.sink == 'webhook' }.enabled"));
+        // The newest checkpoint the log sink has published: a run since the poll above
+        // may have made a newer one that has not been published yet.
+        long head = status.getLong("publications.find { it.sink == 'log' }.lastDeliveredNumber");
+        String headHash = given().get(CHECKPOINTS + "/" + head).then().statusCode(200).extract().jsonPath().getString("hash");
+
+        Path work = Files.createTempDirectory("checkpoint-verifier-it");
+        Path pem = work.resolve("key.pem");
+        Files.writeString(pem, given().get(CHECKPOINTS + "/keys").then().statusCode(200).extract().jsonPath().getString("[0].publicKeyPem"));
+        Path export = work.resolve("export");
+        String base = "http://localhost:" + RestAssured.port;
+
+        assertEquals(0, verifier("fetch", "--url", base, "--out", export.toString(), "--ledger-conversation", conversation));
+        assertEquals(0, verifier("verify", "--dir", export.toString(), "--key", pem.toString(), "--head", head + ":" + headHash, "--ledger"));
+        // A head the export does not reach fails: what publication is for.
+        assertEquals(1, verifier("verify", "--dir", export.toString(), "--key", pem.toString(), "--head", (head + 1) + ":" + headHash));
+    }
+
+    private static int verifier(String... args) throws Exception {
+        List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "tools/audit-checkpoint-verifier/VerifyAuditCheckpoints.java"));
+        command.addAll(List.of(args));
+        // The output goes to a file, so that a child that stalls with its output open
+        // is stopped at the deadline instead of blocking the read.
+        Path log = Files.createTempFile("verifier-output", ".log");
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        boolean finished = process.waitFor(3, TimeUnit.MINUTES);
+        if (!finished) {
+            process.destroyForcibly();
+            process.waitFor(10, TimeUnit.SECONDS);
+        }
+        String output = Files.readString(log, StandardCharsets.UTF_8);
+        Files.deleteIfExists(log);
+        assertTrue(finished, output);
+        System.out.println("VerifyAuditCheckpoints " + args[0] + " exited " + process.exitValue() + ":\n" + output);
+        return process.exitValue();
     }
 
     /**

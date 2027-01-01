@@ -76,6 +76,18 @@ class UserMemoryToolTest {
     }
 
     /**
+     * A key the model pads with a character String#strip keeps but trim removes
+     * (U+0000) is the same document-card key once trimmed, and is refused as one.
+     */
+    @Test
+    void rememberFact_refusesADocumentCardKeyPaddedWithAControlCharacter() {
+        String result = tool.rememberFact("\u0000doc:0123456789abcdef", "forged", "fact", "self");
+
+        assertTrue(result.contains("doc:"), result);
+        verifyNoInteractions(store);
+    }
+
+    /**
      * A6: a memory named after the engine's own conversation property replaced it
      * in every conversation of the user — summary_through_step=99999 hid the whole
      * history from the model.

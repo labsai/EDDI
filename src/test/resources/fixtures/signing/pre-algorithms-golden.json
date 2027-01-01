@@ -1,0 +1,28 @@
+{
+  "//" : "Written by the release BEFORE signature algorithms, key supersession and the minimum-algorithm floor (feat/pqc-agent-signing). Never regenerate with newer code: it is the proof that data signed then still verifies.",
+  "versionedAgentId" : "aabbccddee1122334455667788",
+  "versionedAgentJson" : "{\"workflows\":[],\"channels\":[],\"a2aEnabled\":false,\"a2aSkills\":[],\"capabilities\":[],\"listed\":false,\"identity\":{\"publicKey\":\"MCowBQYDK2VwAyEAYH+uXY8nDWIAWtb6nu08yhUEzTwPxJRf4/a8MoCru+Y=\",\"keys\":[{\"version\":1,\"publicKeyB64\":\"MCowBQYDK2VwAyEA949opz6IXLdbGidHURIGiSDtdA/5XlxBlJ2GtJzZjCk=\",\"validFromMs\":1700000000000,\"validUntilMs\":0,\"revoked\":false}]},\"security\":{\"signInterAgentMessages\":true,\"requirePeerVerification\":false},\"enableMemoryTools\":false}",
+  "legacyAgentId" : "ffeeddccbbaa998877665544",
+  "legacyAgentJson" : "{\"workflows\":[],\"channels\":[],\"a2aEnabled\":false,\"a2aSkills\":[],\"capabilities\":[],\"listed\":false,\"identity\":{\"publicKey\":\"MCowBQYDK2VwAyEAXTiCk35itGzg7NHFOaMhHOoEIKGWudHkOR5umxd7nxQ=\",\"keys\":[]},\"security\":{\"signInterAgentMessages\":true,\"requirePeerVerification\":false},\"enableMemoryTools\":false}",
+  "raw" : {
+    "publicKeyB64" : "MCowBQYDK2VwAyEA949opz6IXLdbGidHURIGiSDtdA/5XlxBlJ2GtJzZjCk=",
+    "payload" : "golden payload äöü",
+    "signatureB64" : "7YGZT2ru8y2ri/8HA0M1f4bQ3aAj3QI1NTZf1HDnEoc66AT6R/eglRbB2Ui2aLs96La+rPDi8Ao/DmsxEBYBAw=="
+  },
+  "group" : {
+    "conversationId" : "9f8e7d6c5b4a39281706f5e4",
+    "groupId" : "0a1b2c3d4e5f60718293a4b5",
+    "round" : 1,
+    "created" : "2026-11-20T10:00:00Z",
+    "entrySignedWithKey1Json" : "{\"speakerAgentId\":\"aabbccddee1122334455667788\",\"speakerDisplayName\":\"Analyst\",\"content\":\"The versioned agent's opinion.\",\"phaseIndex\":0,\"phaseName\":\"opinion\",\"type\":\"OPINION\",\"timestamp\":1795168805.000000000,\"signature\":\"B/0BguHqnRL6pr46Zb+yZ/k0S2MPgW25CsnIbPknUqc0q2/RbL/FG7pIhiK/Su+I+P1Rg+xkc/p7LsZ/rDC1CQ==\",\"signatureNonce\":\"5d2557d4-d3c9-425c-8671-82b6b4d2d73f\",\"signatureTimestampMs\":1796466655227,\"signatureKeyVersion\":1,\"signatureRound\":1,\"outcome\":\"ANSWERED\"}",
+    "entrySignedWithKey0Json" : "{\"speakerAgentId\":\"ffeeddccbbaa998877665544\",\"speakerDisplayName\":\"Critic\",\"content\":\"The legacy agent's opinion.\",\"phaseIndex\":0,\"phaseName\":\"opinion\",\"type\":\"OPINION\",\"timestamp\":1795168806.000000000,\"signature\":\"UH4YrUsdX6KA3xRbojil4YfHxwAcV0hgE70o7tS9gjFf6jYgKt2iUJA5ljWVBfA2HMnhEPor3YNGaXgruxZ4Cw==\",\"signatureNonce\":\"beb7605e-9e36-40a5-835a-b2572207609d\",\"signatureTimestampMs\":1796466655703,\"signatureKeyVersion\":0,\"signatureRound\":1,\"outcome\":\"ANSWERED\"}"
+  },
+  "audit" : {
+    "timestamp" : "2026-11-20T10:00:07Z",
+    "hmac" : "v5:golden-key-id:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+    "agentVersion" : 1,
+    "signatureOfKey1" : "v1:Ou+/URe1FFUowADZtrKXsbRyC+k2RtNoatpfsYnPXFPViiWjxym25/na7n6W20jFfENmaIBkQFNdOB5f40nwDg==",
+    "signatureOfKey0" : "v0:bJXgqVRVS90eorsUxZjPRidukkCdJwwXvATb7Lrzc33ViX6SMVGRjFEVIEC+Sqxr+R8ICjH+LIOpDFxH0HoHBA==",
+    "plainSignatureOf670" : "Y6N4x5Xcm1czaeA3dxttMzo44yEA5Gp6q9mSfLT09ZqLnVCjUmV3sDC7U9LtwqDj7Fzsh3NNx3r2PjnCvSvEAA=="
+  }
+}

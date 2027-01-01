@@ -1,4 +1,4 @@
-import { type APIRequestContext, expect } from "@playwright/test";
+import { type APIRequestContext, type Page, expect } from "@playwright/test";
 
 /**
  * The backend under test, and the Keycloak beside it.
@@ -104,4 +104,15 @@ export async function waitForBackend(request: APIRequestContext, timeoutMs = 60_
     await new Promise((r) => setTimeout(r, 1000));
   }
   throw new Error(`Backend did not become healthy within ${timeoutMs / 1000}s`);
+}
+
+/** Open `path` and sign in as the administrator through Keycloak's login form, as a person would. */
+export async function signIn(page: Page, path: string) {
+  await page.goto(path);
+  await page.waitForURL((url) => url.href.startsWith(KEYCLOAK_BASE), { timeout: 30_000 });
+  await page.locator("#username").fill(USERS.admin.username);
+  await page.locator("#password").fill(USERS.admin.password);
+  await page.locator("#kc-login").click();
+  await page.waitForURL((url) => url.href.startsWith(API_BASE), { timeout: 30_000 });
+  await page.getByTestId("app-layout").waitFor({ timeout: 30_000 });
 }

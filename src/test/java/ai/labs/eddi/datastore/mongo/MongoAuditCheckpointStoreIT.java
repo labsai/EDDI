@@ -7,7 +7,9 @@ package ai.labs.eddi.datastore.mongo;
 import ai.labs.eddi.engine.audit.AuditStore;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointStoreContract;
+import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointPublicationStore;
 import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointStore;
+import ai.labs.eddi.engine.audit.checkpoint.MongoAuditCheckpointPublicationStore;
 import ai.labs.eddi.engine.audit.checkpoint.MongoAuditCheckpointStore;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpoint;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointLeaf;
@@ -35,12 +37,14 @@ class MongoAuditCheckpointStoreIT extends MongoTestBase implements AuditCheckpoi
 
     private AuditStore auditStore;
     private MongoAuditCheckpointStore checkpointStore;
+    private MongoAuditCheckpointPublicationStore publicationStore;
 
     @BeforeEach
     void setUp() {
-        dropCollections("audit_ledger", "audit_checkpoints", "audit_checkpoint_leaves");
+        dropCollections("audit_ledger", "audit_checkpoints", "audit_checkpoint_leaves", "audit_checkpoint_publications");
         auditStore = new AuditStore(getDatabase());
         checkpointStore = new MongoAuditCheckpointStore(getDatabase());
+        publicationStore = new MongoAuditCheckpointPublicationStore(getDatabase());
     }
 
     @Override
@@ -51,6 +55,11 @@ class MongoAuditCheckpointStoreIT extends MongoTestBase implements AuditCheckpoi
     @Override
     public IAuditCheckpointStore checkpointStore() {
         return checkpointStore;
+    }
+
+    @Override
+    public IAuditCheckpointPublicationStore publicationStore() {
+        return publicationStore;
     }
 
     @Override

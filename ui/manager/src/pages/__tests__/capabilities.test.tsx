@@ -36,7 +36,7 @@ describe("CapabilitiesPage", () => {
 
   it("renders the page title", () => {
     renderPage();
-    expect(screen.getByText(/Capability (Registry|Discovery)/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Capabilities$/)).toBeInTheDocument();
   });
 
   it("renders the search input", () => {

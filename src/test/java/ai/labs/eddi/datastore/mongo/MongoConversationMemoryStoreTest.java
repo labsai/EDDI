@@ -32,6 +32,7 @@ import ai.labs.eddi.engine.memory.model.PendingToolCallBatch.PendingToolCall;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.org.OrgId;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -412,6 +413,18 @@ class MongoConversationMemoryStoreTest {
 
             List<String> ids = store.getConversationIdsByUserId("target_user");
             assertEquals(2, ids.size());
+        }
+
+        @Test
+        @DisplayName("getConversationIdsByUserIdPrefix — finds what starts with it, compared literally")
+        void getByUserIdPrefix() throws IResourceStore.ResourceStoreException {
+            String first = store.storeConversationMemorySnapshot(createSnapshot(null, "a", 1, "agent-test:r.1:0:1", ConversationState.ENDED));
+            String second = store.storeConversationMemorySnapshot(createSnapshot(null, "a", 1, "agent-test:r.1:12:3", ConversationState.READY));
+            for (String other : List.of("agent-test:r.10:0:1", "agent-test:rx1:0:1", "x-agent-test:r.1:0:1", "AGENT-TEST:r.1:0:1")) {
+                store.storeConversationMemorySnapshot(createSnapshot(null, "a", 1, other, ConversationState.ENDED));
+            }
+
+            assertEquals(Set.of(first, second), Set.copyOf(store.getConversationIdsByUserIdPrefix("agent-test:r.1:")));
         }
 
         @Test
@@ -1697,6 +1710,7 @@ class MongoConversationMemoryStoreTest {
             productionStore.storeConversationMemorySnapshot(replaced);
 
             var tree = nextTurn(c, 9, fenceToken);
+            tree.setOrgId(OrgId.DEFAULT.value()); // the store stamps it before it encodes
             var update = ConversationMemoryStoreTestAccess.treeAppendUpdate(
                     ConversationMemoryStoreTestAccess.encodeWithTailOnly(productionStore, tree, 9), fenceToken);
             assertEquals(1,
@@ -1830,6 +1844,7 @@ class MongoConversationMemoryStoreTest {
                 assertEquals(9 + turn, rawTurn.getPersistedStepCount(), "turn " + turn + " took the append path");
 
                 var treeTurn = reloadedTurn(productionStore, tree, turn, fenceToken);
+                treeTurn.setOrgId(OrgId.DEFAULT.value()); // the store stamps it before it encodes
                 int baseline = treeTurn.getPersistedStepCount();
                 var update = ConversationMemoryStoreTestAccess.treeAppendUpdate(
                         ConversationMemoryStoreTestAccess.encodeWithTailOnly(productionStore, treeTurn, baseline), fenceToken);

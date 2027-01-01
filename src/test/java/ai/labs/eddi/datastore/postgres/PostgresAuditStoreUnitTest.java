@@ -268,6 +268,19 @@ class PostgresAuditStoreUnitTest {
         assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
     }
 
+    @Test
+    void firstSignedSequences_leavesOutAConversationWithoutASignedEntry() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getObject(2)).thenReturn(0L, (Object) null);
+        when(resultSet.getString(1)).thenReturn("conv-1");
+
+        assertEquals(Map.of("conv-1", 0L), store.firstSignedSequences(List.of("conv-1", "conv-2")));
+        assertTrue(store.firstSignedSequences(List.of()).isEmpty());
+        verify(preparedStatement, times(1)).executeQuery();
+        verify(resultSet).close();
+    }
+
     /** No result row at all is a driver oddity, not "no rows": count them. */
     @Test
     void maxSequenceOrNoEntries_noResultRowIsUnsequenced() throws Exception {
@@ -683,12 +696,28 @@ class PostgresAuditStoreUnitTest {
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
-        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?"),
+        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"),
                 sql.getAllValues().getLast());
         verify(preparedStatement).setString(1, "ai.labs.admin");
         verify(preparedStatement).setString(2, "admin-ann");
         verify(preparedStatement).setInt(3, 20);
         verify(preparedStatement).setInt(4, 5);
+    }
+
+    @Test
+    void getEntriesByTask_withActorAndDocument_filtersInTheStatement() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        store.getEntriesByTask("ai.labs.documents.library", "ann", "00ff", 5, 20);
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? AND data->'output'->>'documentId' = ? "
+                + "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"), sql.getAllValues().getLast());
+        verify(preparedStatement).setString(3, "00ff");
+        verify(preparedStatement).setInt(4, 20);
+        verify(preparedStatement).setInt(5, 5);
     }
 
     @Test

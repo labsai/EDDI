@@ -45,7 +45,7 @@ export function CatalogListingToggle({ listed, onChange, kind, disabled, classNa
                 )
               : t(
                   "catalogListing.groupDescription",
-                  "Offer this team to end users in Workforce. Only people who may use it see it. With workspaces on, published and internal teams are listed anyway.",
+                  "Offer this agent team to end users in Workforce. Only people who may use it see it. With workspaces on, published and internal teams are listed anyway.",
                 )}
           </p>
         </div>

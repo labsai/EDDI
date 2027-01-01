@@ -19,18 +19,24 @@ import ai.labs.eddi.engine.documents.job.DocumentJobService.RequestResult;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -39,8 +45,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -86,6 +94,181 @@ class DocumentJobServiceTest {
         return counter == null ? 0.0 : counter.count();
     }
 
+    static Stream<Arguments> ends() {
+        String outage = DocumentJob.outageReason(3, "the embedding provider of the document index could not be reached");
+        Duration coolDown = DocumentJobService.FIRST_COOL_DOWN;
+        return Stream.of(Arguments.of(State.FAILED, outage, coolDown, true), Arguments.of(State.FAILED, outage, coolDown.minusSeconds(1), false),
+                Arguments.of(State.FAILED, DocumentJob.timeReason(120, true, Stage.STRUCTURE), coolDown, true),
+                Arguments.of(State.FAILED, DocumentJob.timeReason(120, true, Stage.STRUCTURE), coolDown.minusSeconds(1), false),
+                Arguments.of(State.FAILED, DocumentJob.timeReason(120, false, Stage.STRUCTURE), coolDown, false),
+                Arguments.of(State.FAILED, "The index stage failed.", coolDown, false),
+                Arguments.of(State.FAILED, "Its document index does not exist.", coolDown, false),
+                Arguments.of(State.FAILED, "It was stopped after 3 attempts (eddi.documents.processing.max-attempts): each time, its spend.",
+                        coolDown, false),
+                Arguments.of(State.FAILED, DocumentJob.REASON_ATTEMPTS_EXHAUSTED, coolDown, true),
+                Arguments.of(State.FAILED, DocumentJob.REASON_ATTEMPTS_EXHAUSTED, coolDown.minusSeconds(1), false),
+                Arguments.of(State.CANCELLED, DocumentJob.REASON_PROCESSING_RESTRICTED, coolDown, false),
+                Arguments.of(State.CANCELLED, DocumentJob.REASON_CANCELLED, coolDown, false),
+                Arguments.of(State.CANCELLED, DocumentJob.REASON_ROOT_DELETED, coolDown, false),
+                Arguments.of(State.READY, null, coolDown, false), Arguments.of(State.QUEUED, null, coolDown, false));
+    }
+
+    @ParameterizedTest
+    @MethodSource("ends")
+    @DisplayName("a tool may ask again only for a job that an outage ended, its time limit after it got further, or whose runs stopped "
+            + "reporting, after the cool-down")
+    void mayRunAgain(State state, String reason, Duration ago, boolean expected) {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        var ended = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), state,
+                job.actingAs(), job.requestedBy(), null, NOW.minus(ago), 3, 3, job.progress(), reason, NOW, NOW.minus(ago));
+        assertEquals(expected, service.mayRunAgain(ended));
+    }
+
+    @Test
+    @DisplayName("the cool-down runs from the later of the last heartbeat and the write of the end, which an outage can delay")
+    void coolDownFromTheLaterTime() {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        String outage = DocumentJob.outageReason(3, "the document store could not be reached");
+        var writtenLate = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
+                job.actingAs(), job.requestedBy(), null, NOW.minus(Duration.ofMinutes(40)), 3, 3, job.progress(), outage, NOW,
+                NOW.minus(Duration.ofMinutes(1)));
+        assertFalse(service.mayRunAgain(writtenLate));
+        var longAgo = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
+                job.actingAs(), job.requestedBy(), null, NOW.minus(Duration.ofMinutes(1)), 3, 3, job.progress(), outage, NOW,
+                NOW.minus(Duration.ofMinutes(40)));
+        assertFalse(service.mayRunAgain(longAgo), "a later heartbeat counts too");
+    }
+
+    @Test
+    @DisplayName("a tool's request puts back only the end it judged, not one the job met after it was run again")
+    void asksOnlyForTheEndItJudged() {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        DocumentJob claimed = store.claim(job.id(), "node-a", NOW).orElseThrow();
+        store.finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE,
+                DocumentJob.outageReason(3, "the document store could not be reached"));
+        DocumentJob judged = store.read(job.id()).orElseThrow();
+        // Another request runs it again, and that run ends for good.
+        service.request(request(ROOT, USER));
+        claimed = store.claim(job.id(), "node-a", NOW).orElseThrow();
+        store.finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, "The index stage failed.");
+
+        Request plain = request(ROOT, USER);
+        var result = service.request(new Request(plain.ownerScope(), plain.ownerKey(), plain.rootRef(), plain.stages(), plain.configHash(),
+                plain.actingAs(), plain.requestedBy(), judged));
+
+        assertEquals(State.FAILED, result.job().state());
+        assertEquals(State.FAILED, store.read(job.id()).orElseThrow().state());
+        assertEquals(State.QUEUED, service.request(plain).job().state(), "an explicit request still runs it");
+    }
+
+    @Test
+    @DisplayName("a tool that judged the end of the staleness rule does not run a job whose runner has corrected that end since")
+    void correctedEndIsNotTheOneJudged() {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        DocumentJob claimed = store.claim(job.id(), "node-a", NOW.minus(Duration.ofDays(1))).orElseThrow();
+        store.failStale(NOW, 1);
+        DocumentJob stale = store.read(job.id()).orElseThrow();
+        assertTrue(store.finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, "Its file is damaged."));
+
+        Request plain = request(ROOT, USER);
+        var result = service.request(new Request(plain.ownerScope(), plain.ownerKey(), plain.rootRef(), plain.stages(), plain.configHash(),
+                plain.actingAs(), plain.requestedBy(), stale));
+
+        assertEquals("Its file is damaged.", result.job().reason());
+        assertEquals(State.FAILED, store.read(job.id()).orElseThrow().state());
+    }
+
+    @Test
+    @DisplayName("a job whose runs stopped reporting is run again twice at most, however long it waits: it may be what kills its node")
+    void staleJobIsBounded() {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        Instant longAgo = NOW.minus(Duration.ofDays(30));
+        Request plain = request(ROOT, USER);
+        int claims = 0;
+        for (int requests = 0; requests < 10; requests++) {
+            DocumentJob last = store.read(job.id()).orElseThrow();
+            if (last.state() == State.FAILED) {
+                last = new DocumentJob(last.id(), last.ownerScope(), last.ownerKey(), last.rootRef(), last.stages(), last.configHash(),
+                        last.state(), last.actingAs(), last.requestedBy(), last.claimedBy(), longAgo, last.attempts(), last.claims(),
+                        last.reopens(), last.progress(), last.reason(), last.createdAt(), longAgo);
+                store.put(last);
+                if (!service.mayRunAgain(last)) {
+                    assertEquals("", DocumentJobService.whenRunAgain(last), "nor is it promised");
+                    continue;
+                }
+                assertTrue(DocumentJobService.whenRunAgain(last).contains("tries again"));
+                service.request(new Request(plain.ownerScope(), plain.ownerKey(), plain.rootRef(), plain.stages(), plain.configHash(),
+                        plain.actingAs(), plain.requestedBy(), last));
+            }
+            for (int attempt = 0; attempt < limits.maxAttempts(); attempt++) {
+                store.claim(job.id(), "node-a", longAgo).orElseThrow();
+                claims++;
+                store.failStale(NOW, limits.maxAttempts());
+                store.requeueStale(NOW, limits.maxAttempts());
+            }
+        }
+        assertEquals(limits.maxAttempts() * (1 + DocumentJobService.MAX_STALE_REOPENS), claims);
+        assertEquals(DocumentJob.REASON_ATTEMPTS_EXHAUSTED, store.read(job.id()).orElseThrow().reason());
+    }
+
+    static Stream<Arguments> coolDowns() {
+        String outage = DocumentJob.outageReason(3, "the vector store of the document index could not be reached");
+        String time = DocumentJob.timeReason(120, true, Stage.STRUCTURE);
+        return Stream.of(Arguments.of(outage, 0, 15, "15 minutes"), Arguments.of(outage, 1, 30, "30 minutes"), Arguments.of(outage, 2, 60, "an hour"),
+                Arguments.of(outage, 5, 480, "8 hours"), Arguments.of(outage, 6, 960, "16 hours"), Arguments.of(outage, 7, 1_440, "a day"),
+                Arguments.of(outage, 5_000, 1_440, "a day"), Arguments.of(time, 0, 15, "15 minutes"), Arguments.of(time, 2, 15, "15 minutes"),
+                Arguments.of(time, 3, 30, "30 minutes"), Arguments.of(time, 21, 1_440, "a day"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("coolDowns")
+    @DisplayName("the cool-down grows with every time the job was run again, up to a day, and the sentence says how long it is; "
+            + "claims that only waited for a limit do not count")
+    void coolDownGrows(String reason, int reopens, long minutes, String words) {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        var ended = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
+                job.actingAs(), job.requestedBy(), null, NOW.minus(Duration.ofMinutes(minutes)), 3, 900, reopens, job.progress(), reason, NOW,
+                NOW.minus(Duration.ofMinutes(minutes)));
+        assertEquals(Duration.ofMinutes(minutes), DocumentJobService.coolDown(ended));
+        assertTrue(service.mayRunAgain(ended));
+        assertTrue(DocumentJobService.whenRunAgain(ended).contains(" " + words + " or more"), DocumentJobService.whenRunAgain(ended));
+        var sooner = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
+                job.actingAs(), job.requestedBy(), null, NOW.minus(Duration.ofMinutes(minutes)).plusSeconds(1), 3, 900, reopens, job.progress(),
+                reason, NOW, NOW.minus(Duration.ofMinutes(minutes)).plusSeconds(1));
+        assertFalse(service.mayRunAgain(sooner));
+    }
+
+    @Test
+    @DisplayName("the time limit is written in words that fit its number")
+    void minutesInWords() {
+        assertTrue(DocumentJob.timeReason(1, true, Stage.STRUCTURE).contains(" (1 minute, "));
+        assertTrue(DocumentJob.timeReason(120, true, Stage.STRUCTURE).contains(" (120 minutes, "));
+    }
+
+    @Test
+    @DisplayName("nothing promises that a job is run again which is not")
+    void finalJobPromisesNothing() {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        for (String reason : List.of(DocumentJob.timeReason(120, false, Stage.STRUCTURE), "The index stage failed.")) {
+            var ended = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
+                    job.actingAs(), job.requestedBy(), null, NOW, 3, 3, job.progress(), reason, NOW, NOW);
+            assertEquals("", DocumentJobService.whenRunAgain(ended));
+        }
+    }
+
+    @Test
+    @DisplayName("cancelFor acts on the QUEUED row it evaluated: a cancel and reopen for another actor in between is left running")
+    void cancelForDoesNotCancelASuccessor() {
+        DocumentJob snapshot = service.request(request(ROOT, USER)).job();
+        assertTrue(store.cancel(snapshot.id(), "by the owner"));
+        DocumentJob successor = store.reopen(snapshot.id(), new ActingAs("user-2", List.of(), null), "user-2", NOW.plusSeconds(5)).orElseThrow();
+
+        assertFalse(service.cancelFor(snapshot, DocumentJobService.Allowance.RESTRICTED));
+
+        assertEquals(State.QUEUED, store.read(successor.id()).orElseThrow().state());
+        assertTrue(service.cancelFor(store.read(successor.id()).orElseThrow(), DocumentJobService.Allowance.RESTRICTED));
+        assertEquals(DocumentJob.REASON_PROCESSING_RESTRICTED, store.read(successor.id()).orElseThrow().reason());
+    }
     @Nested
     @DisplayName("request")
     class Requests {
@@ -102,6 +285,25 @@ class DocumentJobServiceTest {
             assertEquals(NOW, job.createdAt());
             assertEquals(job.id(), service.request(request(ROOT, USER)).job().id());
             verify(schedule, atLeastOnce()).ensureThrottled();
+        }
+
+        @Test
+        @DisplayName("a newly queued or re-opened job nudges the runner; an existing or refused one does not")
+        @SuppressWarnings("unchecked")
+        void nudgesTheRunner() {
+            Event<DocumentJobRequested> event = mock(Event.class);
+            Instance<IAttachmentStore> instance = mock(Instance.class);
+            when(instance.get()).thenReturn(attachments);
+            DocumentJobService nudging = new DocumentJobService(store, instance, gdpr, () -> limits, new DocumentJobMetrics(registry), schedule,
+                    Clock.fixed(NOW, ZoneOffset.UTC), event);
+
+            DocumentJob job = nudging.request(request(ROOT, USER)).job();
+            nudging.request(request(ROOT, USER));
+            nudging.cancel(job.id());
+            nudging.request(request(ROOT, USER));
+            nudging.request(null);
+
+            verify(event, times(2)).fire(new DocumentJobRequested(job.id()));
         }
 
         @Test
@@ -188,6 +390,45 @@ class DocumentJobServiceTest {
             assertTrue(service.request(request("65a1b2c3d4e5f6a7b8c9d001", USER)).accepted());
         }
 
+        private Request of(String root, String hash, Stage... stages) {
+            return new Request(OwnerScope.CONVERSATION, CONVERSATION, root, List.of(stages), hash, new ActingAs(USER, List.of(), null), USER);
+        }
+
+        @Test
+        @DisplayName("reading and indexing one document take one waiting place; other documents and each summary take their own")
+        void oneDocumentOnePlace() {
+            limits = new DocumentJobLimits(2, 1, 2, 2, 50, 3, Duration.ofMinutes(5));
+            String second = "65a1b2c3d4e5f6a7b8c9d002";
+            assertTrue(service.request(of(ROOT, "index", Stage.OUTLINE, Stage.STRUCTURE, Stage.INDEX)).accepted());
+            assertTrue(service.request(of(ROOT, "read", Stage.OUTLINE, Stage.STRUCTURE)).accepted());
+            assertTrue(service.request(of(second, "index", Stage.OUTLINE, Stage.STRUCTURE, Stage.INDEX)).accepted(),
+                    "one document waits, so a second one fits a limit of 2");
+            assertTrue(service.request(of(second, "read", Stage.OUTLINE, Stage.STRUCTURE)).accepted(), "it has its place already");
+            assertEquals(Refusal.QUEUED_PER_USER,
+                    service.request(of("65a1b2c3d4e5f6a7b8c9d003", "read", Stage.OUTLINE, Stage.STRUCTURE)).refusal());
+            assertEquals(Refusal.QUEUED_PER_USER, service.request(of(ROOT, "focus", Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY)).refusal());
+        }
+
+        @Test
+        @DisplayName("a document's summaries do not share its place: one per focus would never end")
+        void summariesCountEach() {
+            limits = new DocumentJobLimits(2, 1, 2, 2, 50, 3, Duration.ofMinutes(5));
+            assertTrue(service.request(of(ROOT, "focus-1", Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY)).accepted());
+            assertTrue(service.request(of(ROOT, "focus-2", Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY)).accepted());
+            assertEquals(Refusal.QUEUED_PER_USER, service.request(of(ROOT, "focus-3", Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY)).refusal());
+        }
+
+        @Test
+        @DisplayName("a queued job waits for the next day once its user's pages of today are used up")
+        void waitsForDailyPages() {
+            service.runLimits = () -> new DocumentJobRunLimits(5_000, 100, Duration.ofMinutes(5));
+            DocumentJob job = service.request(request(ROOT, USER)).job();
+            assertFalse(service.waitsForDailyPages(job));
+            store.chargePages(USER, LocalDate.ofInstant(NOW, ZoneOffset.UTC), 100, 100);
+            assertTrue(service.waitsForDailyPages(job));
+            assertFalse(service.waitsForDailyPages(store.claim(job.id(), "node", NOW).orElseThrow()), "a running job does not wait");
+        }
+
         @Test
         @DisplayName("a failed job is re-opened by a fresh request; a finished one is returned as it is")
         void reopen() {
@@ -270,6 +511,58 @@ class DocumentJobServiceTest {
         }
 
         @Test
+        @DisplayName("a stalled run cannot cancel the job the sweeper re-queued and another node claimed")
+        void staleRunDoesNotCancelTheSuccessor() throws Exception {
+            // The first run stalled: the job was re-queued and claimed again.
+            store.requeueStale(NOW.plusSeconds(3600), 3);
+            DocumentJob successor = store.claim(claimed.id(), "node-b", NOW).orElseThrow();
+            assertEquals(2, successor.claims());
+            when(attachments.rootOf(ROOT, CONVERSATION)).thenThrow(new AttachmentNotFoundException("gone"));
+
+            assertFalse(service.heartbeat(claimed, "node", Progress.NONE), "the stalled run is told to stop");
+
+            assertEquals(State.RUNNING, store.read(claimed.id()).orElseThrow().state(), "the successor's claim is not cancelled");
+            // The successor itself, holding the current claim, is cancelled.
+            assertFalse(service.heartbeat(successor, "node-b", Progress.NONE));
+            assertEquals(State.CANCELLED, store.read(claimed.id()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("holdsClaim: true for the claim holder, false once the job is deleted, re-claimed or finished")
+        void holdsClaim() {
+            assertTrue(service.holdsClaim(claimed, "node"));
+            assertFalse(service.holdsClaim(claimed, "node-b"));
+            store.deleteByUser(USER);
+            assertFalse(service.holdsClaim(claimed, "node"), "an erased user's job is gone");
+        }
+
+        @Test
+        @DisplayName("mayPublish: false once the job was re-keyed to another owner or the root is owned by another")
+        void mayPublish() throws Exception {
+            when(attachments.ownerOf(ROOT, CONVERSATION)).thenReturn(new IAttachmentStore.OwnerRef(OwnerScope.CONVERSATION, CONVERSATION, USER));
+            assertTrue(service.mayPublish(claimed, "node"));
+
+            // The root was promoted to a library: the attachment store answers with its new
+            // owner.
+            when(attachments.ownerOf(ROOT, CONVERSATION)).thenReturn(new IAttachmentStore.OwnerRef(OwnerScope.USER, "library-user", USER));
+            assertFalse(service.mayPublish(claimed, "node"));
+
+            // ...and the listener re-keyed the job.
+            when(attachments.ownerOf(ROOT, CONVERSATION)).thenReturn(new IAttachmentStore.OwnerRef(OwnerScope.CONVERSATION, CONVERSATION, USER));
+            store.rekeyOwner(ROOT, "library-user", OwnerScope.USER);
+            assertFalse(service.mayPublish(claimed, "node"));
+        }
+
+        @Test
+        @DisplayName("mayPublish is false when the root is gone or its owner cannot be read")
+        void mayPublishWithoutAnOwner() throws Exception {
+            doThrow(new AttachmentNotFoundException("gone")).when(attachments).ownerOf(ROOT, CONVERSATION);
+            assertFalse(service.mayPublish(claimed, "node"));
+            doThrow(new AttachmentStoreException("down")).when(attachments).ownerOf(ROOT, CONVERSATION);
+            assertFalse(service.mayPublish(claimed, "node"));
+        }
+
+        @Test
         @DisplayName("cancel stops a running job; status reports it")
         void cancelAndStatus() throws Exception {
             assertTrue(service.cancel(claimed.id()));
@@ -285,5 +578,20 @@ class DocumentJobServiceTest {
     static LibraryEntry entry(Instant removedAt) {
         return new LibraryEntry(ROOT, "t", "t", OwnerScope.USER, "space-tenant-1", null, USER, "f.pdf", "application/pdf", 10L, null, NOW, NOW,
                 removedAt, null);
+    }
+
+    @Test
+    @DisplayName("any number of newer summary jobs does not hide the reading status or the index job")
+    void summaryJobsDoNotHideTheReadingJob() {
+        DocumentJob reading = service.request(request(ROOT, USER)).job();
+        for (int i = 0; i < 60; i++) {
+            store.create(DocumentJob.queued(OwnerScope.CONVERSATION, CONVERSATION, ROOT, List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY),
+                    "summary-" + i, ActingAs.NOBODY, null, NOW.plusSeconds(1 + i)));
+        }
+        DocumentProcessing processing = new DocumentProcessing(() -> service, () -> attachments, () -> 40);
+
+        assertEquals(DocumentProcessing.Phase.QUEUED, processing.status(ROOT).phase());
+        assertEquals(List.of(reading.id()),
+                service.statusOfRootWithout(ROOT, DocumentProcessing.NOT_READING).stream().map(DocumentJob::id).toList());
     }
 }

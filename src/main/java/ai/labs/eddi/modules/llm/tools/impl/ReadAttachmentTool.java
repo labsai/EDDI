@@ -7,8 +7,17 @@ package ai.labs.eddi.modules.llm.tools.impl;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
+import ai.labs.eddi.utils.StringUtilities;
+import ai.labs.eddi.engine.documents.DocumentCard;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
+import ai.labs.eddi.engine.memory.AttachmentListings;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.UnicodeText;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -16,8 +25,15 @@ import org.jboss.logging.Logger;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 /**
  * Built-in LLM tool for reading the current conversation's uploaded attachments
@@ -46,50 +62,89 @@ public class ReadAttachmentTool {
      */
     static final long MAX_READ_BYTES = 32L * 1024 * 1024;
 
+    /** The answer while the store cannot say which files are withheld. */
+    static final String WITHHELD_UNKNOWN = "Which files of this conversation may be read could not be checked just now, "
+            + "so none was listed or read. Try again.";
+
+    private static final String AWAY = StringUtilities.endSentence(StoredFileProblem.UNREACHABLE.sentence());
+
     private final IAttachmentStore attachmentStore;
     private final AttachmentTextExtractor textExtractor;
     private final String conversationId;
-    private final Set<String> withheldRefs;
-    private final Supplier<ConversationListing> listing;
+    private final Supplier<WithheldFiles> withheldFiles;
+    private final IConversationMemory memory;
+    /**
+     * {@code eddi.attachments.max-size-bytes}: a PDF larger than this is answered
+     * with its card instead of being loaded.
+     */
+    private long memoryGuardBytes = DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+    /** Whether the agent has the document tools, which the card then names. */
+    private boolean documentTools;
+    private UnaryOperator<String> endedJob = root -> null;
+    private BooleanSupplier filesCanBeHandedOn = () -> false;
 
+    /** For a conversation of which nothing is recorded or withheld (tests). */
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
             String conversationId) {
-        this(attachmentStore, textExtractor, conversationId, Set.of());
+        this(attachmentStore, textExtractor, new ConversationMemory(conversationId, null, null, null), () -> new WithheldFiles(Set.of(), false));
     }
 
     /**
-     * @param withheldRefs
-     *            storage references never listed nor read — the files of turns an
-     *            input guardrail refused
+     * @param memory
+     *            the conversation: its listing ({@link AttachmentListings}) has the
+     *            parts recorded on its steps, and keeps the conversation's numbers
+     * @param withheldFiles
+     *            the storage references never listed nor read — the files of turns
+     *            an input guardrail refused. Asked on every call; while it is
+     *            {@link WithheldFiles#unresolved}, nothing is listed or read
      */
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
-            String conversationId, Set<String> withheldRefs) {
-        this(attachmentStore, textExtractor, conversationId, withheldRefs, null);
-    }
-
-    /**
-     * @param withheldRefs
-     *            storage references never listed nor read — the files of turns an
-     *            input guardrail refused
-     * @param listing
-     *            builds the conversation's {@link ConversationListing} on each
-     *            {@code listAttachments} call, so that parts recorded earlier in
-     *            the turn ({@code readDocumentUnit}) are listed; {@code null} lists
-     *            the roots only
-     */
-    public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
-            String conversationId, Set<String> withheldRefs, Supplier<ConversationListing> listing) {
+            IConversationMemory memory, Supplier<WithheldFiles> withheldFiles) {
         this.attachmentStore = attachmentStore;
         this.textExtractor = textExtractor;
-        this.conversationId = conversationId;
-        this.withheldRefs = withheldRefs != null ? Set.copyOf(withheldRefs) : Set.of();
-        this.listing = listing != null
-                ? listing
-                : () -> ConversationListing.of(this.conversationId, this.attachmentStore, this.withheldRefs, List.of());
+        this.memory = Objects.requireNonNull(memory, "memory");
+        this.conversationId = memory.getConversationId();
+        this.withheldFiles = Objects.requireNonNull(withheldFiles, "withheldFiles");
+    }
+
+    /**
+     * How a file too large to load is answered: its card, naming the document tools
+     * when the agent has them, else the fixed "too large" note. Returns this tool.
+     *
+     * @param memoryGuardBytes
+     *            {@code eddi.attachments.max-size-bytes}; not positive keeps the
+     *            default
+     */
+    public ReadAttachmentTool withLargeDocuments(long memoryGuardBytes, boolean documentTools) {
+        if (memoryGuardBytes > 0) {
+            this.memoryGuardBytes = memoryGuardBytes;
+        }
+        this.documentTools = documentTools;
+        return this;
+    }
+
+    /**
+     * How the background job that reads a PDF too large to load ended when it
+     * brought no result ({@code DocumentProcessing#ended}), else {@code null}: the
+     * card says it. Returns this tool.
+     */
+    public ReadAttachmentTool withEndedJobs(UnaryOperator<String> endedJob) {
+        this.endedJob = endedJob != null ? endedJob : root -> null;
+        return this;
+    }
+
+    /**
+     * Whether this task can hand a file to another agent this turn
+     * ({@code FileHandOn}): only then does {@code listAttachments} offer it. Read
+     * at each call. Returns this tool.
+     */
+    public ReadAttachmentTool withFileHandOn(BooleanSupplier filesCanBeHandedOn) {
+        this.filesCanBeHandedOn = filesCanBeHandedOn != null ? filesCanBeHandedOn : () -> false;
+        return this;
     }
 
     /** The conversation's attachments, minus the withheld ones. */
-    private List<Attachment> accessible() {
+    private List<Attachment> accessible(Set<String> withheldRefs) {
         List<Attachment> attachments = attachmentStore.listAccessible(conversationId);
         if (withheldRefs.isEmpty()) {
             return attachments;
@@ -97,48 +152,86 @@ public class ReadAttachmentTool {
         return attachments.stream().filter(a -> !withheldRefs.contains(a.storageRef())).toList();
     }
 
-    @Tool("Lists the files attached to this conversation. Returns each attachment's name, type and size. "
+    @Tool("Lists the files attached to this conversation. Returns each attachment's number, name, type and size; a file keeps "
+            + "its number for the whole conversation. "
             + "Use this to discover what is available before calling readAttachment.")
     public String listAttachments() {
         // The conversation's listing: its files (owned or granted, minus withheld
         // ones) and the parts of them recorded on its steps, numbered as every tool
         // that takes a file name or number counts them.
-        List<ConversationListing.Entry> entries = listing.get().entries();
+        WithheldFiles withheld = withheldFiles.get();
+        if (withheld.unresolved()) {
+            return WITHHELD_UNKNOWN;
+        }
+        ConversationListing listed = AttachmentListings.current(memory, attachmentStore, withheld.refs());
+        SortedMap<Integer, ConversationListing.Entry> entries = listed.numbered();
         if (entries.isEmpty()) {
-            return "No attachments are available in this conversation.";
+            return listed.incomplete()
+                    ? "Could not list the attachments of this conversation: " + AWAY
+                    : "No attachments are available in this conversation.";
         }
         StringBuilder sb = new StringBuilder("Attachments in this conversation:\n");
-        int number = 0;
-        for (ConversationListing.Entry e : entries) {
-            sb.append(++number).append(". ").append(e.displayName());
-            if (e.derived()) {
+        // Handing on is offered only when this task has converseWithAgent with files.
+        boolean handOn = filesCanBeHandedOn.getAsBoolean();
+        for (Map.Entry<Integer, ConversationListing.Entry> numbered : entries.entrySet()) {
+            ConversationListing.Entry e = numbered.getValue();
+            sb.append(numbered.getKey()).append(". ").append(e.displayName());
+            if (e.derived() && isImage(e.mimeType())) {
+                // A figure extractDocumentImages recorded: no tool reads it as text. It is
+                // shown to a model on a delegate's turn or a later turn of this one.
+                sb.append(" [image from a file of this conversation (").append(e.mimeType()).append("); no tool reads it as text")
+                        .append(handOn ? ": hand it to another agent by this name; it" : "; it")
+                        .append(" may be shown to you on a later turn]\n");
+            } else if (e.derived()) {
                 // A recorded part: its label and pages are in its name. No reference: it
                 // is the source file's, which has its own line.
                 sb.append(" [part of a file of this conversation (").append(e.mimeType())
-                        .append("); read it with readDocumentUnit, or hand it to another agent by this name]\n");
+                        .append("); read it with readDocumentUnit").append(handOn ? ", or hand it to another agent by this name" : "")
+                        .append("]\n");
             } else {
-                sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]")
-                        .append(" ref=").append(e.selector().storageRef()).append("\n");
+                // No reference: a model names files (share rule 1); the number resolves a
+                // name two files share.
+                sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]\n");
             }
+        }
+        if (listed.incomplete()) {
+            sb.append("Parts recorded earlier are missing from this list: ").append(AWAY).append('\n');
         }
         return sb.toString();
     }
 
-    @Tool("Reads the text content of one attachment in this conversation. Identify it by file name or "
-            + "reference. For PDFs, pass a 1-based page number to read just that page, or 0 for the whole "
+    @Tool("Reads the text content of one attachment in this conversation. Identify it by file name or by the "
+            + "number listAttachments shows. For PDFs, pass a 1-based page number to read just that page, or 0 for the whole "
             + "document. Returns extracted text, or a note if the attachment has no extractable text.")
     public String readAttachment(
-                                 @P("The attachment's file name or storage reference") String nameOrRef,
+                                 @P("The attachment's file name, or the number listAttachments shows for it") String nameOrRef,
                                  @P("For PDFs: 1-based page to read, or 0 for the whole document. Ignored for other types.") int page) {
 
-        Attachment match = resolve(nameOrRef);
+        WithheldFiles withheld = withheldFiles.get();
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: none is read.
+            return WITHHELD_UNKNOWN;
+        }
+        Lookup lookup = resolve(nameOrRef, withheld.refs());
+        if (lookup.refusal() != null) {
+            return lookup.refusal();
+        }
+        Attachment match = lookup.match();
         if (match == null) {
             return "No attachment named '" + nameOrRef + "' was found in this conversation. "
                     + "Call listAttachments to see what is available.";
         }
+        String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
+        boolean pdf = mime.startsWith("application/pdf");
+        if (pdf && match.sizeBytes() > memoryGuardBytes) {
+            // A PDF too large to load: the card, without reading a byte of the file — the
+            // same answer the forwarder gives it. Other files keep the streamed read up
+            // to MAX_READ_BYTES below.
+            return largeCard(match, mime);
+        }
         try {
             byte[] bytes = IAttachmentStore.loadUpTo(attachmentStore, match.storageRef(), conversationId, MAX_READ_BYTES);
-            String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
 
             String text;
             if (mime.startsWith("application/pdf") && page > 0) {
@@ -165,55 +258,145 @@ public class ReadAttachmentTool {
                 return "Attachment '" + display(match) + "' contains no extractable text.";
             }
             return "Content of '" + display(match) + "' (" + match.mimeType() + "):\n" + text;
-        } catch (IAttachmentStore.AttachmentStoreException e) {
+        } catch (IAttachmentStore.AttachmentTooLargeForMemoryException e) {
+            // Too large to read whole after all: above this tool's own read cap
+            // (MAX_READ_BYTES), as the store measures it. A PDF gets its card; any other
+            // file the refusal below.
+            if (pdf) {
+                return largeCard(match, mime);
+            }
             LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            Optional<StoredFileProblem> known = StoredFileProblem.of(e);
+            if (known.isEmpty() && e instanceof RuntimeException) {
+                LOGGER.warnf("readAttachment could not read a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
+                        e.getClass().getSimpleName());
+            } else {
+                LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
+            }
+            return "Could not read attachment '" + nameOrRef + "': "
+                    + known.map(problem -> StringUtilities.endSentence(problem.sentence()))
+                            .orElseGet(() -> e instanceof IAttachmentStore.AttachmentStoreException ? e.getMessage() : "it could not be read.");
         } catch (AttachmentExtractionException e) {
             LOGGER.debugf("readAttachment extraction failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not extract text from '" + display(match) + "': " + e.getMessage();
         }
     }
 
-    private Attachment resolve(String nameOrRef) {
+    /**
+     * The card of a file too large to load: for a PDF and an agent with the
+     * document tools, the card that names them, and why the job that reads the file
+     * ended without a result; otherwise the fixed note.
+     */
+    private String largeCard(Attachment match, String mime) {
+        boolean tools = documentTools && mime.startsWith("application/pdf");
+        String ended = tools ? endedJob.apply(match.storageRef()) : null;
+        return DocumentCard.of(display(match), match.mimeType(), match.sizeBytes()).tools(tools)
+                .state(ended != null ? StringUtilities.endSentence(ended) : null).text();
+    }
+
+    /**
+     * What the model's argument names: a file, or why none was picked
+     * ({@code refusal}); both {@code null} when nothing matches.
+     */
+    private record Lookup(Attachment match, String refusal) {
+    }
+
+    /**
+     * An exact storage reference, then a file name as the listing shows it (exact,
+     * then ignoring case), then a number of the conversation's numbering
+     * ({@link AttachmentListings}). A name several files share is refused with
+     * their numbers, never answered with the first of them; a number whose file is
+     * gone is refused, never answered with another file; a text that names one file
+     * and numbers another is refused ({@link ConversationListing#nameNumberClash}).
+     */
+    private Lookup resolve(String nameOrRef, Set<String> withheldRefs) {
         if (nameOrRef == null || nameOrRef.isBlank()) {
-            return null;
+            return new Lookup(null, null);
         }
-        List<Attachment> attachments = accessible();
-        // Prefer an exact storageRef match, then an exact file-name match, then
-        // case-insensitive name.
+        List<Attachment> attachments;
+        try {
+            attachments = accessible(withheldRefs);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("readAttachment could not list the attachments of conversation '%s': %s", LogSanitizer.sanitize(conversationId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return away(nameOrRef);
+        }
         for (Attachment a : attachments) {
             if (nameOrRef.equals(a.storageRef())) {
-                return a;
+                return new Lookup(a, null);
             }
         }
-        for (Attachment a : attachments) {
-            if (nameOrRef.equals(a.filename())) {
-                return a;
+        // The listing shows a file name with its surrounding white space removed, so
+        // both sides are compared the same way.
+        String wanted = UnicodeText.asKnown(attachments.stream().map(Attachment::filename).filter(Objects::nonNull).map(String::strip).toList(),
+                nameOrRef.strip());
+        List<Attachment> named = attachments.stream().filter(a -> a.filename() != null && wanted.equals(a.filename().strip())).toList();
+        if (named.isEmpty()) {
+            named = attachments.stream().filter(a -> a.filename() != null && UnicodeText.equalsIgnoreCase(a.filename().strip(), wanted)).toList();
+        }
+        if (!named.isEmpty() && wanted.chars().allMatch(Character::isDigit)) {
+            Optional<String> clash = AttachmentListings.current(memory, attachmentStore, withheldRefs)
+                    .nameNumberClash(wanted, named.stream().map(Attachment::storageRef).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                return new Lookup(null, "No file was read: " + clash.get());
             }
         }
-        for (Attachment a : attachments) {
-            if (a.filename() != null && a.filename().equalsIgnoreCase(nameOrRef)) {
-                return a;
-            }
+        if (named.size() > 1) {
+            return new Lookup(null, ambiguity(wanted, named, withheldRefs));
+        }
+        if (named.size() == 1) {
+            return new Lookup(named.get(0), null);
         }
         // The number listAttachments shows; a recorded part's number reads its file.
-        String number = nameOrRef.strip();
-        if (!number.isEmpty() && number.length() <= 9 && number.chars().allMatch(Character::isDigit)) {
-            List<ConversationListing.Entry> entries = listing.get().entries();
-            int n = Integer.parseInt(number);
-            if (n >= 1 && n <= entries.size()) {
-                String root = entries.get(n - 1).rootRef();
-                for (Attachment a : attachments) {
-                    if (a.storageRef().equals(root)) {
-                        return a;
-                    }
-                }
-            }
+        ConversationListing listed = AttachmentListings.current(memory, attachmentStore, withheldRefs);
+        ConversationListing.Numbered numbered = listed.byNumber(wanted).orElse(null);
+        boolean number = wanted.length() <= 9 && wanted.chars().allMatch(Character::isDigit);
+        if (listed.incomplete() && number && (numbered == null || numbered.entry() == null)) {
+            // Not listed is not gone while the store does not answer.
+            return away(nameOrRef);
         }
-        return null;
+        if (numbered == null) {
+            return new Lookup(null, null);
+        }
+        Attachment file = numbered.entry() == null
+                ? null
+                : attachments.stream().filter(a -> a.storageRef().equals(numbered.entry().rootRef())).findFirst().orElse(null);
+        return file != null ? new Lookup(file, null) : new Lookup(null, "No file was read: " + numbered.gone());
+    }
+
+    /** While the store does not say which files there are, none is "not found". */
+    private static Lookup away(String nameOrRef) {
+        return new Lookup(null, "Could not read attachment '" + nameOrRef + "': " + AWAY);
+    }
+
+    /**
+     * The refusal for a name several files share. A number that is itself a file
+     * name is not offered: it would be refused as unclear.
+     */
+    private String ambiguity(String wanted, List<Attachment> named, Set<String> withheldRefs) {
+        ConversationListing listing = AttachmentListings.current(memory, attachmentStore, withheldRefs);
+        List<ConversationListing.Entry> files = listing.entries().stream()
+                .filter(e -> !e.derived() && named.stream().anyMatch(a -> a.storageRef().equals(e.rootRef()))).toList();
+        String refusal = "'" + wanted + "' is ambiguous: " + named.size() + " files have this name";
+        if (listing.numbersOf(files).isEmpty()) {
+            return refusal + ". Call listAttachments and use the number of the one you want.";
+        }
+        List<String> displayNames = listing.displayNames();
+        List<String> candidates = files.stream().filter(e -> !displayNames.contains(String.valueOf(listing.numberOf(e))))
+                .map(e -> listing.numberOf(e) + ": " + e.mimeType() + ", " + e.sizeBytes() + " bytes").toList();
+        return refusal
+                + (candidates.isEmpty()
+                        ? "; they cannot be told apart here, so ask the user to rename one."
+                        : ". Call readAttachment with the number of the one you want (" + String.join("; ", candidates) + ").");
     }
 
     private static String display(Attachment a) {
         return a.filename() != null ? a.filename() : a.storageRef();
+    }
+
+    private static boolean isImage(String mimeType) {
+        return mimeType != null && mimeType.strip().toLowerCase(Locale.ROOT).startsWith("image/");
     }
 }

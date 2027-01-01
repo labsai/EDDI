@@ -81,7 +81,13 @@ public record EmailChannelSettings(
         List<String> replyAllowedRecipients,
         int maxReplyRecipients,
         List<String> listAddresses,
-        EmailControl emailControl) {
+        EmailControl emailControl,
+        String mailbox,
+        String canaryMailbox,
+        List<String> trustedBounceDomains,
+        boolean requireSignedRecipient,
+        List<String> acceptedRecipients,
+        int maxTurnsPerDay) {
 
     /** The channel type this applies to. */
     public static final String CHANNEL_TYPE = "email";
@@ -126,13 +132,53 @@ public record EmailChannelSettings(
     public static final String KEY_REPLY_ALLOWED_RECIPIENTS = "replyAllowedRecipients";
     public static final String KEY_MAX_REPLY_RECIPIENTS = "maxReplyRecipients";
     public static final String KEY_LIST_ADDRESSES = "listAddresses";
+    /**
+     * Graph only: the mailbox to read, as a user principal name or object id;
+     * defaults to {@code address}.
+     */
+    public static final String KEY_MAILBOX = "mailbox";
+    /**
+     * Graph only: a mailbox the app must <em>not</em> be able to read. Save-time
+     * validation reads it and warns when that succeeds (integrations plan §10).
+     */
+    public static final String KEY_CANARY_MAILBOX = "canaryMailbox";
+
+    /**
+     * Domains whose delivery reports are believed, besides the recipient's own and
+     * the mailbox's provider: a relay or a filtering service that writes the
+     * reports itself.
+     */
+    public static final String KEY_TRUSTED_BOUNCE_DOMAINS = "trustedBounceDomains";
+    /**
+     * Whether an authenticated mail runs only when the {@code To} or {@code Cc} its
+     * signature covers names this integration (or one of
+     * {@link #KEY_ACCEPTED_RECIPIENTS}).
+     */
+    public static final String KEY_REQUIRE_SIGNED_RECIPIENT = "requireSignedRecipient";
+    /**
+     * Addresses that stand for this integration in {@code To} or {@code Cc} without
+     * being its own: a mailing list or a forwarding address that delivers here.
+     */
+    public static final String KEY_ACCEPTED_RECIPIENTS = "acceptedRecipients";
+    /** Turns all senders together may start per UTC day; 0 is no limit. */
+    public static final String KEY_MAX_TURNS_PER_DAY = "maxTurnsPerDay";
 
     /** Every key both modes read. */
     public static final Set<String> COMMON_KEYS = Set.of(KEY_MODE, KEY_TRANSPORT, KEY_CONNECTION, KEY_HOST, KEY_PORT, KEY_ADDRESS, KEY_FOLDER,
             KEY_PROCESSED_ACTION, KEY_POLL_SECONDS, KEY_REQUIRE_AUTHENTICATION, KEY_SENDER_ALLOWLIST, KEY_SENDER_BLOCKLIST, KEY_IDENTITY_MODE,
             KEY_ATTACHMENTS, KEY_ATTACHMENT_MIME_TYPES, KEY_MAX_MESSAGE_BYTES, KEY_STRIP_QUOTED_HISTORY, KEY_INPUT_TEMPLATE,
             KEY_MAX_TURNS_PER_SENDER_PER_DAY, KEY_DAILY_COST_BUDGET_USD, KEY_OWNER_NOTIFY_ADDRESSES, KEY_OWNER_DIGEST, KEY_SMTP_HOST, KEY_SMTP_PORT,
-            KEY_FROM_NAME, KEY_ACT_WHEN, KEY_ALIASES);
+            KEY_FROM_NAME, KEY_ACT_WHEN, KEY_ALIASES, KEY_MAILBOX, KEY_CANARY_MAILBOX, KEY_TRUSTED_BOUNCE_DOMAINS, KEY_REQUIRE_SIGNED_RECIPIENT,
+            KEY_ACCEPTED_RECIPIENTS, KEY_MAX_TURNS_PER_DAY);
+
+    /**
+     * Keys only the IMAP transport reads: refused with a value on a Graph
+     * integration, which has no host, port or SMTP relay.
+     */
+    public static final Set<String> IMAP_ONLY_KEYS = Set.of(KEY_HOST, KEY_PORT, KEY_SMTP_HOST, KEY_SMTP_PORT);
+
+    /** Keys only the Graph transport reads. */
+    public static final Set<String> GRAPH_ONLY_KEYS = Set.of(KEY_MAILBOX, KEY_CANARY_MAILBOX);
 
     /**
      * Keys only trigger mode reads: a conversation always threads, so
@@ -182,8 +228,15 @@ public record EmailChannelSettings(
      */
     public static final int MAX_REPLY_RECIPIENT_PATTERNS = 50;
 
-    /** The only transport of this phase. */
+    /** IMAP in, SMTP out. */
     public static final String TRANSPORT_IMAP = "imap";
+    /**
+     * Microsoft Graph: delta in, MIME {@code sendMail} out (email plan Phase 4).
+     */
+    public static final String TRANSPORT_GRAPH = "graph";
+    /** Every transport, in the order the messages list them. */
+    public static final List<String> TRANSPORTS = List.of(TRANSPORT_IMAP, TRANSPORT_GRAPH);
+    private static final Pattern OBJECT_ID = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
     public static final int DEFAULT_PORT = 993;
     public static final int STARTTLS_PORT = 143;
@@ -196,6 +249,15 @@ public record EmailChannelSettings(
     public static final long MAX_MAX_MESSAGE_BYTES = 50L * 1024 * 1024;
     public static final int DEFAULT_MAX_TURNS_PER_SENDER_PER_DAY = 50;
     public static final int MAX_MAX_TURNS_PER_SENDER_PER_DAY = 100_000;
+    /**
+     * {@code maxTurnsPerDay} of a conversation-mode integration that answers any
+     * sender (an empty allowlist) and names none: the per-sender cap alone bounds
+     * nothing there, since senders are free to make.
+     */
+    public static final int DEFAULT_OPEN_MAX_TURNS_PER_DAY = 1000;
+    public static final int MAX_MAX_TURNS_PER_DAY = 1_000_000;
+    public static final int MAX_TRUSTED_BOUNCE_DOMAINS = 20;
+    public static final int MAX_ACCEPTED_RECIPIENTS = 50;
     public static final int MAX_INPUT_TEMPLATE_LENGTH = 4000;
     public static final int MAX_FOLDER_LENGTH = 200;
     public static final int MAX_LIST_ENTRIES = 200;
@@ -454,6 +516,19 @@ public record EmailChannelSettings(
         return mode == Mode.CONVERSATION;
     }
 
+    /** Whether the Graph transport serves this integration. */
+    public boolean usesGraph() {
+        return TRANSPORT_GRAPH.equals(transport);
+    }
+
+    /**
+     * The mailbox a Graph integration reads and sends as: {@code mailbox}, else
+     * {@code address}.
+     */
+    public String graphMailbox() {
+        return mailbox != null ? mailbox : address;
+    }
+
     /**
      * Whether the integration has an SMTP relay at all ({@code smtpHost} set):
      * always in conversation mode, optional in trigger mode, where only the
@@ -469,6 +544,15 @@ public record EmailChannelSettings(
     public EmailControl.SignMode smimeSign() {
         EmailControl.Smime smime = emailControl == null ? null : emailControl.getSmime();
         return smime == null || smime.getSign() == null ? EmailControl.SignMode.TRUE : smime.getSign();
+    }
+
+    /**
+     * Whether the configuration names {@code emailControl.smime.sign} itself,
+     * rather than leaving it to the default.
+     */
+    boolean smimeSignSet() {
+        EmailControl.Smime smime = emailControl == null ? null : emailControl.getSmime();
+        return smime != null && smime.getSign() != null;
     }
 
     /**
@@ -758,7 +842,48 @@ public record EmailChannelSettings(
                 conversation ? effectiveAudience(pc) : ReplyAudience.SENDER, list(pc.get(KEY_REPLY_ALLOWED_RECIPIENTS)),
                 (int) Math.max(1, Math.min(MAX_MAX_REPLY_RECIPIENTS, longValue(pc.get(KEY_MAX_REPLY_RECIPIENTS), DEFAULT_MAX_REPLY_RECIPIENTS))),
                 list(pc.get(KEY_LIST_ADDRESSES)),
-                emailControl == null ? new EmailControl() : emailControl);
+                emailControl == null ? new EmailControl() : emailControl, mailboxValue(pc.get(KEY_MAILBOX)),
+                mailboxValue(pc.get(KEY_CANARY_MAILBOX)), bounceDomains(list(pc.get(KEY_TRUSTED_BOUNCE_DOMAINS))),
+                bool(pc.get(KEY_REQUIRE_SIGNED_RECIPIENT), false),
+                normalizedAddresses(list(pc.get(KEY_ACCEPTED_RECIPIENTS)), normalizedAddress),
+                (int) Math.max(0, longValue(pc.get(KEY_MAX_TURNS_PER_DAY),
+                        conversation && list(pc.get(KEY_SENDER_ALLOWLIST)).isEmpty() ? DEFAULT_OPEN_MAX_TURNS_PER_DAY : 0)));
+    }
+
+    private static List<String> bounceDomains(List<String> entries) {
+        List<String> domains = new ArrayList<>();
+        for (String entry : entries) {
+            try {
+                domains.add(AddressNormalizer.normalizeDomain(entry));
+            } catch (IllegalArgumentException e) {
+                // validate() reports it; read as absent, which believes fewer reports.
+            }
+        }
+        return List.copyOf(domains);
+    }
+
+    /**
+     * Whether {@link #maxTurnsPerDay()} is the default an open mailbox gets rather
+     * than a number an author wrote.
+     */
+    public static boolean usesDefaultMaxTurnsPerDay(Map<String, String> platformConfig) {
+        return platformConfig != null && blankToNull(platformConfig.get(KEY_MAX_TURNS_PER_DAY)) == null
+                && from(platformConfig).maxTurnsPerDay() > 0;
+    }
+
+    /**
+     * A mailbox reference as Graph takes it: an object id kept as is, an address
+     * normalised; null for blank or neither.
+     */
+    static String mailboxValue(String value) {
+        String trimmed = blankToNull(value);
+        if (trimmed == null) {
+            return null;
+        }
+        if (OBJECT_ID.matcher(trimmed).matches()) {
+            return trimmed.toLowerCase(Locale.ROOT);
+        }
+        return AddressNormalizer.tryNormalize(trimmed).orElse(null);
     }
 
     /**
@@ -839,8 +964,8 @@ public record EmailChannelSettings(
         if (at <= 0 || candidateAt <= 0 || !candidate.substring(candidateAt).equalsIgnoreCase(base.substring(at))) {
             return false;
         }
-        String local = base.substring(0, at).toLowerCase(Locale.ROOT);
-        String candidateLocal = candidate.substring(0, candidateAt).toLowerCase(Locale.ROOT);
+        String local = AddressNormalizer.lowerCase(base.substring(0, at));
+        String candidateLocal = AddressNormalizer.lowerCase(candidate.substring(0, candidateAt));
         return candidateLocal.startsWith(local + "+") && candidateLocal.length() > local.length() + 1;
     }
 
@@ -887,27 +1012,43 @@ public record EmailChannelSettings(
 
         String transport = blankToNull(pc.get(KEY_TRANSPORT));
         if (transport == null) {
-            errors.add("An email integration requires platformConfig.transport ('imap').");
-        } else if (!TRANSPORT_IMAP.equalsIgnoreCase(transport)) {
-            errors.add("Unknown platformConfig.transport '" + transport + "'. Supported: imap.");
+            errors.add("An email integration requires platformConfig.transport ('imap' or 'graph').");
+        } else if (!TRANSPORTS.contains(transport.toLowerCase(Locale.ROOT))) {
+            errors.add("Unknown platformConfig.transport '" + transport + "'. Supported: imap, graph.");
         }
+        boolean graph = TRANSPORT_GRAPH.equalsIgnoreCase(transport);
+        boolean imap = TRANSPORT_IMAP.equalsIgnoreCase(transport);
 
         String connection = blankToNull(pc.get(KEY_CONNECTION));
         if (connection == null) {
-            errors.add("An email integration requires platformConfig.connection: the name of an EDDI connection "
-                    + "(OAUTH2_CLIENT_CREDENTIALS for XOAUTH2, or BASIC with an app password).");
+            errors.add(graph
+                    ? "An email integration requires platformConfig.connection: the name of an OAUTH2_CLIENT_CREDENTIALS EDDI connection "
+                            + "to Microsoft Graph (a certificate or a client secret)."
+                    : "An email integration requires platformConfig.connection: the name of an EDDI connection "
+                            + "(OAUTH2_CLIENT_CREDENTIALS for XOAUTH2, or BASIC with an app password).");
         } else if (connectionName(connection) == null) {
             errors.add("platformConfig.connection must be a connection name (letters, digits, '.', '_', '-') or ${connection:<name>}.");
         }
 
-        if (blankToNull(pc.get(KEY_HOST)) == null) {
-            errors.add("An email integration requires platformConfig.host (the IMAP server, e.g. outlook.office365.com).");
-        }
-        String port = blankToNull(pc.get(KEY_PORT));
-        if (port != null) {
-            long value = longValue(port, -1);
-            if (value != DEFAULT_PORT && value != STARTTLS_PORT) {
-                errors.add("platformConfig.port must be 993 (TLS) or 143 (STARTTLS).");
+        if (graph) {
+            validateGraph(errors, pc);
+        } else {
+            if (blankToNull(pc.get(KEY_HOST)) == null) {
+                errors.add("An email integration requires platformConfig.host (the IMAP server, e.g. outlook.office365.com).");
+            }
+            String port = blankToNull(pc.get(KEY_PORT));
+            if (port != null) {
+                long value = longValue(port, -1);
+                if (value != DEFAULT_PORT && value != STARTTLS_PORT) {
+                    errors.add("platformConfig.port must be 993 (TLS) or 143 (STARTTLS).");
+                }
+            }
+            if (imap) {
+                for (String key : GRAPH_ONLY_KEYS) {
+                    if (blankToNull(pc.get(key)) != null) {
+                        errors.add("platformConfig." + key + " belongs to transport 'graph'; remove it, or set transport 'graph'.");
+                    }
+                }
             }
         }
 
@@ -934,7 +1075,7 @@ public record EmailChannelSettings(
             errors.add("platformConfig.requireAuthentication cannot be false in conversation mode: EDDI never answers a sender whose "
                     + "From DKIM and DMARC alignment did not authenticate, because that address may be forged.");
         }
-        validateSmtp(errors, pc, conversation);
+        validateSmtp(errors, pc, conversation, graph);
         if (conversation) {
             validateConversation(errors, pc);
         }
@@ -978,6 +1119,15 @@ public record EmailChannelSettings(
             errors.add("platformConfig.inputTemplate is longer than " + MAX_INPUT_TEMPLATE_LENGTH + " characters.");
         }
         rangeCheck(errors, pc, KEY_MAX_TURNS_PER_SENDER_PER_DAY, 0, MAX_MAX_TURNS_PER_SENDER_PER_DAY);
+        rangeCheck(errors, pc, KEY_MAX_TURNS_PER_DAY, 0, MAX_MAX_TURNS_PER_DAY);
+        validateSignedRecipient(errors, pc, conversation);
+        List<String> bounceDomains = list(pc.get(KEY_TRUSTED_BOUNCE_DOMAINS));
+        if (bounceDomains.size() > MAX_TRUSTED_BOUNCE_DOMAINS) {
+            errors.add("platformConfig.trustedBounceDomains holds at most " + MAX_TRUSTED_BOUNCE_DOMAINS + " domains.");
+        }
+        if (bounceDomains(bounceDomains).size() != bounceDomains.size()) {
+            errors.add("platformConfig.trustedBounceDomains entries must be domain names, e.g. relay.example.com.");
+        }
         String budget = blankToNull(pc.get(KEY_DAILY_COST_BUDGET_USD));
         if (budget != null) {
             try {
@@ -1023,16 +1173,52 @@ public record EmailChannelSettings(
     }
 
     /**
+     * Graph: no host, port or SMTP relay (replies go through {@code sendMail}),
+     * processed mail is moved, and the mailbox and canary are an address or an
+     * object id.
+     */
+    private static void validateGraph(List<String> errors, Map<String, String> pc) {
+        for (String key : IMAP_ONLY_KEYS) {
+            if (blankToNull(pc.get(key)) != null) {
+                errors.add("platformConfig." + key + " belongs to transport 'imap'. A Graph integration reads and sends through "
+                        + "Microsoft Graph; remove the key.");
+            }
+        }
+        String processed = blankToNull(pc.get(KEY_PROCESSED_ACTION));
+        if (processed == null || !processed.toLowerCase(Locale.ROOT).startsWith(EmailProcessedAction.MOVE_PREFIX)) {
+            errors.add("Transport 'graph' requires platformConfig.processedAction 'move:<folder>' (e.g. move:EDDI Processed). Graph mail "
+                    + "is never flagged, marked as read or deleted by EDDI.");
+        }
+        String mailbox = blankToNull(pc.get(KEY_MAILBOX));
+        if (mailbox != null && mailboxValue(mailbox) == null) {
+            errors.add("platformConfig.mailbox must be the mailbox's address (user principal name) or its Entra object id.");
+        }
+        String canary = blankToNull(pc.get(KEY_CANARY_MAILBOX));
+        if (canary != null) {
+            String canaryValue = mailboxValue(canary);
+            String own = mailbox != null ? mailboxValue(mailbox) : mailboxValue(pc.get(KEY_ADDRESS));
+            if (canaryValue == null) {
+                errors.add("platformConfig.canaryMailbox must be a mailbox address or an Entra object id.");
+            } else if (canaryValue.equals(own)) {
+                errors.add("platformConfig.canaryMailbox must be another mailbox than the one the integration reads: it is the one the "
+                        + "app must not be able to read.");
+            }
+        }
+    }
+
+    /**
      * The SMTP relay: required in conversation mode, optional in trigger mode (only
      * the self-test uses it there). Port and display name are checked in both
-     * modes.
+     * modes. A Graph integration has no relay (its {@code smtpHost} and
+     * {@code smtpPort} are refused by {@link #validateGraph}); its display name
+     * still applies.
      */
-    private static void validateSmtp(List<String> errors, Map<String, String> pc, boolean conversation) {
-        if (conversation && blankToNull(pc.get(KEY_SMTP_HOST)) == null) {
+    private static void validateSmtp(List<String> errors, Map<String, String> pc, boolean conversation, boolean graph) {
+        if (!graph && conversation && blankToNull(pc.get(KEY_SMTP_HOST)) == null) {
             errors.add("Conversation mode requires platformConfig.smtpHost (the SMTP submission server, e.g. smtp.office365.com).");
         }
         String smtpPort = blankToNull(pc.get(KEY_SMTP_PORT));
-        if (smtpPort != null) {
+        if (!graph && smtpPort != null) {
             long value = longValue(smtpPort, -1);
             if (value != SMTP_STARTTLS_PORT && value != SMTP_IMPLICIT_TLS_PORT) {
                 errors.add("platformConfig.smtpPort must be 587 (STARTTLS, required) or 465 (TLS).");
@@ -1114,8 +1300,8 @@ public record EmailChannelSettings(
             refusalAction(errors, "unauthenticated", onRefused.getUnauthenticated());
             String notAddressed = blankToNull(onRefused.getNotAddressed());
             if (notAddressed != null && !EmailControl.OnRefused.DROP.equalsIgnoreCase(notAddressed.trim())) {
-                errors.add("emailControl.onRefused.notAddressed can only be 'drop' for now: holding mail that does not address the "
-                        + "integration needs addressing (email channel v2 phase 3), which this version does not have.");
+                errors.add("emailControl.onRefused.notAddressed can only be 'drop': mail refused not_addressed (actWhen: addressed) "
+                        + "cannot be held for review in this version. Leave it out or set 'drop'.");
             }
         }
         EmailControl.Review review = emailControl.getReview();
@@ -1233,6 +1419,23 @@ public record EmailChannelSettings(
         }
     }
 
+    private static void validateSignedRecipient(List<String> errors, Map<String, String> pc, boolean conversation) {
+        booleanCheck(errors, pc, KEY_REQUIRE_SIGNED_RECIPIENT);
+        if (!conversation && bool(pc.get(KEY_REQUIRE_SIGNED_RECIPIENT), false) && !bool(pc.get(KEY_REQUIRE_AUTHENTICATION), true)) {
+            errors.add("platformConfig.requireSignedRecipient needs requireAuthentication: without a signature there is no signed To or Cc "
+                    + "to look at. Switch requireAuthentication on, or requireSignedRecipient off.");
+        }
+        List<String> accepted = list(pc.get(KEY_ACCEPTED_RECIPIENTS));
+        if (accepted.size() > MAX_ACCEPTED_RECIPIENTS) {
+            errors.add("platformConfig.acceptedRecipients holds at most " + MAX_ACCEPTED_RECIPIENTS + " addresses.");
+        }
+        for (int i = 0; i < accepted.size(); i++) {
+            if (accepted.get(i).indexOf('*') >= 0 || AddressNormalizer.tryNormalize(accepted.get(i)).isEmpty()) {
+                errors.add("platformConfig.acceptedRecipients entry " + (i + 1) + " is not a plain email address (no wildcards).");
+            }
+        }
+    }
+
     private static boolean hasControl(String value) {
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
@@ -1262,6 +1465,9 @@ public record EmailChannelSettings(
             warnings.add(WARNING_ALLOWLIST_BROAD);
         }
         if (settings.mode() == Mode.CONVERSATION) {
+            if (settings.senderAllowlist().isEmpty() && settings.maxTurnsPerDay() == 0 && settings.dailyCostBudgetUsd() == null) {
+                warnings.add(WARNING_OPEN_WITHOUT_DAILY_LIMIT);
+            }
             if (settings.aiDisclosure() == null || settings.aiDisclosure().isBlank()) {
                 warnings.add(WARNING_AI_DISCLOSURE_DISABLED);
             }
@@ -1275,11 +1481,27 @@ public record EmailChannelSettings(
                 warnings.add(WARNING_REPLY_REVIEW_NO_INTERNAL_DOMAINS);
             }
         }
-        if (settings.hasSmtp() && settings.smimeSign() == EmailControl.SignMode.TRUE && settings.smimeConnection() == null) {
+        if (settings.usesGraph() && settings.canaryMailbox() == null) {
+            warnings.add(WARNING_GRAPH_NO_CANARY);
+        }
+        if (settings.hasSmtp() && settings.smimeSignSet() && settings.smimeSign() == EmailControl.SignMode.TRUE
+                && settings.smimeConnection() == null) {
             warnings.add(WARNING_SMIME_NO_CERTIFICATE);
+        }
+        if (settings.actWhen() == ActWhen.ADDRESSED) {
+            warnings.add(WARNING_ADDRESSED_NEEDS_SIGNED_TO);
         }
         return warnings;
     }
+
+    /**
+     * {@code actWhen: addressed} is set. For an authenticated mail only the
+     * {@code To} instances its DKIM signature covers count, so a first mail to the
+     * mailbox from a sender whose provider leaves {@code To} out of {@code h=} is
+     * not addressed and is refused {@code not_addressed}, unanswered — it needs a
+     * mention, or to be a reply to the integration's own mail.
+     */
+    public static final String WARNING_ADDRESSED_NEEDS_SIGNED_TO = "email.addressed-needs-signed-to";
 
     /**
      * Signing is on ({@code emailControl.smime.sign} true, the default) but no
@@ -1307,6 +1529,12 @@ public record EmailChannelSettings(
      * {@code emailControl.smime.minimumKey: "strong"} refuses such a key instead.
      */
     public static final String WARNING_SMIME_WEAK_KEY = "email.smime-weak-key";
+
+    /**
+     * Any sender may start conversations and neither {@code maxTurnsPerDay} nor
+     * {@code dailyCostBudgetUsd} bounds what that costs in a day.
+     */
+    public static final String WARNING_OPEN_WITHOUT_DAILY_LIMIT = "email.open-without-daily-limit";
 
     /**
      * Replies no longer say an AI wrote them ({@code aiDisclosure} emptied) — see
@@ -1346,6 +1574,29 @@ public record EmailChannelSettings(
     /** An agent the integration targets has tools and no tool approvals. */
     public static final String WARNING_TOOLS_WITHOUT_APPROVALS = "email.tools-without-approvals";
     /**
+     * Graph: the app could read {@code canaryMailbox}, so its mail permission is
+     * not scoped to the integration's mailbox (a leftover Entra {@code Mail.*}
+     * consent, or an RBAC change not applied yet — up to 2 hours).
+     */
+    public static final String WARNING_GRAPH_CANARY_READABLE = "email.graph-canary-readable";
+    /**
+     * Graph: the canary read neither succeeded nor was refused (the mailbox does
+     * not exist, or Graph failed), so the scoping was not tested.
+     */
+    public static final String WARNING_GRAPH_CANARY_UNCHECKED = "email.graph-canary-unchecked";
+    /**
+     * Graph without {@code canaryMailbox}: nothing tests that the app's mail
+     * permission is scoped to this mailbox.
+     */
+    public static final String WARNING_GRAPH_NO_CANARY = "email.graph-no-canary";
+    /**
+     * An agent the integration targets holds an HTTP call that writes to a path the
+     * email escalation guard protects, on a host that is not this deployment. The
+     * guard matches paths whatever the host, so a turn a mail started is refused
+     * that call at run time; the save is not refused for another system's API.
+     */
+    public static final String WARNING_GUARDED_PATH_FOREIGN_HOST = "email.guarded-path-foreign-host";
+    /**
      * A target whose agent can act has {@code approvalPolicy: none}: mail turns run
      * its tools under the agent's own {@code toolApprovals} only (email plan v3
      * §8.1).
@@ -1370,6 +1621,13 @@ public record EmailChannelSettings(
      * /connections/{name}/mailbox-grants/authorize}).
      */
     public static final String WARNING_MAILBOX_NOT_LINKED = "email.mailbox-not-linked";
+    /**
+     * {@code emailControl.sendOut.replyWindow} is longer than
+     * {@code eddi.email.ledger-retention}: an answer is recognised by the
+     * send-out's ledger row, so one that arrives after the row expired is an
+     * ordinary mail.
+     */
+    public static final String WARNING_REPLY_WINDOW_EXCEEDS_RETENTION = "email.reply-window-exceeds-retention";
 
     /**
      * An allowlist entry admits far more than one organisation: a whole public
@@ -1416,6 +1674,21 @@ public record EmailChannelSettings(
         }
         return false;
     }
+
+    /**
+     * A target names {@code consultable} targets, but its agent has no LLM task
+     * that assembles {@code converse_with_agent} (built-in tools on and the tool in
+     * {@code builtInToolsWhitelist}), so a requested consultation can never happen.
+     */
+    public static final String WARNING_CONSULT_NOT_ENABLED = "email.consult-not-enabled";
+
+    /**
+     * A target names {@code consultable} targets whose agent the integration's
+     * owner may not use (own grant or published; an administrator role and team
+     * shares do not count for an email turn), so the consultation is refused at run
+     * time.
+     */
+    public static final String WARNING_CONSULT_OWNER_CANNOT_USE = "email.consult-owner-cannot-use";
 
     /**
      * The bare connection name of {@code name} or {@code ${connection:name}}; null

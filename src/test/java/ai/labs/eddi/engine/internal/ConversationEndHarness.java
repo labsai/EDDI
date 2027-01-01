@@ -99,8 +99,16 @@ public final class ConversationEndHarness {
      * A conversation with one turn, in {@code state}; paused ones carry a bookmark.
      */
     public static String seed(IConversationMemoryStore store, ConversationState state) throws Exception {
+        return seed(store, state, AGENT_ID);
+    }
+
+    /**
+     * As {@link #seed(IConversationMemoryStore, ConversationState)}, for the given
+     * agent.
+     */
+    public static String seed(IConversationMemoryStore store, ConversationState state, String agentId) throws Exception {
         var snapshot = new ConversationMemorySnapshot();
-        snapshot.setAgentId(AGENT_ID);
+        snapshot.setAgentId(agentId);
         snapshot.setAgentVersion(1);
         snapshot.setUserId("user-1");
         snapshot.setConversationState(state);

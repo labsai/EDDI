@@ -173,9 +173,9 @@ export function AccessibleDialog({
 
   return (
     <>
-      {/* Backdrop */}
+      {/* Backdrop. `m-0`: a host's `space-y-*` margin would leave a strip of the page uncovered. */}
       <div
-        className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm"
+        className="fixed inset-0 z-50 m-0 bg-black/50 backdrop-blur-sm"
         onClick={() => {
           if (!editedRef.current) onCloseRef.current();
         }}
@@ -184,7 +184,7 @@ export function AccessibleDialog({
 
       {/* Dialog */}
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        className="fixed inset-0 z-50 m-0 flex items-center justify-center p-4"
         onMouseDown={(e) => {
           pressStartedOutsideRef.current = e.target === e.currentTarget;
         }}

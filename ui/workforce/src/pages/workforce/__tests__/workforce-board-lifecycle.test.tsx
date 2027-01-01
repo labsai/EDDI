@@ -119,6 +119,55 @@ describe("WorkforceBoard — lifecycle", () => {
     useGroupStreamStore.getState().resetStream("grp1");
   });
 
+  it("shows live handoffs, retro and artifact updates only with the discussion they belong to", async () => {
+    server.use(
+      http.post("*/groups/:groupId/conversations/stream", () => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(frame("group_start", { groupConversationId: "gc-live", question: "Ship it?" }));
+            controller.enqueue(
+              frame("team_handoff", { handoffId: "h1", targetGroupId: "grp2", outcome: "FILED", subject: "Fix it" }),
+            );
+            controller.enqueue(frame("retro_recorded", { findings: 1 }));
+            controller.enqueue(frame("artifact_updated", { artifactId: "a1", name: "Plan", version: 1 }));
+            // Never closes: the discussion is still running.
+          },
+        });
+        return new HttpResponse(body, { headers: { "Content-Type": "text/event-stream" } });
+      }),
+      http.get("*/groups/:groupId/conversations/:gcId", ({ params }) =>
+        // Marked, so the test can tell that this document is what is on screen.
+        HttpResponse.json(conversationDoc(String(params.gcId), {
+            delegated: params.gcId === "gc-other",
+            transcript: [
+              {
+                speakerAgentId: "agent1",
+                speakerDisplayName: "Support Agent",
+                content: "Earlier answer",
+                phaseIndex: 0,
+                phaseName: "Initial Opinions",
+                type: "OPINION",
+                timestamp: new Date().toISOString(),
+              },
+            ],
+          })),
+      ),
+    );
+    const router = renderSwitchableBoard("/workforce/grp1?version=1");
+    await startDiscussion();
+    await waitFor(() => expect(router.search).toContain("conversation=gc-live"));
+    await waitFor(() => expect(screen.getAllByTestId("team-handoffs").length).toBeGreaterThan(0));
+
+    // The user reads another discussion while the first one goes on streaming.
+    act(() => router.navigate!("/workforce/grp1?version=1&conversation=gc-other"));
+    await waitFor(() => expect(router.search).toContain("conversation=gc-other"));
+    await waitFor(() => expect(screen.getAllByTestId("delegated-discussion").length).toBeGreaterThan(0));
+    expect(screen.queryByTestId("team-handoffs")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("retro-recorded-summary")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("artifact-updates-summary")).not.toBeInTheDocument();
+    expect(useGroupStreamStore.getState().streams.grp1).toMatchObject({ conversationId: "gc-live", isStreaming: true });
+  });
+
   it("Stop cancels the discussion on the server, not just this tab's connection", async () => {
     openDiscussionStream();
     const cancelled: string[] = [];

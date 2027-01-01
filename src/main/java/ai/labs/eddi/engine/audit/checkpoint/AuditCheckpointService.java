@@ -149,6 +149,14 @@ public class AuditCheckpointService {
      */
     static final int SIGNED_LEAVES_HELD = 8;
 
+    /**
+     * Sends committed checkpoints outside the deployment at the end of every run
+     * ({@link AuditCheckpointPublisher}). Set by CDI; null when a test builds the
+     * service by hand.
+     */
+    @Inject
+    AuditCheckpointPublisher publisher;
+
     /** {@link #MAX_VERIFY_LEAVES}; a field so a test can lower it. */
     long verifyLeafBudget = MAX_VERIFY_LEAVES;
 
@@ -230,9 +238,33 @@ public class AuditCheckpointService {
             LOGGER.warnf("Audit checkpoint run failed; the next run retries: %s", e.getMessage());
             throw e;
         } finally {
-            sample.stop(runTimer);
-            running.set(false);
+            try {
+                sample.stop(runTimer);
+                // Also after an idle or failed run: a delivery that failed before is retried.
+                // The publisher never throws an exception; the inner finally covers an Error.
+                // The pass is bounded (max-per-run, a time budget), and a manual POST waits for
+                // it.
+                if (publisher != null) {
+                    publisher.publishPending(this::publicationRefusal);
+                }
+            } finally {
+                running.set(false);
+            }
         }
+    }
+
+    /**
+     * Whether a stored checkpoint may be published: null when its signature
+     * verifies under this deployment's key and it continues {@code predecessor}
+     * (null for number 0), else what is wrong. The same checks a writer applies to
+     * the head before chaining onto it.
+     */
+    public String publicationRefusal(AuditCheckpoint checkpoint, AuditCheckpoint predecessor) {
+        Verdict signature = checkSignature(checkpoint);
+        if (signature != null) {
+            return signature.status() + ": " + signature.detail();
+        }
+        return checkChain(checkpoint, predecessor);
     }
 
     private void count(String outcome) {

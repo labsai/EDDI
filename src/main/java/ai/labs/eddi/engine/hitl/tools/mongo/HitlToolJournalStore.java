@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.hitl.tools.mongo;
 
+import ai.labs.eddi.engine.org.OrgCollections;
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgLayout;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoWriteException;
@@ -98,8 +101,9 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
         // And the claimedAt TTL that expired EXECUTING claims as well (see below).
         dropIndexIfPresent(UNFILTERED_TTL_INDEX_NAME);
 
-        // Anchor the retention TTL on claimedAt (a BSON Date set on every entry in
-        // tryClaim), for EXECUTED entries only. A crash-orphaned EXECUTING claim is
+        // Anchor the retention TTL on claimedAt (a BSON Date set by startRetention,
+        // once the pause is consumed for good), for EXECUTED entries only. A
+        // crash-orphaned EXECUTING claim is
         // the one record that the tool may already have run while its approval is
         // still pending (a WAIT_INDEFINITELY pause outlives any retention): expiring
         // it let a later approval claim the call afresh and run it a second time. It
@@ -130,6 +134,20 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
                 throw e;
             }
         }
+    }
+
+    /**
+     * Every filter on this store's collections goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /** Every document this store writes carries the bound org (plan §8.1). */
+    private static Document stamped(Document document) {
+        return OrgCollections.stamp(document);
     }
 
     /**
@@ -217,16 +235,17 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
                 .append(CALL_ID, callId)
                 .append(TOOL_NAME, toolName)
                 .append(STATUS, Status.EXECUTING.name())
-                // BSON Date so the TTL monitor honors it; the TTL index covers
-                // EXECUTED entries only, so an orphaned EXECUTING claim is kept.
-                .append(CLAIMED_AT, Date.from(Instant.now()))
                 .append(DECIDED_BY, decidedBy);
 
         try {
-            collection.insertOne(doc);
+            collection.insertOne(stamped(doc));
             return true;
         } catch (MongoWriteException e) {
             if (e.getError().getCode() == DUPLICATE_KEY_ERROR_CODE) {
+                if (OrgLayout.predicatesActive() && find(conversationId, pauseEpoch, callId).isEmpty()) {
+                    // The key is taken, but not by this org: no attempt of ours ran.
+                    throw OrgCollisionException.refused("HITL journal claim " + conversationId + "/" + pauseEpoch + "/" + callId);
+                }
                 LOGGER.infof("HITL tool journal: claim already exists for conversationId=%s pauseEpoch=%s callId=%s — not re-executing",
                         conversationId, pauseEpoch, callId);
                 return false;
@@ -256,7 +275,7 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
                 // BSON Date (not epoch millis) so it reads back as a real timestamp.
                 set(EXECUTED_AT, Date.from(Instant.now())));
 
-        var result = collection.updateOne(filter, update);
+        var result = collection.updateOne(scoped(filter), update);
         if (result.getMatchedCount() == 0) {
             LOGGER.warnf("HITL tool journal: markExecuted found no claimed entry for conversationId=%s pauseEpoch=%s callId=%s",
                     conversationId, pauseEpoch, callId);
@@ -264,14 +283,29 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
     }
 
     @Override
+    public void releaseClaim(String conversationId, String pauseEpoch, String callId) {
+        var filter = and(eq(CONVERSATION_ID, conversationId), eq(PAUSE_EPOCH, pauseEpoch), eq(CALL_ID, callId),
+                eq(STATUS, Status.EXECUTING.name()));
+        collection.deleteOne(scoped(filter));
+    }
+
+    @Override
+    public void startRetention(String conversationId, String pauseEpoch) {
+        var filter = and(eq(CONVERSATION_ID, conversationId), eq(PAUSE_EPOCH, pauseEpoch));
+        // BSON Date so the TTL monitor honors it. An entry without the field never
+        // expires.
+        collection.updateMany(scoped(filter), set(CLAIMED_AT, Date.from(Instant.now())));
+    }
+
+    @Override
     public long deleteByConversationId(String conversationId) {
-        return collection.deleteMany(eq(CONVERSATION_ID, conversationId)).getDeletedCount();
+        return collection.deleteMany(scoped(eq(CONVERSATION_ID, conversationId))).getDeletedCount();
     }
 
     @Override
     public Optional<JournalEntry> find(String conversationId, String pauseEpoch, String callId) {
         var filter = and(eq(CONVERSATION_ID, conversationId), eq(PAUSE_EPOCH, pauseEpoch), eq(CALL_ID, callId));
-        Document doc = collection.find(filter).first();
+        Document doc = collection.find(scoped(filter)).first();
         if (doc == null) {
             return Optional.empty();
         }

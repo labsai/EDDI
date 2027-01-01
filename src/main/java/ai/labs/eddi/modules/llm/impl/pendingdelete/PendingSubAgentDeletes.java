@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl.pendingdelete;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
@@ -284,6 +285,10 @@ public class PendingSubAgentDeletes {
     @Scheduled(every = "${eddi.dynamic-agents.pending-delete.sweep-interval:5m}", delayed = "3m", identity = "subagent-pending-delete-sweep",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweep() {
+        OrgJobs.run("job:PendingSubAgentDeletes.sweep", () -> sweepBound());
+    }
+
+    private void sweepBound() {
         try {
             retryDue(Instant.now());
         } catch (RuntimeException e) {

@@ -14,6 +14,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.backup.impl.AbstractBackupService.BEHAVIOR_EXT;
 import static ai.labs.eddi.backup.impl.AbstractBackupService.DICTIONARY_EXT;
@@ -73,6 +75,8 @@ final class WorkflowExtensions {
 
     /** Guards against a pathological (or cyclic-looking) nested config. */
     private static final int MAX_DEPTH = 10;
+
+    private static final Pattern STEP_PATH = Pattern.compile("^(?:\\$\\.)?workflowSteps\\[(\\d{1,9})]");
 
     private WorkflowExtensions() {
     }
@@ -230,6 +234,21 @@ final class WorkflowExtensions {
      */
     static boolean isInDocument(String key) {
         return key != null && key.contains(DOCUMENT_MARKER + "/");
+    }
+
+    /**
+     * A path inside a workflow document, with the step it leads into named the way
+     * a person counts them: {@code … (step 2, eddi://ai.labs.parser)}. Any other
+     * path is returned as it is.
+     */
+    static String namingStep(String path, WorkflowConfiguration workflow) {
+        Matcher matcher = STEP_PATH.matcher(path);
+        if (workflow == null || workflow.getWorkflowSteps() == null || !matcher.find()) {
+            return path;
+        }
+        int index = Integer.parseInt(matcher.group(1));
+        WorkflowConfiguration.WorkflowStep step = index < workflow.getWorkflowSteps().size() ? workflow.getWorkflowSteps().get(index) : null;
+        return step == null ? path : path + " (step " + (index + 1) + ", " + step.getType() + ")";
     }
 
     @SuppressWarnings("unchecked")

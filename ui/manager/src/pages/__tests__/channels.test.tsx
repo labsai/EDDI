@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { toast } from "sonner";
 import { screen, waitFor, within } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { ChannelsPage } from "@/pages/channels";
@@ -493,6 +494,24 @@ describe("ChannelsPage", () => {
     }
   });
 
+  it("says to enter the workspace ID in the original when a copy needs one", async () => {
+    server.use(
+      http.post("*/channelstore/channels/:id", () =>
+        HttpResponse.json({ error: "SLACK_TEAM_ID_NEEDED", message: "Please enter it as platformConfig.teamId." }, { status: 400 }),
+      ),
+    );
+    const error = vi.spyOn(toast, "error");
+    renderWithProviders(<ChannelsPage />, { initialRoute: "/manage/channels" });
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByTestId(/^duplicate-channel-/))[0]!);
+
+    await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+    const [message, options] = error.mock.calls[0]!;
+    expect(message).not.toContain("platformConfig");
+    expect(options).toHaveProperty("action.onClick");
+    error.mockRestore();
+  });
+
   // ─── Page title and subtitle ──────────────────────────────────────────
 
   it("renders page title 'Channels'", () => {
@@ -507,7 +526,7 @@ describe("ChannelsPage", () => {
       initialRoute: "/manage/channels",
     });
     expect(
-      screen.getByText(/Connect agents and groups to messaging platforms/)
+      screen.getByText(/Connect agents and agent teams to messaging platforms/)
     ).toBeInTheDocument();
   });
 

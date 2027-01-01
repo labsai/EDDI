@@ -45,14 +45,27 @@ export interface Measure {
   band: Band;
   thresholds?: Thresholds | null;
   breakdown?: BreakdownEntry[] | null;
+  /** English; `hintMessages` is what a UI translates it from. */
   hint?: string | null;
+  /** The translatable parts of `hint`, in order. Absent on older backends and on owner report links. */
+  hintMessages?: HealthMessage[] | null;
+}
+
+/** A code (`HealthMessageCode` in the backend) and the raw data of its sentence: ratios 0..1, days `YYYY-MM-DD` UTC. */
+export interface HealthMessage {
+  code: string;
+  params?: Record<string, unknown> | null;
 }
 
 export interface Reason {
   measureId: string;
-  severity: Band;
+  /** `INFO` is worth knowing and has no effect on the status. */
+  severity: Band | "INFO";
+  /** English; shown when `code` is absent or unknown to this UI. */
   text: string;
   markerId?: string | null;
+  code?: string | null;
+  params?: Record<string, unknown> | null;
 }
 
 export interface HealthSection {
@@ -128,6 +141,8 @@ export interface PortfolioItem {
   sessionsDelta: number | null;
   /** Why `sessions` is null (a field the contract's section 4 lacks; see section 12). */
   hint?: string | null;
+  /** The translatable parts of `hint`, as on a measure. */
+  hintMessages?: HealthMessage[] | null;
   keyMeasures: Measure[];
   platformIncident: boolean;
 }
@@ -289,17 +304,6 @@ export const healthPaths = {
 };
 
 // ── Calls ─────────────────────────────────────────────────────────
-
-/**
- * Whether the endpoints of later phases can be called: the profile and presets (H4), the owner
- * report links (H4b) and the export (H5). The backend does not serve them yet — only the mock API
- * (MSW) answers them — so the panel offers their controls only while the mocks are active
- * (`__EDDI_MOCK_ACTIVE__`, set by `main.tsx` when it starts the mock worker). Against a real
- * backend they would only ever answer 404. Return `true` here when those phases land.
- */
-export function laterHealthPhasesAvailable(): boolean {
-  return typeof window !== "undefined" && (window as unknown as Record<string, unknown>).__EDDI_MOCK_ACTIVE__ === true;
-}
 
 
 /** GET the agent's health summary (contract section 1) for the period, version and origin filter in `q`. */

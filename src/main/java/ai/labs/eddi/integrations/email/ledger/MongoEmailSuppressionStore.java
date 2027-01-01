@@ -73,7 +73,7 @@ public class MongoEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public boolean isSuppressed(String integrationId, String normalizedAddress) {
-        return entries.countDocuments(Filters.eq(F_ID, id(integrationId, IEmailSuppressionStore.hash(normalizedAddress)))) > 0;
+        return entries.countDocuments(Filters.in(F_ID, storedIds(integrationId, normalizedAddress))) > 0;
     }
 
     @Override
@@ -87,7 +87,11 @@ public class MongoEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public boolean remove(String integrationId, String normalizedAddress) {
-        return entries.deleteOne(Filters.eq(F_ID, id(integrationId, IEmailSuppressionStore.hash(normalizedAddress)))).getDeletedCount() == 1;
+        return entries.deleteMany(Filters.in(F_ID, storedIds(integrationId, normalizedAddress))).getDeletedCount() > 0;
+    }
+
+    private static List<String> storedIds(String integrationId, String normalizedAddress) {
+        return IEmailSuppressionStore.storedHashes(normalizedAddress).stream().map(hash -> id(integrationId, hash)).toList();
     }
 
     @Override
@@ -96,17 +100,17 @@ public class MongoEmailSuppressionStore implements IEmailSuppressionStore {
     }
 
     @Override
-    public List<Suppression> findByAddress(String normalizedAddress) {
+    public List<Suppression> findByAddress(String address) {
         List<Suppression> result = new ArrayList<>();
-        for (Document document : entries.find(Filters.eq(F_HASH, IEmailSuppressionStore.hash(normalizedAddress)))) {
+        for (Document document : entries.find(Filters.in(F_HASH, IEmailSuppressionStore.storedHashes(address)))) {
             result.add(toSuppression(document));
         }
         return result;
     }
 
     @Override
-    public long deleteByAddress(String normalizedAddress) {
-        return entries.deleteMany(Filters.eq(F_HASH, IEmailSuppressionStore.hash(normalizedAddress))).getDeletedCount();
+    public long deleteByAddress(String address) {
+        return entries.deleteMany(Filters.in(F_HASH, IEmailSuppressionStore.storedHashes(address))).getDeletedCount();
     }
 
     private static Suppression toSuppression(Document document) {

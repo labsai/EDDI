@@ -68,6 +68,7 @@ public class AuditStore implements IAuditStore {
     private static final String F_DURATION_MS = "durationMs";
     private static final String F_INPUT = "input";
     private static final String F_OUTPUT = "output";
+    private static final String F_OUTPUT_DOCUMENT_ID = F_OUTPUT + ".documentId";
     private static final String F_LLM_DETAIL = "llmDetail";
     private static final String F_TOOL_CALLS = "toolCalls";
     private static final String F_ACTIONS = "actions";
@@ -108,6 +109,9 @@ public class AuditStore implements IAuditStore {
         // so without this they are full collection scans — and updateMany holds a
         // write lock for the duration.
         collection.createIndex(Indexes.ascending(F_USER_ID));
+        // The erasure sweep's paged read sorts by (timestamp, _id); this serves filter
+        // and sort together.
+        collection.createIndex(Indexes.compoundIndex(Indexes.ascending(F_USER_ID), Indexes.descending(F_TIMESTAMP), Indexes.descending(F_ID)));
         // Per-conversation reads sort by timestamp descending; the compound index
         // serves the filter and the sort together, so large conversations stop
         // hitting MongoDB's in-memory sort limit. It also backs maxSequence.
@@ -115,8 +119,10 @@ public class AuditStore implements IAuditStore {
         collection.createIndex(Indexes.compoundIndex(Indexes.ascending(F_CONVERSATION_ID), Indexes.descending(F_SEQUENCE)));
         // The administrative-action listing selects one taskId (ai.labs.admin) among
         // every pipeline task's entries; without this it walks the timestamp index
-        // across the whole ledger.
-        collection.createIndex(Indexes.compoundIndex(Indexes.ascending(F_TASK_ID), Indexes.descending(F_TIMESTAMP)));
+        // across the whole ledger. _id is the tie-breaker of that listing's sort. The
+        // (taskId, timestamp) index of earlier releases has another name, so this one
+        // is built next to it; the old one stays and may be dropped by hand.
+        collection.createIndex(Indexes.compoundIndex(Indexes.ascending(F_TASK_ID), Indexes.descending(F_TIMESTAMP), Indexes.descending(F_ID)));
     }
 
     /**
@@ -209,16 +215,31 @@ public class AuditStore implements IAuditStore {
     @Override
     public List<AuditEntry> getEntriesByUserId(String userId, int skip, int limit) {
         Document filter = new Document(F_USER_ID, userId);
-        return query(filter, skip, limit);
+        // A unique tie-breaker: timestamps are floored to milliseconds, and the erasure
+        // sweep pages through this read. Without one, a page boundary inside a tie
+        // group
+        // could return a row on neither page, and an erased user's row stayed
+        // unredacted. Served by the (userId, timestamp desc, _id desc) index.
+        return query(filter, new Document(F_TIMESTAMP, -1).append(F_ID, -1), skip, limit);
     }
 
     @Override
     public List<AuditEntry> getEntriesByTask(String taskId, String userId, int skip, int limit) {
+        return getEntriesByTask(taskId, userId, null, skip, limit);
+    }
+
+    @Override
+    public List<AuditEntry> getEntriesByTask(String taskId, String userId, String documentId, int skip, int limit) {
         Document filter = new Document(F_TASK_ID, taskId);
         if (userId != null) {
             filter.append(F_USER_ID, userId);
         }
-        return query(filter, skip, limit);
+        if (documentId != null) {
+            filter.append(F_OUTPUT_DOCUMENT_ID, documentId);
+        }
+        // Timestamps are floored to milliseconds: without the unique tie-breaker a page
+        // boundary among equal ones could show a record on neither page, or on both.
+        return query(filter, new Document(F_TIMESTAMP, -1).append(F_ID, -1), skip, limit);
     }
 
     @Override
@@ -280,11 +301,51 @@ public class AuditStore implements IAuditStore {
                 .forEach(doc -> result.put(doc.getString("_id"), readSequence(doc)));
         return result;
     }
+
+    /**
+     * One branch per conversation, so that each walks the (conversationId,
+     * sequence) index from the start of its conversation and stops at the first
+     * signed entry. A $group over the batch would read every entry of all of them.
+     */
+    @Override
+    public Map<String, Long> firstSignedSequences(Collection<String> conversationIds) {
+        Map<String, Long> result = new HashMap<>();
+        List<Document> pipeline = new ArrayList<>();
+        for (String conversationId : new LinkedHashSet<>(conversationIds)) {
+            List<Document> branch = List.of(
+                    new Document("$match", new Document(F_CONVERSATION_ID, conversationId).append(F_SEQUENCE, new Document("$gte", 0L))
+                            .append(F_HMAC, new Document("$regex", "\\S"))),
+                    new Document("$sort", new Document(F_SEQUENCE, 1)),
+                    new Document("$limit", 1),
+                    new Document("$project", new Document(F_CONVERSATION_ID, 1).append(F_SEQUENCE, 1)));
+            if (pipeline.isEmpty()) {
+                pipeline.addAll(branch);
+            } else {
+                pipeline.add(new Document("$unionWith", new Document("coll", COLLECTION_NAME).append("pipeline", branch)));
+            }
+        }
+        if (!pipeline.isEmpty()) {
+            collection.aggregate(pipeline).forEach(doc -> result.put(doc.getString(F_CONVERSATION_ID), readSequence(doc)));
+        }
+        return result;
+    }
     // ==================== Private Helpers ====================
 
+    @Override
+    public List<AuditEntry> getEntriesInChainOrder(String conversationId, int skip, int limit) {
+        // Served by the (conversationId, sequence desc) index; _id breaks ties between
+        // rows without a sequence or with a repeated one, so paging reads each row
+        // once.
+        return query(new Document(F_CONVERSATION_ID, conversationId), new Document(F_SEQUENCE, -1).append(F_ID, -1), skip, limit);
+    }
+
     private List<AuditEntry> query(Document filter, int skip, int limit) {
+        return query(filter, new Document(F_TIMESTAMP, -1), skip, limit);
+    }
+
+    private List<AuditEntry> query(Document filter, Document sort, int skip, int limit) {
         List<AuditEntry> result = new ArrayList<>();
-        var iterable = collection.find(filter).sort(new Document(F_TIMESTAMP, -1));
+        var iterable = collection.find(filter).sort(sort);
 
         if (skip > 0)
             iterable.skip(skip);

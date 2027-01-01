@@ -2,7 +2,7 @@
    with every default applied — and `rawHtml` off unless explicitly on (D9). */
 
 import { describe, it, expect } from "vitest";
-import { parseConversationControls } from "./conversation";
+import { parseAgentAppearance, parseConversationControls } from "./conversation";
 
 describe("parseConversationControls", () => {
   it("offers every control and renders no HTML when the server says nothing", () => {
@@ -43,5 +43,21 @@ describe("parseConversationControls", () => {
     expect(parseConversationControls({ rawHtml: "true" }).rawHtml).toBe(false);
     expect(parseConversationControls({ rawHtml: 1 }).rawHtml).toBe(false);
     expect(parseConversationControls({ rawHtml: false }).rawHtml).toBe(false);
+  });
+});
+
+describe("parseAgentAppearance", () => {
+  it("reads the name, accent and starters the profile reports", () => {
+    expect(
+      parseAgentAppearance({ displayName: " Ava ", accentColor: "#0a7d55", starters: ["Hi", "Help me"] }),
+    ).toEqual({ displayName: "Ava", accentColor: "#0a7d55", starters: ["Hi", "Help me"] });
+  });
+
+  it("drops what is missing or malformed: the accent ends up in CSS", () => {
+    expect(parseAgentAppearance(null)).toEqual({ displayName: null, accentColor: null, starters: [] });
+    expect(
+      parseAgentAppearance({ displayName: "  ", accentColor: "red;background:url(x)", starters: ["a", 3, "", "b"] }),
+    ).toEqual({ displayName: null, accentColor: null, starters: ["a", "b"] });
+    expect(parseAgentAppearance({ starters: ["1", "2", "3", "4", "5", "6", "7"] }).starters).toHaveLength(6);
   });
 });

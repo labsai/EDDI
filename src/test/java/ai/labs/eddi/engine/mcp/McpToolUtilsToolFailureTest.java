@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.mcp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.ForbiddenException;
+import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -110,6 +112,30 @@ class McpToolUtilsToolFailureTest {
 
         assertFalse(result.contains("hunter2"), result);
         assertTrue(result.contains("reference"), result);
+    }
+
+    /**
+     * The loopback REST client turns a 403 from EDDI's own store into a plain
+     * WebApplicationException: create_agent answered an author-rule refusal as an
+     * INTERNAL failure with a reference id.
+     */
+    @Test
+    @DisplayName("a 403 from EDDI's own REST API over the loopback is FORBIDDEN, with EDDI's message")
+    void loopbackForbiddenIsARefusal() {
+        var refused = new WebApplicationException(Response.status(403)
+                .entity("{\"error\":\"Caller token not released (eddi.caller-identity.author-roles): ...\"}").build());
+
+        String result = McpToolUtils.toolFailure(LOG, "create_agent", "Failed to create agent", refused);
+
+        assertTrue(result.contains("\"errorCode\":\"FORBIDDEN\""), result);
+        assertTrue(result.contains("Caller token not released"), result);
+        assertFalse(result.contains("\"errorCode\":\"INTERNAL\""), result);
+
+        String unreadable = McpToolUtils.toolFailure(LOG, "create_agent", new WebApplicationException(Response.status(403).build()));
+        assertTrue(unreadable.contains("\"errorCode\":\"FORBIDDEN\"") && unreadable.contains("Access denied"), unreadable);
+
+        String other = McpToolUtils.toolFailure(LOG, "create_agent", new WebApplicationException(Response.status(500).build()));
+        assertTrue(other.contains("\"errorCode\":\"INTERNAL\""), "only a 403 is a refusal: " + other);
     }
 
     /** Target type for the Jackson case. */

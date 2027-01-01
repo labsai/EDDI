@@ -45,6 +45,25 @@ describe("EmailPlatformFields", () => {
     expect(screen.getByTestId("email-problem-addressRequired")).toBeInTheDocument();
   });
 
+  it("writes the recipient, delivery-report and daily-limit settings, off by default", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithProviders(<Harness initial={{}} onChange={onChange} />);
+    expect(screen.getByTestId("email-require-signed-recipient")).not.toBeChecked();
+
+    await user.type(screen.getByTestId("email-max-turns-per-day"), "200");
+    await user.click(screen.getByTestId("email-require-signed-recipient"));
+    fireEvent.change(screen.getByTestId("email-accepted-recipients"), { target: { value: "team@lists.example" } });
+    fireEvent.change(screen.getByTestId("email-trusted-bounce-domains"), { target: { value: "relay.example" } });
+
+    expect(onChange).toHaveBeenLastCalledWith({
+      maxTurnsPerDay: "200",
+      requireSignedRecipient: "true",
+      acceptedRecipients: "team@lists.example",
+      trustedBounceDomains: "relay.example",
+    });
+  });
+
   it("writes only the keys the user set, and removes a cleared one", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
@@ -356,5 +375,54 @@ describe("EmailPlatformFields — sending and S/MIME", () => {
     await user.selectOptions(screen.getByTestId("email-smime-sign"), "false");
     expect(onEmailControlChange).toHaveBeenLastCalledWith({ smime: { sign: false, connection: "cert" } });
     expect(screen.getByTestId("email-smime-connection")).toBeDisabled();
+  });
+
+  it("follows a list changed underneath it and keeps the separator just typed", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const { rerender } = renderWithProviders(<EmailTargetRules target={{ mentions: ["Finance"] }} index={0} onChange={onChange} />);
+    const mentions = screen.getByTestId("email-target-mentions-0");
+    await user.type(mentions, ", ");
+    rerender(<EmailTargetRules target={{ mentions: ["finance"] }} index={0} onChange={onChange} />);
+    expect(mentions).toHaveValue("finance, ");
+    await user.type(mentions, "legal");
+    expect(onChange).toHaveBeenLastCalledWith({ mentions: ["finance", "legal"] });
+  });
+});
+
+describe("EmailPlatformFields — Microsoft Graph", () => {
+  const BASE = { connection: "graph-mail", address: "support@example.com", mailbox: "support@example.com" };
+
+  it.each([["trigger"], ["conversation"]])("in %s mode hides the SMTP relay and S/MIME, and keeps the sender name", (mode) => {
+    renderWithProviders(
+      <EmailPlatformFields advancedOpen platformConfig={{ ...BASE, mode, transport: "graph" }} onChange={vi.fn()} onEmailControlChange={vi.fn()} />,
+    );
+    expect(screen.getByTestId("email-sending-section")).toBeInTheDocument();
+    expect(screen.queryByTestId("email-smtp-host")).toBeNull();
+    expect(screen.queryByTestId("email-smtp-port")).toBeNull();
+    expect(screen.queryByTestId("email-smtp-trigger-hint")).toBeNull();
+    expect(screen.queryByTestId("email-smime-section")).toBeNull();
+    expect(screen.getByTestId("email-from-name")).toBeInTheDocument();
+  });
+
+  it("switching to Graph drops S/MIME, which the form then hides, and keeps the other email controls", async () => {
+    const user = userEvent.setup();
+    const onEmailControlChange = vi.fn();
+    renderWithProviders(
+      <EmailPlatformFields advancedOpen platformConfig={{ ...BASE, mode: "conversation" }} onChange={vi.fn()}
+        emailControl={{ smime: { sign: "required", connection: "cert" }, replyReview: "always" }} onEmailControlChange={onEmailControlChange} />,
+    );
+    await user.selectOptions(screen.getByTestId("email-transport"), "graph");
+    expect(onEmailControlChange).toHaveBeenCalledExactlyOnceWith({ replyReview: "always" });
+  });
+
+  it("the same form over IMAP shows the relay and S/MIME", () => {
+    renderWithProviders(
+      <EmailPlatformFields advancedOpen platformConfig={{ ...BASE, mode: "trigger" }} onChange={vi.fn()} onEmailControlChange={vi.fn()} />,
+    );
+    expect(screen.getByTestId("email-smtp-host")).toBeInTheDocument();
+    expect(screen.getByTestId("email-smtp-port")).toBeInTheDocument();
+    expect(screen.getByTestId("email-smtp-trigger-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("email-smime-section")).toBeInTheDocument();
   });
 });

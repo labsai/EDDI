@@ -13,6 +13,7 @@ import {
 } from "@eddi/app-kit/lib/connection-validation";
 import { bindingLabel } from "@eddi/app-kit/lib/connection-labels";
 import {
+  CLIENT_ASSERTION_ALGORITHMS,
   THUMBPRINT_HEADERS,
   type Binding,
   type ConnectionConfiguration,
@@ -492,6 +493,34 @@ export function ConnectionCredentialFields({
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className={labelClass} htmlFor={fieldId("assertion-algorithm")}>
+                {t("connections.clientAssertionAlgorithm", "Signing algorithm")}
+              </label>
+              <select
+                id={fieldId("assertion-algorithm")}
+                data-testid={`${idPrefix}-assertion-algorithm`}
+                className="flex h-9 w-full rounded-lg border border-border bg-background px-3 font-mono text-xs"
+                value={draft.oauth?.clientAssertionAlgorithm ?? "RS256"}
+                onChange={(e) => onPatchOAuth({ clientAssertionAlgorithm: e.target.value })}
+                disabled={readOnly}
+                aria-describedby={fieldId("assertion-algorithm-hint")}
+              >
+                {CLIENT_ASSERTION_ALGORITHMS.map((algorithm) => (
+                  <option key={algorithm} value={algorithm}>
+                    {algorithm === "RS256"
+                      ? t("connections.assertionAlgRs256", "RS256 — PKCS#1 v1.5 (default)")
+                      : t("connections.assertionAlgPs256", "PS256 — RSASSA-PSS")}
+                  </option>
+                ))}
+              </select>
+              <p id={fieldId("assertion-algorithm-hint")} className="text-xs text-muted-foreground">
+                {t(
+                  "connections.clientAssertionAlgorithmHint",
+                  "How the client assertion is signed. Both use the same RSA key. Choose PS256 if the identity provider requires it.",
+                )}
+              </p>
             </div>
           </div>
         )}

@@ -26,7 +26,7 @@ import java.util.Optional;
  * MongoDB {@link ITeamsConversationReferenceStore}: collection
  * {@value #COLLECTION}, unique on (appId, conversationId).
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 @DefaultBean

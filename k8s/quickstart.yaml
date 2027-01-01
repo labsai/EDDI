@@ -365,7 +365,7 @@ spec:
         fsGroup: 185
         seccompProfile:
           type: RuntimeDefault
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 35
       volumes:
         - name: eddi-secrets
           projected:

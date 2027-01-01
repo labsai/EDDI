@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import java.sql.SQLException;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -11,6 +12,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -23,10 +25,14 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer.Form;
+import java.text.Normalizer;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import com.mongodb.MongoGridFSException;
+import com.mongodb.MongoTimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,7 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -146,6 +154,58 @@ class EgressGateTest {
     class CallLevel {
 
         @Test
+        @DisplayName("while the store does not list the files, none is \"not found\"")
+        void storeAway() {
+            IAttachmentStore spyStore = spy(store);
+            gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);
+            doThrow(new MongoTimeoutException("db:27017")).when(spyStore).listAccessible(any());
+            assertEquals(EgressGate.Refusal.UNREACHABLE.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("a listed file the store does not check or hand out: an outage and lost bytes are named, a refusal is not")
+        void notHandedOut() throws Exception {
+            List<String> report = List.of("report.pdf");
+            var away = new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"));
+            var denied = new IAttachmentStore.AttachmentAccessDeniedException("no");
+            for (Exception failure : List.of(away, denied)) {
+                String expected = (failure == away ? EgressGate.Refusal.UNREACHABLE : EgressGate.Refusal.NOT_FOUND).text();
+                IAttachmentStore metadata = spyGate();
+                doThrow(failure).when(metadata).getMetadata(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+                IAttachmentStore root = spyGate();
+                doThrow(failure).when(root).rootOf(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+                IAttachmentStore owner = spyGate();
+                doThrow(failure).when(owner).ownerOf(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+                IAttachmentStore bytes = spyGate();
+                doThrow(failure).when(bytes).load(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+            }
+        }
+
+        @Test
+        @DisplayName("lost bytes are not a store to try again later")
+        void lostBytes() throws Exception {
+            doThrow(new MongoGridFSException("chunk")).when(spyGate()).load(any(), any());
+            assertEquals(EgressGate.Refusal.DAMAGED.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("a listed file above the memory guard is too large, not misspelled")
+        void aboveTheMemoryGuard() throws Exception {
+            doThrow(new IAttachmentStore.AttachmentTooLargeForMemoryException(28_038_701, 20_971_520)).when(spyGate()).load(any(), any());
+            assertEquals(EgressGate.Refusal.TOO_LARGE_TO_LOAD.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        private IAttachmentStore spyGate() {
+            IAttachmentStore spyStore = spy(store);
+            gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);
+            return spyStore;
+        }
+
+        @Test
         @DisplayName("a cleared call hands over the stored bytes, in the order named")
         void clearsOwnFiles() {
             EgressGate.Outcome outcome = clearApproved(List.of("report.pdf", "chart.png"), OPEN);
@@ -154,6 +214,37 @@ class EgressGateTest {
             assertEquals(List.of("report.pdf", "chart.png"), outcome.files().stream().map(EgressGate.ClearedFile::displayName).toList());
             assertArrayEquals(PDF_BYTES, outcome.files().get(0).bytes());
             assertEquals("image/png", outcome.files().get(1).mimeType());
+        }
+
+        @Test
+        @DisplayName("a part named as it was spelled before 6.8.0 (p.7–7) is the part now named p.7")
+        void legacyPartSpelling() {
+            Attachment part = new Attachment("application/pdf", "report.pdf — p.7", 7, PDF);
+            part.getMetadata().put(AttachmentSelector.META_DERIVED, "true");
+            part.getMetadata().put(AttachmentSelector.META_PAGES, "7-7");
+            part.getMetadata().put(AttachmentSelector.META_ROOT, PDF);
+            doReturn(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(part))).when(step).getData(MemoryKeys.ATTACHMENTS);
+
+            EgressGate.Outcome current = clearApproved(List.of("report.pdf — p.7"), OPEN);
+            EgressGate.Outcome legacy = clearApproved(List.of("report.pdf — p.7–7"), OPEN);
+
+            assertEquals(current.files().stream().map(EgressGate.ClearedFile::displayName).toList(),
+                    legacy.files().stream().map(EgressGate.ClearedFile::displayName).toList());
+            assertEquals(current.refused().stream().map(ShareResult.Refused::reason).toList(),
+                    legacy.refused().stream().map(ShareResult.Refused::reason).toList());
+            assertTrue(current.files().size() + current.refused().size() == 1, current.refusalText());
+            assertFalse(legacy.refusalText() != null && legacy.refusalText().contains("not found"), legacy.refusalText());
+        }
+
+        @Test
+        @DisplayName("a file whose name is stored decomposed is found under its composed name")
+        void otherUnicodeSpelling() {
+            store.put("65a1b2c3d4e5f60718293aff", Normalizer.normalize("Übung.pdf", Form.NFD), "application/pdf", PDF_BYTES, CONV);
+
+            EgressGate.Outcome outcome = clearApproved(List.of("Übung.pdf"), OPEN);
+
+            assertTrue(outcome.cleared(), outcome.refusalText());
+            assertEquals(1, outcome.files().size());
         }
 
         @Test
@@ -271,6 +362,49 @@ class EgressGateTest {
             EgressGate.Outcome outcome = clearApproved(List.of("report.pdf", " report.pdf "), OPEN);
 
             assertEquals(1, outcome.files().size());
+        }
+    }
+
+    @Nested
+    @DisplayName("files of a refused turn")
+    class Withheld {
+
+        private static final String SLICE = "6560a1b2c3d4e5f6a7b8c9ef";
+
+        /**
+         * An earlier, refused turn named a view of the report by its bare reference.
+         */
+        @BeforeEach
+        void refusedView() {
+            store = spy(store.putDerived(SLICE, "slice.pdf", "application/pdf", PDF, Derivation.Kind.TEXT_PART));
+            gate = new EgressGate(store, teamKey -> false, ledger, true);
+            var refused = new ConversationMemory(CONV, "agent-1", 1, USER);
+            refused.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "slice.pdf", 1, SLICE))));
+            refused.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+            refused.startNextStep();
+            var previous = refused.getPreviousSteps();
+            when(memory.getPreviousSteps()).thenReturn(previous);
+        }
+
+        @Test
+        @DisplayName("the store cannot say what the refused reference is a view of: no file leaves, and none is loaded")
+        void unresolvedSendsNothing() throws Exception {
+            doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(SLICE), any());
+
+            for (String name : List.of("report.pdf", "chart.png")) {
+                EgressGate.Outcome outcome = clearApproved(List.of(name), OPEN);
+                assertFalse(outcome.cleared());
+                assertEquals(EgressGate.Refusal.WITHHELD_UNKNOWN.text(), reasonOf(outcome));
+            }
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
+        @DisplayName("the store answers: the refused view's root stays, another file leaves")
+        void resolvedWithholdsTheRootOnly() {
+            assertEquals(EgressGate.Refusal.NOT_FOUND.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+            assertTrue(clearApproved(List.of("chart.png"), OPEN).cleared());
         }
     }
 

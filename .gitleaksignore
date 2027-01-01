@@ -289,3 +289,7 @@ cb421b3803fef6a3cd52c9afa843334226d6f558:src/test/java/ai/labs/eddi/connections/
 # (an upper-case word, not a credential) in a curl example in docs/gdpr-compliance.md:975; the next
 # commit replaced it with an environment variable.
 e2e828d51a94d901c0e80afb880b33f9601e8648:docs/gdpr-compliance.md:curl-auth-header:975
+# PR #1775 (feat/onedrive-per-user-and-folder-scope): commit f59e2061ebe added a made-up, key-shaped test
+# constant (SecretScrubberSourceLocatorTest.java:23) that the scrubber must recognise; it is not a credential.
+# A later commit of that branch splits the literal, but gitleaks scans every commit of the range.
+f59e2061ebe6841229847cd3f232a168885c956c:src/test/java/ai/labs/eddi/secrets/sanitize/SecretScrubberSourceLocatorTest.java:generic-api-key:23

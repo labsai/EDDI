@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.org;
 
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -26,6 +27,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DataLayoutGuardTest {
+
+    /** A successful startup check publishes the marker into a static. */
+    @AfterEach
+    void resetLayout() {
+        OrgLayout.reset();
+    }
 
     /** A store whose reads fail a given number of times, then return the record. */
     static class FakeStore implements IOrgMarkerStore {
@@ -220,5 +227,29 @@ class DataLayoutGuardTest {
         }
         assertEquals(false, OrgMarkerState.SWITCHING.canMoveTo(OrgMarkerState.ABSENT));
         assertThrows(IllegalArgumentException.class, () -> new OrgMarker(OrgMarkerState.ABSENT, -1, null));
+    }
+
+    @Test
+    void anUnknownDatastoreTypeFailsAtOnceWithItsOwnMessageAndNoRead() {
+        FakeStore store = new FakeStore(OrgMarker.NONE, Integer.MAX_VALUE);
+        DataLayoutGuard guard = guard(store, Duration.ofSeconds(60));
+        guard.datastoreType = "postgress";
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> guard.onStart(null));
+
+        assertTrue(refused.getMessage().contains("Unknown eddi.datastore.type 'postgress'"), refused.getMessage());
+        assertEquals(0, store.reads);
+        assertEquals(List.of(), sleeps);
+    }
+
+    @Test
+    void aKnownDatastoreTypeGoesOnToReadTheRecord() {
+        FakeStore store = new FakeStore(OrgMarker.NONE, 0);
+        DataLayoutGuard guard = guard(store, Duration.ofSeconds(60));
+        guard.datastoreType = "mongodb";
+
+        guard.onStart(null);
+
+        assertEquals(1, store.reads);
     }
 }

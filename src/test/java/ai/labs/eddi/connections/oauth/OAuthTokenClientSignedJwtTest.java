@@ -6,6 +6,7 @@ package ai.labs.eddi.connections.oauth;
 
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.configs.connections.model.ClientAssertionAlgorithm;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
@@ -217,6 +218,21 @@ class OAuthTokenClientSignedJwtTest {
         Map<String, String> sent = form(sentRequest());
         assertEquals("refresh_token", sent.get("grant_type"));
         assertClientAssertion(connection, sent.get("client_assertion"));
+    }
+
+    @Test
+    @DisplayName("private_key_jwt with clientAssertionAlgorithm PS256: the assertion sent carries alg PS256 and a PSS signature")
+    void privateKeyJwtPs256OnTheWire() throws Exception {
+        respondWith(200, TOKEN_BODY);
+        ConnectionConfiguration connection = JwtAssertionsTest.privateKeyJwtConnection();
+        connection.getOauth().setClientAssertionAlgorithm(ClientAssertionAlgorithm.PS256.jwsName());
+
+        client.clientCredentials(connection, JwtAssertionsTest.pem);
+
+        String assertion = form(sentRequest()).get("client_assertion");
+        assertEquals("PS256", JwtAssertionsTest.header(assertion).get("alg").asText());
+        assertTrue(JwtAssertionsTest.verifiesAsPs256(assertion, JwtAssertionsTest.keyPair), "a PSS signature, RFC 7518 §3.5 parameters");
+        assertFalse(JwtAssertionsTest.verifiesAsRs256(assertion, JwtAssertionsTest.keyPair), "not PKCS#1 v1.5");
     }
 
     /**

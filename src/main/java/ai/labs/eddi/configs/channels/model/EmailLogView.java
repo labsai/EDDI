@@ -38,9 +38,28 @@ import java.util.List;
  *            ISO-8601 instant
  * @param updatedAt
  *            ISO-8601 instant, or null
+ * @param notice
+ *            something an administrator should know beside the reason, e.g.
+ *            {@code role_withheld:owner} on a mail that ran; null when there is
+ *            nothing
+ * @param undelivered
+ *            on a reply: the recipients an unproven delivery report calls
+ *            undeliverable, while nobody has decided about them; else empty
  */
 public record EmailLogView(String id, String kind, String direction, String messageId, String state, String reason, String reasonCategory,
-        String conversationId, String counterpart, int attempts, String createdAt, String updatedAt) {
+        String conversationId, String counterpart, int attempts, String createdAt, String updatedAt, String notice, List<Undelivered> undelivered) {
+
+    /**
+     * One such recipient. {@code POST …/email-suppressions} with the row's id and
+     * {@code address} stops mail to it.
+     *
+     * @param address
+     *            the recipient
+     * @param status
+     *            the report's status code, e.g. {@code 5.1.1}
+     */
+    public record Undelivered(String address, String status) {
+    }
 
     /**
      * One page of the mail log, newest first.

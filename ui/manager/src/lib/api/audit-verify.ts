@@ -18,6 +18,12 @@ export type AuditEntryStatus =
   | "VALID_RECOVERED"
   | "INVALID"
   | "UNSIGNED"
+  /**
+   * No HMAC although this deployment was already signing when the entry was
+   * written: the signature was removed, or a node ran without the signing key.
+   * Counted in `invalid`.
+   */
+  | "SIGNATURE_REMOVED"
   | "SIGNING_DISABLED"
   /** An HMAC key this deployment recorded as having signed entries, but no longer holds. */
   | "UNKNOWN_KEY"
@@ -31,7 +37,14 @@ export type AuditEntryStatus =
    */
   | "AGENT_SIGNATURE_MISSING"
   | "AGENT_KEY_REVOKED"
-  | "AGENT_KEY_UNAVAILABLE";
+  | "AGENT_KEY_UNAVAILABLE"
+  /**
+   * The HMAC matches and the agent signature verifies, but its key is a legacy
+   * one: the agent superseded it since, or its algorithm is below the minimum
+   * now in force. Old evidence, told apart from new: counted in
+   * `agentSignatureLegacy`, neither as tampering nor as unproven.
+   */
+  | "AGENT_KEY_LEGACY";
 
 /** Continuity of the per-conversation sequence chain. */
 export type AuditChainStatus = "INTACT" | "BROKEN" | "INCOMPLETE" | "UNAVAILABLE" | "NOT_APPLICABLE";
@@ -47,7 +60,8 @@ export interface AuditEntryProblem {
 
 /** `AuditVerificationReport` — see the Java record for the full semantics. */
 export interface AuditVerificationReport {
-  scope: "conversation" | "agent";
+  /** `task`: records of no conversation, such as administrative actions or the team library's. */
+  scope: "conversation" | "agent" | "task";
   scopeId: string;
   /** False: this deployment has no signing key, so nothing was checked. */
   signingEnabled: boolean;
@@ -60,6 +74,11 @@ export interface AuditVerificationReport {
   unsigned: number;
   /** Content proven by the HMAC, agent signature unable to vouch — "not proven", not "disproven". */
   agentSignatureUnproven: number;
+  /**
+   * Entries whose agent signature verifies under a legacy key (`AGENT_KEY_LEGACY`).
+   * Does not stop a report from being clean. Absent from backends older than the field.
+   */
+  agentSignatureLegacy?: number;
   chainStatus: AuditChainStatus;
   missingSequences: number[];
   undeliveredSequences: number[];
@@ -140,6 +159,11 @@ export function uncoveredCount(report: AuditVerificationReport, loadedCount: num
 /** Entries signed with a key this deployment no longer holds. */
 export function unknownKeyCount(report: AuditVerificationReport): number {
   return (report.problems ?? []).filter((p) => p.status === "UNKNOWN_KEY").length;
+}
+
+/** Entries that should carry a signature and carry none. Counted in `invalid`. */
+export function signatureRemovedCount(report: AuditVerificationReport): number {
+  return (report.problems ?? []).filter((p) => p.status === "SIGNATURE_REMOVED").length;
 }
 
 /**

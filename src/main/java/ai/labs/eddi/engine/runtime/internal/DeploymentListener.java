@@ -11,10 +11,12 @@ import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.engine.model.Deployment.Status.ERROR;
 import static ai.labs.eddi.engine.model.Deployment.Status.READY;
@@ -75,6 +77,17 @@ public class DeploymentListener implements IDeploymentListener {
             });
             return future;
         });
+    }
+
+    @Override
+    public Set<Integer> pendingVersions(String agentId) {
+        String prefix = agentId + ":";
+        return deploymentFutures.keySet().stream()
+                .filter(key -> key.startsWith(prefix))
+                .map(key -> key.substring(prefix.length()))
+                .filter(version -> !"null".equals(version))
+                .map(Integer::valueOf)
+                .collect(Collectors.toSet());
     }
 
     public void onDeploymentEvent(DeploymentEvent event) {

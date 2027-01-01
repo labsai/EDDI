@@ -607,7 +607,8 @@ class SecretResolverGrantTest {
             when(provider.getMetadata(KEY)).thenThrow(new ISecretProvider.SecretProviderException("db down"));
             double before = refusals();
             var e = assertThrows(SecretResolver.SecretChangingException.class, () -> resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)));
-            assertTrue(e.getMessage().contains("could not be read"), e.getMessage());
+            assertTrue(e.getMessage().contains("could not be read") && e.getMessage().contains("access list"), e.getMessage());
+            assertFalse(e.getMessage().contains("Fix (") || e.getMessage().contains("temporary"), e.getMessage());
             assertEquals(before, refusals(), "an outage is not a refusal, so a background job retries instead of dead-lettering");
             verify(provider, never()).resolve(KEY);
         }

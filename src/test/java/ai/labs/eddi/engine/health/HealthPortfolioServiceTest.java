@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.health.HealthPeriods.Window;
 import ai.labs.eddi.engine.health.HealthPortfolioService.AgentRef;
 import ai.labs.eddi.engine.health.HealthPortfolioService.Assessment;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
+import ai.labs.eddi.engine.health.report.HealthMessageCode;
 import ai.labs.eddi.engine.health.report.HealthReports.PlatformIncident;
 import ai.labs.eddi.engine.health.report.HealthReports.Portfolio;
 import ai.labs.eddi.engine.health.report.HealthReports.PortfolioItem;
@@ -150,6 +151,7 @@ class HealthPortfolioServiceTest {
         assertNull(big.sessions());
         assertNull(big.sessionsDelta());
         assertEquals(HealthMeasures.HINT_USAGE_UNAVAILABLE, big.hint());
+        assertEquals("USAGE_UNAVAILABLE", big.hintMessages().get(0).code());
         assertNull(big.keyMeasures().get(2).value(), "costPerSession");
         assertEquals(HealthMeasures.HINT_USAGE_UNAVAILABLE, big.keyMeasures().get(2).hint());
     }
@@ -176,7 +178,7 @@ class HealthPortfolioServiceTest {
         assertNotNull(presetOnly.profile());
 
         when(reports.profiles(any(), any())).thenReturn(Map.of());
-        when(reports.outcomesPendingHint(any())).thenReturn("Outcomes are still being evaluated");
+        when(reports.outcomesPendingHint(any())).thenReturn(HealthHint.of(HealthMessageCode.OUTCOMES_PENDING, "Outcomes are still being evaluated"));
         Assessment backfilling = service.assess(agents, WINDOW).get("a");
         assertTrue(backfilling.complete(), "every input was read");
         assertTrue(backfilling.outcomesPending(), "but the outcomes are partial");

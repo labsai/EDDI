@@ -31,6 +31,9 @@ export default defineConfig({
     // checkout, which is why emptyOutDir had to be off.
     outDir: "dist",
     emptyOutDir: true,
+    // Fonts stay files: the widget's CSP allows `font-src 'self'` only, so a
+    // small KaTeX face inlined as a `data:` URL is refused by the browser.
+    assetsInlineLimit: (filePath) => (/\.woff2?$/i.test(filePath) ? false : undefined),
     rolldownOptions: {
       input: resolve(import.meta.dirname, "chat.html"),
       output: {

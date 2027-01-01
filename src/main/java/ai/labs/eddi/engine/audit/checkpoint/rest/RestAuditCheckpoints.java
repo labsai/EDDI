@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointFormat;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.PublicCheckpointKey;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.CheckpointKeyException;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointPublisher;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService.Outcome;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService.RunResult;
@@ -59,14 +60,21 @@ public class RestAuditCheckpoints implements IRestAuditCheckpoints {
     private final AuditCheckpointService service;
     private final AuditCheckpointKeys keys;
     private final AuditCheckpointSettings settings;
+    private final AuditCheckpointPublisher publisher;
 
     @Inject
     public RestAuditCheckpoints(IAuditCheckpointStore store, AuditCheckpointService service, AuditCheckpointKeys keys,
-            AuditCheckpointSettings settings) {
+            AuditCheckpointSettings settings, AuditCheckpointPublisher publisher) {
         this.store = store;
         this.service = service;
         this.keys = keys;
         this.settings = settings;
+        this.publisher = publisher;
+    }
+
+    /** Without publication: the status lists no sinks. */
+    RestAuditCheckpoints(IAuditCheckpointStore store, AuditCheckpointService service, AuditCheckpointKeys keys, AuditCheckpointSettings settings) {
+        this(store, service, keys, settings, null);
     }
 
     @Override
@@ -84,7 +92,8 @@ public class RestAuditCheckpoints implements IRestAuditCheckpoints {
             // it is read to find out.
             publicKeys = List.of();
         }
-        return new StatusView(settings.enabled(), settings.interval().toSeconds(), store.count(), store.latest().orElse(null), publicKeys);
+        return new StatusView(settings.enabled(), settings.interval().toSeconds(), store.count(), store.latest().orElse(null), publicKeys,
+                publisher == null ? List.of() : publisher.status());
     }
 
     @Override

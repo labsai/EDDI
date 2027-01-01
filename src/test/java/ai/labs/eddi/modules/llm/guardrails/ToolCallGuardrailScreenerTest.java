@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.guardrails;
 
 import ai.labs.eddi.modules.llm.guardrails.ToolCallGuardrailScreener.Decision;
 import ai.labs.eddi.modules.llm.guardrails.ToolCallGuardrailScreener.Mode;
+import ai.labs.eddi.modules.llm.guardrails.impl.ExpressionGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.GuardrailConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
@@ -250,8 +251,8 @@ class ToolCallGuardrailScreenerTest {
         @DisplayName("undecided arguments follow the entry's failMode")
         void undecidedArguments() {
             var s = screener(flagging("flag", "x"));
-            assertEquals(Decision.BLOCK, s.undecided(config("flag", "block"), "arguments_unparseable", outcomes::add).decision());
-            assertEquals(Decision.ALLOW, s.undecided(config("flag", "redact"), "arguments_unparseable", outcomes::add).decision());
+            assertEquals(Decision.BLOCK, s.undecided(config("flag", "block"), "arguments_unparseable", Mode.LIVE, outcomes::add).decision());
+            assertEquals(Decision.ALLOW, s.undecided(config("flag", "redact"), "arguments_unparseable", Mode.LIVE, outcomes::add).decision());
         }
 
         @Test
@@ -337,6 +338,63 @@ class ToolCallGuardrailScreenerTest {
             var s = screener(new Scripted("judge", TOOL, false,
                     text -> GuardrailVerdict.issues(List.of("OK_CODE", "not a code: " + text), "judge_issues", null)));
             assertEquals(List.of("OK_CODE"), screen(s, config("judge", "block"), "CANARY", 0, Mode.LIVE).issues());
+        }
+    }
+
+    @Nested
+    @DisplayName("require_approval")
+    class RequireApproval {
+
+        @Test
+        @DisplayName("live: a finding asks for a human, a clean text does not")
+        void live() {
+            var s = screener(flagging("flag", "bad"));
+            var found = screen(s, config("flag", "require_approval"), "bad", 0, Mode.LIVE);
+            assertEquals(Decision.REQUIRE_APPROVAL, found.decision());
+            assertFalse(found.refuses());
+            assertEquals(GuardrailAction.REQUIRE_APPROVAL, outcomes.get(0).action());
+            assertEquals(Decision.ALLOW, screen(s, config("flag", "require_approval"), "good", 0, Mode.LIVE).decision());
+        }
+
+        @Test
+        @DisplayName("after approval it is recorded only: the human it asks for has decided")
+        void afterApproval() {
+            var s = screener(flagging("flag", "bad"));
+            assertEquals(Decision.ALLOW, screen(s, config("flag", "require_approval"), "bad", 0, Mode.BLOCK_ONLY).decision());
+            assertEquals(GuardrailAction.WARN, outcomes.get(0).action());
+        }
+
+        @Test
+        @DisplayName("undecided: a human decides by default, failMode open lets the call through")
+        void undecided() {
+            var s = screener(throwing("t", new GuardrailUndecidedException("model_down", 0.0)));
+            var closed = screen(s, config("t", "require_approval"), "x", 0, Mode.LIVE);
+            assertEquals(Decision.REQUIRE_APPROVAL, closed.decision());
+            assertTrue(closed.undecided());
+            assertEquals(Decision.ALLOW, screen(s, config("t", "require_approval", "open"), "x", 0, Mode.LIVE).decision());
+            assertEquals(Decision.REQUIRE_APPROVAL,
+                    s.undecided(config("t", "require_approval"), "arguments_unparseable", Mode.LIVE, outcomes::add).decision());
+            assertEquals(Decision.ALLOW,
+                    s.undecided(config("t", "require_approval"), "arguments_unparseable", Mode.BLOCK_ONLY, outcomes::add).decision());
+        }
+
+        @Test
+        @DisplayName("the documented refund example: up to 100 runs, above it or without an amount a human decides")
+        void refundExample() {
+            var s = screener(new ExpressionGuardrail());
+            var refund = config("expression", "require_approval");
+            refund.setParameters(Map.of("expr", "amount <= 100", "issue", "REFUND_TOO_HIGH", "fix", "Refund at most 100."));
+
+            assertEquals(Decision.ALLOW, screen(s, refund, "{\"amount\":100}", 0, Mode.LIVE).decision());
+            assertEquals(Decision.REQUIRE_APPROVAL, screen(s, refund, "{\"amount\":100.01}", 0, Mode.LIVE).decision());
+            assertEquals(Decision.REQUIRE_APPROVAL, screen(s, refund, "{}", 0, Mode.LIVE).decision());
+        }
+
+        @Test
+        @DisplayName("on text there is no call to pause: the action falls back to block")
+        void blocksOnText() {
+            assertEquals(GuardrailAction.BLOCK, GuardrailAction.parse("require_approval"));
+            assertEquals(GuardrailAction.REQUIRE_APPROVAL, GuardrailAction.parseToolCall("Require_Approval"));
         }
     }
 }

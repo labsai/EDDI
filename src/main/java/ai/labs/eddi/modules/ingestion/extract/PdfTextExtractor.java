@@ -117,6 +117,7 @@ public class PdfTextExtractor implements DocumentTextExtractor {
                 throw new UnreadableDocumentException(
                         "This PDF is encrypted. Upload a copy without a password.");
             }
+            BoundedPdfLoader.requireReadablePageTree(document, deadline);
             int pages = Math.min(document.getNumberOfPages(), limits.maxParts());
             StringBuilder markdown = new StringBuilder();
             BoundedTextStripper stripper = new BoundedTextStripper(deadline);

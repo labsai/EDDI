@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.DocumentCardStoreChecks;
 import org.junit.jupiter.api.*;
 
 import javax.sql.DataSource;
@@ -49,6 +50,47 @@ class PostgresUserMemoryStoreTest extends PostgresTestBase {
         try {
             truncateTables(ds, "usermemories");
         } catch (SQLException ignored) {
+        }
+    }
+
+    @Nested
+    @DisplayName("Document library memory cards (WP-5a.3)")
+    class DocumentCards {
+
+        @Test
+        @DisplayName("cards take no place in the recall window")
+        void recallWindow() throws Exception {
+            DocumentCardStoreChecks.cardsTakeNoPlaceInTheRecallWindow(store);
+        }
+
+        @Test
+        @DisplayName("the cards of all users are paged by id")
+        void paging() throws Exception {
+            DocumentCardStoreChecks.cardsArePagedById(store);
+        }
+
+        @Test
+        @DisplayName("a card survives the round trip: write, recall order, visibility, remove")
+        void roundTrip() throws Exception {
+            DocumentCardStoreChecks.cardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("the user-memory erasure deletes the cards")
+        void erasure() throws Exception {
+            DocumentCardStoreChecks.userMemoryErasureDeletesCards(store);
+        }
+
+        @Test
+        @DisplayName("a card keeps a mail-started conversation's taint, and an untainted recall leaves it out")
+        void taint() throws Exception {
+            DocumentCardStoreChecks.taintedCardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("delete-all-memories and the properties delete keep the cards")
+        void bulkDeletes() throws Exception {
+            DocumentCardStoreChecks.bulkDeletesKeepCards(store);
         }
     }
 
@@ -430,6 +472,35 @@ class PostgresUserMemoryStoreTest extends PostgresTestBase {
             assertEquals(101, accessCount("user1", "established_0"));
             assertEquals(92, accessCount("user1", "established_8"),
                     "an entry that was NOT recalled must not be incremented");
+        }
+
+        @Test
+        @DisplayName("most_accessed — entries that are both most accessed and most recent do not shorten the window")
+        void mostAccessedRefillsTheRecencySlotsWhenBothRankingsOverlap() throws Exception {
+            // entry_0 and entry_1 top both rankings; of the rest, entry_11 and entry_10
+            // are the most recent and the least accessed.
+            store.countEntries("user1"); // force schema creation before raw SQL
+            for (int i = 0; i < 12; i++) {
+                insertRow("user1", "entry_" + i, "agentA", 100 - i, i < 2 ? 10 + i : 1000 - 10 * i);
+            }
+
+            List<UserMemoryEntry> recalled = store.getVisibleEntries("user1", "agentA", null, "most_accessed", 10);
+
+            // 8 by access count, then the 2 most recent of the OTHERS
+            List<String> expected = List.of("entry_0", "entry_1", "entry_2", "entry_3", "entry_4", "entry_5", "entry_6", "entry_7", "entry_11",
+                    "entry_10");
+            assertEquals(expected, recalled.stream().map(UserMemoryEntry::key).toList());
+            assertEquals(101, accessCount("user1", "entry_0"), "an entry in both rankings is counted once");
+            assertEquals(90, accessCount("user1", "entry_11"), "an entry that refilled the window is counted");
+            assertEquals(92, accessCount("user1", "entry_8"), "an entry that was NOT recalled must not be incremented");
+
+            // The longest bind list: groups and a verifying reader. The ranking of the
+            // first eight is unchanged by the increments above.
+            assertEquals(expected, store.getVisibleEntriesForVerifyingReader("user1", "agentA", List.of("g1", "g2"), "most_accessed", 10).stream()
+                    .map(UserMemoryEntry::key).toList());
+
+            assertEquals(12, store.getVisibleEntries("user1", "agentA", null, "most_accessed", 50).size(), "a window larger than the store");
+            assertEquals(12, store.getVisibleEntries("user1", "agentA", null, "most_accessed", 0).size(), "no limit");
         }
 
         @Test

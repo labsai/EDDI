@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.attachments;
 
 import org.junit.jupiter.api.Test;
 
+import java.text.Normalizer.Form;
+import java.text.Normalizer;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -89,5 +91,30 @@ class SelectorTextTest {
     void whitespaceIsIgnored_andNullIsEmpty() {
         assertEquals(new SelectorText.Parsed("report.pdf", null, null), SelectorText.parse("  report.pdf \n", NONE));
         assertEquals(new SelectorText.Parsed("", null, null), SelectorText.parse(null, null));
+    }
+
+    @Test
+    void aNameWrittenTheOtherWayUnicodeAllows_isTheKnownName() {
+        String decomposed = Normalizer.normalize("Übung.pdf", Form.NFD);
+        for (String known : List.of("Übung.pdf", decomposed)) {
+            String written = known.equals(decomposed) ? "Übung.pdf" : decomposed;
+            assertEquals(new SelectorText.Parsed(known, null, null), SelectorText.parse(written, List.of(known)));
+            assertEquals(new SelectorText.Parsed(known, null, "4-9"), SelectorText.parse(written + "#p4-9", List.of(known)));
+        }
+    }
+
+    @Test
+    void legacySinglePageSpelling_isAnAliasOfTheCurrentOne() {
+        assertEquals("a.pdf — p.7", SelectorText.currentSpelling("a.pdf — p.7–7"));
+        assertEquals("a.pdf — u2, p.7", SelectorText.currentSpelling("a.pdf — u2, p.7–7"));
+        assertEquals("a.pdf — p.7–8", SelectorText.currentSpelling("a.pdf — p.7–8"));
+        assertEquals("a.pdf — p.7", SelectorText.currentSpelling("a.pdf — p.7"));
+        assertEquals("price p.7–7", SelectorText.currentSpelling("price p.7–7"));
+
+        var parsed = SelectorText.parse("a.pdf — p.7–7", List.of("a.pdf", "a.pdf — p.7"));
+        assertEquals("a.pdf — p.7", parsed.name());
+        assertFalse(parsed.hasPart());
+        // A file really named so wins over the alias.
+        assertEquals("x — p.7–7", SelectorText.parse("x — p.7–7", List.of("x — p.7–7", "x — p.7")).name());
     }
 }

@@ -77,7 +77,7 @@ function ContextCard({ boardName, question, response, className }: ContextCardPr
       >
         <span>
           📌{" "}
-          {t("Workforce.thread.fromSession", "From {{boardName}} session", {
+          {t("Workforce.thread.fromSession", "From a {{boardName}} discussion", {
             boardName,
           })}
         </span>

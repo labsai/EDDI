@@ -13,7 +13,7 @@ import {
 } from "@/hooks/use-operator";
 import { defaultOperatorConfig, OPERATOR_VARIABLE_KEY, type OperatorConfig } from "@/lib/api/operator";
 import { READ_ENDPOINTS, WRITE_ENDPOINTS, parseEndpoint } from "@/lib/operator/tool-scopes";
-import { GrantRequiredDialogHost } from "@eddi/app-kit/components/secrets/grant-required-dialog";
+import { GrantRequiredDialogHost } from "@eddi/app-kit/components/secrets/grant-required-host";
 
 /**
  * Operator activation and the vault grant.

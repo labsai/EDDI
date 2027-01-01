@@ -26,6 +26,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationStat
 import ai.labs.eddi.configs.groups.model.GroupConversation.HitlPauseType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.GroupConversation.TurnOutcome;
 import ai.labs.eddi.configs.groups.model.SharedTaskList;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -279,6 +280,44 @@ class GroupConversationServiceHitlCoverage2Test {
                 5, 0, phase(PhaseType.OPINION), TranscriptEntryType.OPINION, null);
 
         assertNull(result, "A re-paused snapshot must fall back (return null)");
+    }
+
+    /**
+     * The member's entry after its gated call was rejected in a discussion of
+     * {@code origin}.
+     */
+    private TranscriptEntry afterRejection(String origin, List<Object> output) throws Exception {
+        doAnswer(inv -> {
+            IConversationService.ConversationResponseHandler h = inv.getArgument(2);
+            var resumed = snapshot(ConversationState.READY, "replaced");
+            var last = resumed.getConversationOutputs().get(0);
+            last.put("output", output);
+            last.put("hitl:narration", List.of(0));
+            h.onComplete(resumed);
+            return null;
+        }).when(conversationService).resumeConversation(anyString(), any(), any(), any(), any(), any());
+        var gc = pausedPhaseGc("gc-tool-narration");
+        gc.setOrigin(origin);
+        return (TranscriptEntry) invoke(toolPauseMethod(), member(), gc, "conv-tp5",
+                5, 3, phase(PhaseType.CRITIQUE), TranscriptEntryType.CRITIQUE, "peer-1");
+    }
+
+    @Test
+    @DisplayName("tryResolveMemberToolPause: in a discussion a mail started, what the member said ahead of the rejected call is left out")
+    void toolPauseAnswerOfAMailLeavesOutTheNarration() throws Exception {
+        String narration = "I'll call refund_order for order 4711";
+
+        assertEquals("Tool-less answer", afterRejection("email", List.of(narration, "Tool-less answer")).content());
+        var onlyNarration = afterRejection("email", List.of(narration));
+        assertEquals(TurnOutcome.FAILED, onlyNarration.outcome());
+        assertFalse(String.valueOf(onlyNarration.content()).contains("refund_order"));
+    }
+
+    @Test
+    @DisplayName("tryResolveMemberToolPause: in any other discussion the member's whole text stays its contribution")
+    void toolPauseAnswerKeepsTheTextOtherwise() throws Exception {
+        assertEquals("My full synthesis", afterRejection(null, List.of("My full synthesis")).content());
+        assertEquals("My full synthesis\nMore", afterRejection(null, List.of("My full synthesis", "More")).content());
     }
 
     @Test

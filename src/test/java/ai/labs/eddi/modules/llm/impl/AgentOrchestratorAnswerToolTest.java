@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
 import ai.labs.eddi.modules.llm.capability.JsonResponseFormatPolicy;
+import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.ToolInvocation;
@@ -52,6 +53,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -201,6 +203,34 @@ class AgentOrchestratorAnswerToolTest {
                 return ChatResponse.builder().aiMessage(message).build();
             }
         };
+    }
+
+    @Test
+    @DisplayName("a Claude model that refuses forced tool calls gets auto, others stay forced")
+    void claudeModelsWithoutForcedToolUse() throws Exception {
+        for (String modelName : List.of("claude-sonnet-5-5", "claude-opus-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2",
+                "claude-opus-5-6-20261201")) {
+            assertNull(toolChoiceSentTo(modelName), modelName);
+        }
+        for (String modelName : List.of("claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5", "claude-sonnet-4-6")) {
+            assertEquals(ToolChoice.REQUIRED, toolChoiceSentTo(modelName), modelName);
+        }
+    }
+
+    @Test
+    @DisplayName("a model name kept in a global variable is resolved before the choice")
+    void modelNameFromGlobalVariable() {
+        var params = OpenAiCompatibleEndpoint.withResolvedFlags("anthropic", Map.of("modelName", "${vars:default-model}"), v -> "claude-sonnet-5-5");
+
+        assertNull(AnswerTool.toolChoice(task(true), JsonResponseFormatPolicy.of(true, "anthropic", null, SCHEMA, params)));
+    }
+
+    private ToolChoice toolChoiceSentTo(String modelName) throws Exception {
+        requests.clear();
+        orchestrator.executeIfToolsEnabled(model(AiMessage.from(List.of(reply("r1", ANSWER)))), "sys", List.of(UserMessage.from("hi")), task(true),
+                memory, null, 0, PendingToolCallBatch.TRANSCRIPT_MAX_BYTES_DEFAULT,
+                JsonResponseFormatPolicy.of(true, "anthropic", null, SCHEMA, Map.of("modelName", modelName)));
+        return requests.get(0).toolChoice();
     }
 
     private AgentOrchestrator.ExecutionResult run(ChatModel model, LlmConfiguration.Task task, ToolApprovalsConfig approvals, String provider)
@@ -468,5 +498,26 @@ class AgentOrchestratorAnswerToolTest {
         assertFalse(withReply.toolExecutors().containsKey("reply"));
         assertFalse(withReply.toolSources().containsKey("reply"));
         assertEquals(1.0, outcome(AnswerTool.OUTCOME_COLLISION));
+    }
+
+    @Test
+    @DisplayName("the deploy notice sees a ${vars:...} model name through the variable, for the task and its cascade steps")
+    void deployNoticeResolvesVariableModelNames() {
+        var task = new LlmConfiguration.Task();
+        task.setType("anthropic");
+        task.setParameters(Map.of("modelName", "${vars:default-model}"));
+        var step = new LlmConfiguration.CascadeStep();
+        step.setParameters(Map.of("modelName", "${vars:step-model}"));
+        var cascade = new LlmConfiguration.ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setSteps(List.of(step));
+        task.setModelCascade(cascade);
+        var variables = Map.of("${vars:default-model}", "claude-sonnet-5-5", "${vars:step-model}", "claude-opus-5-5");
+
+        assertEquals(Set.of("model 'claude-sonnet-5-5'", "model 'claude-opus-5-5'"),
+                AnswerTool.unsupportedTargets(task, value -> variables.getOrDefault(value, value)));
+        assertEquals(Set.of(), AnswerTool.unsupportedTargets(task, value -> {
+            throw new IllegalStateException("resolver down");
+        }), "an unresolvable reference stays as configured");
     }
 }

@@ -430,7 +430,7 @@ class GroupTaskToolsTest {
     void aHalfSpecifiedBetFilesNothingAndSaysWhatIsMissing() {
         String reply = tools().addGroupTask("Launch post", "d", null, null, null, "only a hypothesis", null, null, null);
 
-        assertTrue(reply.contains("reviewDate"), reply);
+        assertEquals("A bet needs a hypothesis, a metric and a reviewDate (target is optional).", reply);
         assertEquals(0, tasks().size());
     }
 

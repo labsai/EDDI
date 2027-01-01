@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory.model;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
 import java.util.Map;
@@ -52,6 +53,13 @@ public class PendingToolCallBatch {
         private String source; // builtin|http|mcp|a2a|dynamic|memory|recall|unknown
         private String argumentsRaw; // capped; needed for execution + fallback rebuild
         private boolean argsTruncated; // true => call may NOT be executed on resume (auto-error result)
+        /**
+         * Why {@link #argsTruncated} is true, on an approver's read only: judged from
+         * the raw arguments before those are taken off the served copy. Never set on a
+         * stored call.
+         */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String argsNotShownReason;
         private String argumentsRedacted; // SecretRedactionFilter'd, capped — the ONLY field approver surfaces read
         private String gateReason; // the matched pattern, e.g. "mcp:*"
         private String matchedRule; // toolApprovals.rules[].match that tuned this call, or null
@@ -67,6 +75,10 @@ public class PendingToolCallBatch {
          * hashing would let a swapped one pass this check). Never exposed through any
          * client-facing projection: it is a digest, not encryption, and for a
          * predictable body it would support offline guessing.
+         * <p>
+         * EDDI's own default User-Agent does not participate, because it names the
+         * release. Pauses stored by releases that still hashed it are recognised by
+         * {@code ResolvedRequest#matchesApproved}.
          * <p>
          * Distinct from the batch-level {@code fingerprint} above, which hashes tool
          * names and arguments to detect a wedged no-progress loop. This one answers a
@@ -182,6 +194,14 @@ public class PendingToolCallBatch {
             this.argsTruncated = argsTruncated;
         }
 
+        public String getArgsNotShownReason() {
+            return argsNotShownReason;
+        }
+
+        public void setArgsNotShownReason(String argsNotShownReason) {
+            this.argsNotShownReason = argsNotShownReason;
+        }
+
         public String getArgumentsRedacted() {
             return argumentsRedacted;
         }
@@ -248,7 +268,9 @@ public class PendingToolCallBatch {
          * Shown even though they are mostly uninteresting, because the fingerprint
          * covers them: a header the approver never saw could otherwise be the thing
          * that later fails the pre-execution check, and "approve what you are shown"
-         * has to mean the whole of what is checked.
+         * has to mean the whole of what is checked. The reverse does not hold: EDDI's
+         * own default User-Agent is shown but not fingerprinted. It is also read back,
+         * to re-check a pause of a release that did fingerprint it.
          */
         private Map<String, String> headers;
         private String body;
@@ -376,6 +398,14 @@ public class PendingToolCallBatch {
      * output where it belongs.
      */
     private String interimText;
+    /**
+     * What the model said in the gating message of a task with output guardrails,
+     * before they screened it: in memory only, on its way from the tool loop to
+     * {@code LlmTask}, which screens it into {@link #interimText}. Never stored or
+     * served, so a path that does not screen shows no narration at all.
+     */
+    @JsonIgnore
+    private transient String unscreenedNarration;
     /**
      * The gating assistant message on its own — the single message whose tool calls
      * this pause is about — serialized with the same {@code ChatTranscriptCodec} as
@@ -581,6 +611,16 @@ public class PendingToolCallBatch {
 
     public void setInterimText(String interimText) {
         this.interimText = interimText;
+    }
+
+    @JsonIgnore
+    public String getUnscreenedNarration() {
+        return unscreenedNarration;
+    }
+
+    @JsonIgnore
+    public void setUnscreenedNarration(String unscreenedNarration) {
+        this.unscreenedNarration = unscreenedNarration;
     }
 
     public ToolApprovalsConfig getEffectiveToolApprovals() {

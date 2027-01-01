@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.engine.memory.rest;
 
+import de.undercouch.bson4jackson.BsonFactory;
+import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.gdpr.erasure.AsyncErasureWriter;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
@@ -14,6 +20,7 @@ import java.util.Collection;
 import java.util.concurrent.Callable;
 import ai.labs.eddi.configs.migration.IMigrationLogStore;
 import ai.labs.eddi.configs.migration.V6RenameMigration;
+import io.quarkus.security.identity.SecurityIdentity;
 import org.mockito.ArgumentCaptor;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
@@ -28,6 +35,7 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.datastore.IResourceFilter;
+import ai.labs.eddi.datastore.serialization.JsonMapperParityTest;
 import ai.labs.eddi.datastore.IResourceStore.ResourceModifiedException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
@@ -154,6 +162,20 @@ class RestConversationStoreTest {
         }
 
         @Test
+        @DisplayName("leaves the org out of the response: it is where the record is stored, not part of the log")
+        void leavesTheOrgOut() throws Exception {
+            var snapshot = new ConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.READY);
+            snapshot.setOrgId("default");
+            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshot);
+
+            var response = JsonMapperParityTest.restMapper().valueToTree(restConversationStore.readRawConversationLog("conv-1"));
+
+            assertTrue(response.has("conversationState"), response.toString());
+            assertFalse(response.has("orgId"), response.toString());
+        }
+
+        @Test
         @DisplayName("should throw for null conversationId")
         void throwsForNull() {
             assertThrows(IllegalArgumentException.class,
@@ -182,10 +204,44 @@ class RestConversationStoreTest {
         }
 
         @Test
-        @DisplayName("withholds the compiled system prompt from a caller without VIEW on the agent")
-        void withholdsCompiledPromptWithoutView() throws Exception {
+        @DisplayName("why a vault reference stopped a turn: both reads tell an administrator, not a chat user (#1744)")
+        void restrictedTaskErrorsByAudience() throws Exception {
+            String full = "Task 'x' failed: header references ${vault:crm-key}";
+            var bson = new AtomicBoolean();
+            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenAnswer(call -> {
+                var memory = new ConversationMemory("507f1f77bcf86cd799439011", "agent-1", 1, "user-1");
+                memory.setConversationState(ConversationState.ERROR);
+                var step = memory.getCurrentStep();
+                step.addConversationOutputList(MemoryKeys.TASK_ERRORS, List.of(Map.of("type", "errorDigest", "taskId", "x", "text", "generic")));
+                step.set(MemoryKeys.RESTRICTED_TASK_ERRORS, List.of(RestrictedTaskErrors.stored(0, full, full)));
+                // As each database stores it: PostgreSQL as JSON, MongoDB as BSON.
+                var persistence = SerializationCustomizer.configureObjectMapper(bson.get() ? new ObjectMapper(new BsonFactory()) : new ObjectMapper(),
+                        false);
+                var snapshot = ConversationMemoryUtilities.convertConversationMemory(memory);
+                return persistence.readValue(persistence.writeValueAsBytes(snapshot), ConversationMemorySnapshot.class);
+            });
+            var mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+            for (int run = 0; run < 4; run++) {
+                boolean admin = run % 2 == 0;
+                bson.set(run > 1);
+                when(resourceAccessGuard.isAdmin()).thenReturn(admin);
+                // VIEW open to everyone, as with workspaces off: the audience rule still holds.
+                when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+
+                String raw = mapper.writeValueAsString(restConversationStore.readRawConversationLog("conv-1"));
+                String simple = mapper.writeValueAsString(restConversationStore.readSimpleConversationLog("conv-1", true, false, List.of()));
+
+                assertEquals(admin, raw.contains("crm-key"), raw);
+                assertEquals(admin, simple.contains("crm-key"), simple);
+            }
+        }
+
+        @Test
+        @DisplayName("withholds the compiled system prompt from an owner who only chats, also with workspaces off")
+        void withholdsCompiledPromptFromAChatUser() throws Exception {
             when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshotWithCompiledPrompt());
-            when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(false);
+            // VIEW open to everyone, as with workspaces off.
+            when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
 
             var keys = stepKeys(restConversationStore.readRawConversationLog("conv-1"));
 
@@ -195,11 +251,38 @@ class RestConversationStoreTest {
         }
 
         @Test
-        @DisplayName("keeps the compiled system prompt for a caller with VIEW on the agent")
-        void keepsCompiledPromptWithView() throws Exception {
-            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshotWithCompiledPrompt());
-            when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+        @DisplayName("leaves the file numbering out, from the steps and the redo cache, for an administrator too")
+        void leavesFileNumberingOut() throws Exception {
+            var snapshot = snapshotWithCompiledPrompt();
+            snapshot.getRedoCache().push(snapshotWithCompiledPrompt().getConversationSteps().getFirst());
+            for (var step : List.of(snapshot.getConversationSteps().getFirst(), snapshot.getRedoCache().peek())) {
+                step.getWorkflows().getFirst().getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot(
+                        "attachments:numbering", List.of("digest-1"), List.of(), new Date(), null, false));
+            }
+            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshot);
+            when(resourceAccessGuard.isAdmin()).thenReturn(true);
 
+            String raw = JsonMapperParityTest.restMapper().writeValueAsString(restConversationStore.readRawConversationLog("conv-1"));
+
+            assertFalse(raw.contains("attachments:numbering") || raw.contains("digest-1"), raw);
+            assertTrue(raw.contains("audit:compiled_prompt"), raw);
+        }
+
+        @Test
+        @DisplayName("keeps the compiled system prompt for an editor who may view the agent, and for an administrator")
+        void keepsCompiledPromptForItsAudience() throws Exception {
+            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenAnswer(call -> snapshotWithCompiledPrompt());
+            when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+            SecurityIdentity editor = mock(SecurityIdentity.class);
+            when(editor.hasRole("eddi-editor")).thenReturn(true);
+            when(resourceAccessGuard.checkPrincipalLevel(eq("agent-1"), any(), any(), eq(false), eq(AccessLevel.VIEW)))
+                    .thenReturn(ResourceAccessGuard.UseCheck.ALLOWED);
+            restConversationStore.identity = editor;
+
+            assertTrue(stepKeys(restConversationStore.readRawConversationLog("conv-1")).contains("audit:compiled_prompt"));
+
+            restConversationStore.identity = null;
+            when(resourceAccessGuard.isAdmin()).thenReturn(true);
             assertTrue(stepKeys(restConversationStore.readRawConversationLog("conv-1")).contains("audit:compiled_prompt"));
         }
     }
@@ -765,7 +848,7 @@ class RestConversationStoreTest {
         void deleteIsGuarded() {
             // Delete uses the strict owner guard (finding 10).
             doThrow(new ForbiddenException("Access denied: you do not own this conversation"))
-                    .when(conversationAccessGuard).requireConversationOwnerStrict(eq("conv-of-user-a"), any());
+                    .when(conversationAccessGuard).requireConversationOwnerForPermanentDelete("conv-of-user-a");
 
             assertThrows(ForbiddenException.class,
                     () -> restConversationStore.deleteConversationLog("conv-of-user-a", true));
@@ -793,6 +876,7 @@ class RestConversationStoreTest {
             verify(conversationAccessGuard, times(1)).requireConversationOwner("conv-1");
             verify(conversationAccessGuard, times(1)).requireConversationRead("conv-1");
             verify(conversationAccessGuard, times(1)).requireConversationOwnerStrict(eq("conv-1"), any());
+            verify(conversationAccessGuard, never()).requireConversationOwnerForPermanentDelete(anyString());
         }
 
         @Test

@@ -559,6 +559,15 @@ class ConversationServiceDeepBranchTest {
         }
 
         @Test
+        @DisplayName("an agent an email turn consults (email-consult:) gets no memory store and no memory tools")
+        void consultedAgentHasNoMemory() {
+            var handler = conversationService.createPropertiesHandler("email-consult:int1:0123abcd",
+                    new AgentConfiguration.UserMemoryConfig(), true);
+            assertNull(handler.getUserMemoryStore(), "the sender's memory is neither read nor written");
+            assertFalse(handler.isMemoryToolsEnabled(), "no UserMemoryTool");
+        }
+
+        @Test
         @DisplayName("a conversation whose replies copy the thread (email-thread:) gets no memory store and no memory tools")
         void threadEmailConversationHasNoMemory() {
             var handler = conversationService.createPropertiesHandler(EmailUserIdentity.thread("int1", "<root@example.com>"),

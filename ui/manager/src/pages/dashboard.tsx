@@ -45,7 +45,8 @@ import { parseConversationUri } from "@eddi/app-kit/lib/api/conversations";
 import { useAgentNames } from "@/hooks/use-agent-names";
 import { useOperatorConfig, useOperatorUpgradeAssessment } from "@/hooks/use-operator";
 import { useAttentionCount } from "@/hooks/use-ratings";
-import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade";
+import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade-hint";
+import { AgentHealthCard } from "@/components/health/agent-health-card";
 
 // ─── State badge color helper ────────────────────────────────────────────────
 
@@ -213,12 +214,12 @@ export function DashboardPage() {
           )}
           <span className="text-muted-foreground" data-testid="health-coordinator">
             {coordinatorForbidden
-              ? t("dashboard.coordAdminOnly", "Coordinator: requires admin")
+              ? t("dashboard.coordAdminOnly", "Cluster: requires admin")
               : coordinatorStatus
                 ? coordinatorStatus.connected
-                  ? t("dashboard.coordConnected", "Coordinator connected")
-                  : t("dashboard.coordDisconnected", "Coordinator disconnected")
-                : t("dashboard.coordUnknown", "Coordinator —")}
+                  ? t("dashboard.coordConnected", "Cluster connected")
+                  : t("dashboard.coordDisconnected", "Cluster disconnected")
+                : t("dashboard.coordUnknown", "Cluster —")}
           </span>
         </div>
 
@@ -329,6 +330,9 @@ export function DashboardPage() {
       </div>
       )}
 
+      {/* ─── Agent health: statuses, who needs a look, open health alerts ─── */}
+      <AgentHealthCard />
+
       {/* Quick Actions */}
       <div>
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -339,14 +343,14 @@ export function DashboardPage() {
               the vault); an editor creates agents from the Agents page instead. */}
           {mayGuidedSetup && (
             <Button variant="outline" asChild>
-              <Link to="/manage/agents/wizard">
+              <Link to="/manage/agents/wizard" data-testid="quick-action-new-agent">
                 <Wand2 className="h-4 w-4" />
                 {t("wizard.title")}
               </Link>
             </Button>
           )}
           <Button variant="outline" asChild>
-            <Link to="/manage/chat">
+            <Link to="/manage/chat" data-testid="quick-action-chat">
               <MessageCircle className="h-4 w-4" />
               {t("nav.chat")}
             </Link>
@@ -364,7 +368,7 @@ export function DashboardPage() {
             <Button variant="outline" asChild>
               <Link to="/manage/audit" data-testid="quick-action-audit">
                 <ShieldCheck className="h-4 w-4" />
-                {t("dashboard.auditTrail", "Audit Trail")}
+                {t("dashboard.auditTrail", "Audit trail")}
               </Link>
             </Button>
           )}
@@ -372,14 +376,14 @@ export function DashboardPage() {
             <Button variant="outline" asChild>
               <Link to="/manage/secrets" data-testid="quick-action-secrets">
                 <KeyRound className="h-4 w-4" />
-                {t("dashboard.secretVault", "Secret Vault")}
+                {t("dashboard.secretVault", "Secrets")}
               </Link>
             </Button>
           )}
           <Button variant="outline" asChild>
-            <Link to="/manage/groups/wizard">
+            <Link to="/manage/groups/wizard" data-testid="quick-action-new-team">
               <Users className="h-4 w-4" />
-              {t("dashboard.createGroup", "Create Group")}
+              {t("dashboard.createGroup", "New agent team")}
             </Link>
           </Button>
         </div>

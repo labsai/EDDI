@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import java.util.concurrent.ConcurrentHashMap;
 import io.quarkus.scheduler.Scheduled;
 import ai.labs.eddi.engine.cluster.ClusterConfig;
@@ -15,6 +16,7 @@ import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.VaultReferencePlacement;
@@ -197,6 +199,14 @@ public class ChatModelRegistry {
     @ConfigProperty(name = "eddi.llm.parameter-catalog.drop-rejected", defaultValue = "true")
     boolean dropRejectedParameters = true;
 
+    /**
+     * Says whether the deployment-wide variables are administrator-only; see
+     * {@link RestrictedProviderPointing}. Field-injected: a registry constructed
+     * directly (tests) has none and treats every variable as editor-writable.
+     */
+    @Inject
+    WorkspaceSettings workspaceSettings;
+
     @Inject
     ChatModelRegistry(Map<String, Provider<ILanguageModelBuilder>> languageModelApiConnectorBuilders,
             GlobalVariableResolver globalVariableResolver, SecretResolver secretResolver,
@@ -277,6 +287,42 @@ public class ChatModelRegistry {
     }
 
     /**
+     * Refuses a restricted provider that a variable an editor can write points
+     * somewhere. On the parameters as written, before the expansion hides where a
+     * value came from, and before the cache lookup.
+     */
+    private void requireNotSteerable(String type, Map<String, String> filteredParams) throws RestrictedProviderPointing.SteerableException {
+        RestrictedProviderPointing.require(type, filteredParams, workspaceSettings != null && workspaceSettings.isEnforcing());
+    }
+
+    /**
+     * Refuses a restricted provider pointed by a template that reads a variable an
+     * editor can write. For the caller that templates parameters, on the text the
+     * configuration writes: {@link #getOrCreate} sees only what it rendered to.
+     */
+    void requireNotSteeredByTemplate(String type, Map<String, String> configured) throws RestrictedProviderPointing.SteerableException {
+        RestrictedProviderPointing.requireNoTemplatedVariable(type, configured, workspaceSettings != null && workspaceSettings.isEnforcing());
+    }
+
+    /**
+     * {@code params} with their {@code ${vars:…}} expanded as a build expands them
+     * ({@link #expandVariables}), vault references left as references: for a caller
+     * that prices or keys on the model before it is built (the modality bridge).
+     * Pass the parameters that name the model and its endpoint, never a credential.
+     * <p>
+     * The one place an expansion leaves the registry, so it asks first what a build
+     * asks: once expanded, a value no longer shows that a variable held it.
+     *
+     * @throws RestrictedProviderPointing.SteerableException
+     *             when {@code type} is restricted and a variable an editor can
+     *             write points it
+     */
+    Map<String, String> withVariablesExpanded(String type, Map<String, String> params) throws RestrictedProviderPointing.SteerableException {
+        requireNotSteerable(type, params);
+        return expandVariables(params);
+    }
+
+    /**
      * Refuses {@code access} a model whose expanded parameters name a vault secret
      * it is not granted. Runs before the cache lookup; see {@link #getOrCreate}.
      */
@@ -348,6 +394,10 @@ public class ChatModelRegistry {
      */
     @Scheduled(every = "60s", delayed = "60s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void expireOldModels() {
+        OrgJobs.run("job:ChatModelRegistry.expireOldModels", () -> expireOldModelsBound());
+    }
+
+    private void expireOldModelsBound() {
         if (clusterConfig == null || !clusterConfig.isNats() || builtAtMillis.isEmpty()) {
             return;
         }
@@ -434,6 +484,7 @@ public class ChatModelRegistry {
         var filteredParams = filterParams(processedParams);
         var timeoutMs = filteredParams.get(KEY_TIMEOUT);
 
+        requireNotSteerable(type, filteredParams);
         var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));
@@ -484,6 +535,47 @@ public class ChatModelRegistry {
     }
 
     /**
+     * The parameters of a model this registry does not build itself — the modality
+     * bridge's transcription model — with the same guards {@link #getOrCreate}
+     * applies before a build, in the same order: the grant check for
+     * {@code access}, no connection references, vault references only in the
+     * credential keys of {@code type}'s chat builder, the secrets' host allow-lists
+     * for the endpoint, then resolution. The plaintexts are recorded with
+     * {@link ResolvedCredentials} so a provider error that echoes one is scrubbed.
+     * Never cached: the caller builds and drops its model per use.
+     *
+     * @param type
+     *            a registered chat provider type whose credential keys and default
+     *            endpoint apply (e.g. {@code openai})
+     * @return the builder parameters with every reference resolved
+     * @throws UnsupportedLlmTaskException
+     *             when {@code type} is not a registered provider
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
+     */
+    public Map<String, String> resolveForSideModel(String type, Map<String, String> processedParams, SecretAccess access)
+            throws UnsupportedLlmTaskException {
+        if (!languageModelApiConnectorBuilders.containsKey(type)) {
+            throw new UnsupportedLlmTaskException(String.format("Type \"%s\" is not supported", type));
+        }
+        var filteredParams = filterParams(processedParams);
+        requireNotSteerable(type, filteredParams);
+        var expandedParams = expandVariables(filteredParams);
+        requireGranted(type, expandedParams, access);
+        var resolvedParams = builderParams(expandedParams);
+        ConnectionParameterGuard.rejectConnectionReferences(resolvedParams);
+        var modelBuilder = languageModelApiConnectorBuilders.get(type).get();
+        requireReferencesInCredentialKeys(type, modelBuilder, resolvedParams);
+        requireSecretsAllowedAt(type, modelBuilder, resolvedParams);
+        List<String> captured = new ArrayList<>();
+        List<String> heldOnly = new ArrayList<>();
+        resolvedParams = SecretResolver.requireResolved(resolveCapturing(resolvedParams, captured, heldOnly, access),
+                "LLM provider '" + type + "'");
+        recordCredentials(captured);
+        return resolvedParams;
+    }
+
+    /**
      * Get or create a StreamingChatModel for the given type and parameters. Returns
      * {@code null} if the builder does not support streaming.
      * <p>
@@ -504,6 +596,7 @@ public class ChatModelRegistry {
             throws UnsupportedLlmTaskException {
 
         var filteredParams = filterParams(processedParams);
+        requireNotSteerable(type, filteredParams);
         var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));

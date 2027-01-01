@@ -14,6 +14,8 @@ import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.attachments.ShareReason;
 import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
@@ -47,6 +49,9 @@ import java.util.Objects;
  * @since 6.7.0
  */
 public final class AttachmentShareBinding {
+
+    /** Why nothing is shared while the store cannot say what is withheld. */
+    static final String WITHHELD_UNKNOWN = "whether this file may be shared could not be checked just now; try again";
 
     private final IConversationMemory memory;
     private final AttachmentShareService service;
@@ -135,8 +140,9 @@ public final class AttachmentShareBinding {
      * {@code targetConversationId}, which must be one it started
      * ({@link #startedHere}); otherwise every name is refused and nothing is read
      * or granted. Names resolve against the conversation's listing (built here, on
-     * demand, minus withheld files); the shared files are recorded on the current
-     * step under {@link MemoryKeys#ATTACHMENTS_SHARED}.
+     * demand, minus withheld files; every name is refused when the store cannot say
+     * which files are withheld); the shared files are recorded on the current step
+     * under {@link MemoryKeys#ATTACHMENTS_SHARED}.
      *
      * @param targetConversationId
      *            the conversation the tool is about to message
@@ -147,6 +153,19 @@ public final class AttachmentShareBinding {
      * @return what was shared and what was refused, in text the model may read
      */
     public ShareResult shareTo(String targetConversationId, String targetAgentId, List<String> names) {
+        return shareTo(targetConversationId, targetAgentId, names, List.of());
+    }
+
+    /**
+     * {@link #shareTo(String, String, List)} for the one retry of a call whose
+     * first target did not take the message.
+     *
+     * @param grantedBefore
+     *            storage references of the files that call has already granted, one
+     *            entry per grant: each may be granted once more past
+     *            {@code maxSharesPerTurn}, and is counted again
+     */
+    ShareResult shareTo(String targetConversationId, String targetAgentId, List<String> names, List<String> grantedBefore) {
         List<String> requested = names == null
                 ? List.of()
                 : names.stream().filter(n -> n != null && !n.isBlank()).toList();
@@ -156,21 +175,70 @@ public final class AttachmentShareBinding {
         if (!startedHere(targetConversationId)) {
             return refuseAll(requested, Refusal.TARGET);
         }
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: nothing is shared.
+            return refuseAll(requested, WITHHELD_UNKNOWN);
+        }
         String source = memory.getConversationId();
         // The parts this conversation recorded (readDocumentUnit) are listed too, so
         // a part can be handed on by the name the tool reported.
-        ConversationListing listing = ConversationListing.of(source, store,
-                AttachmentContextExtractor.withheldStorageRefs(memory, store),
-                AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld.refs());
         Resolution resolution = service.resolveNames(listing, requested);
         ShareParties parties = new ShareParties(memory.getUserId(), memory.getAgentId(), memory.getAgentVersion(), targetAgentId, null);
         ShareResult result = service.share(source, listing, resolution.selectors(), targetConversationId, ShareReason.DELEGATION, policy,
-                parties);
+                parties, grantedBefore);
         List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
         refused.addAll(result.refused());
         ShareResult merged = new ShareResult(result.shared(), refused);
         recordShared(merged.toStepRecords(targetAgentId, ShareReason.DELEGATION));
         return merged;
+    }
+
+    /**
+     * For a group discussion this turn is about to start
+     * ({@code delegate_to_group}): resolves the named files of the calling
+     * conversation against its listing and applies every rule of {@link #shareTo}
+     * except the grant — the discussion does not exist yet, and its start grants
+     * what it receives. The model only ever names files; the references returned
+     * here are built by server code from the listing (I1).
+     *
+     * @return the files that may go to the discussion (parts resolved to pages) and
+     *         the ones refused, in text the model may read
+     */
+    public ShareResult vetForGroup(List<String> names) {
+        List<String> requested = names == null
+                ? List.of()
+                : names.stream().filter(n -> n != null && !n.isBlank()).toList();
+        if (requested.isEmpty()) {
+            return new ShareResult(List.of(), List.of());
+        }
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            return refuseAll(requested, WITHHELD_UNKNOWN);
+        }
+        String source = memory.getConversationId();
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld.refs());
+        Resolution resolution = service.resolveNames(listing, requested);
+        ShareResult vetted = service.vet(source, listing, resolution.selectors(), ShareReason.GROUP_DELEGATION, policy);
+        List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
+        refused.addAll(vetted.refused());
+        return new ShareResult(vetted.shared(), refused);
+    }
+
+    /**
+     * Counts, meters and audits the vetted files that reached the group
+     * conversation {@code groupConversationId}, and records them on the current
+     * step under {@link MemoryKeys#ATTACHMENTS_SHARED}.
+     */
+    public void recordGroupDelivered(String groupConversationId, List<ShareResult.Shared> delivered) {
+        if (delivered == null || delivered.isEmpty()) {
+            return;
+        }
+        ShareParties parties = new ShareParties(memory.getUserId(), memory.getAgentId(), memory.getAgentVersion(), null, null);
+        service.recordDelivered(memory.getConversationId(), groupConversationId, ShareReason.GROUP_DELEGATION, delivered, policy, parties);
+        recordShared(new ShareResult(delivered, List.of()).toStepRecords(null, ShareReason.GROUP_DELEGATION));
     }
 
     /**

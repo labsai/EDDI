@@ -51,6 +51,7 @@ import org.mockito.Mock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.function.Predicate;
@@ -61,6 +62,8 @@ import static ai.labs.eddi.engine.memory.MemoryKeys.AUDIT_COST;
 import static ai.labs.eddi.engine.memory.MemoryKeys.AUDIT_TOKEN_USAGE;
 import static ai.labs.eddi.engine.memory.MemoryKeys.LLM_SPEND_REFUSED_PREFIX;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -232,6 +235,40 @@ class LlmTaskSpendGateTest {
     }
 
     @Test
+    @DisplayName("a used-up tenant budget does not invite a retry and says nothing about amounts")
+    void budgetRefusalDoesNotInviteARetry() throws Exception {
+        when(tenantQuotaService.checkCostBudget(eq("default"), anyDouble()))
+                .thenReturn(QuotaCheckResult.denied("Monthly cost budget ($1.00) exceeded"));
+
+        run(task());
+
+        assertUsageLimitText(templateData.get("taskA"));
+    }
+
+    @Test
+    @DisplayName("a fallbackMessage that renders blank gets the usage limit text on a budget refusal too")
+    void blankConfiguredMessageOnBudgetRefusal() throws Exception {
+        when(tenantQuotaService.checkCostBudget(eq("default"), anyDouble()))
+                .thenReturn(QuotaCheckResult.denied("Monthly cost budget ($1.00) exceeded"));
+        when(templatingEngine.processTemplate(eq("{blank}"), any())).thenReturn(" ");
+        var task = task();
+        var v = new ResponseValidation();
+        v.setFallbackMessage("{blank}");
+        task.setResponseValidation(v);
+
+        run(task);
+
+        assertUsageLimitText(templateData.get("taskA"));
+    }
+
+    private static void assertUsageLimitText(Object served) {
+        String text = String.valueOf(served);
+        assertTrue(text.contains("usage limit"), text);
+        assertFalse(text.toLowerCase(Locale.ROOT).contains("try again"), text);
+        assertFalse(text.contains("$"), text);
+    }
+
+    @Test
     @DisplayName("within budget the model is called as before, and nothing is refused")
     void withinBudgetCallsTheModel() throws Exception {
         var model = new CountingModel();
@@ -309,7 +346,7 @@ class LlmTaskSpendGateTest {
         run(task());
 
         assertEquals(0, model.calls);
-        assertEquals(ResponseValidation.DEFAULT_FALLBACK_MESSAGE, templateData.get("taskA"));
+        assertUsageLimitText(templateData.get("taskA"));
         verify(dataFactory).createData(eq(LLM_SPEND_REFUSED_PREFIX + "taskA"),
                 argThat(r -> r instanceof Map<?, ?> m && LlmSpendGate.REASON_CONVERSATION_CEILING.equals(m.get("reason"))));
         verify(tenantQuotaService, never()).checkCostBudget(anyString(), anyDouble());

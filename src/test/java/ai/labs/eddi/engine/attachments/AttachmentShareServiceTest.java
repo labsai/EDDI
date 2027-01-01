@@ -15,14 +15,17 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import ai.labs.eddi.modules.llm.tools.impl.LibrarySaveTool;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import com.mongodb.MongoTimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -116,12 +119,90 @@ class AttachmentShareServiceTest {
         }
 
         @Test
-        void exactNameWinsOverIndex() {
-            var s = new InMemoryAttachmentStore().put(REF_PDF, "a.pdf", "application/pdf", 1, SOURCE).put(REF_PNG, "1",
-                    "image/png", 1, SOURCE);
+        void storeThatDoesNotAnswer_isNotAMissingFile() throws Exception {
+            doThrow(new MongoTimeoutException("db:27017")).when(store).listAccessible(any());
+            var r = service.resolveNames(ConversationListing.of(SOURCE, store, Set.of(), List.of()), List.of("report.pdf", "1"));
+            assertEquals(List.of(Refusal.UNREACHABLE.text(), Refusal.UNREACHABLE.text()),
+                    r.refused().stream().map(ShareResult.Refused::reason).toList());
+            assertEquals(2.0, refused(Refusal.UNREACHABLE));
+
+            doThrow(new MongoTimeoutException("db:27017")).when(store).getMetadata(any(), any());
+            var result = service.share(SOURCE, listing, List.of(AttachmentSelector.wholeFile(REF_PDF)), TARGET, ShareReason.DELEGATION, open(),
+                    ShareParties.UNKNOWN);
+            assertEquals(List.of(new ShareResult.Refused(AttachmentShareService.UNKNOWN_FILE, Refusal.UNREACHABLE.text())), result.refused());
+        }
+
+        @Test
+        void aNameThatIsTheNumberOfAFileNotListed_saysGoneOnlyWhenTheStoreAnswered() {
+            var file = new ConversationListing.Entry("1", AttachmentSelector.wholeFile(REF_TXT), "text/plain", 5, false);
+            var numbers = List.of("an-entry-that-is-not-listed", file.key());
+            var whole = new ConversationListing(SOURCE, List.of(file), Set.of(), numbers, false);
+            var incomplete = new ConversationListing(SOURCE, List.of(file), Set.of(), numbers, true);
+            assertTrue(whole.nameNumberClash("1", Set.of(REF_TXT)).orElseThrow().contains("which is no longer available. "));
+            assertTrue(incomplete.nameNumberClash("1", Set.of(REF_TXT)).orElseThrow().contains("which is not available at the moment. "));
+        }
+
+        @Test
+        void numberOfAnIncompleteListing_keepsItsFile_andAMissingOneIsNotGone() {
+            var numbers = List.of("an-entry-the-store-did-not-answer-for", listing.entryForRoot(REF_PDF).orElseThrow().key());
+            var incomplete = new ConversationListing(SOURCE, listing.entries(), Set.of(), numbers, true);
+            assertEquals(List.of(AttachmentSelector.wholeFile(REF_PDF)), service.resolveNames(incomplete, List.of("2")).selectors());
+            for (String missing : List.of("1", "7")) {
+                assertEquals(Refusal.UNREACHABLE.text(), service.resolveNames(incomplete, List.of(missing)).refused().getFirst().reason());
+            }
+            assertTrue(service.resolveNames(listing.numberedAs(numbers), List.of("1")).refused().getFirst().reason().contains("no longer available"));
+        }
+
+        @Test
+        void aNameThatIsAnotherFilesNumber_isRefused() {
+            var s = new InMemoryAttachmentStore().put(REF_PDF, "a.pdf", "application/pdf", 1, SOURCE);
+            var shown = ConversationListing.of(SOURCE, s, Set.of(), List.of());
+            // a.pdf was published as number 1; then a file called "1" arrives.
+            s.put(REF_PNG, "1", "image/png", 1, SOURCE);
+            var now = ConversationListing.of(SOURCE, s, Set.of(), List.of());
+            var l = now.numberedAs(List.of(shown.entries().get(0).key(), now.entryForRoot(REF_PNG).orElseThrow().key()));
+
+            var r = service.resolveNames(l, List.of("1"));
+
+            assertTrue(r.resolved().isEmpty(), "neither file is guessed");
+            String reason = r.refused().get(0).reason();
+            assertTrue(reason.contains("'a.pdf'") && reason.contains("(2)"), reason);
+            // Each is still reachable: by its name, and by its own number.
+            assertEquals(List.of(AttachmentSelector.wholeFile(REF_PDF), AttachmentSelector.wholeFile(REF_PNG)),
+                    service.resolveNames(l, List.of("a.pdf", "2")).selectors());
+        }
+
+        @Test
+        void aNameThatIsTheNumberOfAFileThatIsGone_isRefused() {
+            var s = new InMemoryAttachmentStore().put(REF_PNG, "1", "image/png", 1, SOURCE);
+            var now = ConversationListing.of(SOURCE, s, Set.of(), List.of());
+            var l = now.numberedAs(List.of("an-entry-that-is-gone", now.entries().get(0).key()));
+
+            var r = service.resolveNames(l, List.of("1"));
+
+            assertTrue(r.resolved().isEmpty());
+            assertTrue(r.refused().get(0).reason().contains("no longer available"), r.refused().get(0).reason());
+        }
+
+        @Test
+        void aFileNamedAsItsOwnNumber_resolves() {
+            var s = new InMemoryAttachmentStore().put(REF_PNG, "1", "image/png", 1, SOURCE);
             var l = ConversationListing.of(SOURCE, s, Set.of(), List.of());
 
             assertEquals(List.of(AttachmentSelector.wholeFile(REF_PNG)), service.resolveNames(l, List.of("1")).selectors());
+        }
+
+        @Test
+        void libraryTools_refuseANameThatIsAnotherFilesNumber() {
+            var s = new InMemoryAttachmentStore().put(REF_PDF, "a.pdf", "application/pdf", 1, SOURCE).put(REF_PNG, "1", "image/png", 1,
+                    SOURCE);
+            var now = ConversationListing.of(SOURCE, s, Set.of(), List.of());
+            var l = now.numberedAs(List.of(now.entryForRoot(REF_PDF).orElseThrow().key(), now.entryForRoot(REF_PNG).orElseThrow().key()));
+
+            var lookup = LibrarySaveTool.lookup(null, "1", l, "Not added");
+
+            assertNull(lookup.root());
+            assertTrue(lookup.refusal().startsWith("Not added: ") && lookup.refusal().contains("'a.pdf'"), lookup.refusal());
         }
 
         @Test
@@ -170,8 +251,8 @@ class AttachmentShareServiceTest {
             assertTrue(reason.startsWith("ambiguous"), reason);
             assertFalse(reason.contains("2,") || reason.contains("(2"), reason);
             assertTrue(reason.contains("(3: application/pdf"), reason);
-            // and the bare number really does select the file with that name
-            assertEquals(1, service.resolveNames(l, List.of("2")).resolved().size());
+            // and the bare number, which is also another file's number, picks neither
+            assertTrue(service.resolveNames(l, List.of("2")).resolved().isEmpty());
         }
 
         @Test
@@ -442,6 +523,35 @@ class AttachmentShareServiceTest {
             assertEquals(Refusal.SHARES_PER_TURN.text(), second.refused().get(0).reason());
             verify(store, never()).grantAccess(REF_TXT, TARGET);
             assertEquals(2, counter.get());
+        }
+
+        private ShareResult shareAgain(List<AttachmentSelector> selectors, SharePolicy policy, List<String> grantedBefore) {
+            return service.share(SOURCE, listing, selectors, TARGET, ShareReason.DELEGATION, policy, ShareParties.UNKNOWN, grantedBefore);
+        }
+
+        @Test
+        void grantedBefore_passesThePerTurnCap_forThatFileOnly_andIsCounted() throws Exception {
+            var counter = TurnCounter.local();
+            counter.increment();
+            var policy = new SharePolicy(10, 1, 3, 0, Set.of(), counter);
+
+            var result = shareAgain(List.of(AttachmentSelector.wholeFile(REF_TXT), AttachmentSelector.wholeFile(REF_PDF)), policy,
+                    List.of(REF_PDF));
+
+            assertEquals(List.of("report.pdf"), result.shared().stream().map(ShareResult.Shared::fileName).toList());
+            assertEquals(Refusal.SHARES_PER_TURN.text(), result.refused().get(0).reason());
+            verify(store, never()).grantAccess(REF_TXT, TARGET);
+            assertEquals(2, counter.get());
+        }
+
+        @Test
+        void grantedBefore_skipsNoOtherCheck() throws Exception {
+            var again = List.of(REF_PDF);
+            var pdf = List.of(AttachmentSelector.wholeFile(REF_PDF));
+
+            assertEquals(Refusal.DEPTH.text(), shareAgain(pdf, policy(10, 10, 3, 3), again).refused().get(0).reason());
+            assertEquals(Refusal.FILES_PER_SHARE.text(), shareAgain(pdf, policy(0, 10, 3, 0), again).refused().get(0).reason());
+            verify(store, never()).grantAccess(REF_PDF, TARGET);
         }
 
         @Test

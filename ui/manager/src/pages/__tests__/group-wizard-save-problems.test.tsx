@@ -44,7 +44,7 @@ describe("GroupWizardPage — a group the backend would refuse creates no agents
     await user.click(screen.getByTestId("gw-bulk-apply"));
     await user.click(screen.getByTestId("group-wizard-next"));
 
-    expect(await screen.findByTestId("wizard-save-problems")).toHaveTextContent(/task-force group/);
+    expect(await screen.findByTestId("wizard-save-problems")).toHaveTextContent(/task force team/i);
     const create = screen.getByTestId("group-wizard-create");
     expect(create).toBeDisabled();
     await user.click(create);

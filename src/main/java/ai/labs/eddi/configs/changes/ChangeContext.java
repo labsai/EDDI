@@ -60,6 +60,15 @@ public record ChangeContext(String actor, ChangeOrigin origin, String client, St
     public static final String ANONYMOUS_ACTOR = "anonymous";
 
     /**
+     * Whether {@code actor} names no person. {@code system} and {@code anonymous}
+     * stand for every unattributed write, so an erasure or export request for
+     * either must neither rewrite nor return what they did.
+     */
+    public static boolean isNoPerson(String actor) {
+        return actor == null || actor.isBlank() || SYSTEM_ACTOR.equals(actor) || ANONYMOUS_ACTOR.equals(actor);
+    }
+
+    /**
      * EDDI itself, with a name for what is writing: a migration, a startup task.
      */
     public static ChangeContext system(String via, String note) {

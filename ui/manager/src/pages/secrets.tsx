@@ -1,9 +1,11 @@
+import { isolateReferences } from "@eddi/app-kit/components/shared/isolate-references";
 import { useState, useCallback, useMemo, useEffect } from "react";
 import { RowActions } from "@eddi/app-kit/components/ui/row-actions";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useOnboarding } from "@/hooks/use-onboarding";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { Button } from "@eddi/ui";
 import {
   KeyRound,
   Plus,
@@ -34,6 +36,7 @@ import {
   useVaultHealth,
   useRotateSecret,
   useRotateDek,
+  useAcceptStoredGrant,
   useRotateKek,
   useResetTenant,
 } from "@eddi/app-kit/hooks/use-secrets";
@@ -50,6 +53,7 @@ import {
   type SecretMetadata,
 } from "@eddi/app-kit/lib/api/secrets";
 import { AllowedHostsField } from "@eddi/app-kit/components/secrets/allowed-hosts-field";
+import { SecretValueField } from "@eddi/app-kit/components/shared/secret-value-field";
 import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { EditGrantDialog } from "@/components/secrets/edit-grant-dialog";
@@ -77,7 +81,6 @@ export function SecretsPage() {
   const [newKeyName, setNewKeyName] = useState("");
   const [newValue, setNewValue] = useState("");
   const [newDescription, setNewDescription] = useState("");
-  const [valueVisible, setValueVisible] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SecretMetadata | null>(null);
   /* The secret whose allowedAgents list is being edited. Held as the whole
    * metadata record, not just the key name, so the dialog prefills from the row
@@ -85,7 +88,6 @@ export function SecretsPage() {
   const [grantTarget, setGrantTarget] = useState<SecretMetadata | null>(null);
   const [rotateTarget, setRotateTarget] = useState<SecretMetadata | null>(null);
   const [rotateValue, setRotateValue] = useState("");
-  const [rotateVisible, setRotateVisible] = useState(false);
   const [newAllowedAgents, setNewAllowedAgents] = useState<string[]>([]);
   const [newAgentInput, setNewAgentInput] = useState("");
   /* Where the new secret may be sent — required on a create, see AllowedHostsField. */
@@ -118,6 +120,7 @@ export function SecretsPage() {
   const deleteMut = useDeleteSecret();
   const rotateMut = useRotateSecret();
   const rotateDekMut = useRotateDek();
+  const acceptGrantMut = useAcceptStoredGrant();
   const rotateKekMut = useRotateKek();
   const resetTenantMut = useResetTenant();
 
@@ -253,7 +256,6 @@ export function SecretsPage() {
           setNewKeyName("");
           setNewValue("");
           setNewDescription("");
-          setValueVisible(false);
           setNewAllowedAgents([]);
           setNewAgentInput("");
         },
@@ -276,7 +278,6 @@ export function SecretsPage() {
       rotateMut.reset();
       setRotateTarget(target);
       setRotateValue("");
-      setRotateVisible(false);
     },
     [rotateMut],
   );
@@ -285,7 +286,6 @@ export function SecretsPage() {
   const closeRotate = useCallback(() => {
     setRotateTarget(null);
     setRotateValue("");
-    setRotateVisible(false);
   }, []);
 
   /** Close the create dialog and forget what was typed into it. */
@@ -294,7 +294,6 @@ export function SecretsPage() {
     setNewKeyName("");
     setNewValue("");
     setNewDescription("");
-    setValueVisible(false);
     setNewAllowedAgents([]);
   }, []);
 
@@ -338,6 +337,44 @@ export function SecretsPage() {
       },
     );
   }, [deleteTarget, deleteMut, t, secretsErrorMessage]);
+
+  /* A secret whose allowed agents or hosts were changed outside EDDI is not
+     handed out until an administrator confirms what the row shows. */
+  const handleAcceptGrant = useCallback(
+    (secret: SecretMetadata) => {
+      const keyName = secret.keyName;
+      acceptGrantMut.mutate(
+        // The lists of the row, so only what is on screen gets confirmed.
+        {
+          tenantId,
+          keyName,
+          allowedAgents: secret.allowedAgents ?? [],
+          allowedHosts: secret.allowedHosts ?? [],
+        },
+        {
+          onSuccess: (outcome) => {
+            if (outcome === "changed") {
+              toast.error(
+                t("secrets.confirmGrantChanged", {
+                  key: keyName,
+                  defaultValue: `The access of "${keyName}" was changed in the meantime and was not confirmed. The row now shows what is stored: check it again.`,
+                }),
+              );
+              return;
+            }
+            toast.success(
+              t("secrets.confirmGrantSuccess", {
+                key: keyName,
+                defaultValue: `Access to "${keyName}" confirmed`,
+              }),
+            );
+          },
+          onError: (err) => toast.error(secretsErrorMessage(err)),
+        },
+      );
+    },
+    [acceptGrantMut, tenantId, t, secretsErrorMessage],
+  );
 
   /* ─── Key-lifecycle handlers ─── */
   const handleRotateDek = useCallback(() => {
@@ -403,12 +440,13 @@ export function SecretsPage() {
     );
   }, [resetConfirm, tenantId, resetTenantMut, t]);
 
-  const formatDate = (iso: string | null) => {
+  /** The table shows the day; the time is in the cell's tooltip. */
+  const formatDate = (iso: string | null, withTime = false) => {
     if (!iso) return "—";
     try {
       return new Intl.DateTimeFormat(undefined, {
         dateStyle: "medium",
-        timeStyle: "short",
+        ...(withTime ? { timeStyle: "short" as const } : {}),
       }).format(new Date(iso));
     } catch {
       return iso;
@@ -430,12 +468,12 @@ export function SecretsPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-foreground">
-            {t("secrets.title", "Secrets Vault")}
+            {t("secrets.title", "Secrets")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
               "secrets.description",
-              "Manage encrypted secrets shared across all agents in a tenant. Values are never exposed.",
+              "Manage the encrypted secrets of a tenant. Values are never exposed.",
             )}
           </p>
         </div>
@@ -450,7 +488,7 @@ export function SecretsPage() {
               vaultDown
                 ? t(
                     "secrets.vaultNotConfigured",
-                    "Secrets vault is not configured",
+                    "The secrets vault is not configured",
                   )
                 : undefined
             }
@@ -475,7 +513,7 @@ export function SecretsPage() {
               {vaultHealth?.error ||
                 t(
                   "secrets.vaultNotConfigured",
-                  "Secrets Vault is not configured",
+                  "The secrets vault is not configured",
                 )}
             </span>
           </div>
@@ -508,10 +546,10 @@ export function SecretsPage() {
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">
-              {t(
+              {isolateReferences(t(
                 "secrets.scopeExplanation",
-                "Secrets are scoped per tenant and shared across all agents. Reference them in configs with ${vault:keyName}. Access is controlled by configuration authorship — only admins who write the config decide which secrets to use.",
-              )}
+                "Secrets are scoped per tenant. Reference them in configs with ${vault:keyName}. Each secret names the agents that may use it (Allowed Agents) and the hosts it may be sent to; under the default enforcement mode an agent not on its list is refused it.",
+              ))}
             </p>
           </div>
         </div>
@@ -560,43 +598,43 @@ export function SecretsPage() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-start">
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     {t("secrets.keyName", "Key Name")}
                   </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       <FileText className="h-3.5 w-3.5" />
                       {t("secrets.descriptionCol", "Description")}
                     </span>
                   </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     {t("secrets.reference", "Reference")}
                   </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Clock className="h-3.5 w-3.5" />
-                      {t("secrets.created", "Created")}
-                    </span>
-                  </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      {t("secrets.lastRotated", "Last Rotated")}
-                    </span>
-                  </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Hash className="h-3.5 w-3.5" />
-                      {t("secrets.checksum", "Checksum")}
-                    </span>
-                  </th>
-                  <th className="px-4 py-3 text-start font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       <Bot className="h-3.5 w-3.5" />
                       {t("secrets.allowedAgents", "Allowed Agents")}
                     </span>
                   </th>
-                  <th className="sticky end-0 bg-card px-4 py-3 text-end font-semibold text-foreground">
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5" />
+                      {t("secrets.created", "Created")}
+                    </span>
+                  </th>
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      {t("secrets.lastRotated", "Last Rotated")}
+                    </span>
+                  </th>
+                  <th className="px-3 py-3 text-start font-semibold text-foreground">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Hash className="h-3.5 w-3.5" />
+                      {t("secrets.checksum", "Checksum")}
+                    </span>
+                  </th>
+                  <th className="sm:sticky sm:end-0 bg-card px-3 py-3 text-end font-semibold text-foreground">
                     {t("secrets.actions", "Actions")}
                   </th>
                 </tr>
@@ -607,7 +645,7 @@ export function SecretsPage() {
                     key={`${s.tenantId}-${s.keyName}`}
                     className="transition-colors hover:bg-muted/50"
                   >
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       <span className="inline-flex items-center gap-2">
                         <KeyRound className="h-4 w-4 text-primary" />
                         <span className="font-medium text-foreground">
@@ -615,12 +653,12 @@ export function SecretsPage() {
                         </span>
                       </span>
                     </td>
-                    <td className="max-w-48 px-4 py-3 text-muted-foreground">
+                    <td className="max-w-32 px-3 py-3 text-muted-foreground">
                       <span className="line-clamp-1">
                         {s.description || "—"}
                       </span>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       <button
                         onClick={() => copyRef(s.keyName)}
                         className="inline-flex items-center gap-1.5 rounded-md bg-muted/50 px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
@@ -628,23 +666,10 @@ export function SecretsPage() {
                         data-testid={`copy-ref-${s.keyName}`}
                       >
                         <Copy className="h-3 w-3" />
-                        {refString(s.keyName)}
+                        <span dir="ltr">{refString(s.keyName)}</span>
                       </button>
                     </td>
-                    <td className="px-4 py-3 text-muted-foreground">
-                      {formatDate(s.createdAt)}
-                    </td>
-                    <td className="px-4 py-3 text-muted-foreground">
-                      {formatDate(s.lastRotatedAt)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {s.checksum
-                          ? s.checksum.substring(0, 12) + "…"
-                          : "—"}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       {/* The grant is editable in place: clicking what it says
                           now is how you change it. A grant that is only readable
                           is what pushed operators towards ["*"] for everything. */}
@@ -671,7 +696,7 @@ export function SecretsPage() {
                             {a === "*" ? (
                               <>{t("secrets.allAgents", "All agents")}</>
                             ) : (
-                              <><Bot className="h-2.5 w-2.5" />{(() => { const label = nameOf(a); return label.length > 16 ? label.slice(0, 16) + "…" : label; })()}</>
+                              <><Bot className="h-2.5 w-2.5" />{(() => { const label = nameOf(a ?? "null"); return label.length > 16 ? label.slice(0, 16) + "…" : label; })()}</>
                             )}
                           </span>
                         ))}
@@ -693,38 +718,86 @@ export function SecretsPage() {
                               className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
                             >
                               <Server className="h-2.5 w-2.5" aria-hidden="true" />
-                              {host}
+                              {host ?? "null"}
                             </span>
                           ))}
                         </div>
                       )}
+                      {/* The lists above did not come from EDDI (a database
+                          change, a restored copy). Said on the row, with the one
+                          step that settles it, instead of first by a failing agent. */}
+                      {s.grantUnverified && (
+                        <div
+                          className="mt-1.5 flex max-w-72 flex-col gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs text-foreground"
+                          role="alert"
+                          data-testid={`grant-unverified-${s.keyName}`}
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+                            {t("secrets.grantUnverified", "Access needs review")}
+                          </span>
+                          <span className="whitespace-normal text-muted-foreground">
+                            {t(
+                              "secrets.grantUnverifiedHint",
+                              "The allowed agents or destinations of this secret were changed outside {{productName}}. It is not used until you confirm that what is shown here is right, or change it.",
+                            )}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => handleAcceptGrant(s)}
+                            disabled={acceptGrantMut.isPending}
+                            className="self-start"
+                            data-testid={`confirm-grant-${s.keyName}`}
+                          >
+                            {t("secrets.confirmGrant", "Confirm as shown")}
+                          </Button>
+                        </div>
+                      )}
                     </td>
-                    <td className="sticky end-0 bg-card px-4 py-3 text-end w-px whitespace-nowrap">
+                    <td
+                      className="whitespace-nowrap px-3 py-3 text-muted-foreground"
+                      title={s.createdAt ? formatDate(s.createdAt, true) : undefined}
+                    >
+                      {formatDate(s.createdAt)}
+                    </td>
+                    <td
+                      className="whitespace-nowrap px-3 py-3 text-muted-foreground"
+                      title={s.lastRotatedAt ? formatDate(s.lastRotatedAt, true) : undefined}
+                    >
+                      {formatDate(s.lastRotatedAt)}
+                    </td>
+                    <td className="px-3 py-3">
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {s.checksum
+                          ? s.checksum.substring(0, 12) + "…"
+                          : "—"}
+                      </span>
+                    </td>
+                    <td className="sm:sticky sm:end-0 bg-card px-3 py-3 text-end w-px whitespace-nowrap">
                       <RowActions className="flex-nowrap">
                         <button
                           type="button"
                           onClick={() => setGrantTarget(s)}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
+                          className="inline-flex items-center justify-center rounded-lg p-2 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
                           data-testid={`edit-grant-action-${s.keyName}`}
                           title={t("secrets.access", "Access")}
                           aria-label={t("secrets.editGrantKey", { key: s.keyName, defaultValue: `Edit access for ${s.keyName}` })}
                         >
                           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                          {t("secrets.access", "Access")}
                         </button>
                         <button
                           onClick={() => openRotate(s)}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-warn-600 dark:text-warn-400 transition-colors hover:bg-warn-500/10"
+                          className="inline-flex items-center justify-center rounded-lg p-2 text-xs font-medium text-warn-600 dark:text-warn-400 transition-colors hover:bg-warn-500/10"
                           data-testid={`rotate-${s.keyName}`}
                           title={t("secrets.rotate", "Rotate")}
                           aria-label={t("secrets.rotateKey", { key: s.keyName, defaultValue: `Rotate ${s.keyName}` })}
                         >
                           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                          {t("secrets.rotate", "Rotate")}
                         </button>
                         <button
                           onClick={() => setDeleteTarget(s)}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+                          className="inline-flex items-center justify-center rounded-lg p-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
                           data-testid={`delete-${s.keyName}`}
                           title={t("common.delete", "Delete")}
                           aria-label={t("secrets.deleteKey", {
@@ -736,7 +809,6 @@ export function SecretsPage() {
                             className="h-3.5 w-3.5"
                             aria-hidden="true"
                           />
-                          {t("common.delete", "Delete")}
                         </button>
                       </RowActions>
                     </td>
@@ -1196,38 +1268,14 @@ export function SecretsPage() {
                 >
                   {t("secrets.valueLabel", "Secret Value")}
                 </label>
-                <div className="relative">
-                  <input
-                    id="new-secret-value"
-                    type={valueVisible ? "text" : "password"}
-                    value={newValue}
-                    onChange={(e) => setNewValue(e.target.value)}
-                    placeholder={t(
-                      "secrets.valuePlaceholder",
-                      "Enter secret value…",
-                    )}
-                    className="h-9 w-full rounded-lg border border-input bg-background pe-10 ps-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
-                    data-testid="new-value-input"
-                    autoComplete="new-password"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setValueVisible(!valueVisible)}
-                    className="absolute inset-e-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    aria-label={
-                      valueVisible
-                        ? t("secrets.hideValue", "Hide value")
-                        : t("secrets.showValue", "Show value")
-                    }
-                    data-testid="new-value-eye"
-                  >
-                    {valueVisible ? (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
+                <SecretValueField
+                  id="new-secret-value"
+                  value={newValue}
+                  onChange={setNewValue}
+                  placeholder={t("secrets.valuePlaceholder", "Enter secret value…")}
+                  testId="new-value-input"
+                  eyeTestId="new-value-eye"
+                />
               </div>
               <div>
                 <label
@@ -1302,7 +1350,7 @@ export function SecretsPage() {
                     }}
                   />
                   <p className="text-[10px] text-muted-foreground">
-                    {t("secrets.allowedAgentsHint", "Leave empty for all agents. Adding agent IDs helps track which agents use this secret.")}
+                    {t("secrets.allowedAgentsHint", "Leave empty to allow every agent. With agent IDs, only those agents may use this secret; under the default enforcement mode every other agent is refused it.")}
                   </p>
                 </div>
               </div>
@@ -1387,25 +1435,16 @@ export function SecretsPage() {
             <p className="mt-2 text-sm text-muted-foreground">
               {t("secrets.rotateDesc", "Enter the new value. The existing references will continue to resolve to the updated value.")}
             </p>
-            <div className="relative mt-4">
-              <input
-                type={rotateVisible ? "text" : "password"}
+            <div className="mt-4">
+              <SecretValueField
                 value={rotateValue}
-                onChange={(e) => setRotateValue(e.target.value)}
+                onChange={setRotateValue}
                 placeholder={t("secrets.newValuePlaceholder", "New secret value…")}
-                className="h-9 w-full rounded-lg border border-input bg-background pe-10 ps-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
-                data-testid="rotate-value-input"
-                autoComplete="new-password"
+                ariaLabel={t("secrets.newValuePlaceholder", "New secret value…")}
+                testId="rotate-value-input"
+                eyeTestId="rotate-value-eye"
                 autoFocus
               />
-              <button
-                type="button"
-                onClick={() => setRotateVisible(!rotateVisible)}
-                className="absolute inset-e-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                data-testid="rotate-value-eye"
-              >
-                {rotateVisible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-              </button>
             </div>
             <p className="mt-3 text-xs text-muted-foreground" data-testid="rotate-keeps-grant">
               {grantsAllAgents(rotateTarget.allowedAgents)

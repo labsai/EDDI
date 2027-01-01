@@ -1,8 +1,15 @@
-import { test, expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from "@playwright/test";
-import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { navigateTo, API_BASE, waitForBackend } from "../fullstack/fullstack-helpers";
+import { readOperatorRevision } from "./operator-revision";
+import {
+  PREVIOUS_IMAGE,
+  UpgradeStack,
+  assertImageUnderTest,
+  assertToolCallAnswers,
+  ensureOlderRevision,
+  freshPage,
+} from "./upgrade-stack";
 
 /**
  * Operator REAL-upgrade E2E — the Platform Operator activated by the previous
@@ -28,36 +35,61 @@ import { navigateTo, API_BASE, waitForBackend } from "../fullstack/fullstack-hel
  *      no reload; the deleted agent is gone from the grant (and the bystander
  *      agent is not); a real tool call answers through the stub.
  *
- * It runs twice: once with the default instructions untouched (replaced, no
- * choice offered) and once with a line of the administrator's own added in the
- * old Manager (Keep preselected, and the line reaches the model afterwards).
+ * From the previous release it runs twice: once with the default instructions
+ * untouched (replaced, no choice offered) and once with a line of the
+ * administrator's own added in the old Manager (Keep preselected, and the line
+ * reaches the model afterwards). Then once from each release in
+ * `older-releases.json`, which says what is particular about its operators.
  *
- * The spec drives the compose stack itself, because the container swap is in
- * the middle of it: `docker compose` with the integration, operator and
+ * The spec drives the compose stack itself (`upgrade-stack.ts`), because the
+ * container swap is in the middle of it: `docker compose` with the integration, operator and
  * operator-upgrade files under a project of its own, torn down with `down -v`.
  * `EDDI_IMAGE` must name the image under test (CI: labsai/eddi:ci).
  */
 
-const MANAGER_DIR = fileURLToPath(new URL("../..", import.meta.url));
-const COMPOSE_FILES = [
-  "docker-compose.integration.yml",
-  "docker-compose.integration-operator.yml",
-  "docker-compose.integration-operator-upgrade.yml",
+const stack = new UpgradeStack(
+  process.env.OPERATOR_UPGRADE_PROJECT ?? "eddi-operator-upgrade",
+  [
+    "docker-compose.integration.yml",
+    "docker-compose.integration-operator.yml",
+    "docker-compose.integration-operator-upgrade.yml",
+  ],
+  waitForBackend,
+);
+
+/** One upgrade: what the older release's operator looked like when it was left behind. */
+interface Scenario {
+  label: string;
+  image: string;
+  provider: "openai-compatible" | "ollama";
+  /**
+   * `default`: untouched. `edited`: plus a line of the administrator's own.
+   * `trimmed`: the default with its end cut off, nothing added.
+   */
+  instructions: "default" | "edited" | "trimmed";
+  /** Set up before the Manager stamped the operator marker (EDDI 6.5 and earlier). */
+  preMarker?: boolean;
+}
+
+const SCENARIOS: Scenario[] = [
+  { label: "default", image: PREVIOUS_IMAGE, provider: "openai-compatible", instructions: "default" },
+  { label: "edited", image: PREVIOUS_IMAGE, provider: "openai-compatible", instructions: "edited" },
+  // A one-off run against another release (OPERATOR_UPGRADE_FROM_IMAGE) is about that release only.
+  ...(process.env.OPERATOR_UPGRADE_FROM_IMAGE
+    ? []
+    : (
+        JSON.parse(readFileSync(new URL("./older-releases.json", import.meta.url), "utf8")) as {
+          releases: (Omit<Scenario, "label"> & { version: string })[];
+        }
+      ).releases.map(({ version, ...release }) => ({ ...release, label: `${version}-${release.instructions}` }))),
 ];
-const PROJECT = process.env.OPERATOR_UPGRADE_PROJECT ?? "eddi-operator-upgrade";
 
-const PREVIOUS_IMAGE =
-  process.env.OPERATOR_UPGRADE_FROM_IMAGE ??
-  (JSON.parse(readFileSync(new URL("./previous-release.json", import.meta.url), "utf8")) as { image: string }).image;
-const IMAGE_UNDER_TEST = process.env.EDDI_IMAGE ?? "";
-
-const OPERATOR_REVISION = (
-  JSON.parse(readFileSync(new URL("../../src/lib/operator/operator-revision.json", import.meta.url), "utf8")) as {
-    revision: number;
-  }
-).revision;
+/** The revision this Manager provisions (base revision plus revision notes). */
+const OPERATOR_REVISION = readOperatorRevision();
 
 const LLM_BASE_URL = process.env.OPERATOR_E2E_LLM_BASE_URL ?? "http://llm-stub:8089/v1";
+/** The same stub, spoken to as an Ollama server. */
+const OLLAMA_BASE_URL = LLM_BASE_URL.replace(/\/v1\/?$/, "");
 const STUB_URL = process.env.OPERATOR_E2E_STUB_URL ?? "http://localhost:8089";
 const MODEL = "operator-e2e-stub";
 const KEY = "operator-e2e-model-key";
@@ -65,6 +97,9 @@ const VAR = `${API_BASE}/variablestore/variables/default/platform.operator`;
 const SECRET = `${API_BASE}/secretstore/secrets/default/${KEY}`;
 /** The administrator's own line, added in the old Manager. No braces: the prompt is a Qute template. */
 const ADMIN_LINE = "Site rule added by the administrator: OPERATOR_E2E_ADMIN_LINE keep answers short.";
+
+/** Characters a trimmed body keeps: with the rest of the prompt, well below 6.7.0's 100,000 cap. */
+const TRIMMED_LENGTH = 50_000;
 
 /** Activation (old or new) plus its background probes, on a cold JVM. */
 const ACTIVATION_TIMEOUT = 180_000;
@@ -77,58 +112,6 @@ type StoredOperator = {
   credentialKey?: string;
   scope?: string;
 };
-
-// ── The compose stack ──────────────────────────────────────────────────────
-
-/** Run `docker compose` against this spec's project, with EDDI_IMAGE set to `image`. */
-function compose(args: string[], image: string): string {
-  const res = spawnSync("docker", ["compose", "-p", PROJECT, ...COMPOSE_FILES.flatMap((f) => ["-f", f]), ...args], {
-    cwd: MANAGER_DIR,
-    env: { ...process.env, EDDI_IMAGE: image },
-    encoding: "utf8",
-    timeout: 480_000,
-  });
-  if (res.status !== 0) {
-    throw new Error(`docker compose ${args.join(" ")} failed (${res.status ?? res.signal}):\n${res.stdout}\n${res.stderr}`);
-  }
-  return res.stdout;
-}
-
-/** The image the running `eddi` container was created from. */
-function runningEddiImage(): string {
-  const id = compose(["ps", "-q", "eddi"], IMAGE_UNDER_TEST).trim();
-  const res = spawnSync("docker", ["inspect", "--format", "{{.Config.Image}}", id], { encoding: "utf8" });
-  return res.stdout.trim();
-}
-
-/** Keep the stack's logs beside the report, then remove it with its volumes. */
-function tearDown(label: string) {
-  try {
-    const logs = compose(["logs", "--no-color"], IMAGE_UNDER_TEST);
-    const dir = `${MANAGER_DIR}/test-results`;
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(`${dir}/operator-upgrade-${label}-logs.txt`, logs);
-  } catch {
-    // Logs are a convenience; the teardown below is not.
-  }
-  if (process.env.OPERATOR_UPGRADE_KEEP !== "1") compose(["down", "-v"], IMAGE_UNDER_TEST);
-}
-
-/** A fresh stack on the previous release: new MongoDB volume, new stub. */
-async function startPreviousRelease(request: APIRequestContext) {
-  compose(["down", "-v"], PREVIOUS_IMAGE);
-  compose(["up", "-d", "--wait"], PREVIOUS_IMAGE);
-  await waitForBackend(request, 180_000);
-}
-
-/** Stop the previous release's container and start the image under test on the same volume. */
-async function upgradeContainer(request: APIRequestContext) {
-  compose(["stop", "eddi"], PREVIOUS_IMAGE);
-  compose(["rm", "-f", "eddi"], PREVIOUS_IMAGE);
-  compose(["up", "-d", "--wait", "--no-deps", "eddi"], IMAGE_UNDER_TEST);
-  await waitForBackend(request, 180_000);
-  expect(runningEddiImage(), "the eddi container was not recreated from the image under test").toBe(IMAGE_UNDER_TEST);
-}
 
 // ── Backend reads ──────────────────────────────────────────────────────────
 
@@ -145,6 +128,15 @@ async function allowedAgents(request: APIRequestContext): Promise<string[]> {
   return ((await res.json()) as { allowedAgents: string[] }).allowedAgents;
 }
 
+/** Whether an agent's descriptor carries the operator marker (`operator-marker.ts`). */
+async function hasMarker(request: APIRequestContext, agentId: string): Promise<boolean> {
+  const current = await request.get(`${API_BASE}/agentstore/agents/${agentId}/currentversion`);
+  expect(current.ok(), `no current version of ${agentId} (${current.status()})`).toBe(true);
+  const res = await request.get(`${API_BASE}/descriptorstore/descriptors/${agentId}?version=${(await current.text()).trim()}`);
+  expect(res.ok(), `the descriptor of ${agentId} is not readable (${res.status()})`).toBe(true);
+  return (((await res.json()) as { description?: string }).description ?? "").includes("[eddi-platform-operator]");
+}
+
 /** An agent that is not the operator, so the grant is restricted to something real. */
 async function createBystanderAgent(request: APIRequestContext): Promise<string> {
   const res = await request.post(`${API_BASE}/agentstore/agents`, { data: { workflows: [] } });
@@ -158,57 +150,46 @@ async function createBystanderAgent(request: APIRequestContext): Promise<string>
 // ── The browser ────────────────────────────────────────────────────────────
 
 /**
- * A browser context of its own per release: the two Managers are different
- * bundles on the same origin, and nothing of the old one's session (its query
- * cache, its in-memory probe state) may carry into the new one.
- */
-async function freshPage(browser: Browser): Promise<{ context: BrowserContext; page: Page }> {
-  const use = test.info().project.use;
-  const context = await browser.newContext({ baseURL: use.baseURL, storageState: use.storageState });
-  return { context, page: await context.newPage() };
-}
-
-/** One chat turn that must make a real tool call and get data back through the stub. */
-async function assertToolCallAnswers(page: Page, label: string) {
-  await page.getByTestId("operator-input").fill("OPERATOR_E2E: list the agents on this platform.");
-  await page.getByTestId("operator-send").click();
-  const transcript = page.getByTestId("operator-messages");
-  await expect(transcript.getByText(/OPERATOR_E2E_TOOL_(OK|FAILED)/).first(), `${label}: no tool result came back`).toBeVisible({
-    timeout: 90_000,
-  });
-  const text = await transcript.innerText();
-  expect(text, `${label}: the operator's tool call reached the platform but failed`).not.toContain("OPERATOR_E2E_TOOL_FAILED");
-}
-
-/**
- * Activate the operator through the PREVIOUS release's Manager.
+ * Activate the operator through the OLDER release's own Manager.
  *
  * Written against that release's UI as it actually renders (checked by running
  * it), not against the current source: the steps that might differ — the grant
  * prompt for a restricted key — are waited for rather than assumed.
  */
-async function activateOnPreviousRelease(page: Page, request: APIRequestContext, edited: boolean) {
+async function activateOnOldRelease(page: Page, request: APIRequestContext, scenario: Scenario) {
+  const { image, provider, instructions } = scenario;
   const selfUrl = (await (await request.get(`${API_BASE}/administration/operator/self-url`)).json()) as {
     baseUrl?: string;
   };
 
   await navigateTo(page, "/manage/operator");
   await page.getByTestId("empty-state").getByRole("button").click();
-  await page.getByTestId("operator-provider").selectOption("openai-compatible");
+  await page.getByTestId("operator-provider").selectOption(provider);
   await page.getByTestId("operator-model").fill(MODEL);
-  await page.getByTestId("operator-base-url").fill(LLM_BASE_URL);
-  // The key picker accepts a typed vault reference and then shows the key as picked.
-  await page.getByTestId("operator-api-key-input").fill(`\${vault:${KEY}}`);
-  await expect(page.getByTestId("operator-key-restricted"), "the old Manager did not see the key as restricted").toBeVisible();
+  if (provider === "ollama") {
+    // A local model server: no key, so no vault grant either.
+    await page.getByTestId("operator-base-url").fill(OLLAMA_BASE_URL);
+  } else {
+    await page.getByTestId("operator-base-url").fill(LLM_BASE_URL);
+    // The key picker accepts a typed vault reference and then shows the key as picked.
+    await page.getByTestId("operator-api-key-input").fill(`\${vault:${KEY}}`);
+    await expect(page.getByTestId("operator-key-restricted"), "the old Manager did not see the key as restricted").toBeVisible();
+  }
   await expect(page.getByTestId("operator-platform-base-url")).toHaveValue(selfUrl.baseUrl ?? "", { timeout: 15_000 });
   await page.getByTestId("operator-next").click();
 
   await page.getByTestId("operator-scope-read_write").check();
-  if (edited) {
+  if (instructions !== "default") {
     const body = page.getByTestId("operator-prompt-body");
     const current = await body.inputValue();
     expect(current.length, "the old Manager did not prefill the default instructions").toBeGreaterThan(1000);
-    await body.fill(`${current}\n${ADMIN_LINE}`);
+    if (instructions === "edited") {
+      await body.fill(`${current}\n${ADMIN_LINE}`);
+    } else {
+      // Whole lines only, as an administrator deleting sections leaves them.
+      expect(current.length, "the default is short enough already; nothing is trimmed").toBeGreaterThan(TRIMMED_LENGTH);
+      await body.fill(current.slice(0, current.lastIndexOf("\n", TRIMMED_LENGTH)));
+    }
   }
   await page.getByTestId("operator-activate").click();
 
@@ -222,10 +203,10 @@ async function activateOnPreviousRelease(page: Page, request: APIRequestContext,
     await grantConfirm.click();
     await expect(ready.or(failed).first()).toBeVisible({ timeout: ACTIVATION_TIMEOUT });
   }
-  if (await failed.isVisible()) throw new Error(`Activation on ${PREVIOUS_IMAGE} failed: ${await failed.innerText()}`);
+  if (await failed.isVisible()) throw new Error(`Activation on ${image} failed: ${await failed.innerText()}`);
   await expect(page.getByTestId("operator-gate-verified")).toBeVisible({ timeout: 60_000 });
 
-  await assertToolCallAnswers(page, `the ${PREVIOUS_IMAGE} operator`);
+  await assertToolCallAnswers(page, `the ${image} operator`);
 }
 
 /** Record every appearance of the given test ids from now on, so a banner that flashed is not missed. */
@@ -251,71 +232,58 @@ async function seenSoFar(page: Page): Promise<string[] | null> {
 
 // ── The test ───────────────────────────────────────────────────────────────
 
-test.describe("Platform Operator upgraded from the previous release", () => {
+test.describe("Platform Operator upgraded from an older release", () => {
   // No retries: each run starts from a fresh volume, and a deterministic model
   // leaves a retry nothing to recover — it would only hide a flake's first report.
-  test.describe.configure({ mode: "serial", timeout: 900_000, retries: 0 });
+  test.describe.configure({ mode: "default", timeout: 900_000, retries: 0 });
 
-  test.beforeAll(() => {
-    expect(
-      IMAGE_UNDER_TEST,
-      "EDDI_IMAGE must name the image under test (CI: labsai/eddi:ci); without it the 'upgrade' would start the published image again",
-    ).toBeTruthy();
-    expect(IMAGE_UNDER_TEST, "the image under test is the previous release itself").not.toBe(PREVIOUS_IMAGE);
-  });
+  test.beforeAll(assertImageUnderTest);
 
-  for (const edited of [false, true]) {
-    const label = edited ? "edited" : "default";
-    test(`${label} instructions: activated on the previous release, upgraded on this image`, async ({ browser, request }) => {
+  for (const scenario of SCENARIOS) {
+    const { label, image, preMarker = false } = scenario;
+    const edited = scenario.instructions === "edited";
+    const trimmed = scenario.instructions === "trimmed";
+    const keyed = scenario.provider !== "ollama";
+    test(`${label}: activated on ${image.split("@")[0]}, upgraded on this image`, async ({ browser, request }) => {
       try {
-        // ── 1. The previous release ──
-        await startPreviousRelease(request);
-        expect(runningEddiImage()).toBe(PREVIOUS_IMAGE);
+        // ── 1. The older release ──
+        await stack.startOldRelease(request, image);
 
         const bystander = await createBystanderAgent(request);
-        const created = await request.put(SECRET, {
-          data: {
-            value: "fixturefixturefixture",
-            description: "operator upgrade E2E",
-            allowedAgents: [bystander],
-            allowedHosts: ["llm-stub:8089", "llm-stub"],
-          },
-        });
-        expect(created.ok(), `could not create the vault secret: ${created.status()} ${await created.text()}`).toBe(true);
+        if (keyed) {
+          const created = await request.put(SECRET, {
+            data: {
+              value: "fixturefixturefixture",
+              description: "operator upgrade E2E",
+              allowedAgents: [bystander],
+              allowedHosts: ["llm-stub:8089", "llm-stub"],
+            },
+          });
+          expect(created.ok(), `could not create the vault secret: ${created.status()} ${await created.text()}`).toBe(true);
+        }
 
         // ── 2. Activation through that release's own Manager ──
         const old = await freshPage(browser);
-        await activateOnPreviousRelease(old.page, request, edited);
+        await activateOnOldRelease(old.page, request, scenario);
         await old.context.close();
 
         const before = await readOperator(request);
         const oldAgentId = before.agentId;
         expect(oldAgentId).toBeTruthy();
         expect(before.scope).toBe("read_write");
-        expect(before.credentialKey, "the old Manager did not record the vault key").toBe(KEY);
-        expect(before.promptBodyIsDefault, "the old Manager recorded the wrong instructions provenance").toBe(!edited);
-        expect(await allowedAgents(request), "the old Manager's grant prompt did not add its agent").toEqual(
-          expect.arrayContaining([bystander, oldAgentId]),
-        );
+        expect(before.credentialKey ?? null, "the old Manager did not record the vault key").toBe(keyed ? KEY : null);
+        expect(before.promptBodyIsDefault, "the old Manager recorded the wrong instructions provenance").toBe(!edited && !trimmed);
+        if (keyed) {
+          expect(await allowedAgents(request), "the old Manager's grant prompt did not add its agent").toEqual(
+            expect.arrayContaining([bystander, oldAgentId]),
+          );
+        }
+        expect(await hasMarker(request, oldAgentId), "this release does not mark its operator as the scenario says").toBe(!preMarker);
 
         // ── 3. The container swap ──
-        await upgradeContainer(request);
+        await stack.swapToImageUnderTest(request, image);
 
-        // The previous release normally provisions an older revision. Right
-        // after a release whose operator matches this one, it does not, and the
-        // banner would have nothing to offer: say so, and lower only the
-        // revision number — every other stored field stays the old Manager's.
-        if ((before.provisionedRevision ?? 0) >= OPERATOR_REVISION) {
-          test.info().annotations.push({
-            type: "same-revision",
-            description: `${PREVIOUS_IMAGE} provisioned revision ${before.provisionedRevision}, this Manager ${OPERATOR_REVISION}: the stored revision was lowered by one`,
-          });
-          const variable = (await (await request.get(VAR)).json()) as Record<string, unknown>;
-          const res = await request.put(VAR, {
-            data: { ...variable, value: JSON.stringify({ ...before, provisionedRevision: OPERATOR_REVISION - 1 }) },
-          });
-          expect(res.ok()).toBe(true);
-        }
+        await ensureOlderRevision(request, before, image);
 
         // ── 4. The upgrade through the current Manager ──
         const current = await freshPage(browser);
@@ -336,6 +304,12 @@ test.describe("Platform Operator upgraded from the previous release", () => {
         await expect(page.getByTestId("operator-upgrade-notice"), "no upgrade banner for the older operator").toBeVisible({
           timeout: 30_000,
         });
+        if (preMarker) {
+          // Upgradeable, but not chatted with until it has been replaced.
+          await expect(page.getByTestId("operator-pre-marker")).toBeVisible();
+          await expect(page.getByTestId("operator-untrusted")).toHaveCount(0);
+          await expect(page.getByTestId("operator-input")).toHaveCount(0);
+        }
         // Installed in this document: a reload replaces the document, and the record with it.
         await watchFor(page, [
           "operator-registered-undeployed",
@@ -353,6 +327,10 @@ test.describe("Platform Operator upgraded from the previous release", () => {
           // Keeping stored text means reading it first; the added line is in the diff.
           await expect(page.getByTestId("operator-upgrade-diff").locator('[data-diff="added"]', { hasText: ADMIN_LINE })).toHaveCount(1);
           await page.getByTestId("operator-upgrade-review-confirm").check();
+        } else if (trimmed) {
+          // Every line is one the Manager shipped: a shortened default, so Replace.
+          await expect(page.getByTestId("operator-upgrade-lineage")).toHaveAttribute("data-lineage", /^(only-removes|older-default)$/);
+          await expect(page.getByTestId("operator-upgrade-use-default")).toBeChecked();
         } else {
           // An untouched default is simply replaced: no choice is offered at all.
           await expect(page.getByTestId("operator-upgrade-instructions")).toHaveCount(0);
@@ -379,7 +357,8 @@ test.describe("Platform Operator upgraded from the previous release", () => {
         const after = await readOperator(request);
         expect(after.agentId, "the upgrade did not replace the agent").not.toBe(oldAgentId);
         expect(after.provisionedRevision).toBe(OPERATOR_REVISION);
-        expect(after.credentialKey, "the upgrade lost the vault key").toBe(KEY);
+        expect(after.credentialKey ?? null, "the upgrade lost the vault key").toBe(keyed ? KEY : null);
+        expect(await hasMarker(request, after.agentId), "the upgraded operator carries no marker").toBe(true);
         expect(after.promptBodyIsDefault).toBe(!edited);
         if (edited) expect(after.promptBody, "the administrator's line did not survive the upgrade").toContain(ADMIN_LINE);
         else expect(after.promptBody ?? "").not.toContain(ADMIN_LINE);
@@ -414,16 +393,19 @@ test.describe("Platform Operator upgraded from the previous release", () => {
         expect(seen!.filter((id) => id.startsWith("operator-registered")), "a stale operator banner was shown").toEqual([]);
 
         // ── The grant follows the operator; the bystander keeps its place ──
-        const grant = await allowedAgents(request);
-        expect(grant, "the new operator agent was not added to the grant").toContain(after.agentId);
-        expect(grant, "the deleted operator agent is still on the grant").not.toContain(oldAgentId);
-        expect(grant, "the upgrade removed an unrelated agent from the grant").toContain(bystander);
+        if (keyed) {
+          const grant = await allowedAgents(request);
+          expect(grant, "the new operator agent was not added to the grant").toContain(after.agentId);
+          expect(grant, "the deleted operator agent is still on the grant").not.toContain(oldAgentId);
+          expect(grant, "the upgrade removed an unrelated agent from the grant").toContain(bystander);
+        }
+        await expect(page.getByTestId("operator-superseded-warning")).toHaveCount(0);
         const gone = await request.get(`${API_BASE}/agentstore/agents/${oldAgentId}/currentversion`);
         expect(gone.status(), "the old operator agent was not deleted by the upgrade").toBe(404);
 
         await current.context.close();
       } finally {
-        tearDown(label);
+        stack.tearDown(label);
       }
     });
   }

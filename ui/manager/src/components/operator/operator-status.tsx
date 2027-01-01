@@ -38,12 +38,14 @@ interface OperatorStatusPanelProps {
   /**
    * Whether the registered agent passed the trust checks (`useOperatorTrust`).
    * When it did not, this panel will not probe, undeploy or delete it:
-   * `platform.operator` is editor-writable, so the id may name an agent nobody
-   * provisioned as an operator, and acting on it from here would do so on an
-   * editor's say-so. Reconfigure stays (it provisions a new agent and leaves this
+   * the id in `platform.operator` may name an agent nobody provisioned as an
+   * operator (see `operator-trust.ts`), and acting on it from here could destroy
+   * somebody's agent. Reconfigure stays (it provisions a new agent and leaves this
    * one in place) and Delete becomes Unregister, which drops the config only.
    */
   verified: boolean;
+  /** Not verified only because it was set up before the marker existed; an upgrade replaces it. */
+  preMarker?: boolean;
 }
 
 export function OperatorStatusPanel({
@@ -59,6 +61,7 @@ export function OperatorStatusPanel({
   recheckPending = false,
   busy = false,
   verified,
+  preMarker = false,
 }: OperatorStatusPanelProps) {
   const { t } = useTranslation();
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
@@ -165,10 +168,15 @@ export function OperatorStatusPanel({
             >
               <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden="true" />
               <span>
-                {t(
-                  "operator.status.unverifiedActions",
-                  "This agent could not be verified as an operator the Manager set up, so this screen will not probe, undeploy or delete it. Reconfigure provisions a new operator and leaves this agent in place.",
-                )}
+                {preMarker
+                  ? t(
+                      "operator.status.preMarkerActions",
+                      "This operator was set up by a server version before 6.6. Upgrade or Reconfigure replaces it with a new one and removes it.",
+                    )
+                  : t(
+                      "operator.status.unverifiedActions",
+                      "This agent could not be verified as an operator the Manager set up, so this screen will not probe, undeploy or delete it. Reconfigure provisions a new operator and leaves this agent in place.",
+                    )}
               </span>
             </p>
           )}

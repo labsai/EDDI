@@ -98,8 +98,11 @@ public class McpGdprTools {
             + "Returns status='completed' only when every step succeeded; "
             + "status='partially_completed' with a non-empty 'failedSteps' means "
             + "some of the user's data still exists and the erasure must NOT be "
-            + "reported to the data subject as fulfilled. A non-empty 'notices' names data "
-            + "a step deliberately did not erase and the remedy; act on it before reporting.")
+            + "reported to the data subject as fulfilled. The same status with a non-empty 'outstanding' means every step ran, "
+            + "but data named there is still stored: each entry names what has to be done; do that, then repeat the erasure to complete it. A non-empty 'notices' names data "
+            + "a step deliberately did not erase and the remedy; act on it before reporting. A non-empty "
+            + "'reviewItems' lists what was kept and can still contain the person's data (documents they added to a "
+            + "team's library): a human has to look at each one.")
     public String deleteUserData(
                                  @ToolArg(description = "User ID to erase (required)") String userId,
                                  @ToolArg(description = "Must be 'CONFIRM' to proceed") String confirmation) {
@@ -154,10 +157,12 @@ public class McpGdprTools {
                 // Same field as the REST body: data a step deliberately left (an unverified
                 // e-mail address) and what the operator does about it.
                 map.put("notices", result.notices());
+                map.put("reviewItems", result.reviewItems());
+                map.put("outstanding", result.outstanding());
                 map.put("completedAt", result.completedAt().toString());
                 if (!result.complete()) {
-                    LOGGER.warnf("MCP delete_user_data: erasure cascade incomplete — failed steps: %s",
-                            result.failedSteps());
+                    LOGGER.warnf("MCP delete_user_data: erasure cascade incomplete — failed steps: %s, outstanding: %s",
+                            result.failedSteps(), result.outstanding());
                 }
                 return jsonSerialization.serialize(map);
             } catch (Exception e) {
@@ -182,8 +187,8 @@ public class McpGdprTools {
             + "'conversationsTruncated'=true means the per-request conversation cap bit, "
             + "with 'totalConversations' saying how many the user has, and "
             + "'failedConversationIds' names conversations that could not be loaded at all; "
-            + "'groupConversationsTruncated', 'sharedArtifactsTruncated' and 'failedCategories' "
-            + "do the same for the group sections. A non-empty 'notices' names data a "
+            + "'groupConversationsTruncated', 'sharedArtifactsTruncated' and 'auditEntriesTruncated' mean the cap of that section bit. "
+            + "'failedCategories' names sections a database error left empty or incomplete; exporting again may fill them. A non-empty 'notices' names data a "
             + "section deliberately did not export and the remedy.")
     public String exportUserData(
                                  @ToolArg(description = "User ID to export (required)") String userId) {
@@ -234,6 +239,7 @@ public class McpGdprTools {
                 map.put("groupConversationsTruncated", export.groupConversationsTruncated());
                 map.put("sharedArtifacts", export.sharedArtifacts());
                 map.put("sharedArtifactsTruncated", export.sharedArtifactsTruncated());
+                map.put("auditEntriesTruncated", export.auditEntriesTruncated());
                 map.put("failedCategories", export.failedCategories());
                 map.put("notices", export.notices());
                 String json = jsonSerialization.serialize(map);

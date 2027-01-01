@@ -781,6 +781,7 @@ public class McpToolProviderManager {
                         e.getMessage()));
                 continue;
             }
+            SecretAccess calling = access == null ? null : access.configuredAs(configured.getApiKey());
             String url = serverConfig.getUrl();
             String serverName = serverConfig.getName() != null ? serverConfig.getName() : url;
 
@@ -850,7 +851,7 @@ public class McpToolProviderManager {
                 clientCache.getIfPresent(circuitKey);
                 LOGGER.debugf("Serving %d cached tools for MCP server '%s'", cached.toolSpecs().size(), sanitize(serverName));
                 count("cache_hit");
-                mergeServerTools(allSpecs, allExecutors, cached.toolSpecs(), grantChecked(cached.executors(), serverConfig, access),
+                mergeServerTools(allSpecs, allExecutors, cached.toolSpecs(), grantChecked(cached.executors(), serverConfig, calling),
                         serverName);
                 continue;
             }
@@ -926,7 +927,7 @@ public class McpToolProviderManager {
                     toolCache.compute(toolCacheKey,
                             (key, previous) -> clientEvictions.getOrDefault(key, 0L) == evictionsBefore ? discovered : previous);
                 }
-                mergeServerTools(allSpecs, allExecutors, serverSpecs, grantChecked(serverExecutors, serverConfig, access), serverName);
+                mergeServerTools(allSpecs, allExecutors, serverSpecs, grantChecked(serverExecutors, serverConfig, calling), serverName);
 
                 // Success — clear failure history for this server
                 recordSuccess(circuitKey);
@@ -1275,8 +1276,8 @@ public class McpToolProviderManager {
         //
         // autoHealthCheck(false): langchain4j otherwise gives every client its own
         // single-thread scheduler pinging the server every 30 s for as long as the
-        // client lives — one thread per URL ever named. A dead session is noticed on
-        // the next request instead, and the transport reconnects then.
+        // client lives — one thread per URL ever named. The next request notices a
+        // dead session instead, and the transport initializes a new one then.
         try {
             return buildClient(transport);
         } catch (RuntimeException | Error e) {
@@ -1307,7 +1308,10 @@ public class McpToolProviderManager {
                 // The client is shared by callers whose credential can differ (a variable-
                 // backed key may select a PER_USER or caller-supplied connection), and its
                 // own resource-list cache answers before the call's credential is used.
-                .cacheResourceList(false).metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
+                // cacheToolList(false): the client otherwise answers every listing from its
+                // own copy until the server announces a change, and eddi.mcp.tool-cache.ttl-ms
+                // refreshed nothing. It still keeps the last list for the Mcp-Param headers.
+                .cacheResourceList(false).cacheToolList(false).metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
     }
 
     /**
@@ -1487,7 +1491,8 @@ public class McpToolProviderManager {
         ToolExecutor readExecutor = bridgeExecutor((request, invocation) -> {
             String uri = resourceUriArgument(request);
             if (isNullOrEmpty(uri)) {
-                return "Error: the 'uri' argument is required - call " + listName + " for the available uris.";
+                // Thrown: nothing was sent, and a returned text counts as the server's.
+                throw new ToolFailureException("Error: the 'uri' argument is required - call " + listName + " for the available uris.");
             }
             try {
                 McpClient client = leaseClient(coldBuildConfig(retainedConfig, key, invocation), key);
@@ -1505,7 +1510,8 @@ public class McpToolProviderManager {
         });
 
         return new McpResourceBridge(List.of(listSpec, readSpec),
-                grantChecked(Map.of(listName, listExecutor, readName, readExecutor), serverConfig, access));
+                grantChecked(Map.of(listName, listExecutor, readName, readExecutor), serverConfig,
+                        access == null ? null : access.configuredAs(configured.getApiKey())));
     }
 
     /**
@@ -2774,7 +2780,7 @@ public class McpToolProviderManager {
         if (sanitized.equals(description)) {
             return spec;
         }
-        return ToolSpecification.builder().name(spec.name()).description(sanitized).parameters(spec.parameters()).build();
+        return ToolSpecification.builder().name(spec.name()).description(sanitized).parameters(spec.parameters()).metadata(spec.metadata()).build();
     }
 
     /**
@@ -2820,7 +2826,8 @@ public class McpToolProviderManager {
         if (!result.changed()) {
             return spec;
         }
-        return ToolSpecification.builder().name(spec.name()).description(spec.description()).parameters(result.schema()).build();
+        return ToolSpecification.builder().name(spec.name()).description(spec.description()).parameters(result.schema()).metadata(spec.metadata())
+                .build();
     }
 
     private static int utf8Length(String text) {
@@ -2978,7 +2985,30 @@ public class McpToolProviderManager {
     McpMetaSupplier traceMetaSupplier() {
         // approvesHere, not isActive: the approval of one conversation's call must not
         // be stated on the MCP requests of a conversation that call runs inline.
-        return callContext -> withTurnOriginMeta(traceMeta(tracePropagation), TurnOrigin.current(), ApprovedCallScope.approvesHere());
+        return callContext -> withStartedTurnsCallerlessMeta(
+                withTurnOriginMeta(traceMeta(tracePropagation), TurnOrigin.current(), ApprovedCallScope.approvesHere()),
+                CallerIdentityContext.approverBoundHere());
+    }
+
+    /**
+     * The {@code params._meta} key that says an approver was bound on the calling
+     * thread; {@link #withTurnOriginHeader} sends it as
+     * {@link CallerIdentityContext#STARTED_TURNS_CALLERLESS_HEADER} from whichever
+     * thread builds the request.
+     */
+    static final String META_STARTED_TURNS_CALLERLESS = "ai.labs.eddi/startedTurnsCallerless";
+
+    /**
+     * {@code meta} plus {@link #META_STARTED_TURNS_CALLERLESS} when
+     * {@code approverBound}.
+     */
+    static Map<String, Object> withStartedTurnsCallerlessMeta(Map<String, Object> meta, boolean approverBound) {
+        if (!approverBound) {
+            return meta;
+        }
+        Map<String, Object> marked = new LinkedHashMap<>(meta);
+        marked.put(META_STARTED_TURNS_CALLERLESS, Boolean.TRUE);
+        return marked;
     }
 
     /**
@@ -3027,12 +3057,21 @@ public class McpToolProviderManager {
     static Map<String, String> withTurnOriginHeader(Map<String, String> headers, McpCallContext callContext) {
         String origin = TurnOrigin.current();
         boolean approved = false;
+        boolean callerless = CallerIdentityContext.approverBoundHere();
         if (callContext != null && callContext.message() instanceof McpClientRequest request && request.getParams() != null
                 && request.getParams().getMeta() != null) {
             if (request.getParams().getMeta().get(META_TURN_ORIGIN) instanceof String value) {
                 origin = TurnOrigin.combine(origin, TurnOrigin.normalise(value));
             }
             approved = Boolean.TRUE.equals(request.getParams().getMeta().get(META_APPROVED_CALL));
+            callerless = callerless || Boolean.TRUE.equals(request.getParams().getMeta().get(META_STARTED_TURNS_CALLERLESS));
+        }
+        if (callerless) {
+            // Set whether or not the turn is tainted: an EDDI this server turns out to be
+            // starts turns with no caller for a call somebody else approved.
+            Map<String, String> marked = new LinkedHashMap<>(headers);
+            marked.put(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
+            headers = marked;
         }
         if (origin == null) {
             return headers;

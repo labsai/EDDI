@@ -18,12 +18,14 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.SharedTaskList;
+import ai.labs.eddi.configs.groups.model.SharedTaskList.ChapterTask;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskStatus;
 import ai.labs.eddi.configs.hitl.HitlGranularity;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
+import ai.labs.eddi.engine.documents.SummaryCacheKey;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.internal.GroupConversationService.MemberTurnCancellation;
 import ai.labs.eddi.engine.internal.GroupConversationService.MemberTurnCancelledException;
@@ -38,6 +40,7 @@ import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Metrics;
 import org.jboss.logging.Logger;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -53,7 +56,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -96,6 +101,7 @@ public class TaskForceEngine {
     private GroupSigningGuard signingGuard;
     private TaskAttachmentResolver taskAttachmentResolver;
     private DocumentSplitSource documentSplitSource;
+    private ChapterSummaryCache summaryCache;
 
     public TaskForceEngine(MemberTurnExecutor memberTurnExecutor, ITemplatingEngine templatingEngine,
             IJsonSerialization jsonSerialization, ExecutorService executorService, CallerIdentityContext callerIdentityContext,
@@ -134,6 +140,14 @@ public class TaskForceEngine {
      */
     public void setDocumentSplitSource(DocumentSplitSource documentSplitSource) {
         this.documentSplitSource = documentSplitSource;
+    }
+
+    /**
+     * Wires the {@code SUMMARY} cache of chapter results (WP 3.3). Without it every
+     * chapter task runs its member turn.
+     */
+    public void setSummaryCache(ChapterSummaryCache summaryCache) {
+        this.summaryCache = summaryCache;
     }
 
     /**
@@ -197,6 +211,17 @@ public class TaskForceEngine {
      */
     void materializeTasks(GroupConversation gc, AgentGroupConfiguration config, List<TaskDefinition> definitions, int phaseIdx,
                           DiscussionPhase phase) {
+        materializeTasks(gc, config, definitions, Map.of(), phaseIdx, phase);
+    }
+
+    /**
+     * As above; {@code chapters} maps the index of each chapter task in
+     * {@code definitions} to its place in the document, recorded on the task list
+     * as a new batch of chapter tasks (WP 3.3) for the ordered merge and the unit
+     * failure policy.
+     */
+    void materializeTasks(GroupConversation gc, AgentGroupConfiguration config, List<TaskDefinition> definitions,
+                          Map<Integer, DocumentSplitSource.Chapter> chapters, int phaseIdx, DiscussionPhase phase) {
         if (gc.getTaskList() == null) {
             gc.setTaskList(new SharedTaskList());
         }
@@ -226,6 +251,7 @@ public class TaskForceEngine {
             gc.getTaskList().addTask(task);
             createdItems.add(task);
         }
+        markChapters(gc, createdItems, chapters, groupSplit, unresolvable);
 
         // Second pass: resolve dependsOn subjects to task IDs
         for (int i = 0; i < definitions.size(); i++) {
@@ -294,6 +320,39 @@ public class TaskForceEngine {
                 Instant.now(), null, null));
     }
 
+    /** Why a chapter task never ran: its pages could not be resolved. */
+    static final String GAP_PAGES_UNRESOLVED = "its pages could not be resolved";
+
+    /**
+     * Records the chapter tasks among {@code created} as a new batch (WP 3.3). When
+     * there are none, the previous batch is retired, so the round merges no chapter
+     * results of an earlier question.
+     */
+    static void markChapters(GroupConversation gc, List<TaskItem> created, Map<Integer, DocumentSplitSource.Chapter> chapters,
+                             SplitConfig groupSplit, Map<String, String> unresolvable) {
+        SharedTaskList taskList = gc.getTaskList();
+        if (chapters == null || chapters.isEmpty()) {
+            // A plan that files no chapters retires the earlier batch: its results belong
+            // to an earlier question, and synthesis must not merge them into this answer.
+            if (!taskList.latestChapterTasks().isEmpty()) {
+                taskList.nextChapterBatch();
+            }
+            return;
+        }
+        int batch = taskList.nextChapterBatch();
+        String splitHash = groupSplit != null ? groupSplit.hash() : null;
+        for (Map.Entry<Integer, DocumentSplitSource.Chapter> entry : chapters.entrySet()) {
+            int index = entry.getKey();
+            if (index < 0 || index >= created.size()) {
+                continue;
+            }
+            TaskItem task = created.get(index);
+            DocumentSplitSource.Chapter chapter = entry.getValue();
+            ChapterTask filed = ChapterTask.filed(batch, chapter.order(), chapter.label(), chapter.title(), chapter.pages(), splitHash);
+            taskList.markChapter(task.id(), unresolvable.containsKey(task.id()) ? filed.withGap(GAP_PAGES_UNRESOLVED) : filed);
+        }
+    }
+
     /**
      * PLAN phase: Decompose the goal into tasks. If pre-configured tasks exist in
      * the group config, uses those directly (skipping LLM planning). Otherwise, the
@@ -321,12 +380,12 @@ public class TaskForceEngine {
         // split is planned first: a refusal (over the cost ceiling, a HUMAN member
         // outside the file's owner) ends the discussion before any task is filed and
         // before any model call.
-        List<TaskDefinition> definitions = taskDefinitions(gc, config, protocol, phaseIdx, phase);
-        boolean preConfigured = !definitions.isEmpty();
+        PlannedTasks planned = plannedTasks(gc, config, protocol, phaseIdx, phase);
+        boolean preConfigured = !planned.definitions().isEmpty();
 
         if (preConfigured) {
             // Config-driven tasks — skip LLM planning
-            materializeTasks(gc, config, definitions, phaseIdx, phase);
+            materializeTasks(gc, config, planned.definitions(), planned.chapters(), phaseIdx, phase);
         } else {
             // LLM-driven planning via moderator
             if (speakers.isEmpty()) {
@@ -452,11 +511,11 @@ public class TaskForceEngine {
             // documentSplit) but no PLAN phase: only PLAN used to turn config.tasks into
             // the task list, so the configured work silently never ran. Materialize it
             // here — the same code path PLAN uses for pre-configured tasks.
-            List<TaskDefinition> definitions = taskDefinitions(gc, config, protocol, phaseIdx, phase);
-            if (!definitions.isEmpty()) {
+            PlannedTasks planned = plannedTasks(gc, config, protocol, phaseIdx, phase);
+            if (!planned.definitions().isEmpty()) {
                 LOGGER.infof("EXECUTE phase '%s' runs without a preceding PLAN — materializing the %d configured tasks", phase.name(),
-                        definitions.size());
-                materializeTasks(gc, config, definitions, phaseIdx, phase);
+                        planned.definitions().size());
+                materializeTasks(gc, config, planned.definitions(), planned.chapters(), phaseIdx, phase);
                 List<String> cycles = gc.getTaskList().detectCycles();
                 if (!cycles.isEmpty()) {
                     throw new GroupDiscussionException("Circular task dependencies detected: " + String.join(" → ", cycles));
@@ -478,6 +537,10 @@ public class TaskForceEngine {
         // not transcript context.
 
         List<GroupDiscussionException> errors = Collections.synchronizedList(new ArrayList<>());
+        // WP 3.3: the documentSplit's unit failure policy and cost bound for chapter
+        // tasks, and the chapters that failed under onUnitFailure=FAIL.
+        final EffectiveDocumentSplit unitPolicy = effectiveSplit(config);
+        List<GroupDiscussionException> unitFailures = Collections.synchronizedList(new ArrayList<>());
         int maxWaves = 100; // safety cap to prevent infinite loops
         final SharedTaskList taskList = gc.getTaskList();
 
@@ -538,7 +601,7 @@ public class TaskForceEngine {
             List<CompletableFuture<Void>> futures = new ArrayList<>();
             // Task workers are a further fan-out of their own; without this every
             // task wave loses ${caller:...}.
-            final var waveCaller = callerIdentityContext.captureOrCurrent();
+            final var waveCaller = callerIdentityContext.callerForStartedTurn();
 
             for (Map.Entry<String, List<TaskItem>> agentEntry : tasksByAgent.entrySet()) {
                 String agentId = agentEntry.getKey();
@@ -552,6 +615,13 @@ public class TaskForceEngine {
 
                 CompletableFuture<Void> future = CompletableFuture.runAsync(callerIdentityContext.withIdentity(waveCaller, () -> {
                     for (TaskItem task : agentTasks) {
+                        // WP 3.3: the task's chapter when the documentSplit filed it; null
+                        // for any other task, which runs exactly as before.
+                        final ChapterTask chapter = taskList.chapterOf(task.id());
+                        // The member's spend before a chapter's turn; NaN when not yet taken
+                        // or already charged. Read by the failure path below, so spend a
+                        // turn recorded before it threw still counts against the chapter.
+                        double spentBefore = Double.NaN;
                         try {
                             // A member that verifies is not asked to do a task whose own
                             // text does not verify for it. That is no failure of the member:
@@ -568,8 +638,39 @@ public class TaskForceEngine {
                                                 phase.name(), TranscriptEntryType.SKIPPED, Instant.now(), UNVERIFIED_TASK_REASON, null));
                                     }
                                     taskList.failTask(task.id(), "No result: " + UNVERIFIED_TASK_REASON);
+                                    if (chapter != null) {
+                                        taskList.updateChapter(task.id(), c -> c.withGap(ChapterResults.GAP_UNVERIFIED));
+                                    }
                                 }
                                 continue;
+                            }
+
+                            // WP 3.3: the SUMMARY cache. The key is computed once, before the
+                            // turn, and serves both the lookup and the store. Looked up only
+                            // on a first attempt: a rework (or a rejected approval) would get
+                            // back the very result that was not accepted. Store I/O stays
+                            // outside the task-list monitor.
+                            // The key covers the member's whole task input (the question,
+                            // dependency results and the task text), not the chapter text
+                            // alone: another discussion's question must not hit this entry.
+                            String taskInput = buildTaskExecutionInput(task, question, phase, gc, records);
+                            SummaryCacheKey cacheKey = chapter != null && summaryCache != null
+                                    ? summaryCache.keyFor(member, chapter, task, taskInput).orElse(null)
+                                    : null;
+                            if (cacheKey != null && mayUseCachedResult(taskList, task)) {
+                                var cached = summaryCache.find(gc, task, cacheKey);
+                                if (cached.isPresent()) {
+                                    Metrics.counter(METER_CHAPTER_CACHE_HIT).increment();
+                                } else {
+                                    Metrics.counter(METER_CHAPTER_CACHE_MISS).increment();
+                                }
+                                if (cached.isPresent()) {
+                                    if (!completeFromCache(gc, task, chapter, member, cached.get(), cancellation,
+                                            taskLevelHitl && phase.requiresApproval(), phaseIdx, phase)) {
+                                        break;
+                                    }
+                                    continue;
+                                }
                             }
 
                             // Claim the turn budget and the task itself under the task-list
@@ -595,7 +696,9 @@ public class TaskForceEngine {
                             // A task with file parts sends exactly those parts on its turn
                             // (and not the discussion-wide set); one without keeps today's
                             // call.
-                            String taskInput = buildTaskExecutionInput(task, question, phase, gc, records);
+                            // WP 3.3: one member runs its tasks one after another, so what its
+                            // ledger entries grew by during the turn is this chapter's cost.
+                            spentBefore = chapter != null ? memberSpend(gc, member.agentId()) : Double.NaN;
                             TranscriptEntry entry = task.attachments().isEmpty()
                                     ? memberTurnExecutor.executeAgentTurn(member, gc, taskInput, protocol, phaseIdx, phase, null, listener,
                                             cancellation)
@@ -608,12 +711,18 @@ public class TaskForceEngine {
                             // sweep cannot interleave. Lock order is always taskList →
                             // transcript.
                             boolean producedNothing;
+                            boolean completed = false;
+                            UnitDecision decision = UnitDecision.NONE;
                             synchronized (taskList) {
                                 if (cancellation.isCancelled()) {
                                     break;
                                 }
                                 synchronized (gc.getTranscript()) {
                                     gc.getTranscript().add(entry);
+                                }
+                                if (chapter != null) {
+                                    chargeChapter(gc, task, memberSpend(gc, member.agentId()) - spentBefore, unitPolicy, phaseIdx, phase);
+                                    spentBefore = Double.NaN;
                                 }
 
                                 // A member that was skipped (timed out, unavailable, paused
@@ -624,7 +733,12 @@ public class TaskForceEngine {
                                 producedNothing = hasNoTaskResult(entry);
                                 if (producedNothing) {
                                     taskList.failTask(task.id(), noResultReason(entry));
-                                    if (protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT) {
+                                    if (chapter != null) {
+                                        // WP 3.3: a chapter follows the unit failure policy, not
+                                        // onAgentFailure: retry once elsewhere, then a gap or FAIL.
+                                        decision = applyUnitFailure(gc, config, task, member, whyNoResult(entry), unitPolicy, unitFailures,
+                                                phaseIdx, phase);
+                                    } else if (protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT) {
                                         // The wave controller only stops on a recorded error. Without
                                         // one it re-queries the list and runs the still-ASSIGNED tasks
                                         // in the next wave although the policy says ABORT.
@@ -638,7 +752,14 @@ public class TaskForceEngine {
                                     taskList.submitForApproval(task.id(), entry.content());
                                 } else {
                                     taskList.completeTask(task.id(), entry.content());
+                                    completed = true;
                                 }
+                            }
+
+                            // WP 3.3: a completed chapter is cached for the next identical run
+                            // — outside the monitor, and never failing the task.
+                            if (completed && cacheKey != null) {
+                                summaryCache.store(gc, task, cacheKey, entry.content());
                             }
 
                             if (listener != null) {
@@ -648,7 +769,10 @@ public class TaskForceEngine {
                                 listener.onSpeakerComplete(
                                         GroupConversationEventSink.SpeakerCompleteEvent.of(entry, phaseIdx, phase.name(), null, null));
                             }
-                            if (producedNothing && protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT) {
+                            if (decision == UnitDecision.FAIL) {
+                                break;
+                            }
+                            if (producedNothing && chapter == null && protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT) {
                                 break;
                             }
 
@@ -680,10 +804,25 @@ public class TaskForceEngine {
                             // just reset and appending an error entry to a finished wave.
                             // Only the monitor orders the two. Lock order: taskList -> transcript.
                             boolean recorded;
+                            UnitDecision decision = UnitDecision.NONE;
                             synchronized (taskList) {
                                 recorded = !cancellation.isCancelled();
                                 if (recorded) {
-                                    recordTaskFailure(gc, config, task, member, e.getMessage(), phaseIdx, phase, errors, e);
+                                    // WP 3.3: a chapter's failure is the unit failure policy's to
+                                    // judge, so it is not recorded as an error of the wave.
+                                    recordTaskFailure(gc, config, task, member, e.getMessage(), phaseIdx, phase,
+                                            chapter != null ? new ArrayList<>() : errors, e);
+                                    if (chapter != null) {
+                                        // A turn that recorded its cost and then threw (ABORT) still
+                                        // spent it: charge the chapter before the retry is decided,
+                                        // or a capped chapter would get a second paid attempt.
+                                        if (!Double.isNaN(spentBefore)) {
+                                            chargeChapter(gc, task, memberSpend(gc, member.agentId()) - spentBefore, unitPolicy, phaseIdx, phase);
+                                            spentBefore = Double.NaN;
+                                        }
+                                        decision = applyUnitFailure(gc, config, task, member, GAP_TURN_FAILED, unitPolicy, unitFailures, phaseIdx,
+                                                phase);
+                                    }
                                 }
                             }
                             if (!recorded) {
@@ -693,24 +832,35 @@ public class TaskForceEngine {
                             // taskList across a client write would stall sibling workers. The
                             // success path emits its event outside the lock for the same reason.
                             notifyTaskFailure(listener, member, e.getMessage(), phaseIdx, phase);
-                            if (protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT) {
+                            if (decision == UnitDecision.FAIL) {
+                                break;
+                            }
+                            if (chapter == null && protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT) {
                                 break;
                             }
                         } catch (IllegalStateException e) {
                             // H5 fix: catch status transition errors (e.g., double completion)
                             LOGGER.warnf("Task state error for task %s: %s", task.id(), e.getMessage());
                             boolean recorded;
+                            UnitDecision decision = UnitDecision.NONE;
                             synchronized (taskList) { // see the reasoning above
                                 recorded = !cancellation.isCancelled();
                                 if (recorded) {
-                                    recordTaskFailure(gc, config, task, member, e.getMessage(), phaseIdx, phase, errors,
-                                            new GroupDiscussionException(e.getMessage(), e));
+                                    recordTaskFailure(gc, config, task, member, e.getMessage(), phaseIdx, phase,
+                                            chapter != null ? new ArrayList<>() : errors, new GroupDiscussionException(e.getMessage(), e));
+                                    if (chapter != null) {
+                                        decision = applyUnitFailure(gc, config, task, member, GAP_TURN_FAILED, unitPolicy, unitFailures, phaseIdx,
+                                                phase);
+                                    }
                                 }
                             }
                             if (!recorded) {
                                 break;
                             }
                             notifyTaskFailure(listener, member, e.getMessage(), phaseIdx, phase);
+                            if (decision == UnitDecision.FAIL) {
+                                break;
+                            }
                         }
                     }
                 }), executorService);
@@ -778,6 +928,12 @@ public class TaskForceEngine {
                 }
             }
 
+            // WP 3.3: a chapter that failed under onUnitFailure=FAIL ends the
+            // discussion, whatever onAgentFailure says.
+            if (!unitFailures.isEmpty()) {
+                throw unitFailures.getFirst();
+            }
+
             // If ABORT policy and there were errors, stop further waves
             if (protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT && !errors.isEmpty()) {
                 throw errors.getFirst();
@@ -789,6 +945,9 @@ public class TaskForceEngine {
         }
 
         // Final error propagation after all waves (ABORT policy)
+        if (!unitFailures.isEmpty()) {
+            throw unitFailures.getFirst();
+        }
         if (protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT && !errors.isEmpty()) {
             throw errors.getFirst();
         }
@@ -805,6 +964,29 @@ public class TaskForceEngine {
      */
     List<TaskDefinition> taskDefinitions(GroupConversation gc, AgentGroupConfiguration config, ProtocolConfig protocol, int phaseIdx,
                                          DiscussionPhase phase)
+            throws GroupDiscussionException {
+        return plannedTasks(gc, config, protocol, phaseIdx, phase).definitions();
+    }
+
+    /**
+     * The tasks to file, and which of them are chapter tasks (WP 3.3).
+     *
+     * @param definitions
+     *            the configured tasks, then the chapter tasks in document order
+     * @param chapters
+     *            index in {@code definitions} → that chapter task's place in the
+     *            document
+     */
+    record PlannedTasks(List<TaskDefinition> definitions, Map<Integer, DocumentSplitSource.Chapter> chapters) {
+        PlannedTasks {
+            definitions = List.copyOf(definitions);
+            chapters = Map.copyOf(chapters);
+        }
+    }
+
+    /** As {@link #taskDefinitions}, with the chapter tasks marked. */
+    PlannedTasks plannedTasks(GroupConversation gc, AgentGroupConfiguration config, ProtocolConfig protocol, int phaseIdx,
+                              DiscussionPhase phase)
             throws GroupDiscussionException {
         List<TaskDefinition> definitions = new ArrayList<>();
         if (config.getTasks() != null) {
@@ -833,8 +1015,12 @@ public class TaskForceEngine {
                         Instant.now(), null, null));
             }
         }
+        Map<Integer, DocumentSplitSource.Chapter> chapters = new LinkedHashMap<>();
+        for (int i = 0; i < split.chapters().size(); i++) {
+            chapters.put(definitions.size() + i, split.chapters().get(i));
+        }
         definitions.addAll(split.tasks());
-        return definitions;
+        return new PlannedTasks(definitions, chapters);
     }
 
     /** Whether the group's {@code documentSplit} is switched on. */
@@ -870,6 +1056,237 @@ public class TaskForceEngine {
                 .limit(cap)
                 .forEach(e -> kept.put(e.getKey(), e.getValue()));
         return kept;
+    }
+
+    // ==================== WP 3.3 — chapter results ====================
+
+    /**
+     * Why a chapter's turn failed, in the engine's words (never exception text).
+     */
+    static final String GAP_TURN_FAILED = "the member's turn failed";
+
+    /** The transcript note of a chapter completed from the SUMMARY cache. */
+    static final String NOTE_FROM_CACHE = "Chapter %s: result reused from the document's summary cache — no member turn.";
+
+    /** The transcript note of a chapter handed to another member. */
+    static final String NOTE_RETRIED = "Chapter %s is retried on %s: %s.";
+
+    /** The transcript note of a chapter that reached its cost bound. */
+    static final String NOTE_CAPPED = "Chapter %s reached documentSplit.maxCostPerUnit (%s; spent %s): it gets no further attempt.";
+
+    /** What the unit failure policy decided for a failed chapter. */
+    enum UnitDecision {
+        /** Not a failure the policy judged. */
+        NONE,
+        /** Handed to another member for its one retry. */
+        RETRIED,
+        /** Recorded as a gap the merge names. */
+        GAP,
+        /** {@code onUnitFailure=FAIL}: the discussion ends. */
+        FAIL
+    }
+
+    /** The group's {@code documentSplit}, resolved. */
+    private EffectiveDocumentSplit effectiveSplit(AgentGroupConfiguration config) {
+        return documentSplitSource != null
+                ? documentSplitSource.effective(config)
+                : EffectiveDocumentSplit.resolve(config != null ? config.getDocumentSplit() : null, null);
+    }
+
+    /**
+     * Whether a cached result may stand in for {@code task}'s turn: only on its
+     * first attempt. A rework carries the verifier's feedback (and a rejected
+     * approval the reviewer's) — the cache would hand back the very result that was
+     * not accepted.
+     */
+    static boolean mayUseCachedResult(SharedTaskList taskList, TaskItem task) {
+        return taskList.reworkCount(task.id()) == 0 && (task.verificationNote() == null || task.verificationNote().isBlank());
+    }
+
+    /**
+     * Completes {@code task} with a result from the SUMMARY cache: no turn is
+     * reserved and no member runs. The result goes into the transcript as the
+     * member's own entry — it is that member agent's text from an earlier run of
+     * the same version, model, instruction and pages — signed as the engine signs
+     * any entry of the member, so the merge and VERIFY read it like a fresh one.
+     *
+     * @return {@code false} when the wave was cancelled first
+     */
+    private boolean completeFromCache(GroupConversation gc, TaskItem task, ChapterTask chapter, GroupMember member, String cached,
+                                      MemberTurnCancellation cancellation, boolean submitForApproval, int phaseIdx, DiscussionPhase phase) {
+        TranscriptEntry entry = memberTurnExecutor.sign(gc, new TranscriptEntry(member.agentId(), member.displayName(), cached, phaseIdx,
+                phase.name(), TranscriptEntryType.TASK_RESULT, Instant.now(), null, null));
+        SharedTaskList taskList = gc.getTaskList();
+        synchronized (taskList) {
+            if (cancellation.isCancelled()) {
+                return false;
+            }
+            taskList.startTask(task.id());
+            synchronized (gc.getTranscript()) {
+                gc.getTranscript().add(new TranscriptEntry("system", "System", NOTE_FROM_CACHE.formatted(chapter.label()), phaseIdx, phase.name(),
+                        TranscriptEntryType.PLAN, Instant.now(), null, null));
+                gc.getTranscript().add(entry);
+            }
+            if (submitForApproval) {
+                taskList.submitForApproval(task.id(), cached);
+            } else {
+                taskList.completeTask(task.id(), cached);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * What a member has spent in this discussion so far: its ledger entry and those
+     * of its retired or nested conversations ({@code <agentId>:<conversationId>}).
+     */
+    static double memberSpend(GroupConversation gc, String agentId) {
+        double spent = 0.0;
+        if (agentId == null || gc.getMemberCosts() == null) {
+            return spent;
+        }
+        String prefix = agentId + ":";
+        for (Map.Entry<String, Double> cost : gc.getMemberCosts().entrySet()) {
+            Double value = cost.getValue();
+            if (value != null && Double.isFinite(value) && (cost.getKey().equals(agentId) || cost.getKey().startsWith(prefix))) {
+                spent += value;
+            }
+        }
+        return spent;
+    }
+
+    /**
+     * Adds a turn's cost to its chapter (WP 3.3, {@code maxCostPerUnit}). A chapter
+     * whose spend over every attempt reaches the bound gets no further attempt — no
+     * retry on another member, no rework — and the transcript says so; a result the
+     * turn produced is kept, since it is paid for. Called under the task-list
+     * monitor.
+     */
+    private void chargeChapter(GroupConversation gc, TaskItem task, double delta, EffectiveDocumentSplit policy, int phaseIdx,
+                               DiscussionPhase phase) {
+        SharedTaskList taskList = gc.getTaskList();
+        ChapterTask before = taskList.chapterOf(task.id());
+        if (before == null) {
+            return;
+        }
+        // Decimal, so 0.35 + 0.05 reaches a bound of 0.40 exactly instead of falling a
+        // rounding error short of it.
+        BigDecimal total = BigDecimal.valueOf(before.spentUsd()).add(BigDecimal.valueOf(Double.isFinite(delta) ? Math.max(0.0, delta) : 0.0));
+        double spent = total.doubleValue();
+        double cap = policy.maxCostPerUnit();
+        boolean reached = cap > 0 && total.compareTo(BigDecimal.valueOf(cap)) >= 0;
+        taskList.updateChapter(task.id(), c -> c.withSpent(spent, reached));
+        if (reached && !before.capped()) {
+            Metrics.counter(METER_CHAPTER_CAPPED).increment();
+            synchronized (gc.getTranscript()) {
+                gc.getTranscript().add(new TranscriptEntry("system", "System",
+                        NOTE_CAPPED.formatted(before.label(), DocumentSplitEstimator.formatUsd(cap), DocumentSplitEstimator.formatUsd(spent)),
+                        phaseIdx, phase.name(), TranscriptEntryType.PLAN, Instant.now(), null, null));
+            }
+        }
+    }
+
+    /**
+     * The unit failure policy (WP 3.3) for a chapter task that just failed: one
+     * retry on another member when {@code retryOnOtherMember} (never for a chapter
+     * that reached {@code maxCostPerUnit}, and never twice), then a gap the merge
+     * names ({@code NOTE_GAP}) or the end of the discussion ({@code FAIL}). A
+     * VERIFY rejection never comes here — {@code maxReworks} governs those — so
+     * neither counts against the other. Called under the task-list monitor, with
+     * the task already FAILED.
+     *
+     * @param why
+     *            the engine's reason, safe to show to a model and in the answer
+     */
+    private UnitDecision applyUnitFailure(GroupConversation gc, AgentGroupConfiguration config, TaskItem task, GroupMember member, String why,
+                                          EffectiveDocumentSplit policy, List<GroupDiscussionException> unitFailures, int phaseIdx,
+                                          DiscussionPhase phase) {
+        SharedTaskList taskList = gc.getTaskList();
+        ChapterTask chapter = taskList.chapterOf(task.id());
+        if (chapter == null) {
+            return UnitDecision.NONE;
+        }
+        if (policy.retryOnOtherMember() && !chapter.retried() && !chapter.capped()) {
+            GroupMember other = otherTaker(config, gc, member.agentId(), policy);
+            if (other != null) {
+                taskList.reassignFailed(task.id(), other.agentId(), other.displayName() != null ? other.displayName() : other.agentId(), null);
+                taskList.updateChapter(task.id(), ChapterTask::withRetried);
+                Metrics.counter(METER_CHAPTER_RETRIED).increment();
+                synchronized (gc.getTranscript()) {
+                    gc.getTranscript().add(new TranscriptEntry("system", "System",
+                            NOTE_RETRIED.formatted(chapter.label(), PeerContentGuard.speaker(other.displayName()), why), phaseIdx, phase.name(),
+                            TranscriptEntryType.PLAN, Instant.now(), null, null));
+                }
+                return UnitDecision.RETRIED;
+            }
+        }
+        String reason = chapter.capped()
+                ? "its cost reached documentSplit.maxCostPerUnit (" + DocumentSplitEstimator.formatUsd(policy.maxCostPerUnit()) + ")"
+                : why;
+        taskList.updateChapter(task.id(), c -> c.withGap(reason));
+        Metrics.counter(METER_CHAPTER_GAP).increment();
+        if (policy.onUnitFailure() == EffectiveDocumentSplit.UnitFailure.FAIL) {
+            unitFailures.add(new GroupDiscussionException("Document split: chapter %s (pages %s) was not summarized — %s — and "
+                    .formatted(chapter.label(), chapter.pages(), reason) + "documentSplit.onUnitFailure is FAIL"));
+            return UnitDecision.FAIL;
+        }
+        return UnitDecision.GAP;
+    }
+
+    /**
+     * The member a failed chapter is retried on: the next of the split's takers
+     * after {@code failedAgentId} (round the list), never the same member and never
+     * a HUMAN one; {@code null} when there is no other.
+     */
+    private GroupMember otherTaker(AgentGroupConfiguration config, GroupConversation gc, String failedAgentId, EffectiveDocumentSplit policy) {
+        List<String> takers = DocumentSplitSource.takers(config, policy);
+        if (takers.isEmpty()) {
+            return null;
+        }
+        int at = takers.indexOf(failedAgentId);
+        for (int step = 1; step <= takers.size(); step++) {
+            String candidate = takers.get(((at < 0 ? -1 : at) + step) % takers.size());
+            if (!candidate.equals(failedAgentId)) {
+                return findMemberIncludingDynamic(config.getMembers(), gc, candidate);
+            }
+        }
+        return null;
+    }
+
+    /** Why a turn produced no result, without the "No result: " prefix. */
+    private static String whyNoResult(TranscriptEntry entry) {
+        return entry != null && entry.errorReason() != null ? entry.errorReason() : "the member produced no result";
+    }
+
+    /**
+     * Whether a SYNTHESIS phase of {@code gc} merges its chapters by concatenation
+     * — {@code merge.strategy: CONCATENATE} and chapter tasks filed by the split. A
+     * discussion whose split did not run synthesizes as usual.
+     */
+    public boolean concatenatesChapters(GroupConversation gc, AgentGroupConfiguration config) {
+        return ChapterResults.present(gc) && ChapterResults.strategy(config) == EffectiveDocumentSplit.MergeStrategy.CONCATENATE;
+    }
+
+    /**
+     * The SYNTHESIS of a {@code CONCATENATE} merge: every chapter result in
+     * document order under its heading, gaps named in place — the engine's entry,
+     * made with no model call. The results are read as every reader of the
+     * discussion may count them, since the entry is the engine's own text.
+     */
+    public TranscriptEntry concatenateChapters(GroupConversation gc, AgentGroupConfiguration config, DiscussionPhase phase, int phaseIdx,
+                                               GroupDiscussionEventListener listener) {
+        List<DocumentMergeBuilder.Unit> units = ChapterResults.units(gc, ChapterResults.forAllReaders(signingGuard, gc, config));
+        TranscriptEntry entry = new TranscriptEntry("system", "System", DocumentMergeBuilder.concatenate(units), phaseIdx, phase.name(),
+                TranscriptEntryType.SYNTHESIS, Instant.now(), null, null);
+        synchronized (gc.getTranscript()) {
+            gc.getTranscript().add(entry);
+        }
+        if (listener != null) {
+            listener.onSpeakerStart(new GroupConversationEventSink.SpeakerStartEvent("system", "System", phaseIdx, phase.name()));
+            listener.onSpeakerComplete(new GroupConversationEventSink.SpeakerCompleteEvent("system", "System", entry.content(), phaseIdx,
+                    phase.name()));
+        }
+        return entry;
     }
 
     /** What the planner is told about a HUMAN member, ahead of their role. */
@@ -1128,6 +1545,11 @@ public class TaskForceEngine {
 
     /** Micrometer name of the counter of tasks VERIFY sent back for rework (E2). */
     static final String METER_TASK_REWORKS = "eddi.group.task.reworks";
+    static final String METER_CHAPTER_CACHE_HIT = "eddi.group.chapter.cache.hit";
+    static final String METER_CHAPTER_CACHE_MISS = "eddi.group.chapter.cache.miss";
+    static final String METER_CHAPTER_RETRIED = "eddi.group.chapter.retried";
+    static final String METER_CHAPTER_CAPPED = "eddi.group.chapter.capped";
+    static final String METER_CHAPTER_GAP = "eddi.group.chapter.gap";
 
     /**
      * Micrometer name of the counter of VERIFY verdicts that could not be parsed,
@@ -1180,8 +1602,10 @@ public class TaskForceEngine {
         List<TaskItem> failed = new ArrayList<>();
         for (TaskItem task : pass) {
             TaskItem live = gc.getTaskList().findById(task.id());
+            // WP 3.3: a chapter that reached maxCostPerUnit gets no rework either.
+            ChapterTask chapter = gc.getTaskList().chapterOf(task.id());
             if (live != null && live.status() == TaskStatus.FAILED && !live.verified()
-                    && gc.getTaskList().reworkCount(live.id()) < maxReworks) {
+                    && gc.getTaskList().reworkCount(live.id()) < maxReworks && (chapter == null || !chapter.capped())) {
                 failed.add(live);
             }
         }
@@ -1276,6 +1700,7 @@ public class TaskForceEngine {
             Map<String, Object> td = new LinkedHashMap<>();
             // Planner-written subject and description are quoted like the result; the
             // subject on one line, the form verdictTarget matches a verdict against.
+            td.put("id", t.id());
             td.put("subject", PeerContentGuard.fenced(TaskBidEngine.subjectLine(t.subject())));
             td.put("description", PeerContentGuard.fenced(t.description()));
             td.put("assignedDisplayName", PeerContentGuard.speaker(t.assignedDisplayName()));
@@ -1484,7 +1909,11 @@ public class TaskForceEngine {
 
     /**
      * Attempts to parse verification results from JSON. The expected schema is:
-     * {@code [{"subject": "...", "passed": true, "feedback": "..."}]}
+     * {@code [{"id": "...", "subject": "...", "passed": true, "feedback": "..."}]}.
+     * An entry settles the task its {@code id} names; without a known id, the one
+     * its {@code subject} names ({@link #verdictTarget}). See {@link Verdict} for
+     * an entry whose id and subject disagree, and {@link #overruled} for several
+     * entries on one task.
      *
      * @return true if parsing succeeded and at least one task was verified
      */
@@ -1576,7 +2005,16 @@ public class TaskForceEngine {
             // a markdown fence or prose). Not first '[' to last ']': a bracketed
             // aside such as "Checked [details]: [...]" made that slice unparseable,
             // which sent the whole phase down the fail-open auto-verify path.
-            List<?> items = EmbeddedJson.soleArray(content, this::readVerdictList);
+            var verdictArray = verdictArray(content, completedTasks);
+            List<?> items = verdictArray != null ? verdictArray.value() : null;
+            // Several verdicts in one reply: none is chosen, but a rejection in any of
+            // them must not be lost to the PASS auto-verify fallback. Under FAIL the
+            // reply stays unreadable, which fails every task.
+            boolean rivals = false;
+            if (items == null && !missingPassedFails) {
+                items = rivalVerdictEntries(content, completedTasks);
+                rivals = true;
+            }
             if (items == null || items.isEmpty()) {
                 return false;
             }
@@ -1586,63 +2024,43 @@ public class TaskForceEngine {
             // but it is still a verdict: it must not send the pass down the PASS
             // auto-verify fallback, which would approve a task the verifier rejected.
             boolean anyAmbiguous = false;
-            for (Object item : items) {
-                if (item instanceof Map<?, ?> map) {
-                    // Test the value, not the key: a JSON "subject": null satisfies
-                    // containsKey, and String.valueOf then yields the literal "null" —
-                    // which is not null, so the guard below waves it through to a task
-                    // match that can never succeed, silently dropping the verification.
-                    String subject = stringOrNull(map.get("subject"));
-                    // Read 'passed' boolean directly from JSON
-                    boolean passed = !missingPassedFails; // absent: passed unless onUnparseableVerdict=FAIL
-                    if (map.containsKey("passed")) {
-                        Object passedVal = map.get("passed");
-                        passed = Boolean.TRUE.equals(passedVal) || "true".equalsIgnoreCase(String.valueOf(passedVal));
-                    }
-                    String feedback = stringOrNull(map.get("feedback"));
-
-                    if (subject != null) {
-                        TaskItem target = verdictTarget(completedTasks, subject);
-                        if (target == null) {
-                            List<TaskItem> sharing = tasksShownAs(completedTasks, subject);
-                            if (sharing.size() > 1) {
-                                anyAmbiguous = true;
-                                if (!passed) {
-                                    // The verifier rejected what this label shows; it
-                                    // cannot have meant only one of the tasks shown so,
-                                    // so every one of them goes back for rework rather
-                                    // than one of them passing unchecked.
-                                    anyVerified |= failAmbiguous(gc, sharing, feedback, listener);
-                                }
-                                // A pass on a shared label approves none of them: they
-                                // stay unverified, as tasks the verdict did not name do.
-                            }
-                            continue;
+            // Every entry is resolved before any is applied: one that rejects a task
+            // must count whatever stands before it.
+            List<Verdict> verdicts = resolveVerdicts(items, completedTasks, missingPassedFails);
+            for (Verdict verdict : verdicts) {
+                if (verdict.target() == null) {
+                    if (!verdict.affected().isEmpty()) {
+                        anyAmbiguous = true;
+                        if (!verdict.passed()) {
+                            // The verifier rejected what this entry points at; it cannot
+                            // have meant only one of those tasks, so every one of them
+                            // goes back for rework rather than one passing unchecked.
+                            anyVerified |= failAmbiguous(gc, verdict, listener);
                         }
-                        for (TaskItem task : completedTasks) {
-                            if (task != target) {
-                                continue;
-                            }
-                            // Live status, not the snapshot's: `completedTasks` was
-                            // captured before this phase, TaskItem is immutable, and a
-                            // verifier repeating the same subject twice would otherwise
-                            // re-verify an already-VERIFIED task and trip verifyTask's
-                            // requireStatus guard — aborting the whole parse mid-way and
-                            // dropping every verdict after it.
-                            TaskItem live = gc.getTaskList().findById(task.id());
-                            if (live == null || live.status() != TaskStatus.COMPLETED) {
-                                break;
-                            }
-                            gc.getTaskList().verifyTask(live.id(), passed, feedback);
-                            if (listener != null) {
-                                listener.onTaskVerified(new GroupConversationEventSink.TaskVerifiedEvent(
-                                        live.id(), live.subject(), passed, feedback));
-                            }
-                            anyVerified = true;
-                            break;
-                        }
+                        // A pass approves none of them: they stay unverified, as tasks
+                        // the verdict did not name do.
                     }
+                    continue;
                 }
+                if (overruled(verdict, verdicts, rivals)) {
+                    continue;
+                }
+                // Live status, not the snapshot's: `completedTasks` was
+                // captured before this phase, TaskItem is immutable, and a
+                // verifier repeating the same subject twice would otherwise
+                // re-verify an already-VERIFIED task and trip verifyTask's
+                // requireStatus guard — aborting the whole parse mid-way and
+                // dropping every verdict after it.
+                TaskItem live = gc.getTaskList().findById(verdict.target().id());
+                if (live == null || live.status() != TaskStatus.COMPLETED) {
+                    continue;
+                }
+                gc.getTaskList().verifyTask(live.id(), verdict.passed(), verdict.feedback());
+                if (listener != null) {
+                    listener.onTaskVerified(new GroupConversationEventSink.TaskVerifiedEvent(
+                            live.id(), live.subject(), verdict.passed(), verdict.feedback()));
+                }
+                anyVerified = true;
             }
             return anyVerified || anyAmbiguous;
         } catch (Exception e) {
@@ -1652,14 +2070,63 @@ public class TaskForceEngine {
     }
 
     /**
-     * Whether a decoded array element looks like a verification verdict: an object
-     * that names the task ({@code subject}); {@code passed} and {@code feedback}
-     * are optional ({@code passed} defaults to true). Decoding succeeding says
-     * nothing about shape - a {@code Sources: [{"title": ...}]} list in the same
-     * reply is a map too, and counting it made the reply ambiguous, which
-     * auto-verified every task instead of applying the failed verdict.
+     * The one array of {@code content} that is the verdict on {@code tasks}, or
+     * {@code null} when there is none or more than one. Arrays that decide on a
+     * task ({@link #decidesOnTask}) are looked for first, so that a list which only
+     * refers to tasks - by id, or echoing their subjects - does not compete with
+     * the verdict and make the reply ambiguous. Without such an array, one that
+     * names a task by its {@code subject} is read: {@code passed} is optional in a
+     * verdict.
      */
-    private static boolean isVerdictShaped(Object item) {
+    private EmbeddedJson.Match<List<?>> verdictArray(String content, List<TaskItem> tasks) {
+        var anyDecides = new AtomicBoolean();
+        EmbeddedJson.Match<List<?>> decided = EmbeddedJson.soleArrayMatch(content, json -> {
+            List<?> list = readVerdictList(json, item -> decidesOnTask(item, tasks));
+            if (list != null) {
+                anyDecides.set(true);
+            }
+            return list;
+        });
+        if (anyDecides.get()) {
+            return decided; // null when two arrays decide: neither is picked
+        }
+        return EmbeddedJson.soleArrayMatch(content, json -> readVerdictList(json, TaskForceEngine::namesSubject));
+    }
+
+    /**
+     * The entries of every array that decides on a task, for a reply in which
+     * {@link #verdictArray} chose none. When the search could not reach the end of
+     * the reply, only the rejections: what was not read could reject a task that
+     * was passed.
+     */
+    private List<?> rivalVerdictEntries(String content, List<TaskItem> tasks) {
+        var arrays = EmbeddedJson.<List<?>>allArrays(content, json -> readVerdictList(json, item -> decidesOnTask(item, tasks)));
+        List<Object> entries = new ArrayList<>();
+        arrays.values().forEach(entries::addAll);
+        if (!arrays.complete()) {
+            entries.removeIf(item -> !(item instanceof Map<?, ?> map && map.containsKey("passed") && !saysPassed(map.get("passed"))));
+        }
+        return entries;
+    }
+
+    private static boolean saysPassed(Object passed) {
+        return Boolean.TRUE.equals(passed) || "true".equalsIgnoreCase(String.valueOf(passed));
+    }
+
+    /**
+     * Whether a decoded array element carries a decision ({@code passed}) on a task
+     * it names, by {@code subject} or by the {@code id} of one of {@code tasks}.
+     * Decoding succeeding says nothing about shape - a {@code Sources: [{"title":
+     * ...}]} list in the same reply is a map too, and counting it made the reply
+     * ambiguous, which auto-verified every task instead of applying the failed
+     * verdict.
+     */
+    private static boolean decidesOnTask(Object item, List<TaskItem> tasks) {
+        return item instanceof Map<?, ?> map && map.containsKey("passed")
+                && (map.get("subject") != null || taskById(tasks, map.get("id")) != null);
+    }
+
+    private static boolean namesSubject(Object item) {
         return item instanceof Map<?, ?> map && map.get("subject") != null;
     }
 
@@ -1670,9 +2137,9 @@ public class TaskForceEngine {
      * first and falls back to the lenient reader, so it renders the verdicts that
      * were applied, or else whatever the verifier wrote.)
      */
-    private List<?> readVerdictList(String json) {
+    private List<?> readVerdictList(String json, Predicate<Object> isVerdict) {
         List<?> list = readJsonList(json);
-        return list != null && list.stream().anyMatch(TaskForceEngine::isVerdictShaped) ? list : null;
+        return list != null && list.stream().anyMatch(isVerdict) ? list : null;
     }
 
     /**
@@ -1751,20 +2218,114 @@ public class TaskForceEngine {
         return sharing;
     }
 
+    /**
+     * The task a verdict entry's {@code id} names, which no other task can share,
+     * or {@code null}: no id in the reply (a custom verifier prompt, a model that
+     * returns labels only) or one that names no task the verifier was shown (a copy
+     * error, a number of the model's own). The entry's subject then decides.
+     */
+    static TaskItem taskById(List<TaskItem> tasks, Object id) {
+        if (tasks == null || id == null) {
+            return null;
+        }
+        String given = String.valueOf(id).trim();
+        return tasks.stream().filter(task -> given.equalsIgnoreCase(task.id())).findFirst().orElse(null);
+    }
+
+    /**
+     * One entry of a verifier's reply, resolved against the tasks it was shown.
+     *
+     * @param target
+     *            the one task the entry settles; {@code null} when it names none,
+     *            or several it cannot tell apart ({@code affected})
+     * @param affected
+     *            every task the entry is about: the target, the tasks that share
+     *            its label or, when {@code id} and {@code subject} name different
+     *            tasks, all of those. A rejection fails them all, a pass without a
+     *            target approves none
+     * @param named
+     *            the task of its {@code id}, or {@code null} without a known one
+     */
+    private record Verdict(String subject, boolean passed, String feedback, TaskItem target, List<TaskItem> affected, TaskItem named) {
+
+        /** Whether the id names one task and the subject another. */
+        boolean conflicting() {
+            return named != null && target == null;
+        }
+    }
+
+    /**
+     * The objects among {@code items} as verdicts on {@code tasks}, in the order
+     * given.
+     */
+    private static List<Verdict> resolveVerdicts(List<?> items, List<TaskItem> tasks, boolean missingPassedFails) {
+        List<Verdict> verdicts = new ArrayList<>();
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> map)) {
+                continue;
+            }
+            // Test the value, not the key: a JSON "subject": null satisfies
+            // containsKey, and String.valueOf then yields the literal "null" — which
+            // names no task and reads as one in the display.
+            String subject = stringOrNull(map.get("subject"));
+            boolean passed = !missingPassedFails; // absent: passed unless onUnparseableVerdict=FAIL
+            if (map.containsKey("passed")) {
+                passed = saysPassed(map.get("passed"));
+            }
+            TaskItem named = taskById(tasks, map.get("id"));
+            List<TaskItem> shown = subject != null ? tasksShownAs(tasks, subject) : List.of();
+            TaskItem target;
+            List<TaskItem> affected;
+            if (named == null) {
+                target = subject != null ? verdictTarget(tasks, subject) : null;
+                affected = target != null ? List.of(target) : shown;
+            } else if (shown.isEmpty() || shown.contains(named)) {
+                target = named;
+                affected = List.of(named);
+            } else {
+                target = null;
+                affected = new ArrayList<>(shown);
+                affected.addFirst(named);
+            }
+            verdicts.add(new Verdict(subject, passed, stringOrNull(map.get("feedback")), target, affected, named));
+        }
+        return verdicts;
+    }
+
+    /**
+     * Whether a pass must not be applied because another entry rejects the same
+     * task. Within one array only when one of the entries on that task carries its
+     * id: among entries with labels alone the first one counts, as it did before
+     * ids existed. Entries of rival arrays ({@code rivals}) have no such order, so
+     * any rejection counts.
+     */
+    private static boolean overruled(Verdict pass, List<Verdict> verdicts, boolean rivals) {
+        if (!pass.passed() || pass.target() == null) {
+            return false;
+        }
+        List<Verdict> same = verdicts.stream().filter(other -> other.affected().contains(pass.target())).toList();
+        return (rivals || same.stream().anyMatch(other -> other.named() != null)) && same.stream().anyMatch(other -> !other.passed());
+    }
+
+    /**
+     * The verification note of a task failed by a rejection whose id and subject
+     * name different tasks.
+     */
+    static final String NOTE_CONFLICTING_REJECTION = "Not verified: the verifier rejected an entry whose id and subject name different tasks";
+
     /** The verification note of a task failed by a rejection of a shared label. */
     static final String NOTE_AMBIGUOUS_REJECTION = "Not verified: the verifier rejected a label this task shares with another";
 
     /**
-     * Fails every still-completed task of {@code sharing}: an explicit rejection of
-     * a label several tasks show as.
+     * Fails every still-completed task an explicit rejection is about: the tasks
+     * that show as its label, or the ones its id and subject name.
      *
      * @return whether any task was failed
      */
-    private boolean failAmbiguous(GroupConversation gc, List<TaskItem> sharing, String feedback,
-                                  GroupDiscussionEventListener listener) {
-        String note = feedback == null || feedback.isBlank() ? NOTE_AMBIGUOUS_REJECTION : NOTE_AMBIGUOUS_REJECTION + ": " + feedback;
+    private boolean failAmbiguous(GroupConversation gc, Verdict rejection, GroupDiscussionEventListener listener) {
+        String note = rejectionNote(rejection);
         boolean failed = false;
-        for (TaskItem task : sharing) {
+        for (TaskItem task : rejection.affected()) {
             TaskItem live = gc.getTaskList().findById(task.id());
             if (live == null || live.status() != TaskStatus.COMPLETED) {
                 continue;
@@ -1779,19 +2340,29 @@ public class TaskForceEngine {
     }
 
     /**
-     * How many of {@code tasks} a verdict naming {@code subject} cannot tell apart:
-     * 0 when the label settles one task (or the tasks or subject are unknown).
+     * The verification note {@link #failAmbiguous} stores. The transcript renders
+     * the same text, since a note is traced to its verifier's entry by it
+     * ({@link TaskRecordView}).
      */
-    private static int sharedLabelCount(List<TaskItem> tasks, String subject) {
-        if (tasks == null || subject == null || verdictTarget(tasks, subject) != null) {
-            return 0;
-        }
-        int sharing = tasksShownAs(tasks, subject).size();
-        return sharing > 1 ? sharing : 0;
+    private static String rejectionNote(Verdict rejection) {
+        String reason = rejection.conflicting() ? NOTE_CONFLICTING_REJECTION : NOTE_AMBIGUOUS_REJECTION;
+        String feedback = rejection.feedback();
+        return feedback == null || feedback.isBlank() ? reason : reason + ": " + feedback;
     }
 
     private static String stringOrNull(Object value) {
         return value != null ? String.valueOf(value) : null;
+    }
+
+    /** Why a pass approved nothing, or {@code null} when it was applied. */
+    private static String notAppliedReason(Verdict pass, List<Verdict> verdicts, boolean rivals) {
+        if (pass.conflicting()) {
+            return "its id and its subject name different tasks, so this pass approved none of them";
+        }
+        if (pass.affected().size() > 1) {
+            return pass.affected().size() + " tasks are shown with this label, so this pass approved none of them";
+        }
+        return overruled(pass, verdicts, rivals) ? "another entry of this verdict rejects this task" : null;
     }
 
     /**
@@ -1815,8 +2386,8 @@ public class TaskForceEngine {
     /**
      * As {@link #formatVerificationForDisplay(String, boolean)}, rendering each
      * verdict as it was applied to {@code tasks} (the tasks the verifier was
-     * shown): a pass on a label several of them share approves none of them, so it
-     * is not shown as passed. {@code null} renders the verdicts as written.
+     * shown): a pass that approved nothing is not shown as passed. {@code null}
+     * renders the verdicts as written.
      */
     @SuppressWarnings("unchecked")
     public String formatVerificationForDisplay(String rawContent, boolean missingPassedFails, List<TaskItem> tasks) {
@@ -1827,53 +2398,57 @@ public class TaskForceEngine {
         try {
             // The verdicts the engine applied first, so a reply with a second array still
             // shows them, with their feedback decoded: a task's verification note is
-            // traced to the verifier's entry by that text (TaskRecordView).
-            var match = EmbeddedJson.soleArrayMatch(rawContent, this::readVerdictList);
-            if (match == null) {
-                match = EmbeddedJson.soleArrayMatch(rawContent, this::readJsonList);
-            }
+            // traced to the verifier's entry by that text (TaskRecordView). That holds
+            // for rival verdict arrays too, which tryParseVerificationJson applies
+            // unless missingPassedFails.
+            var match = verdictArray(rawContent, tasks);
             List<?> items = match != null ? match.value() : null;
+            boolean rivals = false;
+            if (match == null && !missingPassedFails) {
+                items = rivalVerdictEntries(rawContent, tasks);
+                rivals = !items.isEmpty();
+            }
+            if (match == null && !rivals) {
+                match = EmbeddedJson.soleArrayMatch(rawContent, this::readJsonList);
+                items = match != null ? match.value() : null;
+            }
             if (items == null || items.isEmpty()) {
                 return rawContent;
             }
 
             var sb = new StringBuilder("## Task Verification Results\n\n");
-            for (Object item : items) {
-                if (item instanceof Map<?, ?> map) {
-                    // Test the value, not the key — otherwise a JSON "subject": null
-                    // renders to the user as the literal word "null" instead of
-                    // falling back to "Unknown Task".
-                    String subject = Objects.requireNonNullElse(stringOrNull(map.get("subject")), "Unknown Task");
-                    boolean passed = !missingPassedFails;
-                    if (map.containsKey("passed")) {
-                        Object passedVal = map.get("passed");
-                        passed = Boolean.TRUE.equals(passedVal) || "true".equalsIgnoreCase(String.valueOf(passedVal));
-                    }
-                    String feedback = Objects.requireNonNullElse(stringOrNull(map.get("feedback")), "");
-
-                    int sharing = passed ? sharedLabelCount(tasks, stringOrNull(map.get("subject"))) : 0;
-                    if (sharing > 1) {
-                        // tryParseVerificationJson approved none of these tasks: say so,
-                        // rather than "Passed" over tasks that stay unverified.
-                        sb.append("⚠️ **").append(subject).append("**: Not applied — ").append(sharing)
-                                .append(" tasks are shown with this label, so this pass approved none of them\n");
-                        if (!feedback.isBlank()) {
-                            sb.append(feedback).append("\n");
-                        }
-                        sb.append("\n");
-                        continue;
-                    }
-                    sb.append(passed ? "✅" : "❌").append(" **").append(subject).append("**: ");
-                    sb.append(passed ? "Passed" : "Failed").append("\n");
-                    if (!feedback.isBlank()) {
-                        sb.append(feedback).append("\n");
-                    }
-                    sb.append("\n");
+            List<Verdict> verdicts = resolveVerdicts(items, tasks != null ? tasks : List.of(), missingPassedFails);
+            for (Verdict verdict : verdicts) {
+                // A JSON "subject": null must fall back to "Unknown Task", not render as
+                // the word "null".
+                String subject = Objects.requireNonNullElse(verdict.named() != null
+                        ? TaskBidEngine.subjectLine(verdict.named().subject())
+                        : verdict.subject(), "Unknown Task");
+                String notApplied = verdict.passed() ? notAppliedReason(verdict, verdicts, rivals) : null;
+                if (verdict.conflicting()) {
+                    subject += "** / **" + TaskBidEngine.subjectLine(verdict.subject());
                 }
+                if (notApplied != null) {
+                    // tryParseVerificationJson approved nothing by this entry: say so, rather
+                    // than "Passed" over a task that failed or stays unverified.
+                    sb.append("⚠️ **").append(subject).append("**: Not applied — ").append(notApplied).append("\n");
+                } else {
+                    sb.append(verdict.passed() ? "✅" : "❌").append(" **").append(subject).append("**: ");
+                    sb.append(verdict.passed() ? "Passed" : "Failed").append("\n");
+                }
+                if (verdict.feedback() != null && !verdict.feedback().isBlank()) {
+                    // A rejection without a target is stored with its reason in front
+                    // (failAmbiguous), so it is shown that way. Without feedback the note
+                    // is the engine's own and stays out of the verifier's entry.
+                    boolean untargeted = !verdict.passed() && verdict.target() == null && !verdict.affected().isEmpty();
+                    sb.append(untargeted ? rejectionNote(verdict) : verdict.feedback()).append("\n");
+                }
+                sb.append("\n");
             }
 
-            // Append any text outside the JSON (e.g. "Overall Assessment: ...")
-            String afterJson = rawContent.substring(match.end()).trim();
+            // Append any text outside the JSON (e.g. "Overall Assessment: ..."); rival
+            // arrays have no one end to take it from.
+            String afterJson = match != null ? rawContent.substring(match.end()).trim() : "";
             // Strip markdown code fence closing if present
             if (afterJson.startsWith("```")) {
                 afterJson = afterJson.substring(3).trim();
@@ -1936,7 +2511,7 @@ public class TaskForceEngine {
         turnCounter.addAndGet(bidders.size());
 
         var cancellation = new MemberTurnCancellation();
-        final var bidCaller = callerIdentityContext.captureOrCurrent();
+        final var bidCaller = callerIdentityContext.callerForStartedTurn();
         List<CompletableFuture<List<TaskBidEngine.Bid>>> futures = bidders.stream()
                 .map(member -> CompletableFuture.supplyAsync(callerIdentityContext.withIdentitySupplying(bidCaller, () -> {
                     try {

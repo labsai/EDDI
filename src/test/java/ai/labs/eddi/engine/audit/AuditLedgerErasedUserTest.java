@@ -6,13 +6,21 @@ package ai.labs.eddi.engine.audit;
 
 import ai.labs.eddi.datastore.postgres.PostgresText;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.cluster.AuditClusterSupport;
+import ai.labs.eddi.engine.cluster.ClusterConfig;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.cluster.KvKeys;
+import ai.labs.eddi.engine.cluster.NatsSharedStateFactory;
+import ai.labs.eddi.engine.cluster.events.ClusterEvent;
+import ai.labs.eddi.engine.cluster.events.IClusterEventBus;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.lang.reflect.Field;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
@@ -21,9 +29,11 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 /**
@@ -44,6 +54,84 @@ class AuditLedgerErasedUserTest {
         when(auditStore.maxSequenceOrNoEntries(anyString())).thenCallRealMethod();
         ledger = AuditLedgerService.createForTesting(auditStore, true, 60, "master-key", new SimpleMeterRegistry());
         ledger.init();
+    }
+
+    // ==================== a redelivered gdpr.user-erased event
+
+    /** A clustered ledger on the real cluster support, and what it subscribed. */
+    @SuppressWarnings("unchecked")
+    private Consumer<ClusterEvent> clusteredErasureHandler() {
+        IClusterEventBus bus = mock(IClusterEventBus.class);
+        Instance<IClusterEventBus> events = mock(Instance.class);
+        when(events.get()).thenReturn(bus);
+        Instance<NatsSharedStateFactory> sharedState = mock(Instance.class);
+        when(sharedState.get()).thenThrow(new ClusterUnavailableException("no counters in this test"));
+        var cluster = new AuditClusterSupport(ClusterConfig.defaults().withMessagingType(ClusterConfig.NATS), sharedState, null, events,
+                new SimpleMeterRegistry());
+        ledger = new AuditLedgerService(auditStore, true, 60, Optional.of("master-key"), "deadletter.jsonl", false, "default",
+                AuditLedgerService.DEFAULT_MAX_QUEUE_SIZE, true, 500, new SimpleMeterRegistry(), cluster, null, new ObjectMapper());
+        ledger.init();
+        ArgumentCaptor<Consumer<ClusterEvent>> handler = ArgumentCaptor.forClass(Consumer.class);
+        verify(bus).subscribeIdempotent(eq(ClusterEvent.GDPR_USER_ERASED), handler.capture());
+        return handler.getValue();
+    }
+
+    private static ClusterEvent erasureEvent(String id) {
+        return new ClusterEvent(ClusterEvent.VERSION, id, ClusterEvent.GDPR_USER_ERASED, "other-node", "boot",
+                System.currentTimeMillis(), null, Map.of("userIdHash", KvKeys.sha256("erased-user")));
+    }
+
+    /** Until when the ledger rewrites the users other nodes erased, by hash. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Instant> remoteMarks() throws Exception {
+        Field field = AuditLedgerService.class.getDeclaredField("recentlyErasedUserHashes");
+        field.setAccessible(true);
+        return (Map<String, Instant>) field.get(ledger);
+    }
+
+    @Test
+    void aRedeliveredErasureEventDoesNotOpenItsWindowAgain() throws Exception {
+        var handler = clusteredErasureHandler();
+        var event = erasureEvent("event-1");
+        handler.accept(event);
+        String hash = KvKeys.sha256("erased-user");
+        Instant firstEnd = remoteMarks().get(hash);
+        // as after the pruning of an expired mark: nothing but the event is left
+        remoteMarks().remove(hash);
+        while (!Instant.now().plus(AuditLedgerService.ERASED_USER_REWRITE_WINDOW).isAfter(firstEnd)) {
+            Thread.onSpinWait();
+        }
+
+        handler.accept(event);
+
+        assertEquals(firstEnd, remoteMarks().get(hash));
+    }
+
+    @Test
+    void aNewErasureAfterTheWindowOpensItAgain() throws Exception {
+        var handler = clusteredErasureHandler();
+        handler.accept(erasureEvent("event-1"));
+        remoteMarks().put(KvKeys.sha256("erased-user"), Instant.now().minusSeconds(1));
+
+        handler.accept(erasureEvent("event-2"));
+        ledger.submit(entryFor("erased-user", "late"));
+
+        assertKeyedPseudonym(flushed().getFirst().userId());
+    }
+
+    @Test
+    void neitherARedeliveryNorAnotherEventShortensALaterWindow() throws Exception {
+        var handler = clusteredErasureHandler();
+        var event = erasureEvent("event-1");
+        handler.accept(event);
+        // what a newer erasure opened
+        Instant later = Instant.now().plus(AuditLedgerService.ERASED_USER_REWRITE_WINDOW).plusSeconds(600);
+        remoteMarks().put(KvKeys.sha256("erased-user"), later);
+
+        handler.accept(event);
+        assertEquals(later, remoteMarks().get(KvKeys.sha256("erased-user")));
+        handler.accept(erasureEvent("event-2"));
+        assertEquals(later, remoteMarks().get(KvKeys.sha256("erased-user")));
     }
 
     private static AuditEntry entryFor(String userId, String id) {

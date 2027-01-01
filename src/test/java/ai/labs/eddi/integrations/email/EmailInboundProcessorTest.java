@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.mail.MailAuthentication;
+import ai.labs.eddi.engine.mail.MailLimits;
 import ai.labs.eddi.engine.mail.MimeMessageParser;
 import ai.labs.eddi.engine.mail.SenderAuthenticator;
 import ai.labs.eddi.engine.mail.SignedHeaders;
@@ -31,6 +32,9 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.ReservedPrincipals;
+import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
@@ -42,10 +46,12 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.transport.MailboxException;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.reply.EmailReplySender;
+import ai.labs.eddi.integrations.email.reply.EmailReplyThread;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -55,9 +61,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -73,6 +82,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -80,9 +90,15 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -94,11 +110,13 @@ class EmailInboundProcessorTest {
 
     InMemoryEmailMessageLedger ledger;
     InMemoryEmailMailboxStateStore stateStore;
+    MimeMessageParser parser;
     SenderAuthenticator authenticator;
     IConversationService conversations;
     IGroupConversationService groups;
     FakeUserConversations userConversations;
     IAttachmentStore attachmentStore;
+    Instance<IAttachmentStore> attachments;
     EmailOwnerNotifier ownerNotifier;
     Instance<AuditLedgerService> audits;
     GdprPseudonymizer pseudonymizer;
@@ -108,6 +126,7 @@ class EmailInboundProcessorTest {
     List<String> sayConversations;
     AtomicInteger conversationCounter;
     MailAuthentication verdict;
+    SimpleMeterRegistry meters;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -138,15 +157,21 @@ class EmailInboundProcessorTest {
         when(attachmentStore.store(any(), anyString(), any(), anyString(), any(), anyString()))
                 .thenAnswer(invocation -> new IAttachmentStore.Attachment(
                         "ref-" + stored.incrementAndGet(), invocation.getArgument(2), invocation.getArgument(1), 1, invocation.getArgument(3)));
-        Instance<IAttachmentStore> attachments = mock(Instance.class);
+        attachments = mock(Instance.class);
         when(attachments.isResolvable()).thenReturn(true);
         when(attachments.get()).thenReturn(attachmentStore);
         ownerNotifier = mock(EmailOwnerNotifier.class);
         audits = mock(Instance.class);
         pseudonymizer = mock(GdprPseudonymizer.class);
-        processor = new EmailInboundProcessor(ledger, stateStore, new MimeMessageParser(new HtmlToMarkdownConverter()), authenticator, conversations,
-                groups, userConversations, new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build()), attachments,
-                ownerNotifier, mock(EmailReplySender.class), audits, pseudonymizer, new SimpleMeterRegistry(), Duration.ofMinutes(30),
+        meters = new SimpleMeterRegistry();
+        parser = spy(new MimeMessageParser(new HtmlToMarkdownConverter()));
+        processor = newProcessor();
+    }
+
+    private EmailInboundProcessor newProcessor() {
+        return new EmailInboundProcessor(ledger, stateStore, parser, authenticator, conversations, groups, userConversations,
+                new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build()), attachments, ownerNotifier,
+                mock(EmailReplySender.class), audits, pseudonymizer, meters, Duration.ofMinutes(30),
                 Duration.ofDays(30));
     }
 
@@ -187,7 +212,7 @@ class EmailInboundProcessorTest {
     }
 
     LedgerEntry row(EmailTestMail mail) {
-        return ledger.findByMessage(INTEGRATION, Direction.IN, mail.messageId()).orElseThrow();
+        return ledger.mail(INTEGRATION, mail.messageId()).orElseThrow();
     }
 
     static SimpleConversationMemorySnapshot snapshot(ConversationState state, double cost) {
@@ -195,6 +220,360 @@ class EmailInboundProcessorTest {
         snapshot.setConversationState(state);
         snapshot.setConversationCost(cost);
         return snapshot;
+    }
+
+    @Nested
+    @DisplayName("an unexpected error while a mail is processed")
+    class UnexpectedErrors {
+        final EmailTestMail bad = EmailTestMail.mail();
+
+        private Disposition process(EmailTestMail mail, int uid, Instant now) {
+            return processor.process(context(Map.of()), mail.polled(uid), now);
+        }
+
+        @Test
+        @DisplayName("concerns that mail only: it is tried again a few times, further apart, and then refused")
+        void refusedInTheEnd() {
+            when(authenticator.authenticate(any(), any(), any(), any())).thenThrow(new IllegalStateException("x"));
+            Instant now = Instant.now();
+
+            for (int attempt = 1; attempt < EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now));
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now.plusSeconds(1)), "not due yet");
+                verify(authenticator, times(attempt)).authenticate(any(), any(), any(), any());
+                now = now.plus(Duration.ofHours(1));
+            }
+            verify(ownerNotifier, never()).notifyOnce(anyString(), any(), any(), any(), any());
+            startTurn(now);
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+            verify(ownerNotifier).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.FAILED), any());
+
+            LedgerEntry refused = ledger.findByClaimedMessageId(INTEGRATION, bad.messageId(), 10).getFirst();
+            assertEquals(State.REFUSED, refused.state());
+            assertEquals("failed:IllegalStateException", refused.lastError());
+            assertEquals(Disposition.SETTLED, process(bad, 1, now.plusSeconds(60)));
+        }
+
+        /** Another mail that is processed all the way. */
+        private void startTurn(Instant now) {
+            reset(authenticator);
+            when(authenticator.authenticate(any(), any(), any(), any())).thenAnswer(invocation -> verdict);
+            assertEquals(Disposition.SETTLED, process(EmailTestMail.mail(), 99, now));
+            reset(authenticator);
+            when(authenticator.authenticate(any(), any(), any(), any())).thenThrow(new IllegalStateException("x"));
+        }
+
+        @Test
+        @DisplayName("a mail is not refused while no other one gets through: a setting may be broken; the owners are told")
+        void notRefusedWhileNothingWorks() {
+            Instant now = Instant.now();
+            startTurn(now.minusSeconds(60));
+            for (int attempt = 1; attempt <= 3 * EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now));
+                now = now.plus(EmailInboundProcessor.MAX_RETRY);
+            }
+            verify(ownerNotifier, atLeastOnce()).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.FAILED), any());
+            startTurn(now);
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+        }
+
+        @Test
+        @DisplayName("an outage does not count against the mail, however long it lasts")
+        void outageDoesNotCount() {
+            Instant now = Instant.now();
+            for (int attempt = 1; attempt <= 2 * EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                startTurn(now);
+                reset(authenticator);
+                when(authenticator.authenticate(any(), any(), any(), any()))
+                        .thenThrow(new IllegalStateException("store", new SQLTransientConnectionException("away")));
+                Instant poll = now;
+                assertThrows(IllegalStateException.class, () -> process(bad, 1, poll), "the poll ends and backs off");
+                now = now.plusSeconds(1);
+            }
+            verify(ownerNotifier, never()).notifyOnce(anyString(), any(), any(), any(), any());
+            reset(authenticator);
+            when(authenticator.authenticate(any(), any(), any(), any())).thenAnswer(invocation -> verdict);
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+            assertEquals(State.TURN_SUBMITTED, row(bad).state());
+        }
+
+        @Test
+        @DisplayName("a turn that cannot be started for an outage is tried again as well; one that fails otherwise is refused, and the owners told")
+        void turnStart() throws Exception {
+            Instant now = Instant.now();
+            when(conversations.startConversation(any(), anyString(), anyString(), any()))
+                    .thenThrow(new IllegalStateException("store", new SQLTransientConnectionException("away")));
+            for (int attempt = 1; attempt <= 100; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now), "never refused");
+                assertEquals(State.RECEIVED, row(bad).state());
+                Duration pause = Duration.ofMinutes(Math.min(60, 5 * attempt));
+                assertEquals(now.plus(pause), row(bad).nextAttemptAt());
+                now = now.plus(pause);
+                verify(ownerNotifier, times(Math.max(0, attempt - EmailInboundProcessor.MAX_ATTEMPTS + 1))).notifyOnce(eq(INTEGRATION), any(), any(),
+                        eq(EmailOwnerNotifier.Reason.FAILED), any());
+            }
+            clearInvocations(ownerNotifier);
+            reset(conversations);
+            when(conversations.startConversation(any(), anyString(), anyString(), any())).thenThrow(new IllegalStateException("x"));
+            for (int attempt = 1; attempt <= 2 * EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now), "no other mail got through either");
+                now = now.plus(EmailInboundProcessor.MAX_RETRY);
+                verify(ownerNotifier, times(Math.max(0, attempt - EmailInboundProcessor.MAX_ATTEMPTS + 1))).notifyOnce(eq(INTEGRATION), any(), any(),
+                        eq(EmailOwnerNotifier.Reason.FAILED), any());
+            }
+            now = now.plus(EmailInboundProcessor.MAX_SETTING_FAILURE);
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+            assertEquals(State.REFUSED, row(bad).state());
+        }
+
+        @Test
+        @DisplayName("a mail that failed after its claim is given back, and really refused in the end")
+        void afterTheClaim() throws Exception {
+            ledger = spy(ledger);
+            processor = newProcessor();
+            var broken = new IllegalStateException("x");
+            doThrow(broken).when(ledger).transition(any(), eq(State.CLAIMED), eq(State.TURN_SUBMITTED), any(), any(), any(), anyBoolean(), any());
+            Instant now = Instant.now();
+            for (int attempt = 1; attempt <= EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now));
+                assertEquals(State.RECEIVED, row(bad).state());
+                now = now.plus(EmailInboundProcessor.MAX_RETRY);
+            }
+            doCallRealMethod().when(ledger).transition(any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+            assertEquals(Disposition.SETTLED, process(EmailTestMail.mail(), 2, now));
+            doThrow(broken).when(ledger).transition(any(), eq(State.CLAIMED), eq(State.TURN_SUBMITTED), any(), any(), any(), anyBoolean(), any());
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+            assertEquals(State.REFUSED, row(bad).state());
+        }
+
+        @Test
+        @DisplayName("does not count against a mail that is processed the next time")
+        void processedTheNextTime() {
+            when(authenticator.authenticate(any(), any(), any(), any())).thenThrow(new IllegalStateException("x")).thenAnswer(invocation -> verdict);
+            Instant now = Instant.now();
+
+            assertEquals(Disposition.DEFERRED, process(bad, 1, now));
+            assertEquals(Disposition.SETTLED, process(EmailTestMail.mail(), 2, now), "another mail is not held up");
+            assertEquals(Disposition.SETTLED, process(bad, 1, now.plus(Duration.ofHours(1))));
+            assertEquals(State.TURN_SUBMITTED, row(bad).state());
+        }
+    }
+
+    @Nested
+    @DisplayName("a Message-ID belongs to the mail that is proven to carry it")
+    class MessageIdOwnership {
+        final EmailTestMail genuine = EmailTestMail.mail();
+        final EmailTestMail copy = EmailTestMail.mail().messageId(genuine.messageId()).body("Something else");
+        final MailAuthentication pass = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "supplier.com");
+        final MailAuthentication fail = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        final MailAuthentication temporary = new MailAuthentication(MailAuthentication.Verdict.FAIL, null, null, true, List.of());
+
+        private Disposition process(MailAuthentication as, EmailTestMail.Polled polled, Instant now) {
+            verdict = as;
+            return processor.process(context(Map.of("requireAuthentication", "true")), polled, now);
+        }
+
+        @Test
+        @DisplayName("an unproven mail that arrives first is refused on a row of its own; the genuine one with that id runs")
+        void unprovenCopyFirst() {
+            assertEquals(Disposition.SETTLED, process(fail, copy.polled(1), Instant.now()));
+            assertEquals(Disposition.SETTLED, process(pass, genuine.polled(2), Instant.now()));
+
+            assertEquals(1, inputs.size());
+            assertTrue(inputs.get(0).getInput().contains("Please find the invoice attached."));
+            assertEquals(State.TURN_SUBMITTED, ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow().state());
+            LedgerEntry refused = ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 10).stream()
+                    .filter(r -> r.state() == State.REFUSED).findFirst().orElseThrow();
+            assertEquals("unauthenticated:fail", refused.lastError());
+            assertEquals(genuine.messageId(), refused.wireMessageId(), "the mail log still names the id");
+        }
+
+        @Test
+        @DisplayName("the other order ends the same: the genuine mail runs, and the unproven copy is refused on a row of its own")
+        void genuineFirst() {
+            process(pass, genuine.polled(1), Instant.now());
+            LedgerEntry ran = ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow();
+            assertEquals(Disposition.SETTLED, process(fail, copy.polled(2), Instant.now()));
+            EmailTestMail.Polled again = copy.polled(2);
+            assertEquals(Disposition.SETTLED, process(fail, again, Instant.now()));
+            assertEquals(0, again.fetches.get(), "settled from its row");
+
+            assertEquals(1, inputs.size());
+            List<LedgerEntry> rows = ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 10);
+            assertEquals(2, rows.size());
+            assertEquals(ran, ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow(), "the genuine row is left alone");
+            LedgerEntry refused = rows.stream().filter(r -> !r.id().equals(ran.id())).findFirst().orElseThrow();
+            assertEquals(State.REFUSED, refused.state());
+            assertEquals("unauthenticated:fail", refused.lastError());
+            assertEquals(genuine.messageId(), refused.wireMessageId());
+        }
+
+        @Test
+        @DisplayName("an unproven copy of a mail that ran is not held for review either; the same bytes again are a duplicate")
+        void copyIsNotHeld() {
+            var configuration = integration(Map.of("requireAuthentication", "true"));
+            configuration.setEmailControl(new EmailControl(null, new EmailControl.OnRefused("review", "review", null), null));
+            var reviewing = new IntegrationContext(INTEGRATION, configuration, EmailChannelSettings.from(configuration), Set.of());
+            EmailTestMail.Polled first = genuine.polled(1);
+            verdict = pass;
+            processor.process(reviewing, first, Instant.now());
+            verdict = fail;
+            assertEquals(Disposition.HELD, processor.process(reviewing, EmailTestMail.mail().polled(9), Instant.now()), "review is on");
+            assertEquals(Disposition.SETTLED, processor.process(reviewing, copy.polled(2), Instant.now()));
+            EmailTestMail.Polled moved = new EmailTestMail.Polled(3, first.raw, genuine.messageId(), Instant.now(), false);
+            assertEquals(Disposition.SETTLED, processor.process(reviewing, moved, Instant.now()));
+
+            assertEquals(1, inputs.size());
+            assertEquals(2, ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 10).size());
+        }
+
+        @Test
+        @DisplayName("any number of unproven copies leaves a bounded number of rows")
+        void copiesAreBounded() {
+            process(pass, genuine.polled(1), Instant.now());
+            for (int i = 0; i < 40; i++) {
+                EmailTestMail one = EmailTestMail.mail().messageId(genuine.messageId()).body("Copy " + i);
+                assertEquals(Disposition.SETTLED, process(fail, one.polled(10 + i), Instant.now()));
+            }
+
+            assertEquals(1, inputs.size());
+            assertEquals(EmailInboundProcessor.MAX_UNPROVEN_COPIES, ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 100).size());
+        }
+
+        @Test
+        @DisplayName("copies that arrive first are bounded as well, and the genuine mail behind them still runs")
+        void earlyCopiesAreBounded() {
+            for (int i = 0; i < 40; i++) {
+                EmailTestMail one = EmailTestMail.mail().messageId(genuine.messageId()).body("Copy " + i);
+                if (i % 4 == 0) {
+                    EmailTestMail.Polled huge = one.polled(10 + i);
+                    huge.reportedSize = 1L << 40;
+                    assertEquals(Disposition.SETTLED, process(fail, huge, Instant.now()));
+                } else {
+                    assertEquals(Disposition.SETTLED, process(fail, one.polled(10 + i), Instant.now()));
+                }
+            }
+            assertEquals(EmailInboundProcessor.MAX_UNPROVEN_COPIES, ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 100).size());
+
+            Instant arrived = Instant.now();
+            assertEquals(Disposition.DEFERRED, process(temporary, genuine.polled(60), arrived), "not judged yet, so not dropped");
+            assertEquals(Disposition.SETTLED, process(pass, genuine.polled(60), arrived.plus(Duration.ofMinutes(6))));
+
+            assertEquals(1, inputs.size());
+            assertEquals(State.TURN_SUBMITTED, ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("a mail proven to come from somebody else does not stand in for it either; both run, each once")
+        void anotherSendersMailFirst() {
+            EmailTestMail other = EmailTestMail.mail().from("mallory@elsewhere.com").messageId(genuine.messageId());
+            process(new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "elsewhere.com"), other.polled(1), Instant.now());
+            process(pass, genuine.polled(2), Instant.now());
+            process(pass, genuine.polled(2), Instant.now());
+
+            assertEquals(2, inputs.size());
+        }
+
+        @Test
+        @DisplayName("a mail that could not be read does not stand in for the one that can")
+        void unreadableFirst() {
+            EmailTestMail.Polled huge = copy.polled(1);
+            huge.reportedSize = 1L << 40;
+            EmailTestMail.Polled gone = copy.polled(2);
+            gone.failFetch = MailboxException.Category.GONE;
+            process(fail, huge, Instant.now());
+            process(fail, gone, Instant.now());
+            process(pass, genuine.polled(3), Instant.now());
+
+            assertEquals(1, inputs.size());
+            EmailTestMail.Polled again = copy.polled(1);
+            assertEquals(Disposition.SETTLED, process(fail, again, Instant.now()));
+            assertEquals(0, again.fetches.get(), "settled from its row");
+        }
+
+        @Test
+        @DisplayName("a temporary failure keeps its arrival time and costs no download while it waits; once proven the mail owns the id")
+        void temporaryThenProven() throws Exception {
+            Instant arrived = Instant.now();
+            EmailTestMail.Polled polled = genuine.polled(1);
+            assertEquals(Disposition.DEFERRED, process(temporary, polled, arrived));
+            LedgerEntry waiting = ledger.mail(INTEGRATION, genuine.messageId()).orElseThrow();
+            assertTrue(ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).isEmpty());
+            assertEquals(Disposition.DEFERRED, process(temporary, polled, arrived.plusSeconds(60)));
+            assertEquals(1, polled.fetches.get());
+
+            assertEquals(Disposition.DEFERRED, process(temporary, polled, arrived.plus(Duration.ofMinutes(6))));
+            verify(parser, times(1)).parse(any(), any(), anyBoolean());
+            assertEquals(Disposition.SETTLED, process(pass, polled, arrived.plus(Duration.ofMinutes(12))));
+            verify(parser, times(2)).parse(any(), any(), anyBoolean());
+            verify(authenticator, times(3)).authenticate(any(), any(), any(), any());
+
+            LedgerEntry ran = ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow();
+            assertEquals(waiting.id(), ran.id());
+            assertEquals(arrived, ran.createdAt());
+            assertEquals(1, inputs.size());
+        }
+
+        @Test
+        @DisplayName("a temporary failure that lasts is refused at the end of the window counted from the arrival")
+        void temporaryToTheEnd() {
+            Instant arrived = Instant.now();
+            process(temporary, genuine.polled(1), arrived);
+            assertEquals(Disposition.SETTLED, process(temporary, genuine.polled(1), arrived.plus(Duration.ofDays(3))));
+            assertEquals(State.REFUSED, ledger.mail(INTEGRATION, genuine.messageId()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("a row an earlier version keyed on the Message-ID of an unproven mail does not settle the genuine one")
+        void olderRows() {
+            Instant now = Instant.now();
+            ledger.put(new LedgerEntry("row-1", INTEGRATION, Kind.TRIGGER, Direction.IN, genuine.messageId(), null, "imap:INBOX:1:1",
+                    EmailInboundProcessor.inboundKey(INTEGRATION, genuine.messageId()), "alice@supplier.com", State.REFUSED, 0, null, null, null,
+                    "unauthenticated:none", now, now, now.plus(Duration.ofDays(30))));
+            EmailTestMail.Polled seen = copy.polled(1);
+            assertEquals(Disposition.SETTLED, process(fail, seen, now));
+            assertEquals(0, seen.fetches.get(), "the mail that row is about is known by its place");
+
+            process(pass, genuine.polled(2), now);
+            assertEquals(1, inputs.size());
+        }
+
+        @Test
+        @DisplayName("a sender an earlier version stored in quotes is the same sender")
+        void senderStoredInQuotes() {
+            Instant now = Instant.now();
+            ledger.put(new LedgerEntry("row-1", INTEGRATION, Kind.TRIGGER, Direction.IN, genuine.messageId(), null, "imap:INBOX:1:1",
+                    EmailInboundProcessor.inboundKey(INTEGRATION, genuine.messageId()), "\"alice\"@supplier.com", State.RECEIVED, 0, null, null, null,
+                    "auth_temporary", now, now, now.plus(Duration.ofDays(30))));
+
+            assertEquals(Disposition.SETTLED, process(pass, genuine.polled(1), now));
+            assertEquals(1, inputs.size(), "the waiting mail runs");
+
+            ledger.put(new LedgerEntry("row-2", INTEGRATION, Kind.TRIGGER, Direction.IN, "<other@supplier.com>", "conv-A", "imap:INBOX:1:2", "k-2",
+                    "\"alice\"@supplier.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            process(pass, EmailTestMail.mail().messageId("<other@supplier.com>").polled(3), now);
+            assertEquals(1, inputs.size(), "another copy of a mail that ran");
+
+            var settings = context(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com")).settings();
+            assertTrue(processor.participantOf("conv-A", settings, "alice@supplier.com"));
+            assertFalse(processor.participantOf("conv-A", settings, "bob@supplier.com"));
+        }
+
+        @Test
+        @DisplayName("a mail whose row is keyed otherwise is found again in its conversation by that key, never by another mail's id")
+        void stepOfAMailKeyedOtherwise() {
+            process(new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "elsewhere.com"),
+                    EmailTestMail.mail().from("mallory@elsewhere.com").messageId(genuine.messageId()).polled(1), Instant.now());
+            process(pass, genuine.polled(2), Instant.now());
+            LedgerEntry first = ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow();
+            LedgerEntry second = ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 10).stream()
+                    .filter(r -> !r.id().equals(first.id())).findFirst().orElseThrow();
+            List<Map<String, Object>> outputs = inputs.stream()
+                    .map(input -> Map.<String, Object>of("context", Map.of("mail", input.getContext().get("mail").getValue()))).toList();
+
+            assertEquals(0, EmailReplyThread.mailStep(outputs, first.messageId()));
+            assertEquals(1, EmailReplyThread.mailStep(outputs, second.messageId()));
+        }
     }
 
     @Nested
@@ -261,14 +640,15 @@ class EmailInboundProcessorTest {
         }
 
         @Test
-        @DisplayName("the same mail polled again is settled without a second turn, and without a second download")
+        @DisplayName("the same mail polled again is settled without a second turn, and without a second download; so is a copy of it elsewhere")
         void duplicate() throws Exception {
             EmailTestMail mail = EmailTestMail.mail();
             processor.process(context(Map.of()), mail.polled(1), Instant.now());
-            EmailTestMail.Polled again = mail.polled(2);
+            EmailTestMail.Polled again = mail.polled(1);
 
             assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), again, Instant.now()));
             assertEquals(0, again.fetches.get());
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(2), Instant.now()));
             verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
         }
 
@@ -384,6 +764,29 @@ class EmailInboundProcessorTest {
             assertEquals(State.REFUSED, row(mail).state());
             assertEquals("unauthenticated:none", row(mail).lastError());
             verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a mail unauthenticated only for its MIME preamble is refused under its own reason and outcome")
+        void multipartPreambleHasItsOwnReasonAndOutcome() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null, SenderAuthenticator.REFUSAL_MULTIPART_PREAMBLE, false,
+                    List.of());
+            EmailTestMail mail = EmailTestMail.mail();
+
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+
+            assertEquals(State.REFUSED, row(mail).state());
+            assertEquals("unauthenticated:multipart_preamble", row(mail).lastError());
+            assertEquals(1.0, meters.get(EmailMetrics.INBOUND).tag("outcome", EmailMetrics.UNAUTHENTICATED_PREAMBLE).counter().count());
+            assertTrue(meters.find(EmailMetrics.INBOUND).tag("outcome", EmailMetrics.UNAUTHENTICATED).counters().isEmpty(),
+                    "not counted with the other authentication failures");
+            verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
+
+            // Any other failure keeps the verdict as its reason.
+            verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null, "bad signature", false, List.of());
+            EmailTestMail other = EmailTestMail.mail().messageId("<other-fail@supplier.com>");
+            processor.process(context(Map.of()), other.polled(2), Instant.now());
+            assertEquals("unauthenticated:fail", row(other).lastError());
         }
 
         @Test
@@ -519,6 +922,23 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("a mail whose own Message-ID imitates a signature marker cannot make the signed mail a replay")
+        void plantedMarkerIdDoesNotPreemptTheSignedMail() throws Exception {
+            for (String planted : List.of("<dkim.d7@eddi.invalid>", "<dkim:d7>")) {
+                verdict = passCovering("other-" + planted.length(), "from", "subject", "date", "message-id");
+                processor.process(context(Map.of()), EmailTestMail.mail().messageId(planted).polled(planted.length()), Instant.now());
+            }
+            verdict = passCovering("d7", "from", "subject", "date");
+            EmailTestMail genuine = EmailTestMail.mail().messageId("<genuine-7@supplier.com>");
+
+            processor.process(context(Map.of()), genuine.polled(99), Instant.now());
+
+            assertNotEquals("duplicate:replayed_signature", row(genuine).lastError());
+            verify(conversations, times(3)).startConversation(any(), anyString(), anyString(), any());
+            assertTrue(ledger.findByMessage(INTEGRATION, Direction.IN, EmailInboundProcessor.signatureKey("d7")).isPresent());
+        }
+
+        @Test
         @DisplayName("the same mail processed again after a deferral finds its own signature marker and runs")
         void ownMarkerAfterDeferral() throws Exception {
             verdict = passCovering("d2", "from", "subject", "date");
@@ -531,6 +951,23 @@ class EmailInboundProcessorTest {
             assertEquals(Disposition.SETTLED, processor.process(ctx, mail.polled(1), now.plus(Duration.ofDays(1))));
 
             verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("the configured limit on plain text holds for the mail")
+        @SuppressWarnings("unchecked")
+        void configuredPlainTextLimit() throws Exception {
+            processor.maxPlainCharacters = 10;
+            processor.process(context(Map.of()), EmailTestMail.mail().body("Please find the invoice attached.").polled(1), Instant.now());
+
+            Map<String, Object> mailMap = (Map<String, Object>) inputs.get(0).getContext().get("mail").getValue();
+            assertEquals(List.of("text_truncated"), mailMap.get("anomalies"));
+
+            processor.maxPlainCharacters = MailLimits.DEFAULT_MAX_PLAIN_CHARACTERS;
+            processor.process(context(Map.of()), EmailTestMail.mail().body("Please find the invoice attached.").polled(2), Instant.now());
+
+            mailMap = (Map<String, Object>) inputs.get(1).getContext().get("mail").getValue();
+            assertEquals(List.of(), mailMap.get("anomalies"));
         }
 
         @Test
@@ -580,6 +1017,31 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("a mail that was put on hold meanwhile is not refused: no audit entry says so")
+        void heldMeanwhile() {
+            AuditLedgerService audit = mock(AuditLedgerService.class);
+            when(audit.isEnabled()).thenReturn(true);
+            when(audits.isResolvable()).thenReturn(true);
+            when(audits.get()).thenReturn(audit);
+            EmailTestMail mail = EmailTestMail.mail();
+            Instant now = Instant.now();
+            when(pseudonymizer.pseudonymFor(any())).thenReturn("p");
+            when(authenticator.authenticate(any(), any(), any(), any()))
+                    .thenReturn(new MailAuthentication(MailAuthentication.Verdict.FAIL, null, "dns", true, List.of())).thenAnswer(invocation -> {
+                        assertTrue(ledger.transitionReview(row(mail).id(), State.RECEIVED, State.HELD, "held:not_allowlisted", null, null,
+                                now.plus(Duration.ofDays(1)), "held:not_allowlisted", now));
+                        return new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+                    });
+            processor.process(context(Map.of()), mail.polled(1), now);
+
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), now.plus(Duration.ofHours(2))));
+
+            assertEquals(State.HELD, row(mail).state());
+            verify(audit, never()).submit(any());
+            assertTrue(meters.find(EmailMetrics.INBOUND).tag("outcome", EmailMetrics.UNAUTHENTICATED).counters().isEmpty());
+        }
+
+        @Test
         @DisplayName("a refusal is audited by reason category, with the sender only as domain and keyed pseudonym")
         void refusalAudited() {
             AuditLedgerService audit = mock(AuditLedgerService.class);
@@ -598,6 +1060,21 @@ class EmailInboundProcessorTest {
             assertEquals("gdpr-erased:k1:alice", entry.getValue().output().get("senderPseudonym"), "the keyed pseudonym HITL notifications use");
             assertFalse(entry.getValue().output().containsKey("senderHash"), "no unkeyed hash a list of candidate addresses could confirm");
             assertFalse(entry.getValue().output().toString().contains("alice@"), "no address in the write-once audit ledger");
+        }
+
+        @Test
+        @DisplayName("the pseudonym in the audit is that of the address as it is compared")
+        void refusalPseudonymOfTheSameAddress() {
+            String kelvinSign = Character.toString(0x212A);
+            AuditLedgerService audit = mock(AuditLedgerService.class);
+            when(audit.isEnabled()).thenReturn(true);
+            when(audits.isResolvable()).thenReturn(true);
+            when(audits.get()).thenReturn(audit);
+
+            processor.process(context(Map.of("senderAllowlist", "*@other.com")), EmailTestMail.mail().from(kelvinSign + "IM@Supplier.com").polled(1),
+                    Instant.now());
+
+            verify(pseudonymizer).pseudonymFor(kelvinSign + "im@supplier.com");
         }
 
         @Test
@@ -638,6 +1115,21 @@ class EmailInboundProcessorTest {
             assertEquals(0, polled.fetches.get());
             assertEquals("too_large", row(mail).lastError());
         }
+
+        @Test
+        @DisplayName("a mail deleted between listing and fetching is settled as gone; any other fetch failure is deferred")
+        void goneIsSettledFetchIsDeferred() {
+            EmailTestMail gone = EmailTestMail.mail();
+            EmailTestMail.Polled deleted = gone.polled(1);
+            deleted.failFetch = MailboxException.Category.GONE;
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), deleted, Instant.now()));
+            assertEquals("gone", row(gone).lastError());
+
+            EmailTestMail flaky = EmailTestMail.mail();
+            EmailTestMail.Polled failing = flaky.polled(2);
+            failing.failFetch = MailboxException.Category.FETCH;
+            assertEquals(Disposition.DEFERRED, processor.process(context(Map.of()), failing, Instant.now()));
+        }
     }
 
     @Nested
@@ -658,6 +1150,31 @@ class EmailInboundProcessorTest {
             assertEquals(now.truncatedTo(ChronoUnit.DAYS).plus(Duration.ofDays(1)), row(second).nextAttemptAt());
             verify(ownerNotifier).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.THROTTLED), any());
             verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("maxTurnsPerDay counts all senders together: the next mail waits without ending the batch, and the owners are told")
+        void allSenders() throws Exception {
+            var ctx = context(Map.of("maxTurnsPerDay", "2"));
+            Instant now = Instant.now().truncatedTo(ChronoUnit.DAYS).plus(Duration.ofHours(12));
+            processor.process(ctx, EmailTestMail.mail().polled(1), now);
+            assertFalse(processor.dailyTurnsUsedUp(ctx, now));
+            processor.process(ctx, EmailTestMail.mail().from("bob@supplier.com").polled(2), now);
+            assertTrue(processor.dailyTurnsUsedUp(ctx, now));
+            EmailTestMail third = EmailTestMail.mail().from("carol@supplier.com");
+
+            assertEquals(Disposition.DEFERRED, processor.process(ctx, third.polled(3), now));
+
+            assertEquals(State.RECEIVED, row(third).state(), "it waits");
+            assertEquals("daily_limit", row(third).lastError());
+            EmailTestMail.Polled due = third.polled(3);
+            assertEquals(Disposition.DEFERRED, processor.process(ctx, due, now.plus(Duration.ofMinutes(16))));
+            assertEquals(0, due.fetches.get(), "it is not fetched again while the limit is reached");
+            verify(ownerNotifier, times(3)).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.DAILY_TURNS), any());
+            assertEquals(2, inputs.size());
+
+            assertEquals(Disposition.SETTLED, processor.process(ctx, third.polled(3), now.plus(Duration.ofDays(1))));
+            assertEquals(3, inputs.size(), "it runs on the next day");
         }
 
         @Test
@@ -711,7 +1228,7 @@ class EmailInboundProcessorTest {
         }
 
         @Test
-        @DisplayName("another sender's mail with the Message-ID of a mail waiting for its retry neither runs nor enters that conversation")
+        @DisplayName("another sender's mail with the Message-ID of a mail waiting for its retry gets a row and a conversation of its own")
         void foreignMailWithAWaitingMessageIdIsNotTheWaitingMail() throws Exception {
             AtomicInteger says = new AtomicInteger();
             doAnswer(invocation -> {
@@ -730,12 +1247,13 @@ class EmailInboundProcessorTest {
             assertEquals("conv-1", row(mail).conversationId());
 
             EmailTestMail forged = EmailTestMail.mail().messageId(messageId).from("mallory@supplier.com");
-            assertEquals(Disposition.DEFERRED, processor.process(context(Map.of()), forged.polled(2), now.plus(Duration.ofMinutes(6))));
-            assertTrue(sayConversations.isEmpty(), "the foreign mail reached no conversation");
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), forged.polled(2), now.plus(Duration.ofMinutes(6))));
+            assertFalse(sayConversations.contains("conv-1"), "the foreign mail did not reach the waiting mail's conversation");
+            assertEquals(1, sayConversations.size());
             assertEquals(State.RECEIVED, row(mail).state());
 
             assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), now.plus(Duration.ofMinutes(7))));
-            assertEquals(List.of("conv-1"), sayConversations);
+            assertEquals("conv-1", sayConversations.getLast());
         }
 
         @Test
@@ -956,6 +1474,37 @@ class EmailInboundProcessorTest {
             processor.process(addressedContext(Map.of()), replay.polled(1), Instant.now());
 
             assertEquals("not_addressed", row(replay).lastError());
+            verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        /**
+         * What a signer covers that leaves To and Cc out of h= (an Outlook-shaped
+         * list).
+         */
+        private static final String[] NO_TO_SIGNED = {"from", "date", "subject", "message-id", "content-type", "mime-version"};
+
+        @Test
+        @DisplayName("a signer that does not cover To: a plus-tag or target address in To routes nothing, the default target runs")
+        void signerOmittingToRoutesToTheDefault() throws Exception {
+            var ctx = context(Map.of(), target("intake", AGENT), finance, legal);
+            verdict = signed(List.of(), List.of(), NO_TO_SIGNED);
+
+            processor.process(ctx, EmailTestMail.mail().to("invoices+finance@contoso.com").polled(1), Instant.now());
+
+            verify(conversations).startConversation(any(), eq(AGENT), anyString(), any());
+            assertEquals("default", ((Map<?, ?>) mailContext(0).get("route")).get("source"));
+            assertEquals(List.of(), mailContext(0).get("to"), "the agent sees no To the signature does not cover");
+        }
+
+        @Test
+        @DisplayName("a signer that does not cover To: with actWhen addressed its first mail To the mailbox is not addressed")
+        void signerOmittingToIsNotAddressedByTo() throws Exception {
+            verdict = signed(List.of(), List.of(), NO_TO_SIGNED);
+            EmailTestMail first = EmailTestMail.mail().to("invoices@contoso.com");
+
+            processor.process(addressedContext(Map.of()), first.polled(1), Instant.now());
+
+            assertEquals("not_addressed", row(first).lastError());
             verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
         }
 
@@ -1195,14 +1744,54 @@ class EmailInboundProcessorTest {
             }
 
             @Test
-            @DisplayName("an owner that cannot be read defers the mail instead of skipping the check")
+            @DisplayName("an owner that cannot be read defers the mail instead of skipping the check, for a bounded time")
             void unreadableOwnerDefers() throws Exception {
                 existingConversation();
                 when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+                var restricted = target("intake", AGENT);
+                restricted.setAllowedSenders(List.of("*@supplier.com"));
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID);
+                Instant now = Instant.parse("2026-11-11T10:00:00Z");
+
+                assertEquals(Disposition.DEFERRED, processor.process(conversationContext(restricted), mail.polled(1), now));
+                assertEquals("store_unavailable", row(mail).lastError());
+
+                // Not forever: past the bound the mail is refused, not re-read every five
+                // minutes for the rest of its life.
+                assertEquals(Disposition.SETTLED, processor.process(conversationContext(restricted), mail.polled(1),
+                        now.plus(EmailInboundProcessor.MAX_TEMPORARY_DEFERRAL).plusSeconds(1)));
+                assertEquals("blocked:owner_unreadable", row(mail).lastError());
+                assertEquals(List.of(), sayConversations);
+            }
+
+            @Test
+            @DisplayName("an owner that cannot be read defers the mail even when no target restricts its senders: its cost so far is unknown")
+            void unreadableOwnerWithoutRestrictionsDefers() throws Exception {
+                existingConversation();
+                when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID);
+                Instant now = Instant.parse("2026-11-11T10:00:00Z");
+
+                assertEquals(Disposition.DEFERRED, processor.process(conversationContext(target("intake", AGENT)), mail.polled(1), now));
+                assertEquals("store_unavailable", row(mail).lastError());
+                assertEquals(List.of(), sayConversations, "no turn runs whose spend could not be measured");
+
+                assertEquals(Disposition.SETTLED, processor.process(conversationContext(target("intake", AGENT)), mail.polled(1),
+                        now.plus(EmailInboundProcessor.MAX_TEMPORARY_DEFERRAL).plusSeconds(1)));
+                assertEquals("blocked:owner_unreadable", row(mail).lastError());
+                assertEquals(List.of(), sayConversations);
+            }
+
+            @Test
+            @DisplayName("a conversation read without an agent id holds nothing up when no target restricts its senders")
+            void ownerWithoutAgentWithoutRestrictionsGoesOn() throws Exception {
+                existingConversation();
+                when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenReturn(new SimpleConversationMemorySnapshot());
                 EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID);
 
-                assertEquals(Disposition.DEFERRED, processor.process(conversationContext(target("intake", AGENT)), mail.polled(1), Instant.now()));
-                assertEquals("store_unavailable", row(mail).lastError());
+                assertNotEquals(Disposition.DEFERRED,
+                        processor.process(conversationContext(target("intake", AGENT)), mail.polled(1), Instant.now()));
+                assertEquals(List.of("conv-A"), sayConversations);
             }
 
             @Test
@@ -1255,6 +1844,148 @@ class EmailInboundProcessorTest {
 
                 assertEquals(List.of("conv-A"), sayConversations);
                 assertEquals(Map.of("addressed", true, "why", "reply_to_eddi"), mailContext(0).get("addressing"));
+            }
+
+            // --- Consulting another agent (email v2 plan §10) ---
+
+            @Test
+            @DisplayName("consult: @legal in a reply to A's mail, with legal consultable by A, requests the consultation instead of refusing")
+            void consultRequested() throws Exception {
+                existingConversation();
+                var intake = target("intake", AGENT);
+                intake.setConsultable(List.of("legal"));
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID).body("@legal can you check clause 4?");
+
+                processor.process(conversationContext(intake, finance, legal), mail.polled(1), Instant.now());
+
+                assertEquals(List.of("conv-A"), sayConversations, "A stays the owner");
+                assertEquals(List.of(Map.of("target", "legal", "agentId", LEGAL, "approvalPolicy", "none", "readOnlyTools", List.of())),
+                        mailContext(0).get("consultRequested"));
+                assertFalse(((Map<?, ?>) mailContext(0).get("route")).containsKey("redirectRefused"));
+            }
+
+            @ParameterizedTest
+            @EnumSource(value = ChannelTarget.ApprovalPolicy.class, names = {"EVERY_TURN", "FIRST_CONTACT"})
+            @DisplayName("consult: a target whose direct mail would wait before the agent runs is not requested")
+            void targetThatWouldHoldIsNotRequested(ChannelTarget.ApprovalPolicy policy) throws Exception {
+                existingConversation();
+                var intake = target("intake", AGENT);
+                intake.setConsultable(List.of("legal"));
+                legal.setApprovalPolicy(policy);
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID).body("@legal can you check clause 4?");
+
+                processor.process(conversationContext(intake, finance, legal), mail.polled(1), Instant.now());
+
+                assertEquals(List.of("conv-A"), sayConversations);
+                assertFalse(mailContext(0).containsKey("consultRequested"));
+                assertEquals("legal", ((Map<?, ?>) mailContext(0).get("route")).get("redirectRefused"));
+            }
+
+            @Test
+            @DisplayName("consult: a firstContact target the sender already mailed directly would not hold, so it is requested")
+            void firstContactTargetAlreadyContactedIsRequested() throws Exception {
+                var intake = target("intake", AGENT);
+                intake.setConsultable(List.of("legal"));
+                // An earlier mail of the sender that legal answered.
+                processor.process(context(Map.of(), intake, finance, legal), EmailTestMail.mail().body("@legal hello").polled(1), Instant.now());
+                handlers.get(0).onComplete(snapshot(ConversationState.READY, 0));
+                var earlier = new SimpleConversationMemorySnapshot();
+                earlier.setAgentId(LEGAL);
+                when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(earlier);
+                legal.setApprovalPolicy(ChannelTarget.ApprovalPolicy.FIRST_CONTACT);
+                inputs.clear();
+                existingConversation();
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID).body("@legal can you check clause 4?");
+
+                processor.process(conversationContext(intake, finance, legal), mail.polled(2), Instant.now());
+
+                assertTrue(mailContext(0).containsKey("consultRequested"), String.valueOf(mailContext(0)));
+            }
+
+            @Test
+            @DisplayName("consult: a target A does not list stays a refused redirect, with no consultation")
+            void notConsultable() throws Exception {
+                existingConversation();
+                var intake = target("intake", AGENT);
+                intake.setConsultable(List.of("finance"));
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID).body("@legal can you check clause 4?");
+
+                processor.process(conversationContext(intake, finance, legal), mail.polled(1), Instant.now());
+
+                assertFalse(mailContext(0).containsKey("consultRequested"));
+                assertEquals("legal", ((Map<?, ?>) mailContext(0).get("route")).get("redirectRefused"));
+            }
+
+            @Test
+            @DisplayName("consult: the consulted target's allowedSenders must admit the sender — a consultation is a path too")
+            void consultedTargetMustAdmitSender() throws Exception {
+                existingConversation();
+                var intake = target("intake", AGENT);
+                intake.setConsultable(List.of("legal"));
+                legal.setAllowedSenders(List.of("boss@supplier.com"));
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID).body("@legal can you check clause 4?");
+
+                processor.process(conversationContext(intake, finance, legal), mail.polled(1), Instant.now());
+
+                assertEquals(List.of("conv-A"), sayConversations);
+                assertFalse(mailContext(0).containsKey("consultRequested"));
+                assertEquals("legal", ((Map<?, ?>) mailContext(0).get("route")).get("redirectRefused"));
+            }
+
+            @Test
+            @DisplayName("consult: only a target of A that admits the sender lends its consultable list")
+            void consultableOfARejectingTargetDoesNotCount() throws Exception {
+                existingConversation();
+                var restricted = target("restricted", AGENT);
+                restricted.setAllowedSenders(List.of("boss@supplier.com"));
+                restricted.setConsultable(List.of("legal"));
+                var open = target("open", AGENT);
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID).body("@legal please");
+
+                processor.process(conversationContext(open, restricted, legal), mail.polled(1), Instant.now());
+
+                assertEquals(List.of("conv-A"), sayConversations);
+                assertFalse(mailContext(0).containsKey("consultRequested"));
+            }
+
+            @Test
+            @DisplayName("consult: a new mail naming two targets runs with the first and may consult the second")
+            void newMailAlsoAddressedConsult() throws Exception {
+                finance.setConsultable(List.of("legal"));
+                EmailTestMail mail = EmailTestMail.mail().body("@finance please pay this, @legal check the terms first");
+
+                processor.process(conversationContext(target("intake", AGENT), finance, legal), mail.polled(1), Instant.now());
+
+                verify(conversations).startConversation(any(), eq(FINANCE), anyString(), any());
+                assertEquals(List.of(Map.of("target", "legal", "agentId", LEGAL, "approvalPolicy", "none", "readOnlyTools", List.of())),
+                        mailContext(0).get("consultRequested"));
+            }
+
+            @Test
+            @DisplayName("consult: an unauthenticated sender requests no consultation")
+            void unauthenticatedNoConsult() throws Exception {
+                verdict = new MailAuthentication(MailAuthentication.Verdict.NONE, null);
+                finance.setConsultable(List.of("legal"));
+                EmailTestMail mail = EmailTestMail.mail().body("@finance please pay this, @legal check the terms first");
+
+                processor.process(context(Map.of("requireAuthentication", "false"), target("intake", AGENT), finance, legal), mail.polled(1),
+                        Instant.now());
+
+                verify(conversations).startConversation(any(), eq(FINANCE), anyString(), any());
+                assertFalse(mailContext(0).containsKey("consultRequested"));
+            }
+
+            @Test
+            @DisplayName("consult: a subject word naming the target requests nothing — only address, plus-tag or mention do")
+            void subjectWordDoesNotConsult() throws Exception {
+                existingConversation();
+                var intake = target("intake", AGENT);
+                intake.setConsultable(List.of("finance"));
+                EmailTestMail mail = EmailTestMail.mail().header("In-Reply-To: " + REPLY_ID).subject("Re: money");
+
+                processor.process(conversationContext(intake, finance, legal), mail.polled(1), Instant.now());
+
+                assertFalse(mailContext(0).containsKey("consultRequested"));
             }
         }
     }
@@ -1516,6 +2247,76 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("a mail whose signed To and Cc do not name the mailbox runs without the role's extra rights, and its row says so")
+        void extraRightsNeedARecipient() throws Exception {
+            var restricted = Map.of("default", new RolePolicy(List.of("intake"), List.of("kb_search"), null, null, null));
+            EmailTestMail elsewhere = EmailTestMail.mail().from(CFO).to("someone@elsewhere.example");
+            processor.process(withRoles(Map.of(), restricted), elsewhere.polled(1), Instant.now());
+            EmailTestMail here = EmailTestMail.mail().from(CFO).to("invoices@contoso.com");
+            processor.process(withRoles(Map.of(), restricted), here.polled(2), Instant.now());
+            EmailTestMail list = EmailTestMail.mail().from(CFO).to("team@lists.example");
+            processor.process(withRoles(Map.of("acceptedRecipients", "team@lists.example"), restricted), list.polled(3), Instant.now());
+
+            assertEquals("default", senderRoleOf(0));
+            assertEquals("role_withheld:exec", row(elsewhere).notice());
+            assertEquals("exec", senderRoleOf(1));
+            assertNull(row(here).notice());
+            assertEquals("exec", senderRoleOf(2));
+        }
+
+        @Test
+        @DisplayName("only a mail that runs says so: not one refused later, and not one whose attempt was given back")
+        void withheldRightsAreNotedWhenTheMailRuns() throws Exception {
+            var restricted = Map.of("default", new RolePolicy(List.of("intake"), List.of("kb_search"), null, null, null));
+            EmailTestMail notAsked = EmailTestMail.mail().from(CFO).to("someone@elsewhere.example");
+            processor.process(withRoles(Map.of("actWhen", "addressed"), restricted), notAsked.polled(1), Instant.now());
+            assertEquals("not_addressed", row(notAsked).lastError());
+            assertNull(row(notAsked).notice());
+
+            when(conversations.startConversation(any(), anyString(), anyString(), any())).thenThrow(new QuotaExceededException("tenant over quota"))
+                    .thenAnswer(invocation -> new IConversationService.ConversationResult("conv-retry", null));
+            EmailTestMail list = EmailTestMail.mail().from(CFO).to("team@lists.example");
+            Instant now = Instant.now();
+            processor.process(withRoles(Map.of(), restricted), list.polled(2), now);
+            assertEquals("quota", row(list).lastError());
+            assertNull(row(list).notice());
+        }
+
+        @Test
+        @DisplayName("each attempt decides anew: a notice of an earlier attempt is dropped once the rights are no longer withheld, any other stays")
+        void noticeIsDecidedPerAttempt() {
+            Instant now = Instant.now();
+            var restricted = Map.of("default", new RolePolicy(List.of("intake"), List.of("kb_search"), null, null, null));
+            for (String notice : List.of("role_withheld:exec", "something_else")) {
+                EmailTestMail list = EmailTestMail.mail().from(CFO).to("team@lists.example");
+                ledger.put(new LedgerEntry("row-" + notice, INTEGRATION, Kind.TRIGGER, Direction.IN, list.messageId(), null, "imap:INBOX:1:7",
+                        EmailInboundProcessor.inboundKey(INTEGRATION, list.messageId()), CFO, State.RECEIVED, 1, null, null, null, "quota", now, now,
+                        now.plus(Duration.ofDays(30))));
+                ledger.setNotice("row-" + notice, notice, now);
+
+                assertEquals(Disposition.SETTLED,
+                        processor.process(withRoles(Map.of("acceptedRecipients", "team@lists.example"), restricted), list.polled(7), now));
+
+                assertEquals(State.TURN_SUBMITTED, row(list).state());
+                assertEquals(notice.startsWith("role_withheld") ? null : notice, row(list).notice());
+            }
+        }
+
+        @Test
+        @DisplayName("requireSignedRecipient refuses such a mail; without it the mail runs as before")
+        void signedRecipientRequired() {
+            EmailTestMail refused = EmailTestMail.mail().to("someone@elsewhere.example");
+            processor.process(context(Map.of("requireSignedRecipient", "true")), refused.polled(1), Instant.now());
+            assertEquals(State.REFUSED, row(refused).state());
+            assertEquals("not_a_recipient", row(refused).lastError());
+
+            processor.process(context(Map.of("requireSignedRecipient", "true")), EmailTestMail.mail().to("invoices@contoso.com").polled(2),
+                    Instant.now());
+            processor.process(context(Map.of()), EmailTestMail.mail().to("someone@elsewhere.example").polled(3), Instant.now());
+            assertEquals(2, inputs.size());
+        }
+
+        @Test
         @DisplayName("a restricted role cannot reach a group, whose members use their own tools")
         void restrictedRoleNoGroup() throws Exception {
             ChannelTarget panel = target("panel", "0d0d0d0d0d0d0d0d0d0d0d0d", "panel");
@@ -1611,6 +2412,358 @@ class EmailInboundProcessorTest {
         @Override
         public List<UserConversation> getAllForUser(String userId) {
             return List.of();
+        }
+    }
+
+    @Nested
+    @DisplayName("send-out (email plan v3 §10): who gets sendMail, and where a recipient's answer runs")
+    class SendOut {
+
+        static final String CLERK = "0e0e0e0e0e0e0e0e0e0e0e0e";
+        static final String REQUESTER_CONVERSATION = "0f0e0f0e0f0e0f0e0f0e0f0e";
+        static final String SENT_ID = "<so-1@contoso.com>";
+        static final String JANE = "jane@customer.com";
+
+        ChannelTarget clerk;
+
+        @BeforeEach
+        void targets() {
+            clerk = target("clerk", CLERK, "send");
+            clerk.setSendOutTarget(true);
+        }
+
+        /** staff (supplier.com) may send out; guests (guest@supplier.com) may not. */
+        IntegrationContext withSendOut(Map<String, String> extra, Boolean staffSendOut) {
+            Map<String, String> pc = new HashMap<>(extra);
+            pc.putIfAbsent("senderAllowlist", "*@supplier.com");
+            var configuration = integration(pc, target("intake", AGENT), clerk);
+            Map<String, RolePolicy> policies = new HashMap<>();
+            policies.put("guest", new RolePolicy(null, null, null, null, null));
+            policies.put("staff", new RolePolicy(null, null, null, staffSendOut, null));
+            configuration.setEmailControl(new EmailControl(
+                    List.of(new SenderRole("guest", List.of("guest@supplier.com")), new SenderRole("staff", List.of("*@supplier.com"))), policies,
+                    new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, null, null, null), List.of("supplier.com")));
+            return new IntegrationContext(INTEGRATION, configuration, EmailChannelSettings.from(configuration.getPlatformConfig()),
+                    Set.of("orders@contoso.com"));
+        }
+
+        boolean granted(int turn) {
+            return inputs.get(turn).getContext().containsKey(SendOutGrant.CONTEXT_KEY);
+        }
+
+        Map<String, Context> startContext() throws Exception {
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Map<String, Context>> start = ArgumentCaptor.forClass(Map.class);
+            verify(conversations).startConversation(any(), anyString(), anyString(), start.capture());
+            return start.getValue();
+        }
+
+        void sent(Instant at) {
+            sent(at, null);
+        }
+
+        /**
+         * The sent mail's row; {@code conversationId} non-null only to prove it is
+         * never followed.
+         */
+        void sent(Instant at, String conversationId) {
+            ledger.put(new LedgerEntry("row-so", INTEGRATION, Kind.SENDOUT, Direction.OUT, SENT_ID, conversationId, "sendout:" + CLERK + ":"
+                    + REQUESTER_CONVERSATION, "sendout:" + REQUESTER_CONVERSATION + ":c1", JANE, State.SENT, 1, null, null, "250 OK", null, at, at,
+                    at.plus(Duration.ofDays(30)), "sendout").withRequester("alice@supplier.com"));
+        }
+
+        @Test
+        @DisplayName("a staff mail to the send-out target carries the grant, naming the authenticated requester")
+        void staffGetsTheGrant() throws Exception {
+            processor.process(withSendOut(Map.of(), true), EmailTestMail.mail().subject("send: the offer to Jane").polled(1), Instant.now());
+
+            verify(conversations).startConversation(any(), eq(CLERK), anyString(), any());
+            assertTrue(granted(0));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> grant = (Map<String, Object>) inputs.get(0).getContext().get(SendOutGrant.CONTEXT_KEY).getValue();
+            assertEquals("alice@supplier.com", grant.get("requester"));
+            assertEquals(INTEGRATION, grant.get("integrationId"));
+        }
+
+        @Test
+        @DisplayName("a mail submitted again carries a grant of the same mail row and another run")
+        void resubmissionIsAnotherRun() throws Exception {
+            List<Map<?, ?>> grants = new ArrayList<>();
+            doAnswer(invocation -> {
+                InputData data = invocation.getArgument(4);
+                grants.add((Map<?, ?>) data.getContext().get(SendOutGrant.CONTEXT_KEY).getValue());
+                if (grants.size() == 1) {
+                    throw new QuotaExceededException("tenant over its API-call rate");
+                }
+                return null;
+            }).when(conversations).say(anyString(), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                    any(ConversationResponseHandler.class));
+            // The second submission continues the conversation the first one started.
+            var started = new SimpleConversationMemorySnapshot();
+            started.setAgentId(CLERK);
+            when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(started);
+            Instant now = Instant.now();
+            EmailTestMail mail = EmailTestMail.mail().subject("send: the offer to Jane");
+
+            processor.process(withSendOut(Map.of(), true), mail.polled(1), now);
+            processor.process(withSendOut(Map.of(), true), mail.polled(1), now.plus(Duration.ofMinutes(6)));
+
+            assertEquals(2, grants.size());
+            String mailRowId = row(mail).id();
+            assertNotNull(mailRowId);
+            for (Map<?, ?> grant : grants) {
+                assertEquals(mailRowId, grant.get("mailRowId"));
+                assertNotNull(grant.get("run"));
+            }
+            assertNotEquals(grants.get(0).get("run"), grants.get(1).get("run"));
+        }
+
+        @Test
+        @DisplayName("a sender whose role has no sendOut gets no sendMail, even at the send-out target")
+        void roleWithoutSendOut() throws Exception {
+            processor.process(withSendOut(Map.of(), null), EmailTestMail.mail().subject("send: the offer to Jane").polled(1), Instant.now());
+            processor.process(withSendOut(Map.of(), true), EmailTestMail.mail().from("guest@supplier.com").subject("send: the offer").polled(2),
+                    Instant.now());
+
+            assertEquals(2, inputs.size());
+            assertFalse(granted(0), "staff without sendOut");
+            assertFalse(granted(1), "guest");
+        }
+
+        /** conv-A of {@code agentId}, which EDDI answered alice in with REPLY_ID. */
+        void continued(String agentId) throws Exception {
+            Instant now = Instant.now();
+            ledger.insertIfAbsent(new LedgerEntry("in-1", INTEGRATION, Kind.TRIGGER, Direction.IN, "<first@supplier.com>", "conv-A", null, "k-in",
+                    "alice@supplier.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            ledger.insertIfAbsent(new LedgerEntry("out-1", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.reply-1@contoso.com>", "conv-A", null,
+                    "k-out", "alice@supplier.com", State.SENT, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            var owner = new SimpleConversationMemorySnapshot();
+            owner.setAgentId(agentId);
+            when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenReturn(owner);
+        }
+
+        @Test
+        @DisplayName("a mail routed to the send-out target that continues another agent's conversation gives that agent no sendMail")
+        void continuedConversationOfAnotherAgent() throws Exception {
+            continued(AGENT);
+            EmailTestMail mail = EmailTestMail.mail().subject("send: the offer to Jane").header("In-Reply-To: <eddi.reply-1@contoso.com>");
+
+            processor.process(withSendOut(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"), true), mail.polled(1), Instant.now());
+
+            assertEquals(List.of("conv-A"), sayConversations, "the mail continues intake's conversation");
+            assertFalse(granted(0), "intake is not the send-out target: no grant");
+        }
+
+        @Test
+        @DisplayName("continuing the send-out agent's own conversation keeps the grant, naming that agent")
+        void continuedConversationOfTheClerk() throws Exception {
+            continued(CLERK);
+            EmailTestMail mail = EmailTestMail.mail().subject("send: the offer to Jane").header("In-Reply-To: <eddi.reply-1@contoso.com>");
+
+            processor.process(withSendOut(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"), true), mail.polled(1), Instant.now());
+
+            assertEquals(List.of("conv-A"), sayConversations);
+            assertTrue(granted(0));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> grant = (Map<String, Object>) inputs.get(0).getContext().get(SendOutGrant.CONTEXT_KEY).getValue();
+            assertEquals(CLERK, grant.get("agentId"));
+        }
+
+        @Test
+        @DisplayName("an ordinary target never carries the grant")
+        void ordinaryTarget() throws Exception {
+            processor.process(withSendOut(Map.of(), true), EmailTestMail.mail().subject("hello").polled(1), Instant.now());
+
+            verify(conversations).startConversation(any(), eq(AGENT), anyString(), any());
+            assertFalse(granted(0));
+        }
+
+        @Test
+        @DisplayName("Jane's answer runs in its own memory-free conversation of the clerk: never the requester's, no tools, no sendMail, held")
+        void answerRunsApart() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            sent(now.minus(Duration.ofDays(1)));
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+
+            processor.process(withSendOut(Map.of(), true), answer.polled(1), now);
+
+            ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
+            verify(conversations).startConversation(any(), eq(CLERK), user.capture(), any());
+            assertEquals(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID), user.getValue());
+            assertTrue(ReservedPrincipals.hasNoPersistentMemory(user.getValue()), "memory-free");
+            assertFalse(sayConversations.contains(REQUESTER_CONVERSATION), "never the requester's conversation");
+            Map<String, Context> start = startContext();
+            assertFalse(start.containsKey(SendOutGrant.CONTEXT_KEY), "no sendMail when the conversation starts");
+            assertEquals(List.of(), start.get(TurnToolCeiling.CONTEXT_KEY).getValue(), "no tools at all");
+            assertEquals(1, inputs.size());
+            assertFalse(granted(0), "no sendMail in the answer's turn");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> gate = (Map<String, Object>) inputs.get(0).getContext().get(EmailApprovalGate.CONTEXT_KEY).getValue();
+            assertEquals("everyTurn", gate.get("policy"), "every answer waits for a person before the agent runs");
+        }
+
+        @Test
+        @DisplayName("an answer to a send whose outcome is unknown counts as one; to a send that certainly failed it does not")
+        void answerToAnUncertainSend() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+            failed(now.minus(Duration.ofDays(1)), "REJECTED: no");
+            processor.process(withSendOut(Map.of(), true), answer.polled(1), now);
+            verify(conversations, never()).startConversation(any(), eq(CLERK), eq(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID)), any());
+
+            failed(now.minus(Duration.ofDays(1)), "OUTCOME_UNKNOWN: CONNECT: read timed out");
+            processor.process(withSendOut(Map.of(), true), EmailTestMail.mail().from(JANE).subject("Re: the offer").messageId("<again@customer.com>")
+                    .header("In-Reply-To: " + SENT_ID).polled(2), now);
+            verify(conversations).startConversation(any(), eq(CLERK), eq(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID)), any());
+        }
+
+        private void failed(Instant at, String lastError) {
+            ledger.put(new LedgerEntry("row-so", INTEGRATION, Kind.SENDOUT, Direction.OUT, SENT_ID, null, "sendout:" + CLERK + ":"
+                    + REQUESTER_CONVERSATION, "sendout:" + REQUESTER_CONVERSATION + ":c1", JANE, State.FAILED, 1, null, null, null, lastError, at, at,
+                    at.plus(Duration.ofDays(30)), "sendout").withRequester("alice@supplier.com"));
+        }
+
+        @Test
+        @DisplayName("an answer never reuses the conversation an earlier attempt recorded under another identity")
+        void answerNeverReusesARecordedOrdinaryConversation() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            // First attempt: no send-out yet, so Jane's mail is an ordinary one
+            // (allowlisted); its turn is
+            // not submitted and the row keeps the conversation it started.
+            AtomicInteger says = new AtomicInteger();
+            doAnswer(invocation -> {
+                if (says.incrementAndGet() == 1) {
+                    throw new QuotaExceededException("tenant over its API-call rate");
+                }
+                sayConversations.add(invocation.getArgument(0));
+                return null;
+            }).when(conversations).say(anyString(), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                    any(ConversationResponseHandler.class));
+            var owner = new SimpleConversationMemorySnapshot();
+            owner.setAgentId(AGENT);
+            owner.setUserId(EmailUserIdentity.perSender(INTEGRATION, JANE));
+            when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(owner);
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+            Map<String, String> allowJane = Map.of("senderAllowlist", "*@supplier.com,*@customer.com");
+            assertEquals(Disposition.STOP, processor.process(withSendOut(allowJane, true), answer.polled(1), now));
+            assertEquals("conv-1", row(answer).conversationId());
+
+            // The send-out row exists now (or replies were switched on): the retry
+            // qualifies as an answer.
+            sent(now.minus(Duration.ofDays(1)));
+            when(conversations.startConversation(any(), eq(CLERK), anyString(), any()))
+                    .thenReturn(new ConversationResult("conv-2", null));
+            processor.process(withSendOut(allowJane, true), answer.polled(1), now.plus(Duration.ofMinutes(6)));
+
+            verify(conversations).startConversation(any(), eq(CLERK), eq(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID)), any());
+            assertFalse(sayConversations.contains("conv-1"), "not into the ordinary conversation recorded under another identity");
+        }
+
+        @Test
+        @DisplayName("an unreadable recorded owner defers the retry: no reuse, no replacement conversation during a store failure")
+        void unreadableRecordedOwnerDefers() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            AtomicInteger says = new AtomicInteger();
+            doAnswer(invocation -> {
+                if (says.incrementAndGet() == 1) {
+                    throw new QuotaExceededException("tenant over its API-call rate");
+                }
+                sayConversations.add(invocation.getArgument(0));
+                return null;
+            }).when(conversations).say(anyString(), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                    any(ConversationResponseHandler.class));
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+            Map<String, String> allowJane = Map.of("senderAllowlist", "*@supplier.com,*@customer.com");
+            assertEquals(Disposition.STOP, processor.process(withSendOut(allowJane, true), answer.polled(1), now));
+            sent(now.minus(Duration.ofDays(1)));
+            when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+            assertEquals(Disposition.DEFERRED, processor.process(withSendOut(allowJane, true), answer.polled(1), now.plus(Duration.ofMinutes(6))));
+
+            assertTrue(sayConversations.isEmpty(), "nothing was submitted");
+            verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("an ordinary retry never reuses a conversation recorded for a send-out answer once qualification is lost")
+        void ordinaryRetryNeverReusesARecordedAnswerConversation() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            sent(now.minus(Duration.ofDays(1)));
+            AtomicInteger says = new AtomicInteger();
+            doAnswer(invocation -> {
+                if (says.incrementAndGet() == 1) {
+                    throw new QuotaExceededException("tenant over its API-call rate");
+                }
+                sayConversations.add(invocation.getArgument(0));
+                return null;
+            }).when(conversations).say(anyString(), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                    any(ConversationResponseHandler.class));
+            var owner = new SimpleConversationMemorySnapshot();
+            owner.setAgentId(CLERK);
+            owner.setUserId(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID));
+            when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(owner);
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+            Map<String, String> allowJane = Map.of("senderAllowlist", "*@supplier.com,*@customer.com");
+            assertEquals(Disposition.STOP, processor.process(withSendOut(allowJane, true), answer.polled(1), now));
+            assertEquals("conv-1", row(answer).conversationId(), "recorded as the answer's conversation");
+
+            // Replies were switched off meanwhile: the retry is an ordinary mail from an
+            // allowlisted sender.
+            IntegrationContext repliesOff = withSendOut(allowJane, true);
+            repliesOff.integration().setEmailControl(repliesOff.integration().getEmailControl()
+                    .withSendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, null, false, null),
+                            List.of("supplier.com")));
+            processor.process(repliesOff, answer.polled(1), now.plus(Duration.ofMinutes(6)));
+
+            assertFalse(sayConversations.contains("conv-1"), "not into the answer's conversation");
+            verify(conversations, times(2)).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("in conversation mode, even a sent row naming the requester's conversation is never continued by the answer")
+        void answerNeverContinuesRequester() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            sent(now.minus(Duration.ofDays(1)), REQUESTER_CONVERSATION);
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+
+            processor.process(withSendOut(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com", "correlateThreads", "true"), true),
+                    answer.polled(1), now);
+
+            verify(conversations).startConversation(any(), eq(CLERK), eq(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID)), any());
+            assertFalse(sayConversations.contains(REQUESTER_CONVERSATION), "never the requester's conversation");
+        }
+
+        @Test
+        @DisplayName("someone else carrying the sent mail's Message-ID is an ordinary mail: not allowlisted, refused")
+        void otherSenderIsNotAnAnswer() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            sent(now.minus(Duration.ofDays(1)));
+            EmailTestMail forged = EmailTestMail.mail().from("joe@customer.com").subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+
+            processor.process(withSendOut(Map.of(), true), forged.polled(1), now);
+
+            assertEquals("blocked:not_allowlisted", row(forged).lastError());
+            verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("an answer after the reply window is an ordinary mail")
+        void afterTheWindow() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            sent(now.minus(Duration.ofDays(15)));
+            EmailTestMail late = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+
+            processor.process(withSendOut(Map.of(), true), late.polled(1), now);
+
+            assertEquals("blocked:not_allowlisted", row(late).lastError());
         }
     }
 }

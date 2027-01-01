@@ -3,6 +3,7 @@ import { getDescriptorVersions, type AgentDescriptor } from "./descriptors";
 // Defined in descriptors.ts, which reads it, so the two modules do not import each other.
 export type { AgentDescriptor } from "./descriptors";
 import { ENVIRONMENTS, type Environment } from "../constants";
+import { changeHeaders, type ChangeInfo } from "./change-note";
 import { seg } from "./path-segment";
 
 // Re-export from shared constants for backward compatibility
@@ -79,6 +80,8 @@ export interface Agent {
    * off. See `RatingConfigSection` and docs/conversation-ratings.md.
    */
   ratingConfig?: AgentRatingConfig;
+  /** How Agent Health judges this version's conversations. See docs/agent-health.md#conversation-outcomes. */
+  healthConfig?: AgentHealthConfig;
   /** How chat windows present the agent. All optional; validated on save. */
   appearance?: AgentAppearance;
   /**
@@ -103,6 +106,12 @@ export interface Agent {
    * Absent (or 0) = off. 0..10000. See docs/long-jobs.md.
    */
   maxContinuations?: number;
+  /** Wall-clock budget of one turn in ms. Absent or not positive: no limit; capped at 600000. */
+  turnDeadlineMs?: number;
+  /** Part of `turnDeadlineMs` kept for the fallback answer. Absent or negative: 1500; capped at 60000. */
+  turnDeadlineReserveMs?: number;
+  /** `cancel` or `finish`; absent follows `eddi.streaming.cancel-on-client-disconnect`. */
+  streamingClientDisconnect?: string;
   /**
    * The literal user input of every continuation turn — never a template.
    * Absent = empty input. At most 4096 characters.
@@ -139,13 +148,37 @@ export interface StrictWriteDiscipline {
 
 /**
  * Engine-owned: a save keeps the stored identity whatever the draft holds. Keys
- * change only through `generateAgentSigningKey` and `revokeAgentSigningKey`.
+ * change only through `generateAgentSigningKey`, `supersedeAgentSigningKey`
+ * and `revokeAgentSigningKey`.
  */
 export interface AgentIdentity {
   agentDid?: string;
   publicKey?: string;
+  /**
+   * When an admin superseded the legacy `publicKey` (key version 0), in epoch
+   * milliseconds. Absent while it is in use.
+   */
+  publicKeySupersededAtMs?: number;
   /** Versioned key list for rotation. Falls back to publicKey when empty. */
   keys?: AgentPublicKey[];
+}
+
+/**
+ * The signature algorithms an agent key can use, weakest first — the order a
+ * minimum-algorithm floor compares by.
+ */
+export const SIGNATURE_ALGORITHMS = ["Ed25519", "ML-DSA-65", "ML-DSA-87"] as const;
+export type SignatureAlgorithm = (typeof SIGNATURE_ALGORITHMS)[number];
+
+/** The algorithm offered for a new key, and the backend's default when none is sent. */
+export const DEFAULT_SIGNATURE_ALGORITHM: SignatureAlgorithm = "ML-DSA-65";
+
+/**
+ * Where `algorithm` ranks in {@link SIGNATURE_ALGORITHMS}. An absent one is
+ * Ed25519 (keys stored before algorithms were recorded); an unknown one is -1.
+ */
+export function signatureAlgorithmRank(algorithm: string | undefined | null): number {
+  return SIGNATURE_ALGORITHMS.indexOf((algorithm ?? "Ed25519") as SignatureAlgorithm);
 }
 
 export interface AgentPublicKey {
@@ -155,6 +188,16 @@ export interface AgentPublicKey {
   validUntilMs?: number;
   /** Revoked by an admin: valid at no time, whatever its window says. */
   revoked?: boolean;
+  /**
+   * The key's signature algorithm, as the backend read it from the key itself.
+   * Absent on keys stored before algorithms were recorded, which are Ed25519.
+   */
+  algorithm?: string;
+  /**
+   * When an admin superseded the key, in epoch milliseconds: retired without
+   * distrusting what it signed. Absent while the key is in use.
+   */
+  supersededAtMs?: number;
 }
 
 export interface SecurityConfig {
@@ -165,6 +208,13 @@ export interface SecurityConfig {
    */
   signInterAgentMessages?: boolean;
   requirePeerVerification?: boolean;
+  /**
+   * The weakest signature algorithm accepted from this agent. A save can raise
+   * it and never lowers it: lowering or removing it is the audited admin call
+   * `setAgentMinimumSignatureAlgorithm`. Absent means no floor of the agent's
+   * own (the deployment may still set one).
+   */
+  minimumSignatureAlgorithm?: string;
 }
 
 export interface Capability {
@@ -189,18 +239,45 @@ export interface MemoryGuardrails {
   maxValueLength?: number;
   maxWritesPerTurn?: number;
   allowedCategories?: string[];
+  /** What `rememberFact` may write; `defaultVisibility` is always allowed too. Default `["self"]`. */
+  allowedVisibilities?: string[];
+  /** Whether a global write may replace a global key another agent owns. Default false. */
+  allowGlobalKeyOverwrite?: boolean;
 }
 
 export interface DreamConfig {
   enabled?: boolean;
+  /** A note: the engine runs Dream from schedules and never reads this. */
   schedule?: string;
   detectContradictions?: boolean;
+  /** `keep_newest` (default), `mark_contested` or `supersede_older`. */
   contradictionResolution?: string;
+  /** Default false. */
+  citeSources?: boolean;
+  /** `fallback_to_previous` (default), `retry_once` or `keep`; ignored without `citeSources`. */
+  onValidationFailure?: string;
   pruneStaleAfterDays?: number;
   summarizeInteractions?: boolean;
   llmProvider?: string;
   llmModel?: string;
   maxCostPerRun?: number;
+  /** Unset: an upper bound is assumed for the budget. */
+  inputPricePer1M?: number;
+  outputPricePer1M?: number;
+  /** Default 5. */
+  summarizeMinEntries?: number;
+  /** Default 2; a save refuses less than 1. */
+  summarizeTargetEntries?: number;
+  /** `category` (default) or `all`. */
+  summarizeGroupBy?: string;
+  preserveAgentProvenance?: boolean;
+  crossAgentMaintenance?: boolean;
+  /** Model parameters (`apiKey`, `baseUrl`, …); nothing is inherited from an LLM task. */
+  parameters?: Record<string, string>;
+  /** Blank or null: the built-in instructions. */
+  summarizationPrompt?: string | null;
+  /** Deprecated; the backend returns and enforces it only where it was set. */
+  maxSummarizationCalls?: number;
 }
 
 // Wave 6 — Session Management
@@ -264,9 +341,59 @@ export interface DeployResult {
   agentId?: string;
   version?: number;
   environment?: string;
-  /** Set when the deploy failed; also filled from `failure.message` when the deploy itself raised nothing. */
+  /** Set when the deploy failed; also filled from `failure.message` when the deploy itself raised nothing. Beside READY: what is wrong although the agent runs. */
   error?: string;
   failure?: DeploymentFailure;
+  /** Things the deployment went through with and the person should know; each is a whole sentence. */
+  warnings?: string[];
+}
+
+/** Something a deployment would run into, said before it is started. */
+export interface DeploymentNotice {
+  /** Stable code, e.g. `DEPLOY_NOT_PERMITTED`, `PERSONAL_ACCOUNTS_NEED_APPROVAL`. */
+  code: string;
+  /** True when the deploy would be refused for it. */
+  blocking: boolean;
+  /** What it is, why, and the next step. */
+  message: string;
+  /** For `KNOWLEDGE_BASE_NEEDS_APPROVAL`: the personal knowledge base this version is not approved for. */
+  knowledgeBase?: {
+    id: string;
+    name: string;
+    /** The signed-in person owns it, and so can approve. */
+    mine: boolean;
+    /** False when the version has to be changed first; the message says what. */
+    approvable: boolean;
+  } | null;
+}
+
+/** `GET /agentstore/agents/{id}/personal-accounts`: what an approval of this version vouches for. */
+export interface PersonalAccountUse {
+  agentId: string;
+  version: number;
+  /** The connections that carry a person's own account. */
+  connections: string[];
+  /** The agent and workflow versions no author role saved. */
+  notSavedByAnAuthor: string[];
+  needsApproval: boolean;
+  /**
+   * Whether the signed-in person holds a role that approves (the deployment
+   * decides which roles do). Absent on an older EDDI.
+   */
+  mayApprove?: boolean;
+  /** The agent also forwards the sign-in token of whoever chats; the same approval releases it. */
+  alsoForwardsSignInToken?: boolean;
+  message?: string | null;
+}
+
+/** `POST /agentstore/agents/{id}/personal-accounts/approval`. */
+export interface PersonalAccountApproval {
+  agentId: string;
+  approvedVersion: number;
+  changed: boolean;
+  connections?: string[];
+  alsoForwardsSignInToken?: boolean;
+  message?: string;
 }
 
 /** `eddi.vault.grant-enforcement` as the preflight reports it. */
@@ -295,6 +422,8 @@ export interface DeploymentPreflight {
   /** False only in ENFORCE mode with at least one issue: exactly when the deploy would be refused. */
   ready: boolean;
   grantIssues: PreflightGrantIssue[];
+  /** Absent from an older backend. */
+  notices?: DeploymentNotice[];
 }
 
 /** Parse resource URI to extract id and version.
@@ -440,6 +569,8 @@ export interface UpdateAgentOptions {
    * `true` is sent.
    */
   compatible?: boolean;
+  /** Why the change was made and which save it belongs to. */
+  change?: ChangeInfo;
 }
 
 export function updateAgent(
@@ -450,7 +581,7 @@ export function updateAgent(
 ): Promise<{ location: string }> {
   const params = new URLSearchParams({ version: String(version) });
   if (options?.compatible === true) params.set("compatible", "true");
-  return api.put(`/agentstore/agents/${seg(id)}?${params.toString()}`, agent);
+  return api.put(`/agentstore/agents/${seg(id)}?${params.toString()}`, agent, changeHeaders(options?.change));
 }
 
 /**
@@ -461,10 +592,47 @@ export function updateAgent(
  */
 export function generateAgentSigningKey(
   id: string,
+  version: number,
+  algorithm?: SignatureAlgorithm
+): Promise<AgentPublicKey & { location?: string }> {
+  // Always sent when chosen: which algorithm an absent one means is the backend's
+  // default, which has changed before.
+  const query = algorithm ? `&algorithm=${encodeURIComponent(algorithm)}` : "";
+  return api.post<AgentPublicKey & { location?: string }>(
+    `/agentstore/agents/${seg(id)}/signing-keys?version=${version}${query}`
+  );
+}
+
+/**
+ * Supersedes one of the agent's signing keys (eddi-admin only): retires it in a
+ * NEW agent version, named by `location`, without distrusting what it signed.
+ * Audit entries it signed are then reported as a legacy key, where a revoked
+ * key's are reported as revoked. Refused with 409 unless a newer key is
+ * current. `keyVersion` 0 is the legacy `identity.publicKey`.
+ */
+export function supersedeAgentSigningKey(
+  id: string,
+  keyVersion: number,
   version: number
 ): Promise<AgentPublicKey & { location?: string }> {
   return api.post<AgentPublicKey & { location?: string }>(
-    `/agentstore/agents/${seg(id)}/signing-keys?version=${version}`
+    `/agentstore/agents/${seg(id)}/signing-keys/${keyVersion}/supersede?version=${version}`
+  );
+}
+
+/**
+ * Sets the agent's minimum signature algorithm (eddi-admin only), in a NEW
+ * agent version named by `location`. The only way to LOWER the floor or remove
+ * it (`"none"`): a save of the agent can raise it but never lowers it. The
+ * value is part of the path so the audit ledger's record of the call shows it.
+ */
+export function setAgentMinimumSignatureAlgorithm(
+  id: string,
+  algorithm: SignatureAlgorithm | "none",
+  version: number
+): Promise<{ minimumSignatureAlgorithm?: string; location?: string }> {
+  return api.post<{ minimumSignatureAlgorithm?: string; location?: string }>(
+    `/agentstore/agents/${seg(id)}/minimum-signature-algorithm/${seg(algorithm)}?version=${version}`
   );
 }
 
@@ -493,16 +661,30 @@ export function revokeAgentSigningKey(
  * human approval are left alone). Send it only after the user confirmed exactly
  * that — {@link openConversationsRefusal} recognises the refusal to ask about.
  */
+/**
+ * Set to `true` on an agent delete that went through although some of the agent's
+ * conversations could not be ended; absent otherwise.
+ */
+export const CONVERSATIONS_LEFT_OPEN_HEADER = "X-Conversations-Left-Open";
+
+/** What an agent delete answers beyond "deleted". */
+export interface AgentDeleteResult {
+  /** Some conversations are still open; nothing but ending them by hand will close them. */
+  conversationsLeftOpen: boolean;
+}
+
 export function deleteAgent(
   id: string,
   version: number,
   options?: { cascade?: boolean; permanent?: boolean; endAllActiveConversations?: boolean }
-): Promise<void> {
+): Promise<AgentDeleteResult> {
   const params = new URLSearchParams({ version: String(version) });
   if (options?.cascade) params.set("cascade", "true");
   if (options?.permanent) params.set("permanent", "true");
   if (options?.endAllActiveConversations) params.set("endAllActiveConversations", "true");
-  return api.delete(`/agentstore/agents/${seg(id)}?${params}`);
+  return api
+    .deleteWithResponse<void>(`/agentstore/agents/${seg(id)}?${params}`)
+    .then(({ headers }) => ({ conversationsLeftOpen: headers.get(CONVERSATIONS_LEFT_OPEN_HEADER) === "true" }));
 }
 
 /** The code of the `409` a delete of a deployed agent with active conversations gets. */
@@ -740,6 +922,22 @@ export async function getDeploymentStatuses(
       ? r.value
       : { environment: ENVIRONMENTS[i]!, status: "NOT_FOUND" as const }
   );
+}
+
+/** `HealthConfig` in the backend. Every field is optional; absent ones take the backend defaults. */
+export interface AgentHealthConfig {
+  /** Action name → outcome (`RESOLVED`, `ESCALATED`, `DEFLECTED`, `FAILED`, `ABANDONED`). */
+  outcomes?: Record<string, string>;
+  /** Default true. */
+  assumeResolvedOnSilence?: boolean;
+  /** Origin → hours without a message after which a session is over (1..720). */
+  inactivityWindowHours?: Record<string, number>;
+  selfReportTool?: boolean;
+  /** Property names that identify the business object a conversation is about (at most 10). */
+  externalRefs?: string[];
+  /** Business event type → outcome, or `NONE` to only count it (at most 50). */
+  outcomeEvents?: Record<string, string>;
+  hashRefs?: boolean;
 }
 
 /** `AgentConfiguration.RatingConfig`. Every field is optional; absent ones take the backend defaults. */

@@ -12,7 +12,9 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -54,12 +56,23 @@ public final class EmailMetrics {
     public static final String PROCESSED = "processed";
     public static final String DUPLICATE = "duplicate";
     public static final String UNAUTHENTICATED = "unauthenticated";
+    /**
+     * Unauthenticated only because a multipart mail carries a MIME preamble and its
+     * signer does not cover {@code Content-Type}
+     * ({@code SenderAuthenticator.REFUSAL_MULTIPART_PREAMBLE}). Usually a client
+     * that writes a preamble; a signed mail whose {@code Content-Type} was swapped
+     * looks the same, which is why it is refused. Counted apart from the other
+     * authentication failures.
+     */
+    public static final String UNAUTHENTICATED_PREAMBLE = "unauthenticated_preamble";
     public static final String BLOCKED = "blocked";
     public static final String LOOP = "loop";
     public static final String BOUNCE = "bounce";
     public static final String THROTTLED = "throttled";
     public static final String BUDGET = "budget";
     public static final String TOO_LARGE = "too_large";
+    /** Listed, then deleted before it could be fetched. */
+    public static final String GONE = "gone";
     public static final String PARSE_ERROR = "parse_error";
     public static final String DEFERRED = "deferred";
     public static final String UNROUTABLE = "unroutable";
@@ -201,6 +214,19 @@ public final class EmailMetrics {
     public void ccCapped() {
         if (registry != null) {
             registry.counter(OUTBOUND_CC_CAPPED).increment();
+        }
+    }
+
+    /**
+     * Withdraws the certificate gauge of every integration not in {@code checked}:
+     * one deleted, or that no longer signs, must not keep publishing its last day
+     * count as if it were current.
+     */
+    public void retainCertificateDaysLeft(Set<String> checked) {
+        for (String integrationId : List.copyOf(certificateDays.keySet())) {
+            if (!checked.contains(integrationId)) {
+                clearCertificateDaysLeft(integrationId);
+            }
         }
     }
 

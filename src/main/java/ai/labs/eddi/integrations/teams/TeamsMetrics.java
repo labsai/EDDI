@@ -29,7 +29,7 @@ import java.util.Locale;
  * Both tags take a fixed set of values, so a request cannot grow the number of
  * series.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsMetrics {

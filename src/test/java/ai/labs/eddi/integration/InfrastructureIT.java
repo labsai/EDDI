@@ -364,6 +364,34 @@ public class InfrastructureIT {
     }
 
     /**
+     * An endpoint that sets its own, stricter policy (an uploaded brand SVG here, a
+     * document-library download alike) must send it once, and
+     * {@code X-Content-Type-Options} once, although the deployment-wide headers add
+     * theirs to every response.
+     */
+    @Test
+    @Order(16)
+    @DisplayName("an uploaded SVG is served with one sandboxing CSP and one nosniff")
+    void ownPolicyIsSentOnce() {
+        given().contentType("image/svg+xml")
+                .body("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"></svg>".getBytes(StandardCharsets.UTF_8))
+                .put("/administration/branding/assets/logoDark")
+                .then().statusCode(anyOf(equalTo(200), equalTo(204)));
+        try {
+            var response = given().get("/branding/logo-dark");
+            Assertions.assertEquals(200, response.statusCode());
+            Assertions.assertEquals(List.of("nosniff"), response.headers().getValues("X-Content-Type-Options"));
+            var cspHeaders = response.headers().getValues("Content-Security-Policy");
+            Assertions.assertEquals(1, cspHeaders.size(), "CSP headers: " + cspHeaders);
+            Assertions.assertEquals("default-src 'none'", extractDirective(cspHeaders.getFirst(), "default-src"));
+            Assertions.assertEquals("sandbox", extractDirective(cspHeaders.getFirst(), "sandbox"));
+            Assertions.assertEquals("frame-ancestors 'none'", extractDirective(cspHeaders.getFirst(), "frame-ancestors"));
+        } finally {
+            given().delete("/administration/branding/assets/logoDark");
+        }
+    }
+
+    /**
      * Extracts a single CSP directive value (e.g. "script-src 'self'") from a full
      * CSP string.
      */

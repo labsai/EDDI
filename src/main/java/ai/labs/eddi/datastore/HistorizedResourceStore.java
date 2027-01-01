@@ -81,7 +81,7 @@ public class HistorizedResourceStore<T> implements IResourceStore<T> {
         return Math.floorMod(Objects.hashCode(id), LOCK_STRIPES);
     }
 
-    private ReentrantLock lockFor(String id) {
+    protected final ReentrantLock lockFor(String id) {
         return idLocks[stripeOf(id)];
     }
 
@@ -165,7 +165,7 @@ public class HistorizedResourceStore<T> implements IResourceStore<T> {
         resourceStorage.storeHistoryAndRemove(historyResource, id, version);
     }
 
-    private void checkIfFoundAndLatest(String id, Integer version, IResourceStorage.IResource<?> resource)
+    final void checkIfFoundAndLatest(String id, Integer version, IResourceStorage.IResource<?> resource)
             throws ResourceNotFoundException, ResourceModifiedException {
 
         if (resource == null) {

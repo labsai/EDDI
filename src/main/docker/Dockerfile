@@ -110,7 +110,7 @@
 # Same digest as the runtime stage below, deliberately: base-image-check.yml
 # parses the LAST FROM line, and its sed rewrites every line carrying the pin,
 # so the two stages move together.
-FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24@sha256:6110c805def9e7fffdece743564942e528cb713696e40f5c77c36870d707a4fb AS docs
+FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24@sha256:67e0383a38906dce2af1eb93b284e9702eb6225a27be9db3bb2b537e5e9e321f AS docs
 # COPY writes as root, and the UBI runtime base's default USER is 185, which
 # could not then delete from /docs.
 USER root
@@ -121,7 +121,7 @@ RUN rm -f /docs/changelog.md \
       /docs/SUMMARY.md
 
 # --- Stage: runtime ---
-FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24@sha256:6110c805def9e7fffdece743564942e528cb713696e40f5c77c36870d707a4fb
+FROM registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24@sha256:67e0383a38906dce2af1eb93b284e9702eb6225a27be9db3bb2b537e5e9e321f
 
 ### Red Hat Container Certification — required labels
 # A sentinel default, so an un-parameterised build is obviously not a release.
@@ -156,6 +156,18 @@ LABEL name="labsai/eddi" \
 ENV LANG='C.utf8' LANGUAGE='C.utf8' EDDI_BUILD_COMMIT="${EDDI_COMMIT}"
 
 USER root
+
+# Fonts for PDF page rendering (documents.images.pageRender, documents.tables.image).
+# The base image ships a few Noto font files but neither fontconfig nor freetype, so
+# the JDK's font system cannot start and EDDI reports page rendering unavailable
+# (PageRenderAvailability, one WARN at startup). fontconfig brings freetype and makes
+# the Noto files usable. PDFBox draws a non-embedded Helvetica with the Liberation
+# Sans it bundles; Liberation Mono is the metric-compatible family it looks up by name
+# for Courier (Liberation Serif is not in the UBI repositories; Times falls back to
+# sans glyphs at Times widths). About 2.8 MB of packages. Runtime stage only: the
+# docs stage renders nothing.
+RUN microdnf install -y --setopt=install_weak_deps=0 --nodocs fontconfig liberation-mono-fonts && \
+      microdnf clean all
 
 RUN mkdir -p /deployments/tmp/import && \
       chown -R 185:0 /deployments/tmp && \

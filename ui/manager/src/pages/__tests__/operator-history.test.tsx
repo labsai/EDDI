@@ -179,10 +179,13 @@ describe("OperatorPage — conversation history", () => {
    */
   it("lists and restores only the caller's own conversations", async () => {
     const mineFlags: Array<string | null> = [];
+    const excludeFlags: Array<string | null> = [];
     server.use(
       http.get("*/conversationstore/conversations", ({ request }) => {
-        const mine = new URL(request.url).searchParams.get("mine");
+        const params = new URL(request.url).searchParams;
+        const mine = params.get("mine");
         mineFlags.push(mine);
+        excludeFlags.push(params.get("excludeGroupMembers"));
         const own = descriptor("conv-own", 1000);
         return HttpResponse.json(mine === "true" ? [own] : [descriptor("conv-other-admin", 9000), own]);
       }),
@@ -203,6 +206,9 @@ describe("OperatorPage — conversation history", () => {
     expect(useOperatorChatStore.getState().conversationId).toBe("conv-own");
     expect(mineFlags.length).toBeGreaterThan(0);
     expect(mineFlags.every((mine) => mine === "true")).toBe(true);
+    // An operator conversation the operator agent held as a team member is not
+    // one of the admin's investigations.
+    expect(excludeFlags.every((flag) => flag === "true")).toBe(true);
   });
 
   /**

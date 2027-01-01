@@ -22,6 +22,7 @@ import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
@@ -46,6 +47,7 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -236,7 +238,7 @@ class RestAgentStoreTest {
             IAgent newer = mock(IAgent.class);
             when(newer.getAgentId()).thenReturn(AGENT_ID);
             when(newer.getAgentVersion()).thenReturn(2);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(newer));
             when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(older, newer));
             when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
 
@@ -1114,7 +1116,8 @@ class RestAgentStoreTest {
         @Test
         @DisplayName("updateAgent checks the legacy unversioned key when no versioned key exists")
         void updateAgent_checksTheLegacyKey() throws Exception {
-            String publicKey = signing.generateKey("default", "someone-else", 1).publicKeyB64();
+            // The legacy key is always Ed25519.
+            String publicKey = signing.generateKey("default", "someone-else", 1, SignatureAlgorithm.ED25519).publicKeyB64();
             var identity = new AgentConfiguration.AgentIdentity();
             identity.setPublicKey(publicKey);
 
@@ -1397,10 +1400,25 @@ class RestAgentStoreTest {
          * key, and answered 500 — with the agent already at the new version and its
          * descriptor left behind, so every later save of it answered 404.
          */
+        /**
+         * A later save's catch-up moved the descriptor between the read and the write.
+         */
+        @Test
+        @DisplayName("hands an overtaken descriptor move to advanceDescriptor, which records it")
+        void anOvertakenDescriptorMoveIsNotAnError() throws Exception {
+            doThrow(new IResourceStore.ResourceModifiedException("moved")).when(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1),
+                    any(), any());
+
+            assertEquals(200, store.createSigningKey(AGENT_ID, 1, null).getStatus());
+
+            verify(documentDescriptorStore).advanceDescriptor(AGENT_ID, URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"),
+                    ChangeKind.UPDATE);
+        }
+
         @Test
         @DisplayName("moves the agent's descriptor to the new version and answers 200, not 201")
         void advancesTheDescriptorAndAnswers200() throws Exception {
-            Response response = store.createSigningKey(AGENT_ID, 1);
+            Response response = store.createSigningKey(AGENT_ID, 1, null);
 
             assertEquals(200, response.getStatus(), "201 makes DocumentDescriptorFilter create a second descriptor");
             verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
@@ -1424,7 +1442,7 @@ class RestAgentStoreTest {
             var atTwo = new DocumentDescriptor();
             when(documentDescriptorStore.readDescriptor(AGENT_ID, 2)).thenReturn(atTwo);
 
-            Response response = store.createSigningKey(AGENT_ID, 2);
+            Response response = store.createSigningKey(AGENT_ID, 2, null);
 
             assertEquals(200, response.getStatus());
             var order = inOrder(documentDescriptorStore, AgentStore);
@@ -1451,7 +1469,7 @@ class RestAgentStoreTest {
             when(AgentStore.getCurrentResourceId(AGENT_ID)).thenAnswer(invocation -> resourceId(AGENT_ID, landed.get() == null ? 1 : 2));
             when(AgentStore.read(AGENT_ID, 2)).thenAnswer(invocation -> landed.get());
 
-            Response response = store.createSigningKey(AGENT_ID, 1);
+            Response response = store.createSigningKey(AGENT_ID, 1, null);
 
             assertEquals(200, response.getStatus());
             assertTrue(response.getLocation().toString().endsWith(AGENT_ID + "?version=2"), response.getLocation().toString());
@@ -1464,7 +1482,7 @@ class RestAgentStoreTest {
         void discardsTheKeyWhenAnAmbiguousWriteDidNotLand() throws Exception {
             when(AgentStore.update(eq(AGENT_ID), eq(1), any(), anyBoolean())).thenThrow(new IllegalStateException("socket closed"));
 
-            var e = assertThrows(IllegalStateException.class, () -> store.createSigningKey(AGENT_ID, 1));
+            var e = assertThrows(IllegalStateException.class, () -> store.createSigningKey(AGENT_ID, 1, null));
 
             assertEquals("socket closed", e.getMessage());
             assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vaultKey(1), "no undeclared private key is left behind");
@@ -1477,7 +1495,7 @@ class RestAgentStoreTest {
             when(AgentStore.getCurrentResourceId(AGENT_ID)).thenReturn(resourceId(AGENT_ID, 1))
                     .thenThrow(new IllegalStateException("store down"));
 
-            assertThrows(IllegalStateException.class, () -> store.createSigningKey(AGENT_ID, 1));
+            assertThrows(IllegalStateException.class, () -> store.createSigningKey(AGENT_ID, 1, null));
 
             assertNotNull(vaultKey(1), "a key left in the vault is swept later; a declared key that is gone breaks signing");
         }
@@ -1494,7 +1512,7 @@ class RestAgentStoreTest {
             identity.setKeys(new ArrayList<>(List.of(AgentPublicKey.createCurrent(1, "k1"), AgentPublicKey.createCurrent(Integer.MAX_VALUE, "kx"))));
             stored.setIdentity(identity);
 
-            var key = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1).getEntity();
+            var key = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, null).getEntity();
 
             assertEquals(2, key.version());
             assertEquals(2, written().getIdentity().signingKeyVersion(), "the new key is the one that signs");
@@ -1507,7 +1525,7 @@ class RestAgentStoreTest {
             identity.setKeys(new ArrayList<>(List.of(AgentPublicKey.createCurrent(AgentPublicKey.MAX_VERSION, "k"))));
             stored.setIdentity(identity);
 
-            var e = assertThrows(WebApplicationException.class, () -> store.createSigningKey(AGENT_ID, 1));
+            var e = assertThrows(WebApplicationException.class, () -> store.createSigningKey(AGENT_ID, 1, null));
 
             assertEquals(409, e.getResponse().getStatus());
             verify(vault, never()).storeIfAbsent(any(), anyString(), any(), any());
@@ -1517,7 +1535,7 @@ class RestAgentStoreTest {
         @Test
         @DisplayName("stores the private key in the vault and appends the public key as a new, compatible version")
         void storesTheVaultEntryAndAppendsThePublicKey() throws Exception {
-            Response response = store.createSigningKey(AGENT_ID, 1);
+            Response response = store.createSigningKey(AGENT_ID, 1, null);
 
             assertEquals(200, response.getStatus());
             assertTrue(response.getLocation().toString().endsWith(AGENT_ID + "?version=2"), response.getLocation().toString());
@@ -1538,7 +1556,7 @@ class RestAgentStoreTest {
             identity.setKeys(new ArrayList<>(List.of(AgentPublicKey.createCurrent(1, "k1"), AgentPublicKey.createCurrent(3, "k3"))));
             stored.setIdentity(identity);
 
-            var key = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1).getEntity();
+            var key = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, null).getEntity();
 
             assertEquals(4, key.version());
             var writtenIdentity = written().getIdentity();
@@ -1555,7 +1573,7 @@ class RestAgentStoreTest {
             stored.setSecurity(security);
             stored.setDescription("kept");
 
-            store.createSigningKey(AGENT_ID, 1);
+            store.createSigningKey(AGENT_ID, 1, null);
 
             assertTrue(written().getSecurity().isSignInterAgentMessages());
             assertEquals("kept", written().getDescription());
@@ -1570,7 +1588,7 @@ class RestAgentStoreTest {
         void refusesAStaleVersionBeforeTouchingTheVault() throws Exception {
             when(AgentStore.getCurrentResourceId(AGENT_ID)).thenReturn(resourceId(AGENT_ID, 3));
 
-            var e = assertThrows(WebApplicationException.class, () -> store.createSigningKey(AGENT_ID, 1));
+            var e = assertThrows(WebApplicationException.class, () -> store.createSigningKey(AGENT_ID, 1, null));
 
             assertEquals(409, e.getResponse().getStatus());
             verify(vault, never()).storeIfAbsent(any(), anyString(), any(), any());
@@ -1583,7 +1601,7 @@ class RestAgentStoreTest {
             when(AgentStore.update(eq(AGENT_ID), eq(1), any(), anyBoolean()))
                     .thenThrow(new IResourceStore.ResourceModifiedException("changed meanwhile"));
 
-            assertThrows(IResourceStore.ResourceModifiedException.class, () -> store.createSigningKey(AGENT_ID, 1));
+            assertThrows(IResourceStore.ResourceModifiedException.class, () -> store.createSigningKey(AGENT_ID, 1, null));
 
             assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vaultKey(1), "no undeclared private key is left behind");
         }
@@ -1594,7 +1612,7 @@ class RestAgentStoreTest {
             doThrow(new ISecretProvider.SecretProviderException("Secrets Vault is not available")).when(vault).storeIfAbsent(any(), anyString(),
                     any(), any());
 
-            var e = assertThrows(WebApplicationException.class, () -> store.createSigningKey(AGENT_ID, 1));
+            var e = assertThrows(WebApplicationException.class, () -> store.createSigningKey(AGENT_ID, 1, null));
 
             assertEquals(503, e.getResponse().getStatus());
             assertTrue(e.getMessage().contains("Secrets Vault is not available"), e.getMessage());
@@ -1608,7 +1626,7 @@ class RestAgentStoreTest {
         @Test
         @DisplayName("is admin only")
         void isAdminOnly() throws Exception {
-            var method = IRestAgentStore.class.getMethod("createSigningKey", String.class, Integer.class);
+            var method = IRestAgentStore.class.getMethod("createSigningKey", String.class, Integer.class, String.class);
 
             assertEquals("/{id}/signing-keys", method.getAnnotation(Path.class).value());
             assertEquals(List.of("eddi-admin"), List.of(method.getAnnotation(RolesAllowed.class).value()));
@@ -1640,7 +1658,7 @@ class RestAgentStoreTest {
             store = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), signing, agentFactory, "default",
                     mock(AgentCascadeService.class), mock(VaultGrantService.class));
-            v1 = signing.generateKey("default", AGENT_ID, 1);
+            v1 = signing.generateKey("default", AGENT_ID, 1, SignatureAlgorithm.ED25519);
             v2 = signing.generateKey("default", AGENT_ID, 2);
             var identity = new AgentConfiguration.AgentIdentity();
             identity.setKeys(new ArrayList<>(List.of(AgentPublicKey.createCurrent(1, v1.publicKeyB64()), AgentPublicKey.createCurrent(2,

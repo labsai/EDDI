@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.ratings.mongo;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.RatingConfig.Scale;
+import ai.labs.eddi.engine.org.OrgCollections;
 import ai.labs.eddi.engine.ratings.IConversationRatingStore;
 import ai.labs.eddi.engine.ratings.RatingStoreSupport;
 import ai.labs.eddi.engine.ratings.RatingStoreSupport.BucketTagCount;
@@ -122,6 +123,20 @@ public class ConversationRatingStore implements IConversationRatingStore {
         // (conversationId) alone is served by the prefix of idx_rating_key.
     }
 
+    /**
+     * Every filter on this store's collection goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /** Every upsert this store runs stamps the bound org (plan §8.1). */
+    private static Bson stampedUpdate(Bson update) {
+        return OrgCollections.stampUpdate(update);
+    }
+
     @Override
     public ConversationRating upsert(ConversationRating rating) {
         Bson filter = and(eq(CONVERSATION_ID, rating.conversationId()), eq(STEP_INDEX, rating.stepIndex()));
@@ -147,7 +162,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
         var options = new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER);
         Document stored;
         try {
-            stored = collection.findOneAndUpdate(filter, update, options);
+            stored = collection.findOneAndUpdate(scoped(filter), stampedUpdate(update), options);
         } catch (MongoException e) {
             if (e.getCode() != DUPLICATE_KEY_ERROR_CODE) {
                 throw e;
@@ -156,14 +171,14 @@ public class ConversationRatingStore implements IConversationRatingStore {
             // row exists now, so this attempt updates it.
             LOGGER.debugf("Concurrent first rating of %s step %d — retrying as an update", sanitize(rating.conversationId()),
                     rating.stepIndex());
-            stored = collection.findOneAndUpdate(filter, update, options);
+            stored = collection.findOneAndUpdate(scoped(filter), stampedUpdate(update), options);
         }
         return toRating(stored);
     }
 
     @Override
     public boolean delete(String conversationId, int stepIndex) {
-        return collection.deleteOne(and(eq(CONVERSATION_ID, conversationId), eq(STEP_INDEX, stepIndex))).getDeletedCount() > 0;
+        return collection.deleteOne(scoped(and(eq(CONVERSATION_ID, conversationId), eq(STEP_INDEX, stepIndex)))).getDeletedCount() > 0;
     }
 
     @Override
@@ -183,7 +198,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
 
     private List<ConversationRating> readByConversation(MongoCollection<Document> from, String conversationId) {
         List<ConversationRating> ratings = new ArrayList<>();
-        for (Document doc : from.find(eq(CONVERSATION_ID, conversationId)).sort(Sorts.ascending(STEP_INDEX))) {
+        for (Document doc : from.find(scoped(eq(CONVERSATION_ID, conversationId))).sort(Sorts.ascending(STEP_INDEX))) {
             ratings.add(toRating(doc));
         }
         return ratings;
@@ -192,7 +207,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
     @Override
     public List<ConversationRating> query(RatingFilter filter, RatingSort sort, int index, int limit) {
         List<ConversationRating> ratings = new ArrayList<>();
-        for (Document doc : collection.find(toBson(filter)).sort(sortOf(sort)).skip(Math.max(0, index)).limit(Math.max(0, limit))) {
+        for (Document doc : collection.find(scoped(toBson(filter))).sort(sortOf(sort)).skip(Math.max(0, index)).limit(Math.max(0, limit))) {
             ratings.add(toRating(doc));
         }
         return ratings;
@@ -200,7 +215,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
 
     @Override
     public long count(RatingFilter filter) {
-        return collection.countDocuments(toBson(filter));
+        return collection.countDocuments(scoped(toBson(filter)));
     }
 
     @Override
@@ -208,7 +223,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
         if (maxRows <= 0) {
             return;
         }
-        try (MongoCursor<Document> cursor = collection.find(toBson(filter)).sort(sortOf(RatingSort.NEWEST)).limit(maxRows)
+        try (MongoCursor<Document> cursor = collection.find(scoped(toBson(filter))).sort(sortOf(RatingSort.NEWEST)).limit(maxRows)
                 .batchSize(1000).iterator()) {
             while (cursor.hasNext()) {
                 sink.accept(toRating(cursor.next()));
@@ -231,11 +246,10 @@ public class ConversationRatingStore implements IConversationRatingStore {
             group.append("s" + star, countIf(scaleAndScore(Scale.FIVE_STAR, star)));
         }
 
-        List<Bson> pipeline = List.of(new Document("$match", match), new Document("$group", group));
         Map<String, List<TagCount>> tags = topTags(match, bucket);
 
         List<RatingSummary> buckets = new ArrayList<>();
-        for (Document row : collection.aggregate(pipeline)) {
+        for (Document row : collection.aggregate(List.of(new Document("$match", scoped(match)), new Document("$group", group)))) {
             String key = groupBy == RatingGroupBy.NONE ? RatingGroupBy.ALL_BUCKET : String.valueOf(row.get(ID));
             long[] stars = new long[5];
             for (int star = 1; star <= 5; star++) {
@@ -250,9 +264,9 @@ public class ConversationRatingStore implements IConversationRatingStore {
 
     private Map<String, List<TagCount>> topTags(Bson match, Object bucket) {
         Document group = new Document(ID, new Document("b", bucket).append("t", "$" + TAGS)).append("n", new Document("$sum", 1));
-        List<Bson> pipeline = List.of(new Document("$match", match), new Document("$unwind", "$" + TAGS), new Document("$group", group));
         List<BucketTagCount> rows = new ArrayList<>();
-        for (Document row : collection.aggregate(pipeline)) {
+        for (Document row : collection
+                .aggregate(List.of(new Document("$match", scoped(match)), new Document("$unwind", "$" + TAGS), new Document("$group", group)))) {
             Document id = row.get(ID, Document.class);
             Object b = id.get("b");
             rows.add(new BucketTagCount(b == null ? RatingGroupBy.ALL_BUCKET : String.valueOf(b), id.getString("t"), longOf(row, "n")));
@@ -266,7 +280,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
         if (userId == null || maxRows <= 0) {
             return ratings;
         }
-        for (Document doc : collection.find(eq(USER_ID, userId)).sort(sortOf(RatingSort.NEWEST)).limit(maxRows)) {
+        for (Document doc : collection.find(scoped(eq(USER_ID, userId))).sort(sortOf(RatingSort.NEWEST)).limit(maxRows)) {
             ratings.add(toRating(doc));
         }
         return ratings;
@@ -277,7 +291,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
         if (userId == null) {
             return 0;
         }
-        return collection.deleteMany(eq(USER_ID, userId)).getDeletedCount();
+        return collection.deleteMany(scoped(eq(USER_ID, userId))).getDeletedCount();
     }
 
     @Override
@@ -287,7 +301,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
         }
         // From the primary: alert work checks with this read whether a rating was
         // erased meanwhile, and a lagging secondary would still return it.
-        Document doc = collection.withReadPreference(ReadPreference.primary()).find(eq(ID, new ObjectId(id))).first();
+        Document doc = collection.withReadPreference(ReadPreference.primary()).find(scoped(eq(ID, new ObjectId(id)))).first();
         return doc == null ? Optional.empty() : Optional.of(toRating(doc));
     }
 
@@ -303,7 +317,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
                 set(REVIEWED_BY, reviewedBy),
                 set(REVIEWED_AT, reviewedAt == null ? null : Date.from(reviewedAt)),
                 set(REVIEW_NOTE, reviewNote));
-        Document doc = collection.findOneAndUpdate(filter, update, new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+        Document doc = collection.findOneAndUpdate(scoped(filter), update, new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
         return doc == null ? Optional.empty() : Optional.of(toRating(doc));
     }
 
@@ -311,7 +325,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
     public long markReviewed(RatingFilter filter, String reviewedBy, Instant reviewedAt) {
         Bson update = combine(set(REVIEW_STATUS, ReviewStatus.REVIEWED.name()), set(REVIEWED_BY, reviewedBy),
                 set(REVIEWED_AT, Date.from(reviewedAt)));
-        return collection.updateMany(and(toBson(filter), eq(REVIEW_STATUS, ReviewStatus.NEW.name())), update).getModifiedCount();
+        return collection.updateMany(scoped(and(toBson(filter), eq(REVIEW_STATUS, ReviewStatus.NEW.name()))), update).getModifiedCount();
     }
 
     @Override
@@ -319,7 +333,7 @@ public class ConversationRatingStore implements IConversationRatingStore {
         if (reviewer == null) {
             return 0;
         }
-        return collection.updateMany(eq(REVIEWED_BY, reviewer), set(REVIEWED_BY, null)).getModifiedCount();
+        return collection.updateMany(scoped(eq(REVIEWED_BY, reviewer)), set(REVIEWED_BY, null)).getModifiedCount();
     }
 
     // --- helpers ---

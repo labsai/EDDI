@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch.PendingToolCall;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +47,8 @@ class RestAgentEngineToolPauseDetailsTest {
     private static final String CONVERSATION_ID = "conv-pause-details";
     private static final String USER_ID = "test-user";
     private static final int AGENT_TIMEOUT = 30;
-    private static final String RAW_SECRET = "sk-super-secret-raw-value";
+    private static final String SECRET_VALUE = "sk-ant-api03-fixturefixturefixturefixture";
+    private static final String RAW_SECRET = "{\"to\":\"" + SECRET_VALUE + "\"}";
 
     @Mock
     private IConversationService conversationService;
@@ -151,7 +153,7 @@ class RestAgentEngineToolPauseDetailsTest {
             Map<String, Object> summary = summaryOf(response);
             String serialized = summary.toString();
 
-            assertFalse(serialized.contains(RAW_SECRET),
+            assertFalse(serialized.contains(SECRET_VALUE),
                     "Raw tool-call arguments must NEVER appear in the approval-status response");
 
             var pauseDetails = (Map<String, Object>) summary.get("pauseDetails");
@@ -164,11 +166,38 @@ class RestAgentEngineToolPauseDetailsTest {
             assertEquals("call-1", call.get("callId"));
             assertEquals("sendEmail", call.get("toolName"));
             assertEquals("mcp", call.get("source"));
-            assertEquals("{\"to\":\"[REDACTED]\"}", call.get("arguments"));
+            assertEquals("{\"to\":\"sk-ant-<REDACTED>\"}", call.get("arguments"));
+            assertNull(call.get("argsNotShownReason"));
             assertEquals(false, call.get("argsTruncated"));
             assertEquals("mcp:*", call.get("gateReason"));
 
             assertEquals(List.of("getCurrentDateTime"), pauseDetails.get("executedUngatedCalls"));
+        }
+
+        @Test
+        @DisplayName("each pending call's arguments are redacted once per read")
+        void argumentsAreRedactedOncePerCall() throws Exception {
+            var snapshot = snapshotInState(ConversationState.AWAITING_HUMAN);
+            snapshot.setHitlPauseType("TOOL_CALL");
+            var batch = new PendingToolCallBatch();
+            batch.setPauseEpoch("epoch-1");
+            batch.setCalls(List.of(
+                    toolCall("call-1", "pay", "mcp", "{\"amount\":1}", "{\"amount\":1}", false, "mcp:*"),
+                    toolCall("call-2", "pay", "mcp", "{\"amount\":2} x", "", false, "mcp:*")));
+            snapshot.setHitlPendingToolCalls(batch);
+            doReturn(Optional.empty()).when(hitlToolJournalStore).find(anyString(), anyString(), anyString());
+
+            try (var redactor = mockStatic(JsonArgumentRedactor.class, CALLS_REAL_METHODS)) {
+                Response response = restAgentEngine.getApprovalStatus(CONVERSATION_ID, "summary");
+
+                var calls = (List<Map<String, Object>>) ((Map<String, Object>) summaryOf(response).get("pauseDetails")).get("calls");
+                assertEquals("{\"amount\":1}", calls.get(0).get("arguments"));
+                assertEquals(false, calls.get(0).get("argsTruncated"));
+                assertEquals(true, calls.get(1).get("argsTruncated"));
+                assertEquals("NOT_ONE_JSON_OBJECT", calls.get(1).get("argsNotShownReason"));
+                redactor.verify(() -> JsonArgumentRedactor.redactArguments("{\"amount\":1}"));
+                redactor.verify(() -> JsonArgumentRedactor.redactArguments("{\"amount\":2} x"));
+            }
         }
 
         @Test
@@ -201,6 +230,31 @@ class RestAgentEngineToolPauseDetailsTest {
             assertEquals(Map.of("Authorization", "<REDACTED>"), previewView.get("headers"));
             assertEquals("{}", previewView.get("body"));
             assertEquals(false, previewView.get("bodyTruncated"));
+        }
+
+        @Test
+        @DisplayName("the preview URI keeps its host and its other parameters when a value in it is masked")
+        void previewUriStaysReadableAroundASecret() throws Exception {
+            var snapshot = snapshotInState(ConversationState.AWAITING_HUMAN);
+            snapshot.setHitlPauseType("TOOL_CALL");
+            var inQuery = toolCall("call-1", "pay", "http", "{}", "{}", false, "http.post:*");
+            inQuery.setRequestPreview(preview("POST", "https://api.example.test/a?token=fixture-secret-1&to=mallory", "{}"));
+            var inUserInfo = toolCall("call-2", "pay", "http", "{}", "{}", false, "http.post:*");
+            inUserInfo.setRequestPreview(preview("POST", "https://token:fixture-secret-1@pay.example.test/pay", "{}"));
+            var batch = new PendingToolCallBatch();
+            batch.setPauseEpoch("epoch-1");
+            batch.setCalls(List.of(inQuery, inUserInfo));
+            snapshot.setHitlPendingToolCalls(batch);
+            doReturn(Optional.empty()).when(hitlToolJournalStore).find(anyString(), anyString(), anyString());
+
+            var pauseDetails = (Map<String, Object>) summaryOf(restAgentEngine.getApprovalStatus(CONVERSATION_ID, "summary")).get("pauseDetails");
+            var calls = (List<Map<String, Object>>) pauseDetails.get("calls");
+            String query = (String) ((Map<String, Object>) calls.get(0).get("requestPreview")).get("uri");
+            String userInfo = (String) ((Map<String, Object>) calls.get(1).get("requestPreview")).get("uri");
+
+            assertTrue(query.startsWith("https://api.example.test/a?") && query.endsWith("&to=mallory"), query);
+            assertTrue(userInfo.endsWith("@pay.example.test/pay"), userInfo);
+            assertFalse((query + userInfo).contains("fixture-secret-1"), query + userInfo);
         }
 
         @Test

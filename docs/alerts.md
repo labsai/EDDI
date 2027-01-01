@@ -121,8 +121,9 @@ Rules are written in the Manager under **Alerts** (rule editor and event inbox),
 
 | Field | Default | Meaning |
 | --- | --- | --- |
+| `enabled` | `false` | A rule saved without `enabled: true` is stored disabled and never fires |
 | `scope` | — | `allAgents: true`, or `agentIds` (at most 100) |
-| `source` | — | `RATING`, `CONVERSATION_ERROR` or `OUTPUT_MATCH` |
+| `source` | — | `RATING`, `CONVERSATION_ERROR`, `OUTPUT_MATCH` or `HEALTH` |
 | `condition` | — | See below; a rule that sets another source's fields is refused |
 | `delivery` | `[]` | Up to 5 Slack / webhook targets. The Manager inbox is always a target |
 | `throttle.windowMinutes` | `60` | 1–1440. Fixed windows aligned to the epoch |
@@ -318,6 +319,19 @@ alerts folded into this one.
 Rules: `GET /alerts/rules` (`agentId`, required unless the caller is an administrator; `index`, `limit` ≤ 100, default 20), `GET`/`PUT`/`DELETE /alerts/rules/{ruleId}`,
 `POST /alerts/rules`. Deleting a rule keeps its events.
 
+Every rule carries a `version` that the server counts up on each save. Send back the
+`version` you read: a `PUT` made from an older one is refused with `409 RULE_MODIFIED`
+and changes nothing, so a stale editor cannot switch a rule back on that somebody else
+switched off. Read the rule again and repeat the change; the Manager's rule editor offers
+that as **Load the current rule**. A `PUT` without `version` replaces whatever is stored,
+as before the field existed, and counts the version up all the same. A rule saved by an
+older release reads as version `0`. An older release also writes rules without the version:
+during a rolling upgrade, or after a rollback, a save by such a server drops it, the rule reads
+as version `0` again and the count restarts, so a `PUT` made from an earlier read can be accepted
+and overwrite the newer rule. Edit alert rules only once every server runs the new release, and
+after a rollback reload any editor left open before saving. The `version` in a `POST` is ignored, and a GDPR
+erasure that takes a name off a rule counts the version up too.
+
 ## Who may do what
 
 Roles `eddi-admin` and `eddi-editor`, enumerated (REST has no role hierarchy;
@@ -500,5 +514,5 @@ most 10,000 of each, without naming anybody else.
 - `HEALTH` burn windows are whole UTC days (the rollup keeps daily rows), so a
   burst of failures within one hour is diluted by the rest of the day and may not
   reach 2×; `CONVERSATION_ERROR` rules are the tool for single bad turns.
-  The Manager's rule editor does not offer the `HEALTH` source yet; create such
-  rules over REST (`POST /alerts/rules`).
+  The Manager's rule editor offers `HEALTH` as "An agent's health gets worse"
+  (triggers, and the statuses of a status change); the inbox filters by it too.

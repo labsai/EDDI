@@ -142,7 +142,7 @@ function TemplateCard({
         {/* Footer */}
         <div className="flex items-center justify-between pt-3 border-t border-border/50">
           <span className="text-xs text-muted-foreground">
-            {t("Workforce.onboarding.advisorSlots", "{{count}} advisor slots", {
+            {t("Workforce.onboarding.advisorSlots", "{{count}} member slots", {
               count: template.roles.length,
             })}
           </span>
@@ -220,7 +220,7 @@ function DeployAgentBanner() {
         <p className="text-xs text-muted-foreground mt-0.5">
           {t(
             "Workforce.onboarding.deployFirstDesc",
-            "Agents are the experts that power your task forces. Create one to begin.",
+            "Agent teams are made of agents. Create one to begin.",
           )}
         </p>
       </div>
@@ -276,7 +276,7 @@ function OnboardingHero() {
         <p className="text-muted-foreground text-base md:text-lg max-w-xl ms-auto me-auto leading-relaxed">
           {t(
             "Workforce.onboarding.subtitle",
-            "Assemble specialized AI agents into collaborative teams that debate, analyze, and solve complex challenges together.",
+            "Bring specialized AI agents together in agent teams that debate, analyze, and solve complex problems.",
           )}
         </p>
       </section>
@@ -299,7 +299,7 @@ function OnboardingHero() {
             title={t("Workforce.onboarding.step1Title", "Deploy Agents")}
             description={t(
               "Workforce.onboarding.step1Desc",
-              "Create AI experts with unique skills, knowledge, and personality.",
+              "Create AI agents with unique skills, knowledge, and personality.",
             )}
             delay="80ms"
             highlight={!hasAgents}
@@ -333,7 +333,7 @@ function OnboardingHero() {
             icon={<Users className="h-6 w-6" />}
             title={t(
               "Workforce.onboarding.step2Title",
-              "Assemble a Task Force",
+              "Build an agent team",
             )}
             description={t(
               "Workforce.onboarding.step2Desc",
@@ -409,7 +409,7 @@ function OnboardingHero() {
               <Users className="h-5 w-5" />
               {t(
                 "Workforce.onboarding.assembleNow",
-                "Assemble Your First Task Force",
+                "Create your first agent team",
               )}
             </Link>
           </Button>

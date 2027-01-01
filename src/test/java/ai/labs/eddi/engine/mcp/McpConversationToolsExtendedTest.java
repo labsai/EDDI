@@ -255,6 +255,33 @@ class McpConversationToolsExtendedTest {
         assertTrue(result.contains("Agent not found"));
     }
 
+    /**
+     * rt681 llm F2: the REST proxy wraps the store's undeclared
+     * ResourceNotFoundException, so an unknown id was answered INTERNAL with an
+     * ERROR stack trace instead of NOT_FOUND.
+     */
+    @Test
+    void getAgent_unknownId_wrappedNotFound_answersNotFound() {
+        when(agentStore.getCurrentVersion(AGENT_ID))
+                .thenThrow(new RuntimeException("Error invoking subclass method", new ResourceNotFoundException("No document found for id")));
+
+        String result = tools.getAgent(AGENT_ID, null);
+
+        assertTrue(result.contains("\"error\":\"Agent not found: " + AGENT_ID + "\""), result);
+        assertTrue(result.contains("\"errorCode\":\"NOT_FOUND\""), result);
+        assertFalse(result.contains("INTERNAL"), result);
+    }
+
+    @Test
+    void getAgent_unknownVersion_answersNotFoundWithTheVersion() {
+        when(agentStore.readAgent(AGENT_ID, 7)).thenThrow(new RuntimeException(new ResourceNotFoundException("No document found")));
+
+        String result = tools.getAgent(AGENT_ID, 7);
+
+        assertTrue(result.contains("Agent not found: " + AGENT_ID + " version 7"), result);
+        assertTrue(result.contains("NOT_FOUND"), result);
+    }
+
     @Test
     void getAgent_descriptorReadFails_stillReturnsConfig() throws IOException {
         var config = new AgentConfiguration();

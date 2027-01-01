@@ -235,6 +235,26 @@ class ConversationOutputExtractorTest {
     // --- Multiple outputs: always uses the LAST one ---
 
     @Test
+    void extractResponseWithoutNarration_dropsOnlyTheRecordedItems() {
+        var output = new ConversationOutput();
+        output.put("output", List.of("I'll call refund_order for order 4711", "Your request was noted", Map.of("text", "Done")));
+        output.put("hitl:narration", List.of(0L));
+        var snapshot = snapshotWith(output);
+
+        assertEquals("Your request was noted\nDone", ConversationOutputExtractor.extractResponseWithoutNarration(snapshot));
+        assertEquals("I'll call refund_order for order 4711\nYour request was noted\nDone", ConversationOutputExtractor.extractResponse(snapshot));
+    }
+
+    @Test
+    void extractResponseWithoutNarration_withoutARecord_isTheWholeText() {
+        var output = new ConversationOutput();
+        output.put("output", List.of("Hello", "World"));
+
+        assertEquals("Hello\nWorld", ConversationOutputExtractor.extractResponseWithoutNarration(snapshotWith(output)));
+        assertNull(ConversationOutputExtractor.extractResponseWithoutNarration(null));
+    }
+
+    @Test
     void extractResponse_multipleOutputs_usesLast() {
         var first = new ConversationOutput();
         first.put("output", List.of("First output"));

@@ -27,7 +27,12 @@ public enum ShareReason {
     /** An MCP client attaches a file to a conversation it drives. */
     MCP,
     /** A nested group passes its parent discussion's files on. */
-    NESTED_GROUP;
+    NESTED_GROUP,
+    /**
+     * An agent starts a group discussion with files of its own conversation
+     * ({@code delegate_to_group}).
+     */
+    GROUP_DELEGATION;
 
     /** The metric tag value: the name in lower case. */
     public String tag() {

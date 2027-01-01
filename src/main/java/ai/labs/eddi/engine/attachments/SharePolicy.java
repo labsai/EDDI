@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 
@@ -40,10 +41,14 @@ import java.util.stream.Collectors;
  *            the sharing task's split configuration: a part named by unit
  *            ({@code report.pdf#u3}) is resolved to pages under it before it is
  *            shared. {@code null} is replaced by {@link SplitConfig#defaults()}
+ * @param time
+ *            what the sharing turn leaves for reading a document whose
+ *            structure is not known yet; {@code null} is
+ *            {@link ReadTime#NO_TURN}
  * @since 6.7.0
  */
 public record SharePolicy(int maxFilesPerShare, int maxSharesPerTurn, int maxDepth, int currentDepth,
-        Set<String> allowedMimeTypes, TurnCounter sharesThisTurn, SplitConfig split) {
+        Set<String> allowedMimeTypes, TurnCounter sharesThisTurn, SplitConfig split, ReadTime time) {
 
     public SharePolicy {
         allowedMimeTypes = allowedMimeTypes == null
@@ -58,12 +63,21 @@ public record SharePolicy(int maxFilesPerShare, int maxSharesPerTurn, int maxDep
         if (split == null) {
             split = SplitConfig.defaults();
         }
+        if (time == null) {
+            time = ReadTime.NO_TURN;
+        }
+    }
+
+    /** A policy of no turn. */
+    public SharePolicy(int maxFilesPerShare, int maxSharesPerTurn, int maxDepth, int currentDepth, Set<String> allowedMimeTypes,
+            TurnCounter sharesThisTurn, SplitConfig split) {
+        this(maxFilesPerShare, maxSharesPerTurn, maxDepth, currentDepth, allowedMimeTypes, sharesThisTurn, split, null);
     }
 
     /** A policy with the default split configuration. */
     public SharePolicy(int maxFilesPerShare, int maxSharesPerTurn, int maxDepth, int currentDepth, Set<String> allowedMimeTypes,
             TurnCounter sharesThisTurn) {
-        this(maxFilesPerShare, maxSharesPerTurn, maxDepth, currentDepth, allowedMimeTypes, sharesThisTurn, null);
+        this(maxFilesPerShare, maxSharesPerTurn, maxDepth, currentDepth, allowedMimeTypes, sharesThisTurn, null, null);
     }
 
     /** Whether {@code mimeType} may be shared under this policy. */

@@ -205,6 +205,8 @@ export function WorkforceLayout() {
                 collapsed={false}
                 onToggle={closeDrawer}
                 onClose={closeDrawer}
+                // No focus restore to the menu button: the composer takes it.
+                onNewChat={() => setDrawerOpen(false)}
               />
             </div>
           </>

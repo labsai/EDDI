@@ -293,7 +293,8 @@ class IngestionRetrievalRoundTripTest {
         pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
         assertTrue(retrieve("paid leave").contains("30 days"));
 
-        pipeline.forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), stored.fileId());
+        pipeline.forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), stored.fileId(),
+                pipeline.claimForMaintenance(KB_RESOURCE_ID, uploadSource()).orElseThrow());
 
         // Not at the next run: a source with no cron has no next run, and the
         // operator was told the document was gone. Null is the honest answer once

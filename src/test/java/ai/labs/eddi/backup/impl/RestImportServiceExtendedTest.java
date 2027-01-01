@@ -1220,6 +1220,48 @@ class RestImportServiceExtendedTest {
             assertEquals("Local name", existing.getName(), "nothing to take from the archive, so the local name stays");
             assertEquals(URI.create("eddi://ai.labs.agent/agentstore/agents/" + localId + "?version=2"), existing.getResource());
         }
+
+        @Test
+        @DisplayName("a newer save's descriptor is left alone, and the merged version is recorded")
+        void newerDescriptorIsNotTakenBack(@TempDir Path archive) throws Exception {
+            String localId = "ccdd11112222333344445555";
+            // Lagging when the import first looks, moved to version 4 by a save after that.
+            when(documentDescriptorStore.getCurrentResourceId(localId)).thenReturn(testResourceId(localId, 1), testResourceId(localId, 4));
+            var newer = new DocumentDescriptor();
+            URI newest = URI.create("eddi://ai.labs.agent/agentstore/agents/" + localId + "?version=4");
+            newer.setResource(newest);
+            when(documentDescriptorStore.readDescriptor(localId, 4)).thenReturn(newer);
+            URI merged = URI.create("eddi://ai.labs.agent/agentstore/agents/" + localId + "?version=3");
+
+            updateDescriptor(archive, merged);
+
+            assertEquals(newest, newer.getResource());
+            verify(documentDescriptorStore, never()).setDescriptor(any(), any(), any(), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(any(), any(), any(), any());
+            verify(documentDescriptorStore).recordChange(merged, ChangeKind.IMPORT);
+        }
+
+        @Test
+        @DisplayName("a merged version a later save's catch-up filled in is recorded")
+        void filledInVersionIsRecorded(@TempDir Path archive) throws Exception {
+            String localId = "ccdd11112222333344445555";
+            when(documentDescriptorStore.getCurrentResourceId(localId)).thenReturn(testResourceId(localId, 3));
+            URI merged = URI.create("eddi://ai.labs.agent/agentstore/agents/" + localId + "?version=3");
+            var filledIn = new DocumentDescriptor();
+            filledIn.setResource(merged);
+            when(documentDescriptorStore.readDescriptor(localId, 3)).thenReturn(filledIn);
+
+            updateDescriptor(archive, merged);
+
+            verify(documentDescriptorStore).setDescriptor(eq(localId), eq(3), same(filledIn), eq(ChangeKind.NONE));
+            verify(documentDescriptorStore).recordChange(merged, ChangeKind.IMPORT);
+        }
+
+        private void updateDescriptor(Path archive, URI merged) throws Exception {
+            Method update = RestImportService.class.getDeclaredMethod("updateDocumentDescriptor", Path.class, URI.class, URI.class);
+            update.setAccessible(true);
+            update.invoke(importService, archive, URI.create("eddi://ai.labs.agent/agentstore/agents/aabb11112222333344445555?version=1"), merged);
+        }
     }
 
     // ==================== Test Helpers ====================

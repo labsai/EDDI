@@ -80,7 +80,7 @@ patches:
         path: /data/EDDI_CLUSTER_DEGRADED_TURNS
         value: "reject"
       # A terminating pod lets its running turns finish (65 s), inside the
-      # 75 s termination grace set below.
+      # 80 s termination grace set below.
       - op: add
         path: /data/EDDI_SHUTDOWN_DRAIN_TIMEOUT_SECONDS
         value: "65"
@@ -102,10 +102,11 @@ patches:
             maxUnavailable: 0
       - op: replace
         path: /spec/template/spec/terminationGracePeriodSeconds
-        value: 75
+        value: 80
       # Requests the endpoint controller has not yet steered away are still
       # served while the pod leaves the Service (5 s), then SIGTERM drains it:
-      # 5 s + 3 s readiness grace + 65 s drain fit the 75 s grace.
+      # 5 s + 3 s readiness grace + 65 s drain + 1 s for open responses, and 6 s
+      # for the rest of the shutdown (the final audit flush), fit the 80 s grace.
       - op: add
         path: /spec/template/spec/containers/0/lifecycle
         value:

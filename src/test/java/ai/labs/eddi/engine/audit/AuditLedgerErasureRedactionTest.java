@@ -27,7 +27,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * GDPR Art. 17 erasure of the audit ledger: the erased user's recorded content
@@ -133,6 +132,45 @@ class AuditLedgerErasureRedactionTest {
             assertFalse(containsSsn(row), "drained after the erasure, so it must land redacted: " + row);
             assertEquals(AuditVerificationStatus.VALID, ledger.verifyEntry(row));
         }
+    }
+
+    /**
+     * m01-1: re-signing a queued entry while redacting it for an erasure could
+     * throw (a signing agent's key unreadable), and the throw escaped the drain
+     * loop: the batch in hand was lost unrecorded and, from the scheduler, every
+     * later flush was cancelled. The entry now lands redacted and unsealed, and
+     * flushing goes on.
+     */
+    @Test
+    @DisplayName("an entry that cannot be re-signed on drain still lands redacted, and later flushes still run")
+    void drainSurvivesAResealFailure() {
+        // A signed entry of the user, as it sits in the queue when the drain reaches
+        // it.
+        submitAndStore(1);
+        AuditEntry signed = store.rows().getFirst();
+        assertNotNull(signed.hmac(), "the fixture must be a signed entry, or the re-sign path is never reached");
+        ledger.eraseUser(USER);
+        AuditLedgerService failing = spy(ledger);
+        doThrow(new IllegalStateException("signing key unreadable")).when(failing).reseal(any(), any());
+
+        AuditEntry drained = assertDoesNotThrow(() -> failing.pseudonymiseOnDrain(signed));
+
+        assertFalse(containsSsn(drained), "it lands redacted, never raw: " + drained);
+        assertNotEquals(USER, drained.userId());
+
+        // And the writer keeps writing.
+        int stored = store.rows().size();
+        failing.submit(turn("someone-else", 1));
+        failing.flush();
+        assertEquals(stored + 1, store.rows().size(), "the next flush still writes");
+    }
+
+    @Test
+    @DisplayName("the scheduled flush survives a failure instead of cancelling every later run")
+    void scheduledFlushIsGuarded() {
+        AuditLedgerService failing = spy(ledger);
+        doThrow(new IllegalStateException("boom")).when(failing).flush();
+        assertDoesNotThrow(failing::flushGuarded);
     }
 
     @Test
@@ -446,7 +484,7 @@ class AuditLedgerErasureRedactionTest {
         AuditEntry signed = store.rows().getFirst();
         ledger.markUserErased(USER);
         var failing = spy(ledger);
-        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any());
+        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any(), any());
 
         assertThrows(IllegalStateException.class, () -> failing.pseudonymiseIfErased(signed, true));
 
@@ -454,5 +492,43 @@ class AuditLedgerErasureRedactionTest {
         var result = ledger.eraseUser(USER);
         assertEquals(1, result.redacted(), "the failed preparation is not reported as a redaction");
         assertEquals(1, result.resealed());
+    }
+
+    @Test
+    @DisplayName("on the drain the same failure lands the entry redacted and unsealed, counted as kept unverified")
+    void onTheDrainAFailedResigningIsCountedAsKeptUnverified() {
+        ledger.submit(turn(USER, 0));
+        ledger.flush();
+        AuditEntry signed = store.rows().getFirst();
+        ledger.markUserErased(USER);
+        var failing = spy(ledger);
+        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any(), any());
+
+        AuditEntry drained = failing.pseudonymiseOnDrain(signed);
+        assertFalse(containsSsn(drained), "it lands redacted: " + drained);
+
+        // the spy shares the ledger's counters
+        var result = ledger.eraseUser(USER);
+        assertEquals(2, result.redacted(), "the stored row, and the queued entry that landed unsealed");
+        assertEquals(1, result.resealed(), "the re-signing that failed is not reported as one");
+        assertEquals(1, result.keptUnverified());
+    }
+
+    @Test
+    @DisplayName("a flush whose re-signing fails still stores the whole batch, the erased user's entry redacted")
+    void aFlushWhoseResigningFailsKeepsItsBatch() {
+        ledger.submit(turn("someone-else", 0)); // polled first: lost with the batch when the next one threw
+        ledger.submit(turn(USER, 1));
+        ledger.markUserErased(USER);
+        var failing = spy(ledger);
+        doThrow(new IllegalStateException("agent key store unreadable")).when(failing).reseal(any(), any());
+
+        assertDoesNotThrow(failing::flush);
+
+        assertEquals(2, store.rows().size(), "neither entry of the batch is lost");
+        List<AuditEntry> erased = store.rows().stream().filter(row -> !"someone-else".equals(row.userId())).toList();
+        assertEquals(1, erased.size());
+        assertFalse(containsSsn(erased.getFirst()), "the erased user's entry lands redacted");
+        assertNotEquals(USER, erased.getFirst().userId(), "under the pseudonym");
     }
 }

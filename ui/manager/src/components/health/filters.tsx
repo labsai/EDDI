@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { HEALTH_ORIGINS, HEALTH_PERIODS, type HealthPeriod } from "@eddi/app-kit/lib/api/health";
-import { Button } from "./deps";
-import { enumLabel, formatDays, periodDays, selectClass, versionOptions } from "./format";
+import { ChevronDown } from "lucide-react";
+import { HEALTH_ORIGINS, type HealthPeriod } from "@eddi/app-kit/lib/api/health";
+import { enumLabel, selectClass, versionOptions } from "./format";
+import { PeriodToggle } from "./period-toggle";
 
 export interface HealthFilterState {
   period: HealthPeriod;
@@ -54,23 +55,7 @@ export function HealthFilters({
 
   return (
     <div className="flex flex-wrap items-center gap-3" data-testid="health-filters">
-      <div role="group" aria-label={t("health.filters.period", "Period")} className="inline-flex overflow-hidden rounded-lg border border-input">
-        {HEALTH_PERIODS.map((p) => (
-          <Button
-            key={p}
-            type="button"
-            size="sm"
-            variant={value.period === p ? "primary" : "ghost"}
-            aria-pressed={value.period === p}
-            onClick={() => onChange({ ...value, period: p })}
-            // A segment of the group: the group draws the border and the rounding.
-            className="h-auto rounded-none px-3 py-1 shadow-none hover:shadow-none active:scale-100"
-            data-testid={`health-period-${p}`}
-          >
-            {formatDays(periodDays(p))}
-          </Button>
-        ))}
-      </div>
+      <PeriodToggle value={value.period} onChange={(period) => onChange({ ...value, period })} />
 
       <label htmlFor={versionId} className="flex items-center gap-1.5 text-xs text-muted-foreground">
         {t("health.filters.version", "Version")}
@@ -91,11 +76,13 @@ export function HealthFilters({
         </select>
       </label>
 
-      <details ref={originsRef} className="relative text-xs">
-        <summary className="cursor-pointer rounded-lg border border-input px-2 py-1.5 text-muted-foreground hover:bg-secondary" data-testid="health-origin-filter">
+      <details ref={originsRef} className="group relative text-xs">
+        {/* list-none hides the browser's triangle marker; the chevron replaces it and turns while open. */}
+        <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-lg border border-input bg-background px-2.5 text-muted-foreground hover:bg-secondary [&::-webkit-details-marker]:hidden group-open:text-foreground" data-testid="health-origin-filter">
           {value.origins.length === 0
             ? t("health.filters.originsDefault", "Origins: default")
             : t("health.filters.originsCount", { count: value.origins.length, defaultValue: "Origins: {{count}} selected" })}
+          <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
         </summary>
         <ul className="absolute z-10 mt-1 max-h-64 w-52 overflow-auto rounded-lg border border-border bg-popover p-2 shadow-lg">
           {HEALTH_ORIGINS.map((o) => (

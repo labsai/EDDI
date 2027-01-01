@@ -98,8 +98,8 @@ public class PersistenceModule {
     }
 
     /**
-     * Closes the client when the CDI container shuts down — AFTER every
-     * {@code ShutdownEvent} observer has returned, so the graceful drain
+     * Closes the client when the CDI container shuts down — AFTER every shutdown
+     * event observer has returned, so the graceful drain
      * ({@code GracefulShutdownService}) still has a database to finish its turns
      * against.
      * <p>

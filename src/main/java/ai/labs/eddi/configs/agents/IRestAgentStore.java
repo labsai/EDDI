@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.IRestVersionInfo;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest;
 import ai.labs.eddi.configs.agents.model.AgentCascadeResult;
@@ -104,6 +105,38 @@ public interface IRestAgentStore extends IRestVersionInfo {
                                  @Parameter(name = "version", required = true, example = "1")
                                  @QueryParam("version") Integer version);
 
+    @GET
+    @Path("/{id}/personal-accounts")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(operationId = "readAgentPersonalAccountUse", description = "Whether this agent version acts with people's own "
+            + "accounts and may: the PER_USER and CALLER_SUPPLIED connections its configuration names, and the agent and workflow "
+            + "versions that were not saved by an author role (eddi.caller-identity.author-roles). With needsApproval true, calls "
+            + "with those connections are refused until the version is approved, except a PER_USER one for the person who saved "
+            + "the agent version and its workflows. alsoForwardsSignInToken says that the agent also forwards the caller's "
+            + "sign-in token, which the same approval releases. mayApprove says whether the caller holds a role that approves. "
+            + "Needs edit access to the agent.")
+    PersonalAccountAgents.Assessment readPersonalAccountUse(@PathParam("id") String id,
+                                                            @Parameter(name = "version", required = true, example = "1")
+                                                            @QueryParam("version") Integer version);
+
+    @POST
+    @Path("/{id}/personal-accounts/approval")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(operationId = "approveAgentPersonalAccountUse", description = "Approves one agent version to act with people's own "
+            + "accounts (PER_USER and CALLER_SUPPLIED connections). The caller vouches for everything the agent runs — every call, "
+            + "and where each one sends its data — so it takes an author role (eddi.caller-identity.author-roles, default "
+            + "eddi-admin). Nothing is changed in place: each of the agent's workflows that no author saved is saved again "
+            + "unchanged as a new version, and the agent is saved as a new version that uses them. The answer names the approved "
+            + "version, which is not deployed by this call. Everything is read and checked before anything is written: the "
+            + "version must be the agent's current one, and each workflow it uses must be at that workflow's current version or "
+            + "that current version must be the same workflow already saved again by an author (409 otherwise; 503 when a "
+            + "workflow cannot be read; nothing is changed in either case). If a write fails afterwards, the answer carries "
+            + "approved=false and workflowsSavedAgain, and repeating the call is safe. An error answer with approved=true means that "
+            + "approvedVersion is stored and names what is left to do. Never called automatically.")
+    Response approvePersonalAccountUse(@PathParam("id") String id,
+                                       @Parameter(name = "version", required = true, example = "1")
+                                       @QueryParam("version") Integer version);
+
     String COMPATIBLE_DESCRIPTION = "Whether the new version is compatible with the one it replaces. When true, conversations "
             + "running on the previous version switch to the new one on their next turn once it is deployed; when false "
             + "(the default) the new version is a breaking change and they stay on the version they started on. The "
@@ -188,7 +221,15 @@ public interface IRestAgentStore extends IRestVersionInfo {
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed("eddi-admin")
     @Operation(operationId = "createAgentSigningKey", summary = "Generate a signing key for this agent",
-               description = "Creates an Ed25519 key pair for the agent. The private key is stored in the secrets vault under "
+               description = "Creates a key pair for the agent: ML-DSA-65 unless algorithm says ML-DSA-87 (both FIPS 204, "
+                       + "post-quantum; signatures of 3,309 and 4,627 bytes) or Ed25519 (classical, 64 bytes). A key weaker than the agent's minimum "
+                       + "signature algorithm (security.minimumSignatureAlgorithm, or the deployment's "
+                       + "eddi.agents.signing.minimum-algorithm) or than the agent's newest key is refused, so one Ed25519 key "
+                       + "cannot quietly downgrade an agent. Generating a key also gives the key it replaces an expiry "
+                       + "(validUntilMs, after eddi.agents.signing.retired-key-grace): it signs nothing from then on, and what it "
+                       + "signed before still verifies. In a cluster, upgrade every node to 6.8 before changing any key: "
+                       + "an older node cannot sign with an ML-DSA key and drops the revoked flag when it rewrites the agent. "
+                       + "The private key is stored in the secrets vault under "
                        + "agent-signing-key:{id}:v{n} and never leaves it; the public key is appended to identity.keys as "
                        + "version n, one above the highest version the agent declares, and saved as a new, compatible agent "
                        + "version. From then on the agent signs its group-conversation messages with key n — no redeploy needed — "
@@ -199,7 +240,9 @@ public interface IRestAgentStore extends IRestVersionInfo {
                        + "identity is engine-owned: a PUT of the agent keeps the "
                        + "stored identity whatever its body says, so keys change only here and through the revoke operation.")
     @APIResponse(responseCode = "200", description = "Key generated. The body is the new identity.keys entry (version, publicKeyB64, "
-            + "validFromMs, validUntilMs, revoked); Location is the new agent version. 200, not 201: the agent already existed.")
+            + "validFromMs, validUntilMs, revoked, algorithm); Location is the new agent version. 200, not 201: the agent already existed.")
+    @APIResponse(responseCode = "400", description = "algorithm names no supported algorithm, or is weaker than the agent's minimum "
+            + "signature algorithm or than its newest key. Nothing was written.")
     @APIResponse(responseCode = "404", description = "Agent not found.")
     @APIResponse(responseCode = "409", description = "version is not the agent's current version, or the agent has used every key "
             + "version up to 1000000. Nothing was written.")
@@ -208,7 +251,69 @@ public interface IRestAgentStore extends IRestVersionInfo {
     Response createSigningKey(@PathParam("id") String id,
                               @Parameter(name = "version", required = true, example = "1",
                                          description = "The agent's current version; 0 means current.")
-                              @QueryParam("version") Integer version);
+                              @QueryParam("version") Integer version,
+                              @Parameter(name = "algorithm", example = "ML-DSA-65",
+                                         description = "ML-DSA-65 (the default when absent), ML-DSA-87 or Ed25519.")
+                              @QueryParam("algorithm") String algorithm);
+
+    @POST
+    @Path("/{id}/signing-keys/{keyVersion}/supersede")
+    @Produces(MediaType.APPLICATION_JSON)
+    @RolesAllowed("eddi-admin")
+    @Operation(operationId = "supersedeAgentSigningKey", summary = "Supersede one of this agent's signing keys",
+               description = "Retires a key that was NOT compromised, for instance after the agent moved to a stronger algorithm, "
+                       + "without distrusting what it signed. Sets supersededAtMs on every identity.keys entry of that version (for "
+                       + "keyVersion 0, the legacy identity.publicKey, identity.publicKeySupersededAtMs) and saves that as a new, "
+                       + "compatible agent version. Refused unless a newer key is current: declared, not revoked, not superseded "
+                       + "and inside its validity window. From then on: (1) audit verification reports the entries the key signed "
+                       + "as AGENT_KEY_LEGACY, not as valid and not as revoked; (2) in group conversations its signatures are "
+                       + "refused, whatever time they claim, once eddi.agents.signing.retired-key-grace has passed, so entries it "
+                       + "signed in a running discussion are then withheld from members that verify; (3) its private half is "
+                       + "deleted from the vault as soon as no deployed version of the agent signs with it. Until then a deployed "
+                       + "older version keeps signing its audit entries with it, and they verify as AGENT_KEY_LEGACY; the delete is "
+                       + "tried again whenever a version of the agent is deployed or undeployed, and by calling this again. A "
+                       + "GDPR erasure of an entry signed with a superseded key drops the signature and records in the redaction "
+                       + "marker that it verified. This cannot be undone, and it does not prove that an old signature predates an "
+                       + "attack on the algorithm; only an audit checkpoint can. To retire a key that may have leaked, revoke it "
+                       + "instead. Admin only, like generating one.")
+    @APIResponse(responseCode = "200", description = "Key superseded. The body is the superseded entry; Location is the agent version "
+            + "that records it. Superseding a key that is already superseded writes nothing and answers the same.")
+    @APIResponse(responseCode = "404", description = "Agent not found, or it declares no key of that version.")
+    @APIResponse(responseCode = "409", description = "version is not the agent's current version, the key is revoked, or no newer key "
+            + "is current. Nothing was written.")
+    Response supersedeSigningKey(@PathParam("id") String id,
+                                 @PathParam("keyVersion") Integer keyVersion,
+                                 @Parameter(name = "version", required = true, example = "1",
+                                            description = "The agent's current version; 0 means current.")
+                                 @QueryParam("version") Integer version);
+
+    @POST
+    @Path("/{id}/minimum-signature-algorithm/{algorithm}")
+    @Produces(MediaType.APPLICATION_JSON)
+    @RolesAllowed("eddi-admin")
+    @Operation(operationId = "setAgentMinimumSignatureAlgorithm", summary = "Set this agent's minimum signature algorithm",
+               description = "Sets security.minimumSignatureAlgorithm (Ed25519, ML-DSA-65 or ML-DSA-87; none removes it) and saves "
+                       + "that as a new, compatible agent version. This is the only way to LOWER the minimum or remove it: a PUT "
+                       + "of the agent can raise it, and keeps the stored value when its body says less. The value is part of the "
+                       + "path so that the audit ledger's record of the call (method, path, status) shows what was set. The "
+                       + "minimum in force is the stricter of this and the deployment's eddi.agents.signing.minimum-algorithm, "
+                       + "which this call cannot go below. It is always read from the agent's newest version: signatures of the "
+                       + "agent made with a weaker key are refused in group conversations and reported as AGENT_KEY_LEGACY by "
+                       + "audit verification, and no weaker key can be generated for it. Refused while the agent signs "
+                       + "(signInterAgentMessages) with a key weaker than the new minimum: generate the stronger key first.")
+    @APIResponse(responseCode = "200", description = "Saved. The body holds minimumSignatureAlgorithm as now stored (absent when "
+            + "removed); Location is the agent version that records it. Setting the value already stored writes nothing.")
+    @APIResponse(responseCode = "400", description = "algorithm names no supported algorithm, or the agent signs with a weaker key. "
+            + "Nothing was written.")
+    @APIResponse(responseCode = "404", description = "Agent not found.")
+    @APIResponse(responseCode = "409", description = "version is not the agent's current version. Nothing was written.")
+    Response setMinimumSignatureAlgorithm(@PathParam("id") String id,
+                                          @Parameter(name = "algorithm", required = true, example = "ML-DSA-65",
+                                                     description = "Ed25519, ML-DSA-65, ML-DSA-87, or none to remove the minimum.")
+                                          @PathParam("algorithm") String algorithm,
+                                          @Parameter(name = "version", required = true, example = "1",
+                                                     description = "The agent's current version; 0 means current.")
+                                          @QueryParam("version") Integer version);
 
     @POST
     @Path("/{id}/signing-keys/{keyVersion}/revoke")
@@ -226,7 +331,8 @@ public interface IRestAgentStore extends IRestVersionInfo {
                        + "keyVersion 0 is the legacy unversioned key (identity.publicKey), which has no revoked flag and is removed "
                        + "instead; an identity.keys entry declared as version 0 is revoked with it. Revoking the newest key stops the agent signing — it does not fall back to an older key — so "
                        + "generate its replacement first; until then a save with signInterAgentMessages on is refused. Revoking a key "
-                       + "that is already revoked writes nothing. Admin only, like generating one.")
+                       + "that is already revoked writes nothing. To retire a key that was not compromised, supersede it "
+                       + "instead: revoking distrusts everything the key ever signed. Admin only, like generating one.")
     @APIResponse(responseCode = "200", description = "Key revoked. The body is the revoked entry; Location is the agent version "
             + "that records it.")
     @APIResponse(responseCode = "404", description = "Agent not found, or it declares no key of that version.")
@@ -319,9 +425,10 @@ public interface IRestAgentStore extends IRestVersionInfo {
                     + "X-Cascade-Skipped; that header is not propagated onto this response.")
             @QueryParam("cascade") @DefaultValue("false") Boolean cascade,
             @Parameter(name = "endAllActiveConversations", description = "If true, end the active conversations of the agent's "
-                    + "deployed versions (end reason agent-deleted) and delete it. They are ended only after every check that "
-                    + "can still refuse the delete has passed. Conversations paused for a human approval are neither counted "
-                    + "nor ended. If false (default), a deployed agent with active conversations is refused with 409 and "
+                    + "deployed versions (end reason agent-deleted) and delete it. They are ended once the agent is "
+                    + "deleted, so a refused delete ends none; if some could not be ended the delete still succeeds and the "
+                    + "response carries X-Conversations-Left-Open: true. Conversations paused for a human approval are neither "
+                    + "counted nor ended. If false (default), a deployed agent with active conversations is refused with 409 and "
                     + "code AGENT_HAS_OPEN_CONVERSATIONS.")
             @QueryParam("endAllActiveConversations") @DefaultValue("false") Boolean endAllActiveConversations);
     // @formatter:on

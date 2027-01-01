@@ -340,6 +340,7 @@ class McpAuditInterceptorTest {
         assertEquals(400, McpAuditInterceptor.statusOf(McpToolUtils.errorJson("m")));
         assertEquals(429, McpAuditInterceptor.statusOf(McpToolUtils.errorJson("m", "TOO_MANY_PENDING", null)));
         assertEquals(409, McpAuditInterceptor.statusOf(McpToolUtils.errorJson("m", "STALE", null)));
+        assertEquals(403, McpAuditInterceptor.statusOf(McpToolUtils.errorJson("m", "AGENT_ORIGINATED", null)));
     }
 
     @Test

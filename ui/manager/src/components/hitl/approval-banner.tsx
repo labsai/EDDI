@@ -273,7 +273,16 @@ export function ApprovalBanner({
   // batch rather than only for itself: the per-call verdicts are submitted
   // together, and letting the rest through would still run the batch that
   // contains the write we are refusing to authorise.
-  const blocked = blockedCalls ?? [];
+  // A send-out (sendMail) is approved as the exact mail it sends: one whose
+  // preview was cut cannot be approved, since part of it was never seen. The
+  // backend refuses such bodies already; this holds for an older server too.
+  const truncatedSendOuts = (isToolCall ? toolPause!.calls : [])
+    .filter((call) => call.toolName === "sendMail" && call.requestPreview?.bodyTruncated)
+    .map((call) => ({
+      callId: call.callId,
+      reason: t("hitl.sendOutTruncated", "The mail's text is longer than the preview shows; it cannot be approved unseen."),
+    }));
+  const blocked = [...(blockedCalls ?? []), ...truncatedSendOuts];
   const approvalBlocked = blocked.length > 0;
 
   const setCall = (callId: string, patch: Partial<CallState>) => {
@@ -1072,8 +1081,13 @@ function ToolCallRow({
               </span>
             )}
             {call.argsTruncated && (
-              <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
-                {t("hitl.argsTruncated", "arguments truncated")}
+              <span
+                className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive"
+                data-testid={`tool-args-badge-${call.callId}`}
+              >
+                {call.argsNotShownReason === "NOT_ONE_JSON_OBJECT"
+                  ? t("hitl.argsNotReliable", "not shown reliably")
+                  : t("hitl.argsTruncated", "arguments truncated")}
               </span>
             )}
             {outcomeUnknown && (
@@ -1124,6 +1138,11 @@ function ToolCallRow({
         )}
       </div>
       {extra}
+      {call.mandatorySummary && (
+        <p className="mb-1.5 break-words text-xs text-foreground" data-testid={`tool-mandatory-${call.callId}`}>
+          {call.mandatorySummary}
+        </p>
+      )}
       {call.arguments && (
         <div className="min-w-0">
           {views.length > 1 && (
@@ -1169,7 +1188,21 @@ function ToolCallRow({
           )}
         </div>
       )}
-      {!call.argsTruncated && (
+      {call.argsTruncated && (
+        <p className="mt-1.5 text-[11px] text-destructive" data-testid={`tool-args-not-shown-${call.callId}`}>
+          {call.argsNotShownReason === "NOT_ONE_JSON_OBJECT"
+            ? t(
+                "hitl.argsMalformedHint",
+                "This call will not run, even if you approve it: its arguments are not one clean JSON object, so what you read here may differ from what the tool would receive. Reject it and ask the agent to try again.",
+              )
+            : t(
+                "hitl.argsTooLargeHint",
+                "This call will not run, even if you approve it: its arguments are too large to show in full. Reject it and ask for smaller steps.",
+              )}
+        </p>
+      )}
+      {/* The server refuses amended arguments on a mandatory call. */}
+      {!call.argsTruncated && !call.mandatoryReasonCode && (
         <div className="mt-1.5">
           <button
             type="button"

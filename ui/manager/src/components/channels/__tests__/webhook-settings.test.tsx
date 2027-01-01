@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
+import { webhookDeliveryProblems } from "@/lib/webhook-channel";
 import { webhookEndpointUrl, type ChannelIntegrationConfiguration } from "@/lib/api/channels";
 
 function draft(platformConfig: Record<string, string>): ChannelIntegrationConfiguration {
@@ -89,5 +90,35 @@ describe("webhook settings", () => {
     renderWithProviders(<WebhookPlatformFields draft={draft({})} onChange={vi.fn()} />);
     expect(screen.getByLabelText("Event type header")).toBeInTheDocument();
     expect(screen.getByLabelText("Event type JSON pointer")).toBeInTheDocument();
+  });
+
+  it("offers the delivery id header and budget with the server's defaults for the scheme", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const { rerender } = renderWithProviders(<WebhookPlatformFields draft={draft({})} onChange={onChange} />);
+    expect(screen.queryByTestId("webhook-max-deliveries")).toBeNull();
+    await user.click(screen.getByTestId("webhook-deliveries"));
+    expect(screen.getByLabelText("Delivery ID header")).toHaveAttribute("placeholder", "X-Event-Id");
+    fireEvent.change(screen.getByTestId("webhook-max-deliveries"), { target: { value: "9000" } });
+    expect(onChange).toHaveBeenLastCalledWith({ maxDeliveriesPerWindow: "9000" });
+
+    rerender(<WebhookPlatformFields draft={draft({ signatureScheme: "github" })} onChange={onChange} />);
+    expect(screen.getByLabelText("Delivery ID header")).toHaveAttribute("placeholder", "X-GitHub-Delivery");
+  });
+
+  it("marks the values the server refuses", () => {
+    renderWithProviders(
+      <WebhookPlatformFields draft={draft({ eventIdHeader: "X Event", maxDeliveriesPerWindow: "0" })} onChange={vi.fn()} />,
+    );
+    expect(screen.getByTestId("webhook-event-id-header")).toHaveAccessibleDescription(/valid HTTP header name/);
+    expect(screen.getByTestId("webhook-max-deliveries")).toHaveAccessibleDescription(/from 1 to 100000/);
+  });
+
+  it("mirrors WebhookChannelSettings.validate for the delivery settings", () => {
+    const refused = (value: string) => webhookDeliveryProblems({ maxDeliveriesPerWindow: value }).length > 0;
+    expect(["", " ", "1", " 42 ", "100000"].map(refused)).toEqual([false, false, false, false, false]);
+    expect(["0", "-1", "100001", "1.5", "1e3", "many"].map(refused)).toEqual([true, true, true, true, true, true]);
+    expect(webhookDeliveryProblems({ eventIdHeader: "X-Zendesk-Webhook-Id" })).toEqual([]);
+    expect(webhookDeliveryProblems(undefined)).toEqual([]);
   });
 });

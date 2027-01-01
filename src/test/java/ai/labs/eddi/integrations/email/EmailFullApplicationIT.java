@@ -313,10 +313,9 @@ public class EmailFullApplicationIT extends BaseIntegrationIT {
                 .getBytes(StandardCharsets.ISO_8859_1);
         supportUser.deliver(parse(tamperedBytes));
         firePoll(conversationId);
-        LedgerEntry unsignedRow = await(() -> ledger.findByMessage(conversationId, Direction.IN, unsigned).filter(r -> r.state() == State.REFUSED),
-                "unsigned refused");
-        LedgerEntry tamperedRow = await(() -> ledger.findByMessage(conversationId, Direction.IN, tampered).filter(r -> r.state() == State.REFUSED),
-                "tampered refused");
+        LedgerEntry unsignedRow = await(() -> unproven(unsigned), "unsigned refused");
+        LedgerEntry tamperedRow = await(() -> unproven(tampered), "tampered refused");
+        assertTrue(ledger.findByMessage(conversationId, Direction.IN, unsigned).isEmpty(), "nothing proves that the id is this mail's own");
         assertEquals(null, unsignedRow.conversationId());
         assertEquals(null, tamperedRow.conversationId());
         Thread.sleep(3000);
@@ -363,12 +362,10 @@ public class EmailFullApplicationIT extends BaseIntegrationIT {
         firePoll(conversationId);
         String eddiId = awaitMail(carol, 1).get(0).getMessageID();
 
-        supportUser.deliver(parse(dsn(eddiId, carol)));
+        int before = suppressions().size();
+        supportUser.deliver(parse(signed(dsn(eddiId, carol))));
         firePoll(conversationId);
-        await(() -> {
-            List<?> list = given().get("/channelstore/channels/" + conversationId + "/email-suppressions").jsonPath().getList("$");
-            return list != null && !list.isEmpty() ? Optional.of(list) : Optional.empty();
-        }, "suppression listed");
+        await(() -> suppressions().size() > before ? Optional.of(true) : Optional.empty(), "suppression listed");
         Response suppressions = given().get("/channelstore/channels/" + conversationId + "/email-suppressions");
         assertEquals(200, suppressions.statusCode());
         assertFalse(suppressions.asString().contains(carol), "the list holds hashes, not the address: " + suppressions.asString());
@@ -384,7 +381,63 @@ public class EmailFullApplicationIT extends BaseIntegrationIT {
                 "the second reply row is SUPPRESSED: " + ledger.findByRecipient(carol));
     }
 
+    @Test
+    @DisplayName("A5 unproven bounce: an unsigned DSN suppresses nobody and is listed; confirming its log row stops the address")
+    void unprovenBounce() throws Exception {
+        String frank = "frank@" + SENDER_DOMAIN;
+        String id = "<" + UUID.randomUUID() + "@" + SENDER_DOMAIN + ">";
+        supportUser.deliver(parse(signed(mail(frank, SUPPORT, "Question", "Dear team hello there", id, List.of()))));
+        firePoll(conversationId);
+        String eddiId = awaitMail(frank, 1).get(0).getMessageID();
+
+        int before = suppressions().size();
+        supportUser.deliver(parse(dsn(eddiId, frank)));
+        firePoll(conversationId);
+        LedgerEntry reply = await(() -> ledger.findByMessage(conversationId, Direction.OUT, eddiId)
+                .filter(r -> r.lastError() != null && r.lastError().startsWith("BOUNCE_UNVERIFIED")), "bounce noted");
+        assertEquals(State.SENT, reply.state());
+        assertEquals(before, suppressions().size(), "nothing proves who wrote the report");
+        Response log = given().get("/channelstore/channels/" + conversationId + "/email-log?direction=OUT&reason=BOUNCE_UNVERIFIED&limit=10");
+        assertEquals(200, log.statusCode(), log.asString());
+        assertTrue(log.jsonPath().getList("rows.id").contains(reply.id()), log.asString());
+        assertEquals(List.of(frank), log.jsonPath().getList("rows.find { it.id == '" + reply.id() + "' }.undelivered.address"), log.asString());
+
+        // Mail to the address goes on until somebody decides.
+        String second = "<" + UUID.randomUUID() + "@" + SENDER_DOMAIN + ">";
+        supportUser.deliver(parse(signed(mail(frank, SUPPORT, "Another question", "Dear team hello again", second, List.of()))));
+        firePoll(conversationId);
+        awaitMail(frank, 2);
+
+        String path = "/channelstore/channels/" + conversationId + "/email-suppressions";
+        assertEquals(400, given().contentType(ContentType.JSON).body(Map.of("logRowId", reply.id())).post(path).statusCode(), "which address?");
+        assertEquals(404, given().contentType(ContentType.JSON).body(Map.of("logRowId", reply.id(), "address", "other@" + SENDER_DOMAIN)).post(path)
+                .statusCode(), "nothing is reported about that one");
+        Map<String, String> confirmed = Map.of("logRowId", reply.id(), "address", frank);
+        Response stopped = given().contentType(ContentType.JSON).body(confirmed).post(path);
+        assertEquals(200, stopped.statusCode(), stopped.asString());
+        assertFalse(stopped.asString().contains(frank), "a hash, not the address: " + stopped.asString());
+        assertEquals(before + 1, suppressions().size());
+        assertEquals(State.FAILED, ledger.findByMessage(conversationId, Direction.OUT, eddiId).orElseThrow().state());
+        assertEquals(404, given().contentType(ContentType.JSON).body(confirmed).post(path).statusCode(), "decided already");
+
+        String third = "<" + UUID.randomUUID() + "@" + SENDER_DOMAIN + ">";
+        supportUser.deliver(parse(signed(mail(frank, SUPPORT, "A third question", "Dear team hello once more", third, List.of()))));
+        firePoll(conversationId);
+        await(() -> ledger.findByMessage(conversationId, Direction.IN, third).filter(r -> r.state() == State.DONE), "turn ran");
+        Thread.sleep(3000);
+        assertEquals(2, mailsTo(frank).size(), "nothing further reached the suppressed address");
+    }
+
     // ==================== helpers ====================
+
+    /** The refused row of a mail that does not prove the Message-ID it names. */
+    private Optional<LedgerEntry> unproven(String messageId) {
+        return ledger.findByClaimedMessageId(conversationId, messageId, 1).stream().filter(r -> r.state() == State.REFUSED).findFirst();
+    }
+
+    private static List<Object> suppressions() {
+        return given().get("/channelstore/channels/" + conversationId + "/email-suppressions").jsonPath().getList("$");
+    }
 
     /**
      * A deterministic agent. The regular dictionary parser splits on spaces only,
@@ -590,7 +643,9 @@ public class EmailFullApplicationIT extends BaseIntegrationIT {
 
     /**
      * A delivery status notification: permanent failure of {@code recipient} for
-     * {@code originalMessageId}.
+     * {@code originalMessageId}, from the mail system of the recipient's domain. It
+     * has a {@code Date}, as every mail server writes one: the age of a signature
+     * without {@code t=} is judged by it.
      */
     private static byte[] dsn(String originalMessageId, String recipient) {
         String body = """
@@ -617,7 +672,8 @@ public class EmailFullApplicationIT extends BaseIntegrationIT {
 
                 --DSN--""".formatted(recipient, SUPPORT, recipient, originalMessageId).replace("\n", "\r\n");
         String messageId = "<dsn." + System.nanoTime() + "@mx.sender.test>";
-        return ("From: MAILER-DAEMON@mx.sender.test\r\nTo: " + SUPPORT + "\r\nSubject: Undelivered Mail\r\nMessage-ID: " + messageId
+        return ("From: MAILER-DAEMON@mx.sender.test\r\nTo: " + SUPPORT + "\r\nSubject: Undelivered Mail\r\nDate: "
+                + DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC)) + "\r\nMessage-ID: " + messageId
                 + "\r\nMIME-Version: 1.0\r\nContent-Type: multipart/report; report-type=delivery-status; boundary=\"DSN\"\r\n\r\n" + body + "\r\n")
                 .getBytes(StandardCharsets.US_ASCII);
     }

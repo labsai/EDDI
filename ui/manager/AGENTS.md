@@ -404,6 +404,10 @@ what it finds. Off by default. Worth knowing before touching it:
   the budget only on purpose, with the reason in the commit. Activation also
   asks setup-api for `promptCaching` (applied on `anthropic`; the OpenAI family
   caches by itself).
+- **The prompt text is not in the first load.** Only the lazily loaded operator page
+  may import `system-prompt.ts`, `prompt-lineage.ts` or `operator-instructions.ts`
+  statically; what the drawer and the shared hooks reach uses `await import()`.
+  `operator-prompt-on-demand.test.ts` names the import chain that breaks this.
 - **Config is one atomic JSON blob** in the `platform.operator` global variable.
   Activation writes several values that must land together and the variable
   store has no transaction.
@@ -431,18 +435,36 @@ what it finds. Off by default. Worth knowing before touching it:
   sent an engineer to repair the abandoned one.
 - **What activation provisions is a snapshot — upgrades are how it moves.**
   The prompt, allow-list and gate are baked into the agent at activation and
-  never change by themselves. `src/lib/operator/operator-revision.json` holds the
-  provisioning revision; activation stamps it (plus the granted endpoints,
+  never change by themselves. The provisioning revision is `baseRevision` in
+  `src/lib/operator/operator-revision.json` plus the number of notes in
+  `src/lib/operator/revisions/`; activation stamps it (plus the granted endpoints,
   whether the instructions were the untouched default, and the model-server
   address) into the config, and `assessOperatorUpgrade` compares. An older
   operator gets an Upgrade banner on the operator page, a hint in the drawer and
   on the dashboard, a browser-console warning, and a backend startup WARN
-  (`OperatorRevisionCheck`, which reads the same JSON from the classpath). The
+  (`OperatorRevisionCheck`, which Maven feeds the same JSON and the note list). The
   upgrade is a Reconfigure with every setting carried over — a replacement, not
   an in-place edit — and keeps edited instructions unless the admin picks the
-  new default. **Changing the prompt, the allow-list or the gate means bumping
-  the revision**: `operator-revision.test.ts` pins a fingerprint of all three
-  and fails until you do, printing the new fingerprint.
+  new default. **Changing the prompt, the allow-list or the gate means adding a
+  revision note** — one new file in `src/lib/operator/revisions/` (its README has
+  the format); never edit `operator-revision.json`. CI's `Operator revision note`
+  step (`scripts/check-operator-revision.mjs`) renders the provisioning source at the
+  PR's base and head and fails when it changed without a note, so concurrent
+  operator PRs no longer conflict on a shared number. The same check runs on every
+  merge-queue entry and every push to `main` over the range that landed
+  (`--integrated`). It asks only that provisioning changing somewhere in the range comes
+  with a note somewhere in the range, so it catches a change that reaches `main` with
+  no note at all, not an unnoted change next to a separately noted one (the PR check
+  covers that). A release tag runs it again from the previous published release tag, so an RC
+  followed by a later release without a note of its own fails the release build. A changed default prompt also adds its own lines, as one file in
+  `src/lib/operator/prompt-lineage/` **named after that change's revision note**
+  (`UPDATE_OPERATOR_LINEAGE=<note name> npx vitest run …`, which rewrites the file
+  rather than appending): the name is the fragment's provenance, the test and the
+  check require it, and on a PR the check also rejects a line that is in no default
+  the PR leaves, so abandoned wording cannot stay on the list. `prompt-lineage.test.ts`
+  fails until the fragment exists and prints the command. A wrong entry of a merged
+  fragment is withdrawn by a newer fragment's `# retracts: <hash> …` header, never by
+  editing the old one.
   **The prompt is a Qute template on the server**, and most of it is documentation
   that looks like expressions (`metric_total{reason}`, `/agents/{agentId}`,
   `{input}`). `buildOperatorSystemPrompt` escapes every brace (`qute-literal.ts`),
@@ -454,6 +476,13 @@ what it finds. Off by default. Worth knowing before touching it:
 - **`authMode: "caller-identity"`** makes tool calls run as the signed-in user
   via the backend's `${caller:token}` resolver (EDDI 6.2.0+). `"none"` is
   blocked at activation when OIDC is on, because every tool call would 401.
+- **An operator without the marker is not trusted, but one from before the marker may
+  be upgraded.** `operator-trust.ts` needs the descriptor marker and a verified gate
+  before the page chats with, redeploys or deletes the registered agent. Operators
+  from EDDI 6.5 and earlier never got the marker; `isPreMarkerOperator`
+  (`operator-discovery.ts`) recognises them and the page then offers the upgrade
+  and nothing else. Do not widen it: `platform.operator` can name any agent, and
+  its own `apiBaseUrl` must not vouch for the agent it names.
 - **Activation runs a canary** — one probe read counting tool calls — because a
   READY deployment badge says nothing about whether the tools can authenticate.
 - **Activation is tested against a real backend, not MSW.** Every unit and
@@ -464,13 +493,17 @@ what it finds. Off by default. Worth knowing before touching it:
   canaries, the tool generator or a tool's argument shape can break the stub's
   assumptions too: it calls `readAgentDescriptors` for "list the agents" and the
   tool the write canary names, filling arguments from the tool's own schema.
-  Two more tiers use the same stub. `operator-upgrade` (`*.upgrade.spec.ts`, same
+  Three more tiers use the same stub. `operator-upgrade` (`*.upgrade.spec.ts`, same
   CI job) activates the operator on the **previous release's** image through that
   release's own Manager, swaps in the image under test on the same MongoDB volume
   and upgrades it; the release it starts from is pinned in
   `e2e/operator/previous-release.json` and bumped after each GA release
-  (`docs/release-versioning.md`). `operator-oidc` (`*.oidc.spec.ts`, in the
-  `Auth E2E (Keycloak)` job) activates it with `caller-identity` under Keycloak
+  (`docs/release-versioning.md`). It repeats that once from each release in
+  `older-releases.json`, which is fixed: each stands for a kind of operator still
+  deployed (no marker, trimmed instructions). `operator-oidc-upgrade`
+  (`*.oidc-upgrade.spec.ts`, `Auth E2E (Keycloak)`) is the same upgrade
+  with login on. `operator-oidc` (`*.oidc.spec.ts`, in the `Auth E2E (Keycloak)`
+  job) activates it with `caller-identity` under Keycloak
   and checks the admin-action audit records an approved write under the signed-in
   user. The stub reads a tool result from inside the engine's
   `[tool result — …]` envelope; reading the raw text once let every refused call

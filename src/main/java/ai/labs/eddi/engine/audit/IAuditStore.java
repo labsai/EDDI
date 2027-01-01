@@ -87,6 +87,23 @@ public interface IAuditStore {
     List<AuditEntry> getEntries(String conversationId, int skip, int limit);
 
     /**
+     * A conversation's entries in chain order — sequence descending, the newest
+     * position first — for verifying the chain.
+     * <p>
+     * {@link #getEntries} orders by timestamp, which is floored to milliseconds:
+     * entries of one turn's fast tasks share it, and a window that cut through such
+     * a tie group kept some of its sequences and dropped others, which the chain
+     * check then reported as a deleted entry in an intact conversation. Ordered by
+     * sequence, every window is a contiguous stretch of the chain.
+     * <p>
+     * The default falls back to {@link #getEntries}, for stores that keep no
+     * sequence.
+     */
+    default List<AuditEntry> getEntriesInChainOrder(String conversationId, int skip, int limit) {
+        return getEntries(conversationId, skip, limit);
+    }
+
+    /**
      * Retrieve audit entries for a specific Agent version, ordered by timestamp
      * descending.
      *
@@ -145,6 +162,24 @@ public interface IAuditStore {
      */
     default List<AuditEntry> getEntriesByTask(String taskId, String userId, int skip, int limit) {
         throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot list entries by task");
+    }
+
+    /**
+     * {@link #getEntriesByTask(String, String, int, int)}, narrowed to the entries
+     * whose {@code output.documentId} is {@code documentId}: the team-library
+     * records of one document. The store selects before it pages. The task index
+     * already narrows the read to that task's own entries, so there is no index of
+     * its own for the document.
+     *
+     * @param documentId
+     *            the document digest a record carries, or null for all
+     * @return list of audit entries, newest first
+     */
+    default List<AuditEntry> getEntriesByTask(String taskId, String userId, String documentId, int skip, int limit) {
+        if (documentId == null) {
+            return getEntriesByTask(taskId, userId, skip, limit);
+        }
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot list entries by document");
     }
 
     // === GDPR ===
@@ -331,6 +366,21 @@ public interface IAuditStore {
             result.put(conversationId, maxSequence(conversationId));
         }
         return result;
+    }
+
+    /**
+     * The lowest sequence number whose entry carries a signature, for several
+     * conversations in one round trip. Verification asks when the entries it was
+     * given do not tell.
+     * <p>
+     * The read ends at the first signed entry of each conversation; a conversation
+     * without one is read to its end.
+     *
+     * @return only the conversations that have a signed entry with a sequence
+     *         number; empty when the store cannot tell (the default)
+     */
+    default Map<String, Long> firstSignedSequences(Collection<String> conversationIds) {
+        return Map.of();
     }
 
     // === Checkpoints ===

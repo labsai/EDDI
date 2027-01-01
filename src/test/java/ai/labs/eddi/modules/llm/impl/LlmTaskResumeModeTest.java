@@ -291,7 +291,7 @@ class LlmTaskResumeModeTest {
         var t = task("taskA", List.of("action1"));
         llmTask.execute(memory, new LlmConfiguration(List.of(t)));
 
-        verifyNoInteractions(ragContextProvider);
+        verify(ragContextProvider, never()).retrieveContext(any(), any(), any(), any());
     }
 
     @Test
@@ -306,6 +306,30 @@ class LlmTaskResumeModeTest {
         llmTask.execute(memory, new LlmConfiguration(List.of(t)));
 
         verify(prePostUtils, never()).executePreRequestPropertyInstructions(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("passages of a personal knowledge base go to the model again only while the agent is approved for it")
+    void resumeAsksForTheApprovalAgain() throws Exception {
+        var b = batch("taskA", 0);
+        var call = new PendingToolCallBatch.PendingToolCall();
+        call.setCallId("c1");
+        call.setToolName("send_mail");
+        b.setCalls(List.of(call));
+        wireBaseMemory(List.of("action1"), b, decision(HitlVerdict.APPROVED));
+        when(ragContextProvider.noLongerApproved(eq(memory), any())).thenReturn(List.of("Notes"));
+
+        llmTask.execute(memory, new LlmConfiguration(List.of(task("taskA", List.of("action1")))));
+
+        verifyNoInteractions(agentOrchestrator, chatModel, chatModelRegistry);
+        // Not stuck: the pause is over, and the conversation says why and what to do.
+        verify(memory).setHitlPendingToolCalls(null);
+        verify(memory).setHitlResumeDecision(null);
+        verify(memory).setHitlPauseType(null);
+        verify(currentStep).addConversationOutputList(eq("output"), argThat(output -> {
+            String text = output.toString();
+            return text.contains("'Notes'") && text.contains("ask again") && text.contains("Approved but not carried out: send_mail");
+        }));
     }
 
     // ============================================================

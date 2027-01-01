@@ -30,6 +30,21 @@ import java.util.Set;
  */
 public final class HandoffConfigValidator {
 
+    /**
+     * The placeholder a ranked ({@code topN}) rule must use to tell its tasks
+     * apart.
+     */
+    static final String CANDIDATE_PLACEHOLDER = "{decision.candidate}";
+
+    /**
+     * How far into a ranked rule's {@code subjectTemplate} the candidate
+     * placeholder may start. The rendered subject is cut at 200 characters, and the
+     * receiving team refuses a second task whose subject matches an open one (case
+     * ignored), so a candidate pushed past the cut would collapse ranks 2..N into
+     * duplicates.
+     */
+    static final int MAX_CANDIDATE_OFFSET = 100;
+
     private HandoffConfigValidator() {
     }
 
@@ -117,6 +132,29 @@ public final class HandoffConfigValidator {
             }
             requireTemplateLength(rule.subjectTemplate(), at + ".subjectTemplate");
             requireTemplateLength(rule.descriptionTemplate(), at + ".descriptionTemplate");
+            validateTopN(rule, at);
+        }
+    }
+
+    private static void validateTopN(DecisionRule rule, String at) {
+        if (rule.topN() == null) {
+            return;
+        }
+        if (rule.topN() < 1 || rule.topN() > HandoffPolicies.MAX_TOP_N) {
+            throw new IllegalArgumentException(at + ".topN is " + rule.topN() + "; it must be between 1 and " + HandoffPolicies.MAX_TOP_N
+                    + " (leave it out to file only the winner)");
+        }
+        if (!rule.decisionTypes().contains(DecisionType.VOTE.name())) {
+            throw new IllegalArgumentException(at + ".topN ranks the options of a VOTE, but decisionTypes does not include VOTE");
+        }
+        int offset = rule.subjectTemplate() == null ? -1 : rule.subjectTemplate().indexOf(CANDIDATE_PLACEHOLDER);
+        if (offset < 0 || offset > MAX_CANDIDATE_OFFSET) {
+            // The receiving team dedupes open tasks by subject, so every ranked task needs
+            // a subject of its own: without the candidate in it, ranks 2..N file as
+            // duplicates of rank 1.
+            throw new IllegalArgumentException(at + ".topN files one task per option, so subjectTemplate must use " + CANDIDATE_PLACEHOLDER
+                    + " within its first " + MAX_CANDIDATE_OFFSET
+                    + " characters; the receiving team refuses a task whose subject matches an open one, so tasks with the same subject would be dropped as duplicates");
         }
     }
 

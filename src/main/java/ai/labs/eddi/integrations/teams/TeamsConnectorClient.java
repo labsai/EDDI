@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
+import ai.labs.eddi.integrations.channels.RequestDelivery;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -24,14 +25,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import javax.net.ssl.SSLHandshakeException;
 import java.io.IOException;
-import java.net.ConnectException;
-import java.net.NoRouteToHostException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.UnknownHostException;
-import java.net.http.HttpConnectTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.ZonedDateTime;
@@ -60,16 +56,13 @@ import java.util.function.LongSupplier;
  * in 30 seconds and 1800 an hour in one conversation. A send waits for a slot
  * when the wait is at most {@link #MAX_PACING_WAIT}; beyond that (the hourly
  * cap) it is refused.</li>
- * <li><b>Retries.</b> 429, 412, 502 and 504 are retried with exponential
- * backoff and jitter (2 s to 20 s, at most three retries). A
- * {@code Retry-After} is a floor: the retry waits at least that long, and when
- * the wait would end past the delivery deadline the send gives up instead of
- * retrying early. A network failure is retried only when the request cannot
- * have reached Teams — the connection was refused, the host did not resolve,
- * the connect or the TLS handshake failed ({@link #failedBeforeSending}). A
- * read timeout or a dropped connection after the request went out is not
- * retried: Teams may have posted the message, and a POST to the Bot Connector
- * is not idempotent, so a retry would post it twice.</li>
+ * <li><b>Retries.</b> 429, 412, 502, 504 and a connection that was never made
+ * are retried with exponential backoff and jitter (2 s to 20 s, at most three
+ * retries). A {@code Retry-After} is a floor: the retry waits at least that
+ * long, and when the wait would end past the delivery deadline the send gives
+ * up instead of retrying early. A connection lost after the request may have
+ * left is not retried, because Teams may have posted the message already
+ * ({@link TeamsDeliveryException#isOutcomeUnknown}).</li>
  * <li><b>Deadline.</b> Delivering one activity — pacing waits, attempts and
  * backoffs together — takes at most {@link #DELIVERY_BUDGET}. A wait that would
  * end past it is not started; the send fails instead. Each chunk of a long text
@@ -81,7 +74,7 @@ import java.util.function.LongSupplier;
  * <li>Messages are sent with {@code textFormat: extendedmarkdown}.</li>
  * </ul>
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsConnectorClient {
@@ -208,7 +201,11 @@ public class TeamsConnectorClient {
                 Thread.currentThread().interrupt();
                 throw new TeamsDeliveryException("Interrupted while sending to Teams", e);
             } catch (IOException e) {
-                if (failedBeforeSending(e) && attempt < MAX_RETRIES) {
+                if (RequestDelivery.mayHaveBeenAccepted(e)) {
+                    throw new TeamsDeliveryException("The connection to Teams was lost, the message may have been posted: " + e.getMessage(), e,
+                            true);
+                }
+                if (attempt < MAX_RETRIES) {
                     backoff(attempt, null, givesUpAt);
                     continue;
                 }
@@ -225,25 +222,6 @@ public class TeamsConnectorClient {
             LOGGER.warnf("Teams integration '%s': the Bot Connector answered HTTP %d", integrationName, status);
             throw new TeamsDeliveryException("The Bot Connector answered HTTP " + status);
         }
-    }
-
-    /**
-     * Whether a network failure happened before any byte of the request reached
-     * Teams, so that sending again cannot post the message twice. The engines
-     * sometimes wrap the cause in a plain {@link IOException}, so the whole cause
-     * chain is checked. A timeout is never such a failure, except a connect
-     * timeout: the deadline type is the same before and after the request went out.
-     */
-    static boolean failedBeforeSending(IOException failure) {
-        // Bounded, so a cyclic cause chain cannot loop.
-        Throwable cause = failure;
-        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
-            if (cause instanceof ConnectException || cause instanceof UnknownHostException || cause instanceof NoRouteToHostException
-                    || cause instanceof HttpConnectTimeoutException || cause instanceof SSLHandshakeException) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** {@code {serviceUrl}v3/conversations/{id}/activities[/{replyToId}]}. */

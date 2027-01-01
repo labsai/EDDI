@@ -156,6 +156,22 @@ class TeamScorecardToolTest {
     }
 
     @Test
+    void inADiscussionOtherPeopleRead_onlyTheOwnTeamIsReported_andTheAnswerSaysSo() throws Exception {
+        TeamScorecardTool tool = tool(new AgentOpsScope(List.of("studio", "radar"), id -> true, "studio", () -> true));
+
+        JsonNode all = parse(tool.readTeamScorecard(null));
+        JsonNode asked = parse(tool.readTeamScorecard("radar"));
+
+        assertEquals(1, all.get("teams").size());
+        assertEquals("studio", all.get("teams").get(0).get("groupId").asText());
+        assertTrue(all.get("otherTeams").asText().contains("other teams are not shown"), all.toString());
+        assertTrue(asked.has("error"));
+        assertTrue(asked.has("otherTeams"), asked.toString());
+        verify(workspaces, never()).find("radar");
+        assertFalse(parse(tool(scopeOf("studio")).readTeamScorecard(null)).has("otherTeams"), "nothing to say in a private chat");
+    }
+
+    @Test
     void aGroupOutsideTheScopeAnswersLikeOneTheUserMayNotView() throws Exception {
         TeamScorecardTool tool = tool(scopeOf("studio"));
         assertTrue(parse(tool.readTeamScorecard("some-other-group")).has("error"));

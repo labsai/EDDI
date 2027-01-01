@@ -42,7 +42,7 @@ public record SecretReference(String tenantId, String keyName) {
     public static final String DEFAULT_TENANT = "default";
 
     /**
-     * Key-name prefix reserved for agents' Ed25519 private signing keys, owned by
+     * Key-name prefix reserved for agents' private signing keys, owned by
      * {@code AgentSigningService}. The single source of truth for this string — the
      * signing service builds its key names from this constant, and
      * {@link #isReservedKeyName(String)} recognises it — so the reservation and the

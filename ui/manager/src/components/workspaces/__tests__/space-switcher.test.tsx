@@ -142,7 +142,7 @@ describe("SpaceSwitcher", () => {
     await userEvent.click(screen.getByTestId(`space-option-${TEAM.id}`));
 
     expect(screen.getByTestId("space-switcher")).toHaveTextContent("engineering");
-    expect(localStorage.getItem("eddi.workspace.space")).toBe(TEAM.id);
+    expect(localStorage.getItem("eddi.workspace.space:anonymous")).toBe(TEAM.id);
   });
 
   it("returns to the unfiltered view", async () => {
@@ -154,6 +154,6 @@ describe("SpaceSwitcher", () => {
     await userEvent.click(screen.getByTestId("space-option-all"));
 
     expect(screen.getByTestId("space-switcher")).toHaveTextContent("All workspaces");
-    expect(localStorage.getItem("eddi.workspace.space")).toBeNull();
+    expect(localStorage.getItem("eddi.workspace.space:anonymous")).toBeNull();
   });
 });

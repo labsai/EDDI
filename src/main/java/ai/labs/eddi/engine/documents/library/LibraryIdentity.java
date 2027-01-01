@@ -60,7 +60,9 @@ public final class LibraryIdentity {
      * self-asserted with {@code allowSelfAsserted}; never without a user id.
      */
     public static Optional<LibraryUser> verifiedUser(IConversationMemory memory, boolean allowSelfAsserted) {
-        if (memory == null) {
+        // An A2A peer is no verified user, whatever id it authenticated with: its
+        // conversations get no library (a2a-protocol.md, File parts).
+        if (memory == null || memory.isA2aPeer()) {
             return Optional.empty();
         }
         return of(memory.getUserId(), memory.getResolutionProvenance(), allowSelfAsserted);

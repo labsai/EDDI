@@ -95,8 +95,8 @@ fields) and `customHeaders` on the providers that offer them.
 
 ## Limits worth knowing
 
-- **Mistral**: `reasoning_effort`, `service_tier`, `top_k`, `min_tokens` and `prompt_mode` have no
-  langchain4j setter, so they cannot be set from EDDI.
+- **Mistral**: `service_tier`, `top_k`, `min_tokens` and `prompt_mode` have no parameter of their own; send
+  them with `customParameters`, e.g. `{"service_tier": "auto", "top_k": 40}`.
 - **Ollama**: `think` is `true`/`false` only; level-based thinking (`low`/`medium`/`high`) is not modelled by langchain4j.
 - **Hugging Face**: `baseUrl` is the service root, without `models/`.
 - **Jlama**: the worker thread count is process-wide in the library and is not exposed.

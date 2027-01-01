@@ -77,7 +77,7 @@ export function ServiceJudgeFields({ idx, service, onChange, inputCls }: Service
           <input
             id={`phase-service-model-${idx}`}
             value={current.llmModel ?? ""}
-            placeholder="gpt-4o-mini"
+            placeholder="gpt-6-luna"
             onChange={(e) => patch({ llmModel: text(e.target.value) })}
             className={inputCls}
             data-testid={`phase-service-model-${idx}`}

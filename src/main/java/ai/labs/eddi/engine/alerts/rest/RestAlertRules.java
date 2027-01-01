@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.api.IRestAlertRules;
 import ai.labs.eddi.engine.org.OrgBound;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
@@ -32,6 +33,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -56,6 +58,9 @@ public class RestAlertRules implements IRestAlertRules {
     private final AlertMaintenanceSchedule maintenanceSchedule;
     private final AlertSettings settings;
     private final Clock clock;
+
+    /** How often an update that names no version follows a rule that changes. */
+    private static final int UPDATE_ATTEMPTS = 5;
 
     /**
      * Bounds test sends per caller. Field-injected so the constructors stay the
@@ -126,8 +131,31 @@ public class RestAlertRules implements IRestAlertRules {
 
     @Override
     public AlertRule updateRule(String ruleId, AlertRule body) {
-        AlertRule current = existing(ruleId);
+        Integer read = body == null ? null : body.version();
+        for (int attempt = 1;; attempt++) {
+            AlertRule current = existing(ruleId);
+            Optional<AlertRule> stored = replace(current, body);
+            if (stored.isPresent()) {
+                return access.redact(stored.get());
+            }
+            // Changed since it was read just above. A caller that did not say which
+            // version it edited replaces whatever is stored, as before rules had one:
+            // checked and merged again with what is stored now.
+            if (read != null || attempt >= UPDATE_ATTEMPTS) {
+                throw modified(existing(ruleId));
+            }
+        }
+    }
+
+    /**
+     * Replaces {@code current} with {@code body}, every check included; empty when
+     * the stored rule changed meanwhile.
+     */
+    private Optional<AlertRule> replace(AlertRule current, AlertRule body) {
         access.requireWritable(current);
+        if (body != null && body.version() != null && !body.version().equals(current.version())) {
+            throw modified(current);
+        }
         AlertRule rule = assignTargetIds(restoreUrls(forStorage(body), current), current);
         validate(rule);
         access.requireWritable(rule);
@@ -135,8 +163,9 @@ public class RestAlertRules implements IRestAlertRules {
         requireRuleCapacity(rule, current);
         String caller = access.caller();
         AlertRule updated = rule.withId(current.id()).withAudit(current.createdBy(), current.createdAt(), caller, clock.instant());
-        if (!ruleStore.update(updated)) {
-            throw AlertErrors.notFound(AlertErrors.RULE_NOT_FOUND, "Alert rule not found");
+        Optional<AlertRule> stored = ruleStore.update(updated, current.version() == null ? 0 : current.version());
+        if (stored.isEmpty()) {
+            return stored;
         }
         ruleCache.invalidate();
         if (!updated.enabled() || updated.effectiveDigest() == AlertRule.DigestMode.NONE) {
@@ -145,8 +174,8 @@ public class RestAlertRules implements IRestAlertRules {
             eventStore.releaseDigestPending(updated.id());
         }
         maintenanceSchedule.ensure();
-        LOGGER.infof("[ALERTS] '%s' updated alert rule %s", sanitize(caller), sanitize(ruleId));
-        return access.redact(updated);
+        LOGGER.infof("[ALERTS] '%s' updated alert rule %s", sanitize(caller), sanitize(updated.id()));
+        return stored;
     }
 
     @Override
@@ -221,13 +250,13 @@ public class RestAlertRules implements IRestAlertRules {
         }
         List<DeliveryTarget> added = rule.delivery().stream()
                 .filter(t -> t == null || t.type() != DeliveryTarget.DeliveryType.SLACK || !kept.containsKey(t.channelId())).toList();
-        access.requireDeliverable(withDelivery(rule, added));
+        access.requireDeliverable(rule.withDelivery(added));
         List<DeliveryTarget> marked = access.withAdmission(rule).delivery().stream()
                 .map(t -> t != null && t.type() == DeliveryTarget.DeliveryType.SLACK && kept.containsKey(t.channelId())
                         ? t.withAdminAdmitted(kept.get(t.channelId()).adminAdmitted())
                         : t)
                 .toList();
-        return withDelivery(rule, marked);
+        return rule.withDelivery(marked);
     }
 
     /**
@@ -239,7 +268,7 @@ public class RestAlertRules implements IRestAlertRules {
             return null;
         }
         List<DeliveryTarget> targets = rule.delivery().stream().map(t -> t == null ? null : t.forStorage()).toList();
-        return withDelivery(rule, targets);
+        return rule.withDelivery(targets);
     }
 
     /**
@@ -268,7 +297,7 @@ public class RestAlertRules implements IRestAlertRules {
                     && !same.url().isBlank() && !DeliveryTarget.isMaskedUrl(same.url());
             targets.add(restorable ? t.withUrl(same.url()) : t);
         }
-        return withDelivery(rule, targets);
+        return rule.withDelivery(targets);
     }
 
     /**
@@ -299,12 +328,13 @@ public class RestAlertRules implements IRestAlertRules {
             boolean keep = t.targetId() != null && known.contains(t.targetId()) && seen.add(t.targetId());
             targets.add(keep ? t : t.withTargetId(null));
         }
-        return withDelivery(rule, targets).withTargetIds();
+        return rule.withDelivery(targets).withTargetIds();
     }
 
-    private static AlertRule withDelivery(AlertRule rule, List<DeliveryTarget> targets) {
-        return new AlertRule(rule.id(), rule.name(), rule.enabled(), rule.scope(), rule.source(), rule.condition(), targets,
-                rule.throttle(), rule.digest(), rule.createdBy(), rule.createdAt(), rule.updatedBy(), rule.updatedAt());
+    /** The refusal of an update made from an older version than the stored one. */
+    private static ClientErrorException modified(AlertRule current) {
+        return AlertErrors.conflict(AlertErrors.RULE_MODIFIED, "This alert rule was changed since it was read (it is at version "
+                + current.version() + " now) and was not saved. Read it again and repeat the change.");
     }
 
     private AlertRule existing(String ruleId) {

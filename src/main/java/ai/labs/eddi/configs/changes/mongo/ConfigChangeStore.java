@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
 import ai.labs.eddi.configs.changes.ConfigChange;
 import ai.labs.eddi.configs.changes.IConfigChangeStore;
+import com.mongodb.ErrorCategory;
+import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Accumulators;
@@ -70,6 +72,21 @@ public class ConfigChangeStore implements IConfigChangeStore {
         ObjectId id = new ObjectId();
         ConfigChange stored = change.withId(id.toHexString());
         changes.insertOne(toDocument(id, stored));
+        return stored;
+    }
+
+    @Override
+    public ConfigChange appendIfAbsent(String id, ConfigChange change) {
+        IConfigChangeStore.requireStorableActor(change.actor());
+        ConfigChange stored = change.withId(id);
+        try {
+            changes.insertOne(toDocument(new ObjectId(id), stored));
+        } catch (MongoWriteException e) {
+            if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                return null;
+            }
+            throw e;
+        }
         return stored;
     }
 

@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.rag;
 
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreFullException;
 import dev.langchain4j.exception.AuthenticationException;
+import dev.langchain4j.exception.HttpException;
 import dev.langchain4j.exception.ModelNotFoundException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -60,6 +61,19 @@ class RagFailuresTest {
         assertEquals("full", RagFailures.clientMessage(new InMemoryStoreFullException("full")));
         assertEquals("Invalid integer value for storeParameters.port",
                 RagFailures.clientMessage(new IllegalArgumentException("Invalid integer value for storeParameters.port")));
+    }
+
+    @Test
+    @DisplayName("refused credentials: which side refused them, and nothing for any other failure")
+    void credentialsRefused() {
+        assertEquals("the embedding provider refused the configured credentials",
+                RagFailures.credentialsRefused(new RuntimeException("wrapped", new AuthenticationException("401 sk-live-abc"))).orElseThrow());
+        assertTrue(RagFailures.credentialsRefused(new HttpException(401, "no")).isPresent(), "from a client that maps nothing");
+        assertTrue(RagFailures.credentialsRefused(new HttpException(500, "no")).isEmpty());
+        assertEquals("the vector store refused the configured credentials",
+                RagFailures.credentialsRefused(new RuntimeException(new SQLException("password for db.internal", "28P01"))).orElseThrow());
+        assertTrue(RagFailures.credentialsRefused(new RuntimeException(new SQLException("denied", "42501"))).isEmpty());
+        assertTrue(RagFailures.credentialsRefused(new ModelNotFoundException("404")).isEmpty());
     }
 
     @Test

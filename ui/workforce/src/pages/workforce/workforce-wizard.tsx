@@ -10,9 +10,9 @@ import { groupSaveProblems } from "@eddi/app-kit/lib/group-config";
 import { Button } from "@eddi/ui";
 import { useSetupAgent } from "@eddi/app-kit/hooks/use-agent-setup";
 import { useCan } from "@eddi/app-kit/hooks/use-auth";
-import { useDeployWithGrants } from "@eddi/app-kit/hooks/use-deploy-with-grants";
+import { useDeployWithGrants, type DeployWithGrantsOutcome } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { resolveSetupVersion } from "@eddi/app-kit/lib/api/agent-setup";
-import { deployFailureMessage, describeUndeployed } from "@eddi/app-kit/lib/deploy-outcome";
+import { deployFailureMessage, describeUndeployed, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
 import { useCreateGroup, useAvailableStyles } from "@eddi/app-kit/hooks/use-groups";
 import { useTemplates } from "@/hooks/use-templates";
 import {
@@ -70,6 +70,7 @@ function emptySlot(
     provider: "",
     model: "",
     apiKey: "",
+    baseUrl: "",
   };
 }
 
@@ -88,6 +89,8 @@ function WorkforceWizard() {
    * deploy them, not skip them because they were already "created".
    */
   const pendingDeployRef = useRef(new Map<string, number>());
+  /** Deployed advisors: a warning of theirs is shown again until the group is saved. */
+  const deployedRef = useRef(new Map<string, DeployWithGrantsOutcome>());
 
   // ─── State ──────────────────────────────────────────────────────────────
 
@@ -167,7 +170,7 @@ function WorkforceWizard() {
   const steps = useMemo(
     () => [
       { label: t("Workforce.wizard.stepTemplate", "Template") },
-      { label: t("Workforce.wizard.stepTeam", "Team") },
+      { label: t("Workforce.wizard.stepTeam", "Members") },
       { label: t("Workforce.wizard.stepReview", "Review") },
     ],
     [t],
@@ -348,7 +351,7 @@ function WorkforceWizard() {
       })),
       {
         id: Workforce_PROGRESS_ID,
-        name: t("Workforce.wizard.settingUpBoard", "Assembling task force…"),
+        name: t("Workforce.wizard.settingUpBoard", "Creating team…"),
         status: "pending" as const,
       },
     ];
@@ -384,6 +387,7 @@ function WorkforceWizard() {
           provider: llm.provider || undefined,
           model: llm.model || undefined,
           apiKey: llm.apiKey || undefined,
+          baseUrl: llm.baseUrl || undefined,
           // Created first, deployed below through the grant flow: a new agent is
           // on no vault key's grant, so deploying it here would be refused.
           deploy: false,
@@ -423,6 +427,7 @@ function WorkforceWizard() {
     // previous attempt could not deploy. The grant question is asked ONCE for
     // the whole team (each key listed once), not once per advisor.
     const toDeploy = resolvedMembers.filter((m) => pendingDeployRef.current.has(m.agentId));
+    let problem = "";
     if (toDeploy.length > 0) {
       for (const m of toDeploy) updateProgress(m.id, { status: "creating", error: undefined });
       let results;
@@ -448,6 +453,7 @@ function WorkforceWizard() {
         if (outcome.kind === "deployed") {
           pendingDeployRef.current.delete(target.agentId);
           updateProgress(member.id, { status: "done" });
+          deployedRef.current.set(target.agentId, outcome);
         } else {
           updateProgress(member.id, {
             status: "error",
@@ -458,15 +464,19 @@ function WorkforceWizard() {
           });
         }
       }
-      const problem = describeUndeployed(results, t);
-      if (problem) {
-        // The advisors exist; the group is not saved around advisors that are not
-        // live, and this is not reported as done.
-        toast.error(problem, { duration: 15000 });
-        setIsCreating(false);
-        creatingRef.current = false;
-        return;
-      }
+      problem = describeUndeployed(results, t);
+    }
+    for (const m of resolvedMembers) {
+      const deployed = deployedRef.current.get(m.agentId);
+      if (deployed) showDeployWarning(deployed);
+    }
+    if (problem) {
+      // The advisors exist; the group is not saved around advisors that are not
+      // live, and this is not reported as done.
+      toast.error(problem, { duration: 15000 });
+      setIsCreating(false);
+      creatingRef.current = false;
+      return;
     }
 
     // Build group configuration
@@ -520,7 +530,7 @@ function WorkforceWizard() {
       );
 
       toast.success(
-        t("Workforce.wizard.success", "Task Force assembled successfully!"),
+        t("Workforce.wizard.success", "Agent team created"),
       );
       setIsCreating(false);
       creatingRef.current = false;
@@ -533,7 +543,7 @@ function WorkforceWizard() {
         error: message,
       });
       toast.error(
-        t("Workforce.wizard.groupError", "Failed to assemble task force: {{error}}", {
+        t("Workforce.wizard.groupError", "Failed to create the team: {{error}}", {
           error: message,
         }),
       );
@@ -570,7 +580,8 @@ function WorkforceWizard() {
     <div className="h-full min-h-0 overflow-y-auto">
       <div className="ms-auto me-auto max-w-3xl p-5 sm:p-8">
       {/* Close / cancel wizard — back to dashboard */}
-      <div className="flex items-center justify-end mb-4">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold text-foreground">{t("Workforce.newBoard", "New agent team")}</h1>
         <Link
           to="/workforce"
           onClick={(e) => {
@@ -662,7 +673,7 @@ function WorkforceWizard() {
       {/* Navigation buttons */}
       {!isCreating && (
         <div className="mt-8 flex justify-between">
-          <Button variant="outline" onClick={handleBack}>
+          <Button variant="outline" onClick={handleBack} data-testid="workforce-wizard-back">
             {t("Workforce.wizard.back", "Back")}
           </Button>
 
@@ -671,6 +682,7 @@ function WorkforceWizard() {
               variant="primary"
               disabled={!canProceed}
               onClick={handleNext}
+              data-testid="workforce-wizard-next"
             >
               {t("Workforce.wizard.next", "Next")}
             </Button>

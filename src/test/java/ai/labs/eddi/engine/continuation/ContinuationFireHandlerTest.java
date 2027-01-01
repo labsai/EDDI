@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.continuation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.Readers;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -27,6 +29,7 @@ import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -50,6 +53,7 @@ import static org.mockito.Mockito.*;
 class ContinuationFireHandlerTest {
 
     private static final String CONVERSATION_ID = "0123456789abcdef89abcdef";
+    private static final String SCHEDULE_ID = "schedule-1";
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
 
     private IConversationService conversationService;
@@ -148,7 +152,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            var result = handler.fire(metadata(3), null, "carry on", TIMEOUT);
+            var result = handler.fire(metadata(3), SCHEDULE_ID, null, "carry on", TIMEOUT);
 
             assertEquals(FireStatus.COMPLETED.name(), result.status());
             var input = ArgumentCaptor.forClass(InputData.class);
@@ -167,7 +171,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false, false);
 
-            var result = handler.fire(metadata(1), null, "", TIMEOUT);
+            var result = handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT);
 
             assertEquals(FireStatus.FAILED.name(), result.status());
             assertEquals(0.0, run(), "not counted as a run");
@@ -179,7 +183,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            handler.fire(metadata(1), null, null, TIMEOUT);
+            handler.fire(metadata(1), SCHEDULE_ID, null, null, TIMEOUT);
 
             var input = ArgumentCaptor.forClass(InputData.class);
             verify(conversationService).say(any(), any(), any(), any(), input.capture(), anyBoolean(), any());
@@ -192,7 +196,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.ERROR, false);
 
-            assertEquals(FireStatus.FAILED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.FAILED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(0.0, run());
         }
 
@@ -202,7 +206,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.EXECUTION_INTERRUPTED, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_INTERRUPTED));
         }
 
@@ -211,7 +215,7 @@ class ContinuationFireHandlerTest {
         void timeout() throws Exception {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             // say() accepts the turn but never answers.
-            var result = handler.fire(metadata(1), null, "", Duration.ofMillis(50));
+            var result = handler.fire(metadata(1), SCHEDULE_ID, null, "", Duration.ofMillis(50));
             assertEquals(FireStatus.FAILED.name(), result.status());
         }
     }
@@ -227,8 +231,8 @@ class ContinuationFireHandlerTest {
                     .loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
 
             verify(conversationService, times(1)).say(any(), any(), any(), any(), any(), anyBoolean(), any());
             assertEquals(1.0, run());
@@ -244,7 +248,7 @@ class ContinuationFireHandlerTest {
             doThrow(new TurnIdempotencyService.TurnAlreadyRecordedException(CONVERSATION_ID)).when(conversationService).say(eq(CONVERSATION_ID),
                     any(), any(), any(), any(InputData.class), anyBoolean(), any());
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
             assertEquals(0.0, run());
         }
@@ -256,7 +260,7 @@ class ContinuationFireHandlerTest {
                     .loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, true);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
             assertEquals(0.0, run());
         }
@@ -267,7 +271,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.IN_PROGRESS, true);
 
-            assertEquals(FireStatus.FAILED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.FAILED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
         }
 
         @Test
@@ -276,7 +280,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY, 1)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), SCHEDULE_ID, null, "", TIMEOUT).status());
             verify(conversationService, times(1)).say(any(), any(), any(), any(), any(), anyBoolean(), any());
         }
     }
@@ -292,10 +296,109 @@ class ContinuationFireHandlerTest {
             stored.setUserId("victim");
             doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), "attacker", "", TIMEOUT).status());
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, "attacker", "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
             assertEquals(2.0, refused(ConversationContinuations.REASON_OWNER_MISMATCH));
+        }
+
+        /** The stored step a continuation {@code next} was booked by. */
+        private void bookedBy(ConversationMemorySnapshot snapshot, int next, String decisionId, String discussionId) {
+            var step = new ConversationStepSnapshot();
+            var workflow = new WorkflowRunSnapshot();
+            workflow.getLifecycleTasks().add(new ResultSnapshot(ConversationContinuations.STEP_NEXT, next, null, new Date(), null, false));
+            workflow.getLifecycleTasks().add(new ResultSnapshot(ConversationContinuations.STEP_DECISION, decisionId, null, new Date(), null, false));
+            if (discussionId != null) {
+                // As a store may give a context value back: a map.
+                workflow.getLifecycleTasks().add(new ResultSnapshot("context:originGroupConversationId",
+                        Map.of("type", "string", "value", discussionId), null, new Date(), null, true));
+            }
+            step.getWorkflows().add(workflow);
+            snapshot.getConversationSteps().add(step);
+        }
+
+        private void readersOf(String discussionId, boolean shared) {
+            readersOf(discussionId, shared ? Readers.OTHERS : Readers.STARTER_ONLY);
+        }
+
+        private void readersOf(String discussionId, Readers first, Readers... later) {
+            var roster = mock(TeamLibraryEnvironment.class);
+            when(roster.readersOf(discussionId)).thenReturn(first, later);
+            @SuppressWarnings("unchecked")
+            Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(roster);
+            var continuations = new ConversationContinuations(mock(IScheduleStore.class), meters);
+            continuations.teamLibraryEnvironment = instance;
+            handler = new ContinuationFireHandler(conversationService, memoryStore, continuations);
+        }
+
+        private Map<String, Object> bookedAs(int number, String decisionId) {
+            return ConversationContinuations.metadata(CONVERSATION_ID, number, 5, decisionId);
+        }
+
+        @Test
+        @DisplayName("somebody joined the discussion after the booking: the job stops, also when it is several turns on")
+        void theDiscussionBecameShared() throws Exception {
+            var stored = stored(ConversationState.READY);
+            bookedBy(stored, 1, "decision-1", "gc-1");
+            doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            readersOf("gc-1", true);
+
+            var result = handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT);
+
+            assertEquals(FireStatus.COMPLETED.name(), result.status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SHARED_DISCUSSION));
+
+            // Continuation 1 ran and booked 2; its own step names no discussion.
+            bookedBy(stored, 2, "decision-2", null);
+            stored.getConversationSteps().getLast().getWorkflows().getFirst().getLifecycleTasks()
+                    .add(new ResultSnapshot(ConversationContinuations.STEP_NUMBER, 1L, null, new Date(), null, false));
+            handler.fire(bookedAs(2, "decision-2"), SCHEDULE_ID, null, "", TIMEOUT);
+
+            assertEquals(2.0, refused(ConversationContinuations.REASON_SHARED_DISCUSSION));
+            verifyNoInteractions(conversationService);
+        }
+
+        @Test
+        @DisplayName("a discussion that could not be read fails the fire; the retry runs the turn, and a further one does not run it again")
+        void aFailedReadIsRetried() throws Exception {
+            var stored = stored(ConversationState.READY);
+            bookedBy(stored, 1, "decision-1", "gc-1");
+            doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+            readersOf("gc-1", Readers.UNKNOWN, Readers.STARTER_ONLY);
+
+            var failed = handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT);
+            assertEquals(FireStatus.FAILED.name(), failed.status());
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SHARED_DISCUSSION));
+            verifyNoInteractions(conversationService);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
+            verify(conversationService, times(1)).say(any(), any(), any(), any(), any(), anyBoolean(), any());
+        }
+
+        @Test
+        @DisplayName("a job of the starter's own discussion runs, and so does the user's own job beside one")
+        void theStartersOwnJobRuns() throws Exception {
+            var stored = stored(ConversationState.READY);
+            bookedBy(stored, 1, "decision-1", "gc-1");
+            doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+            readersOf("gc-1", false);
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+
+            // The user's own turn decided the same number again: its decision is the job's.
+            bookedBy(stored, 1, "decision-own", null);
+            doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            readersOf("gc-1", true);
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(bookedAs(1, "decision-own"), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(2.0, run());
         }
 
         @Test
@@ -306,7 +409,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), "owner", "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, "owner", "", TIMEOUT).status());
             assertEquals(1.0, run());
         }
 
@@ -347,7 +450,7 @@ class ContinuationFireHandlerTest {
             when(handler.userDirectory.isActive()).thenReturn(false);
             when(guard.someTeamMayUse("agent-1")).thenReturn(false);
 
-            var result = handler.fire(booked(2, false), "owner", "", TIMEOUT);
+            var result = handler.fire(booked(2, false), SCHEDULE_ID, "owner", "", TIMEOUT);
 
             assertEquals(FireStatus.COMPLETED.name(), result.status());
             assertTrue(result.error().contains("may no longer use its agent"), result.error());
@@ -364,7 +467,7 @@ class ContinuationFireHandlerTest {
             when(guard.someTeamMayUse("agent-1")).thenReturn(true);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, false), "owner", "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, false), SCHEDULE_ID, "owner", "", TIMEOUT).status());
             verify(guard).checkPrincipalUse("agent-1", "owner", List.of(), false);
             assertEquals(1.0, run(), "a team could admit the owner: not decidable without their teams, so it runs as before");
         }
@@ -375,7 +478,7 @@ class ContinuationFireHandlerTest {
             ownedOnAgent();
             enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
 
-            var result = handler.fire(booked(2, false), "owner", "", TIMEOUT);
+            var result = handler.fire(booked(2, false), SCHEDULE_ID, "owner", "", TIMEOUT);
 
             assertEquals(FireStatus.COMPLETED.name(), result.status(), "the chain stops, it is not retried");
             assertTrue(result.error().contains("may no longer use its agent"), result.error());
@@ -390,7 +493,7 @@ class ContinuationFireHandlerTest {
             var guard = enforcingGuard(ResourceAccessGuard.UseCheck.ALLOWED);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, false), "owner", "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, false), SCHEDULE_ID, "owner", "", TIMEOUT).status());
             verify(guard).checkPrincipalUse("agent-1", "owner", List.of("team:ops"), false);
             assertEquals(1.0, run());
         }
@@ -401,7 +504,7 @@ class ContinuationFireHandlerTest {
             ownedOnAgent();
             enforcingGuard(ResourceAccessGuard.UseCheck.UNKNOWN);
 
-            assertEquals(FireStatus.FAILED.name(), handler.fire(booked(1, false), "owner", "", TIMEOUT).status());
+            assertEquals(FireStatus.FAILED.name(), handler.fire(booked(1, false), SCHEDULE_ID, "owner", "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
         }
 
@@ -412,7 +515,7 @@ class ContinuationFireHandlerTest {
             enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
             when(handler.userDirectory.findForAccessCheck("owner")).thenThrow(new IllegalStateException("directory down"));
 
-            assertEquals(FireStatus.FAILED.name(), handler.fire(booked(1, false), "owner", "", TIMEOUT).status());
+            assertEquals(FireStatus.FAILED.name(), handler.fire(booked(1, false), SCHEDULE_ID, "owner", "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
         }
 
@@ -423,7 +526,7 @@ class ContinuationFireHandlerTest {
             var guard = enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, true), "owner", "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, true), SCHEDULE_ID, "owner", "", TIMEOUT).status());
             verify(guard, never()).checkPrincipalUse(any(), any(), any(), anyBoolean());
             ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
             verify(conversationService).say(any(), any(), any(), any(), input.capture(), anyBoolean(), any());
@@ -438,7 +541,7 @@ class ContinuationFireHandlerTest {
             when(handler.userDirectory.findForAccessCheck("owner")).thenThrow(new IllegalStateException("directory down"));
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, true), "owner", "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, true), SCHEDULE_ID, "owner", "", TIMEOUT).status());
             verify(handler.userDirectory, never()).findForAccessCheck(any());
             assertEquals(1.0, run());
         }
@@ -450,7 +553,7 @@ class ContinuationFireHandlerTest {
             var guard = enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), "owner", "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, "owner", "", TIMEOUT).status());
             verify(guard, never()).checkPrincipalUse(any(), any(), any(), anyBoolean());
             assertEquals(1.0, run());
         }
@@ -485,7 +588,7 @@ class ContinuationFireHandlerTest {
             ownedOnAgent();
             var guard = enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
 
-            var result = handler.fire(recoveredSchedule(PendingContinuation.BOOKING_PERSON), "owner", "", TIMEOUT);
+            var result = handler.fire(recoveredSchedule(PendingContinuation.BOOKING_PERSON), SCHEDULE_ID, "owner", "", TIMEOUT);
 
             assertEquals(FireStatus.COMPLETED.name(), result.status());
             assertTrue(result.error().contains("may no longer use its agent"), result.error());
@@ -500,7 +603,7 @@ class ContinuationFireHandlerTest {
             ownedOnAgent();
             var guard = enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
 
-            var result = handler.fire(recoveredSchedule(null), "owner", "", TIMEOUT);
+            var result = handler.fire(recoveredSchedule(null), SCHEDULE_ID, "owner", "", TIMEOUT);
 
             assertEquals(FireStatus.COMPLETED.name(), result.status());
             assertTrue(result.error().contains("may no longer use its agent"), result.error());
@@ -516,7 +619,7 @@ class ContinuationFireHandlerTest {
             turnSettles(ConversationState.READY, false);
 
             assertEquals(FireStatus.COMPLETED.name(),
-                    handler.fire(recoveredSchedule(PendingContinuation.BOOKING_ADMIN), "owner", "", TIMEOUT).status());
+                    handler.fire(recoveredSchedule(PendingContinuation.BOOKING_ADMIN), SCHEDULE_ID, "owner", "", TIMEOUT).status());
             verify(guard, never()).checkPrincipalUse(any(), any(), any(), anyBoolean());
             ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
             verify(conversationService).say(any(), any(), any(), any(), input.capture(), anyBoolean(), any());
@@ -529,7 +632,7 @@ class ContinuationFireHandlerTest {
         void ended() throws Exception {
             doReturn(stored(ConversationState.ENDED)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
             assertEquals(1.0, refused(ConversationContinuations.REASON_ENDED));
         }
@@ -539,7 +642,7 @@ class ContinuationFireHandlerTest {
         void paused() throws Exception {
             doReturn(stored(ConversationState.AWAITING_HUMAN)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
             assertEquals(1.0, refused(ConversationContinuations.REASON_AWAITING_HUMAN));
         }
@@ -551,7 +654,7 @@ class ContinuationFireHandlerTest {
             doThrow(new IConversationService.ConversationAwaitingApprovalException("paused")).when(conversationService)
                     .say(any(), any(), any(), any(), any(), anyBoolean(), any());
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_AWAITING_HUMAN));
         }
 
@@ -560,7 +663,7 @@ class ContinuationFireHandlerTest {
         void gone() throws Exception {
             doThrow(new IResourceStore.ResourceNotFoundException("gone")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
             assertEquals(1.0, refused(ConversationContinuations.REASON_GONE));
         }
@@ -572,7 +675,7 @@ class ContinuationFireHandlerTest {
             doThrow(new IConversationService.ConversationEndedException("ended")).when(conversationService)
                     .say(any(), any(), any(), any(), any(), anyBoolean(), any());
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
         }
 
         @Test
@@ -582,7 +685,7 @@ class ContinuationFireHandlerTest {
             doThrow(new ProcessingRestrictedException("restricted")).when(conversationService)
                     .say(any(), any(), any(), any(), any(), anyBoolean(), any());
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_RESTRICTED));
         }
 
@@ -593,7 +696,7 @@ class ContinuationFireHandlerTest {
             doThrow(new IConversationService.AgentNotReadyException("not deployed")).when(conversationService)
                     .say(any(), any(), any(), any(), any(), anyBoolean(), any());
 
-            assertEquals(FireStatus.FAILED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.FAILED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_UNDEPLOYED));
             assertEquals(0.0, run());
         }
@@ -603,15 +706,15 @@ class ContinuationFireHandlerTest {
         void storeFailure() throws Exception {
             doThrow(new IResourceStore.ResourceStoreException("down")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
-            assertEquals(FireStatus.FAILED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.FAILED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
         }
 
         @Test
         @DisplayName("a schedule without a conversation or number completes without doing anything")
         void malformed() {
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(Map.of(), null, "", TIMEOUT).status());
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(null, null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(Map.of(), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(null, SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService, memoryStore);
         }
     }
@@ -637,7 +740,7 @@ class ContinuationFireHandlerTest {
             // decision B; a poller claimed A's row before the sweep could delete it.
             doReturn(storedWithDecision(2, "decision-B")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
-            var result = handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT);
+            var result = handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT);
 
             assertEquals(FireStatus.COMPLETED.name(), result.status());
             assertNotNull(result.error());
@@ -651,7 +754,7 @@ class ContinuationFireHandlerTest {
         void replacedByOtherNumber() throws Exception {
             doReturn(storedWithDecision(3, "decision-B")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
             assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
         }
@@ -662,7 +765,7 @@ class ContinuationFireHandlerTest {
             doReturn(storedWithDecision(2, "decision-A")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, run());
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
         }
@@ -673,7 +776,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, run());
         }
 
@@ -682,10 +785,10 @@ class ContinuationFireHandlerTest {
         void withoutDecisionIdRuns() throws Exception {
             doReturn(storedWithDecision(2, "decision-B")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), SCHEDULE_ID, null, "", TIMEOUT).status());
 
             doReturn(storedWithDecision(2, null)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
 
             assertEquals(2.0, run());
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
@@ -703,7 +806,7 @@ class ContinuationFireHandlerTest {
             doReturn(storedWithDecision(2, "decision-A")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             doReturn(onThePrimary(2, "decision-B")).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
             assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
             assertEquals(0.0, run());
@@ -716,7 +819,7 @@ class ContinuationFireHandlerTest {
             doReturn(onThePrimary(2, "decision-B")).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-B"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-B"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, run());
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
         }
@@ -727,7 +830,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), SCHEDULE_ID, null, "", TIMEOUT).status());
             verify(memoryStore, never()).readPendingContinuation(anyString());
         }
 
@@ -736,7 +839,7 @@ class ContinuationFireHandlerTest {
         void ranThenRedeliveredIsDuplicate() throws Exception {
             doReturn(storedWithDecision(3, "decision-C", 2)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
             assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
@@ -804,7 +907,7 @@ class ContinuationFireHandlerTest {
         void olderDecisionRunsWhenTheNewerOneIsRetiredUnarmed() throws Exception {
             // 1-3: A fires while B is decided but not armed (its node died).
             newerDecisionPending(ConversationState.READY, 10);
-            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT));
             verifyNoInteractions(conversationService);
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED), "nothing was dropped");
 
@@ -812,13 +915,13 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, run());
             assertEquals(1.0, deferred());
             verify(conversationService, times(1)).say(eq(CONVERSATION_ID), any(), any(), any(), any(InputData.class), anyBoolean(), any());
 
             // A re-delivery afterwards finds its turn ran.
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, run());
             assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
         }
@@ -828,14 +931,14 @@ class ContinuationFireHandlerTest {
         void retiredOnceTheNewerDecisionIsArmed() throws Exception {
             newerRow(true, null);
             newerDecisionPending(ConversationState.READY, 10);
-            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT));
 
             // The sweep confirmed B's schedule: it marked the record handled.
             var snapshot = stored(ConversationState.READY);
             snapshot.setPendingContinuation(new PendingContinuation(2, 5, "", "production", null, "decision-B"));
             doReturn(snapshot).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
 
-            var result = handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT);
+            var result = handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT);
             assertEquals(FireStatus.COMPLETED.name(), result.status(), "retired: the schedule is done");
             assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
             verifyNoInteractions(conversationService);
@@ -849,7 +952,7 @@ class ContinuationFireHandlerTest {
             newerRow(true, null);
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
 
-            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT));
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED), "A is not retired on an unconfirmed row");
 
             // An ordinary turn took B's record before the sweep confirmed it: A finds no
@@ -858,7 +961,7 @@ class ContinuationFireHandlerTest {
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, run());
         }
 
@@ -872,7 +975,7 @@ class ContinuationFireHandlerTest {
             doReturn(row).when(scheduleStore).readScheduleFromPrimary(newerRow);
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
             assertEquals(0.0, deferred());
         }
@@ -887,7 +990,7 @@ class ContinuationFireHandlerTest {
             doReturn(row).when(scheduleStore).readScheduleFromPrimary(newerRow);
             newerDecisionPending(ConversationState.READY, 1);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
             assertEquals(0.0, deferred());
         }
@@ -899,7 +1002,7 @@ class ContinuationFireHandlerTest {
             newerRow(true, null);
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
             assertEquals(0.0, deferred());
             verifyNoInteractions(conversationService);
@@ -911,7 +1014,7 @@ class ContinuationFireHandlerTest {
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, run());
             assertEquals(0.0, deferred());
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
@@ -924,7 +1027,7 @@ class ContinuationFireHandlerTest {
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, run());
         }
 
@@ -935,13 +1038,13 @@ class ContinuationFireHandlerTest {
             // it) and took B's never-enabled row back; its delete has not landed yet.
             newerRow(false, ConversationContinuations.DISABLED_ABANDONED);
             newerDecisionPending(ConversationState.READY, 10);
-            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT));
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED), "not retired as if B had been cancelled");
 
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
             turnSettles(ConversationState.READY, false);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, run());
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
         }
@@ -951,7 +1054,7 @@ class ContinuationFireHandlerTest {
         void insideTheBoundDefers() throws Exception {
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() - 1);
 
-            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT));
             verifyNoInteractions(conversationService);
         }
 
@@ -969,12 +1072,12 @@ class ContinuationFireHandlerTest {
         @DisplayName("a cancel wins while A waits: a fenced newer row retires A at once, inside the bound")
         void cancelledWhileDeferredNeverRuns() throws Exception {
             newerDecisionPending(ConversationState.READY, 10);
-            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT));
 
             // The cancel's fence took B's row before it removed the record.
             newerRow(false, ConversationContinuations.DISABLED_WITHDRAWN);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
             verifyNoInteractions(conversationService);
         }
@@ -983,11 +1086,11 @@ class ContinuationFireHandlerTest {
         @DisplayName("an ended or paused conversation stops A instead of deferring it")
         void endedOrPausedStopsInsteadOfDeferring() throws Exception {
             newerDecisionPending(ConversationState.ENDED, 10);
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_ENDED));
 
             newerDecisionPending(ConversationState.AWAITING_HUMAN, 10);
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_AWAITING_HUMAN));
             assertEquals(0.0, deferred());
             verifyNoInteractions(conversationService);
@@ -999,7 +1102,7 @@ class ContinuationFireHandlerTest {
             doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).readScheduleFromPrimary(newerRow);
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
 
-            assertEquals(FireStatus.FAILED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(FireStatus.FAILED.name(), handler.fire(armedFor(2, "decision-A"), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
         }
     }

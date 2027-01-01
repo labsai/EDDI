@@ -5,6 +5,9 @@
 package ai.labs.eddi.modules.ingestion.drive;
 
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.modules.ingestion.IngestionBudgets;
+import ai.labs.eddi.modules.ingestion.IngestionStateStoreException;
+import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.llm.impl.ProviderCooldowns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -51,6 +54,13 @@ public class DriveQuota {
     private final ProviderCooldowns cooldowns;
     private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
 
+    /**
+     * The daily unit ceilings' ledger — see {@link #chargeDaily}. Field-injected; a
+     * quota assembled by hand keeps no daily ceiling.
+     */
+    @Inject
+    IngestionBudgets budgets;
+
     @Inject
     public DriveQuota(
             @ConfigProperty(name = "eddi.rag.throttle.googleDrive.units-per-minute", defaultValue = "250000") long unitsPerMinute,
@@ -81,6 +91,58 @@ public class DriveQuota {
         }
         return buckets.computeIfAbsent(key(connection), ignored -> new Bucket(unitsPerMinute, now))
                 .reserve(Math.min(units, unitsPerMinute), now);
+    }
+
+    /**
+     * Charges a call of {@code units} to the source's daily unit ceiling
+     * ({@code googleDrive.maxQuotaUnitsPerDay}), shared by every node through the
+     * budget ledger. A preview charges nothing: it is not ingestion.
+     *
+     * <p>
+     * A download stops short of the ceiling by {@link #listingReserve}: a file
+     * deleted or unshared in the drive is found only by a listing, and a backlog of
+     * downloads that spent the whole day would keep it retrievable for as long as
+     * the backlog lasts.
+     *
+     * @return how long until the ceiling's day is over, when the call does not fit;
+     *         empty when it may go — or the source sets no ceiling
+     */
+    Optional<Duration> chargeDaily(SourceContext context, int units, Instant now) {
+        if (context == null || context.preview() || context.source().getGoogleDrive() == null) {
+            return Optional.empty();
+        }
+        Long limit = context.source().getGoogleDrive().getMaxQuotaUnitsPerDay();
+        if (limit == null) {
+            return Optional.empty();
+        }
+        long ceiling = units == DOWNLOAD_UNITS
+                ? limit - listingReserve(limit, context.source().getGoogleDrive().estimatedListingUnits())
+                : limit;
+        if (budgets == null) {
+            // Refused at the run's start, which the pipeline does: never reached in a run.
+            return Optional.empty();
+        }
+        boolean fits;
+        try {
+            fits = budgets.reserveDriveUnits(context.sourceKey(), units, ceiling, now);
+        } catch (RuntimeException e) {
+            // The ledger's failure, not the file's: of the kind that ends the run and
+            // counts no attempt against a document.
+            throw new IngestionStateStoreException("Failed to charge the Drive unit budget", e);
+        }
+        if (fits) {
+            return Optional.empty();
+        }
+        return Optional.of(Duration.between(now, IngestionBudgets.dayEnd(now)));
+    }
+
+    /**
+     * The units of a day that only listings may spend: what one full listing is
+     * estimated to need, at most a quarter of the day, and never so much that a day
+     * has no room for a download.
+     */
+    static long listingReserve(long limit, long estimatedListingUnits) {
+        return Math.max(0, Math.min(Math.min(estimatedListingUnits, limit / 4), limit - DOWNLOAD_UNITS));
     }
 
     /** Until when Drive refuses this connection's calls, as any node last heard. */

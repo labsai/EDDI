@@ -50,6 +50,9 @@ export function CreateResourceDialog({
   const [name, setName] = useState(defaultName);
   const [description, setDescription] = useState("");
   const [serverUrl, setServerUrl] = useState("");
+  // Chosen here because the server fixes it at creation.
+  const isKnowledgeBase = typeSlug === "rag";
+  const [ownerOnly, setOwnerOnly] = useState(false);
   const serverUrlError = asksServerUrl ? serverUrlProblem(serverUrl) : null;
 
   // Client-side validation for snippet names
@@ -69,6 +72,7 @@ export function CreateResourceDialog({
       setName(defaultName);
       setDescription("");
       setServerUrl("");
+      setOwnerOnly(false);
     }
   }, [open, defaultName]);
 
@@ -93,6 +97,7 @@ export function CreateResourceDialog({
           name,
           description,
           mcpServerUrl: serverUrl,
+          ownerOnly,
         });
 
         const result = await createMutation.mutateAsync({
@@ -120,7 +125,7 @@ export function CreateResourceDialog({
         toast.error(getErrorMessage(err));
       }
     },
-    [createMutation, name, description, serverUrl, typeName, typeSlug, navigate, onClose, t, snippetNameError, serverUrlError]
+    [createMutation, name, description, serverUrl, ownerOnly, typeName, typeSlug, navigate, onClose, t, snippetNameError, serverUrlError]
   );
 
   if (!open) return null;
@@ -257,6 +262,27 @@ export function CreateResourceDialog({
                 data-testid="resource-description-input"
               />
             </div>
+
+            {isKnowledgeBase && (
+              <label className="flex items-start gap-2 text-sm text-foreground">
+                <input
+                  type="checkbox"
+                  checked={ownerOnly}
+                  onChange={(e) => setOwnerOnly(e.target.checked)}
+                  className="mt-0.5"
+                  data-testid="resource-owner-only"
+                />
+                <span>
+                  {t("resources.ragOwnerOnly", "Only I can get answers from it")}
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {t(
+                      "resources.ragOwnerOnlyHint",
+                      "Needed to read your own OneDrive. This cannot be changed later.",
+                    )}
+                  </span>
+                </span>
+              </label>
+            )}
 
             {/* Error */}
             {createMutation.isError && (

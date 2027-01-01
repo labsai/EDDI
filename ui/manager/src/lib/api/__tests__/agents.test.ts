@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { http, HttpResponse } from "msw";
-import { parseResourceUri, getAgent, generateAgentSigningKey, revokeAgentSigningKey, type AgentDescriptor } from "@eddi/app-kit/lib/api/agents";
+import { parseResourceUri, getAgent, generateAgentSigningKey, revokeAgentSigningKey, SIGNATURE_ALGORITHMS, type AgentDescriptor } from "@eddi/app-kit/lib/api/agents";
 import { parseVersionFromLocation } from "@eddi/app-kit/lib/api/location-version";
 import { groupAgentsByName } from "@eddi/app-kit/hooks/use-agents";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -107,6 +107,20 @@ describe("generateAgentSigningKey", () => {
     expect(result.version).toBe(2);
     expect(result.publicKeyB64).toBe("MCowBQYDK2VwAyEAkey");
     expect(parseVersionFromLocation(result.location)).toBe(4);
+  });
+
+  it.each(SIGNATURE_ALGORITHMS)("sends the chosen algorithm %s, so the backend's default never replaces it", async (algorithm) => {
+    let sent: string | null = null;
+    server.use(
+      http.post("*/agentstore/agents/:id/signing-keys", ({ request }) => {
+        sent = new URL(request.url).searchParams.get("algorithm");
+        return HttpResponse.json({ version: 2, publicKeyB64: "key", validFromMs: 1, validUntilMs: 0, algorithm });
+      }),
+    );
+
+    await generateAgentSigningKey("agent1", 3, algorithm);
+
+    expect(sent).toBe(algorithm);
   });
 });
 

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Turns the addresses a message carries into the one form EDDI compares.
@@ -22,11 +23,15 @@ import java.util.regex.Pattern;
  * <li><b>Lower-case the whole address.</b> RFC 5321 lets a local part be case
  * sensitive, but no mainstream provider makes {@code Alice@} and {@code alice@}
  * different people, and treating them as two would split one correspondent's
- * memory in half.</li>
+ * memory in half. This holds for every script; {@link #lowerCase} says what
+ * stays as it is.</li>
  * <li><b>IDN → ASCII</b> for the domain, so {@code bücher.example} and
  * {@code xn--bcher-kva.example} are one domain.</li>
  * <li><b>No dot or {@code +tag} folding.</b> That is Gmail's rule, not the
  * internet's; applied everywhere it merges people who are distinct.</li>
+ * <li><b>One spelling of a quoted local part.</b> The quotes are not part of
+ * the name (RFC 5322 §3.2.4): {@code "alice"@} is {@code alice@}, and a name
+ * that needs them has only the escapes it needs.</li>
  * <li><b>Refuse what is not an addr-spec</b> instead of repairing it: no domain
  * literals ({@code [192.0.2.1]}), no single-label or numeric-TLD domains, no
  * control characters, no unbalanced quotes. An address that is only "probably"
@@ -54,6 +59,10 @@ public final class AddressNormalizer {
 
     /** A quoted local part: printable ASCII and escapes, no bare quote. */
     private static final Pattern QUOTED_LOCAL = Pattern.compile("\"(?:[\\x20\\x21\\x23-\\x5B\\x5D-\\x7E]|\\\\[\\x20-\\x7E])*\"");
+
+    /** The two letters {@link #lowerCase} leaves as they are. */
+    private static final char KELVIN_SIGN = 0x212A;
+    private static final char DOTTED_CAPITAL_I = 0x0130;
 
     private static final Pattern LABEL = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
 
@@ -91,7 +100,73 @@ public final class AddressNormalizer {
         if (!DOT_ATOM.matcher(local).matches() && !QUOTED_LOCAL.matcher(local).matches()) {
             throw new IllegalArgumentException("local part is not a dot-atom or a quoted string");
         }
-        return local.toLowerCase(Locale.ROOT) + "@" + normalizeDomain(domain);
+        return lowerCase(unquoted(local)) + "@" + normalizeDomain(domain);
+    }
+
+    /**
+     * The spellings a record of this address can be stored under: the normalised
+     * one first, the same with a quoted local part, and the one given. Earlier
+     * versions kept quotes and escapes as a mail had them. Not among them: a
+     * spelling with other needless escapes, of which there are too many to try.
+     */
+    public static List<String> storedSpellings(String addrSpec) {
+        Optional<String> normalized = tryNormalize(addrSpec);
+        if (normalized.isEmpty()) {
+            return List.of(addrSpec);
+        }
+        String address = normalized.get();
+        int at = address.lastIndexOf('@');
+        String local = address.substring(0, at);
+        String domain = address.substring(at);
+        String given = addrSpec.strip();
+        return Stream.of(address, local.startsWith("\"") ? address : '"' + local + '"' + domain,
+                lowerCase(given.substring(0, given.lastIndexOf('@'))) + domain).distinct().toList();
+    }
+
+    /** Whether both name one address, in whatever spelling. */
+    public static boolean isSame(String address, String other) {
+        return address != null && other != null && tryNormalize(address).orElse(address).equals(tryNormalize(other).orElse(other));
+    }
+
+    /** A quoted local part without quotes and escapes it does not need. */
+    private static String unquoted(String local) {
+        if (local.charAt(0) != '"') {
+            return local;
+        }
+        StringBuilder name = new StringBuilder();
+        for (int i = 1; i < local.length() - 1; i++) {
+            name.append(local.charAt(local.charAt(i) == '\\' ? ++i : i));
+        }
+        return DOT_ATOM.matcher(name).matches() ? name.toString() : '"' + name.toString().replace("\\", "\\\\").replace("\"", "\\\"") + '"';
+    }
+
+    /**
+     * Lower-cases an address, as {@link #normalize} does with a local part. For
+     * every place that compares or records a whole address.
+     * <p>
+     * The letters of every script are lower-cased, whatever the locale of the JVM.
+     * A letter outside ASCII never becomes an ASCII one: the two that have an ASCII
+     * letter in their lower case stay as they are.
+     */
+    public static String lowerCase(String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (text.indexOf(KELVIN_SIGN) < 0 && text.indexOf(DOTTED_CAPITAL_I) < 0) {
+            return lower;
+        }
+        StringBuilder kept = new StringBuilder(text.length());
+        int at = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == KELVIN_SIGN || c == DOTTED_CAPITAL_I) {
+                kept.append(c);
+                // The lower case of U+0130 is two characters long, of every other one as long
+                // as the letter.
+                at += c == DOTTED_CAPITAL_I ? 2 : 1;
+            } else {
+                kept.append(lower.charAt(at++));
+            }
+        }
+        return kept.toString();
     }
 
     /** {@link #normalize(String)} without the exception. */
@@ -163,26 +238,91 @@ public final class AddressNormalizer {
     }
 
     /**
+     * Characters handed to the mail library's address parser at once. A longer list
+     * is read by {@link AddressListReader}, in one pass and with the same entries.
+     */
+    static final int MAX_LIBRARY_LENGTH = 4_096;
+
+    /**
+     * Entries read from all {@code To} headers of one message, valid or not, and as
+     * many from all {@code Cc} headers.
+     */
+    static final int MAX_RECIPIENTS = 2_000;
+
+    /**
+     * Entries read from {@code Reply-To}. An answer goes to one of them, so a mail
+     * has one or two.
+     */
+    static final int MAX_REPLY_TO = 50;
+
+    /** Encoded words decoded in all headers of one name in one message. */
+    static final int MAX_ENCODED_WORDS = 400;
+
+    /**
+     * What may still be read from the address headers of one name in one message. A
+     * message can repeat {@code To} and {@code Cc}, so a limit for each field alone
+     * would limit nothing; one limit for all names would let one header use up what
+     * another needs. Used by one thread.
+     */
+    static final class Budget {
+        private int addresses;
+        private int encodedWords = MAX_ENCODED_WORDS;
+        private boolean exceeded;
+
+        Budget(int addresses) {
+            this.addresses = addresses;
+        }
+
+        /** Whether the headers name more addresses than were read. */
+        boolean exceeded() {
+            return exceeded;
+        }
+
+        private boolean takeAddress() {
+            if (addresses == 0) {
+                exceeded = true;
+                return false;
+            }
+            addresses--;
+            return true;
+        }
+    }
+
+    /**
      * Parses an address-list header ({@code To}, {@code Cc}, {@code Reply-To}),
      * leniently: an entry that is not a valid mailbox is counted and skipped, the
      * rest are kept. Groups are flattened into their members.
      */
     public static Parsed parseList(String headerValue) {
+        return parseList(headerValue, new Budget(MAX_RECIPIENTS));
+    }
+
+    /**
+     * {@link #parseList(String)} for one of several headers of the same name, which
+     * share {@code budget}. When it runs out the rest is left out and
+     * {@link Budget#exceeded()} says so.
+     */
+    static Parsed parseList(String headerValue, Budget budget) {
         List<MailAddress> addresses = new ArrayList<>();
         if (headerValue == null || headerValue.isBlank()) {
             return new Parsed(addresses, 0);
         }
-        InternetAddress[] parsed;
-        try {
-            parsed = InternetAddress.parseHeader(boundEncodedWords(headerValue), false);
-        } catch (AddressException e) {
-            return new Parsed(addresses, 1);
-        }
+        // On one line: parseHeader would unfold its input itself.
+        String value = boundEncodedWords(HeaderFolding.toSingleLine(headerValue), budget);
         int invalid = 0;
-        for (InternetAddress entry : parsed) {
-            invalid += collect(entry, addresses);
+        try {
+            for (InternetAddress entry : entries(value)) {
+                invalid += collect(entry, addresses, budget);
+            }
+        } catch (AddressException e) {
+            invalid++;
         }
         return new Parsed(addresses, invalid);
+    }
+
+    /** The entries of an address list on one line. */
+    private static List<InternetAddress> entries(String value) throws AddressException {
+        return value.length() <= MAX_LIBRARY_LENGTH ? List.of(InternetAddress.parseHeader(value, false)) : AddressListReader.read(value);
     }
 
     /**
@@ -194,17 +334,21 @@ public final class AddressNormalizer {
     static final int MAX_ENCODED_WORDS_PER_HEADER = 100;
 
     /**
-     * The header with every encoded word past {@link #MAX_ENCODED_WORDS_PER_HEADER}
+     * The header with every encoded word past
+     * {@link #MAX_ENCODED_WORDS_PER_HEADER}, or past what the budget has left,
      * broken (its {@code =?} becomes {@code = ?}), so no decoder ever treats it as
      * one. Real headers stay far below the bound: a display name is capped at 256
      * characters, a handful of words.
      */
-    static String boundEncodedWords(String headerValue) {
+    static String boundEncodedWords(String headerValue, Budget budget) {
+        int limit = Math.min(MAX_ENCODED_WORDS_PER_HEADER, budget.encodedWords);
         int index = headerValue.indexOf("=?");
-        int seen = 0;
-        while (index >= 0 && ++seen <= MAX_ENCODED_WORDS_PER_HEADER) {
+        int kept = 0;
+        while (index >= 0 && kept < limit) {
+            kept++;
             index = headerValue.indexOf("=?", index + 2);
         }
+        budget.encodedWords -= kept;
         if (index < 0) {
             return headerValue;
         }
@@ -214,22 +358,29 @@ public final class AddressNormalizer {
         return out.toString();
     }
 
-    private static int collect(InternetAddress entry, List<MailAddress> into) {
+    private static int collect(InternetAddress entry, List<MailAddress> into, Budget budget) {
         if (entry.isGroup()) {
             int invalid = 0;
             try {
-                InternetAddress[] members = entry.getGroup(false);
-                if (members != null) {
-                    for (InternetAddress member : members) {
-                        if (!member.isGroup()) {
-                            invalid += collect(member, into);
-                        }
-                    }
+                // As the library's getGroup does it, but a long group is as cheap to read as
+                // any long list.
+                String group = entry.getAddress();
+                int colon = group.indexOf(':');
+                if (group.lastIndexOf('@', colon) >= 0) {
+                    // An address in front of the colon is read as part of the group's name.
+                    invalid++;
+                }
+                for (InternetAddress member : entries(group.substring(colon + 1, group.length() - 1))) {
+                    // A group inside a group is not read, and counts as skipped.
+                    invalid += member.isGroup() ? 1 : collect(member, into, budget);
                 }
             } catch (AddressException e) {
                 invalid++;
             }
             return invalid;
+        }
+        if (!budget.takeAddress()) {
+            return 0;
         }
         Optional<String> normalized = tryNormalize(entry.getAddress());
         if (normalized.isEmpty()) {

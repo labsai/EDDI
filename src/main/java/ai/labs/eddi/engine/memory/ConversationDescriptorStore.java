@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -40,6 +41,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 @ApplicationScoped
 public class ConversationDescriptorStore implements IConversationDescriptorStore {
     private static final Logger LOGGER = Logger.getLogger(ConversationDescriptorStore.class);
+    private static final String FIELD_USER_ID = "userId";
     private final DescriptorStore<ConversationDescriptor> descriptorStore;
 
     /**
@@ -247,6 +249,16 @@ public class ConversationDescriptorStore implements IConversationDescriptorStore
     public void deleteAllDescriptor(String resourceId) {
         ConversationDescriptorMemo.forget(descriptorMemoInstance, resourceId);
         descriptorStore.deleteAllDescriptor(resourceId);
+    }
+
+    @Override
+    public Set<String> findIdsByUserId(String userId) {
+        return descriptorStore.findIdsByField(FIELD_USER_ID, userId);
+    }
+
+    @Override
+    public ConversationDescriptor readNewestFromPrimary(String resourceId) throws IResourceStore.ResourceStoreException {
+        return descriptorStore.readNewestFromPrimary(resourceId);
     }
 
     @Override

@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.agents;
 
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.crypto.SignedEnvelope;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.model.SecretMetadata;
@@ -875,7 +876,7 @@ class AgentSigningServiceTest {
 
     @Test
     void isEd25519PublicKey_acceptsOnlyAnEd25519PublicKey() throws Exception {
-        var generated = signingService.generateKey("tenant-1", "agent-1", 1);
+        var generated = signingService.generateKey("tenant-1", "agent-1", 1, SignatureAlgorithm.ED25519);
         String rsaPublicKey = Base64.getEncoder().encodeToString(KeyPairGenerator.getInstance("RSA").generateKeyPair().getPublic().getEncoded());
 
         assertTrue(AgentSigningService.isEd25519PublicKey(generated.publicKeyB64()));
@@ -1066,13 +1067,15 @@ class AgentSigningServiceTest {
         }
 
         @Override
-        public void store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
+        public GrantWrite store(SecretReference reference, String plaintext, String description, List<String> allowedAgents,
+                                List<String> allowedHosts)
                 throws SecretProviderException {
             store.put(reference.tenantId() + ":" + reference.keyName(), plaintext);
+            return new GrantWrite(null, null);
         }
 
         @Override
-        public SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts) throws SecretProviderException {
+        public GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts) throws SecretProviderException {
             throw new SecretProviderException("InMemorySecretProvider does not model allowed hosts");
         }
 
@@ -1087,7 +1090,7 @@ class AgentSigningServiceTest {
          * returning a fabricated metadata record a later test might believe.
          */
         @Override
-        public SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description)
+        public GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description)
                 throws SecretProviderException {
             throw new SecretProviderException("InMemorySecretProvider does not model grants");
         }

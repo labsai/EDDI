@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Rotate the oldest entries out of docs/changelog.md into docs/changelog/<YYYY-MM>.md.
+"""Rotate the oldest entries and register rows out of docs/changelog.md into
+docs/changelog/<YYYY-MM>.md.
 
 The nightly collation job (`.github/workflows/changelog-collate.yml`) runs this
 straight after `collate-changelog.py`, so in normal operation nobody has to.
@@ -26,6 +27,20 @@ hand-rotation that misses either half produces broken links or corrupted
 examples, and both survive review easily. That transform lives in
 `changelog_common.py`, beside its inverse.
 
+The two running registers (Decision Log, Regression Notes) are rotated too,
+row by row. Each may keep REGISTER_SHARE_BYTES of the live file; beyond that the
+oldest rows BY DATE (the tables are not strictly date-ordered) move to the
+archive of the month each row is dated, under a heading of the same name at the
+bottom of that file. Rows that stay, and rows that move, keep their relative
+order. Only a complete single-line table row that leads with a real date is ever
+moved: anything else in a register — undated rows, rows broken over several
+lines, rows with a same-page `#anchor` link, prose — stays exactly where it is.
+Entries then get whatever the target leaves.
+
+The archives are written before the live file. If a run by hand is interrupted,
+restore docs/ from git before running it again: a rerun on the half-written
+files would archive the same text twice.
+
 The Archive table in docs/changelog.md is regenerated from what is on disk, so
 it cannot drift from the files it points at.
 """
@@ -39,7 +54,17 @@ from changelog_common import (
     ARCHIVE_DIR,
     CAP_BYTES,
     LIVE,
+    REGISTER,
+    REGISTER_HEADINGS,
+    REGISTER_SHARE_BYTES,
+    ROW_DATE,
+    SEPARATOR_ROW,
+    TABLE_ROW,
     TARGET_BYTES,
+    fence_mask,
+    heading_indices,
+    is_real_date,
+    merge_register,
     month_of,
     normalised_size,
     pretty_month,
@@ -108,14 +133,19 @@ def update_summary():
     print("  %-28s <- %d archives listed" % (SUMMARY, len(months)))
 
 
-def rebuild_archive_table(header):
-    """Regenerate the Archive table from the files actually on disk."""
+def rebuild_archive_table(header, pending):
+    """Regenerate the Archive table from the files on disk, as they will be once
+    the `pending` {path: text} archives are written."""
+    names = dict((name, mo) for mo, name in archives_on_disk())
+    names.update((os.path.basename(path), os.path.basename(path)[:-3]) for path in pending)
     rows = []
-    for mo, name in archives_on_disk():
+    for name, mo in sorted(names.items(), reverse=True):
         path = os.path.join(ARCHIVE_DIR, name)
-        count = sum(1 for l in read(path).split("\n") if l.startswith("## "))
+        content = pending[path] if path in pending else read(path)
+        # Register sections are not entries.
+        count = sum(1 for l in content.split("\n") if l.startswith("## ") and not REGISTER.match(l))
         rows.append("| [%s](changelog/%s) | %d | %.0f KB |"
-                    % (pretty_month(mo), name, count, normalised_size(path) / 1024))
+                    % (pretty_month(mo), name, count, len(content.encode("utf-8")) / 1024))
     if not rows:
         return header
     if not ARCHIVE_ROW.search(header):
@@ -123,6 +153,132 @@ def rebuild_archive_table(header):
     first = ARCHIVE_ROW.search(header)
     end = list(ARCHIVE_ROW.finditer(header))[-1].end()
     return header[:first.start()] + "\n".join(rows) + header[end:]
+
+
+def size_of(text):
+    return len(text.encode("utf-8"))
+
+
+def split_register(body):
+    """(section without its oldest rows, [(date, row)] taken out, table head).
+
+    Takes rows out until the section fits REGISTER_SHARE_BYTES, oldest date
+    first. What is kept is the newest by date; among rows of one date, the ones
+    nearer the top. See the module docstring for what may move at all.
+    """
+    lines = body.split("\n")
+    inside, _ = fence_mask(lines)
+    sep = next((i for i, l in enumerate(lines) if not inside[i] and SEPARATOR_ROW.match(l)), None)
+    if sep is None or sep == 0:
+        return body, [], []
+
+    movable = {}
+    for i in range(sep + 1, len(lines)):
+        row = ROW_DATE.match(lines[i])
+        if inside[i] or not row or not TABLE_ROW.match(lines[i]) or not is_real_date(row.group(1)):
+            continue
+        # A line directly after a row is part of it unless it is the next row,
+        # a blank or the closing rule; moving the row alone would orphan it.
+        after = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if after and after != "---" and not after.startswith("|"):
+            continue
+        # A same-page link points at a heading of the live file and would resolve
+        # against the archive after the move.
+        if "](#" in lines[i]:
+            continue
+        movable[i] = row.group(1)
+
+    if size_of(body) <= REGISTER_SHARE_BYTES:
+        return body, [], []
+
+    room = REGISTER_SHARE_BYTES - size_of("\n".join(l for i, l in enumerate(lines) if i not in movable))
+    # Stable sort: newest first, and top-to-bottom within a date.
+    newest_first = sorted(movable, key=lambda i: movable[i], reverse=True)
+    staying = set()
+    for i in newest_first:
+        room -= size_of(lines[i]) + 1
+        if room < 0:
+            break
+        staying.add(i)
+
+    moved = [i for i in sorted(movable) if i not in staying]
+    gone = set(moved)
+    kept = "\n".join(l for i, l in enumerate(lines) if i not in gone)
+    return kept, [(movable[i], lines[i]) for i in moved], lines[sep - 1:sep + 1]
+
+
+def archive_text(path, month, entry_bodies, register_rows):
+    """The new content of one month's archive.
+
+    `register_rows` is {register heading: (table head, [rows])}.
+    """
+    if os.path.exists(path):
+        existing = read(path)
+    else:
+        existing = ("# Changelog — " + pretty_month(month) + "\n\n"
+                    "> Archived entries for " + pretty_month(month) + ", newest first. "
+                    "For recent work see [the live changelog](../changelog.md).\n\n"
+                    "---\n\n")
+
+    lines = existing.split("\n")
+    starts = [i for i in heading_indices(lines) if REGISTER.match(lines[i])]
+    sections = collections.OrderedDict()
+    for n, start in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(lines)
+        sections[lines[start].rstrip()] = "\n".join(lines[start:end]).rstrip() + "\n"
+    entries = "\n".join(lines[:starts[0]]).rstrip() + "\n\n" if starts else existing
+
+    if entry_bodies:
+        # Newest-first ordering holds inside an archive too, so rotated entries
+        # go above what is already there.
+        block = "\n".join(redepth(b) for b in entry_bodies)
+        head, sep, rest = entries.partition("\n---\n\n")
+        if not sep:
+            entries = entries + "\n" + block
+        elif rest:
+            entries = head + sep + block + "\n" + rest
+        else:
+            entries = head + sep + block
+
+    for heading, (table_head, rows) in register_rows.items():
+        rows = [redepth(row) for row in rows]
+        if heading in sections:
+            sections[heading] = merge_register(sections[heading], heading, rows, path)
+        else:
+            sections[heading] = "\n".join(
+                [heading, "", "_Rows moved out of [the live register](../changelog.md)._", ""]
+                + table_head + rows) + "\n"
+
+    if not sections:
+        return entries
+    ordered = sorted(sections, key=REGISTER_HEADINGS.index)
+    entries = entries.rstrip() + "\n"
+    return entries + register_separator([entries]) + "\n".join(sections[h] for h in ordered)
+
+
+def plan(header, keep, move, registers, rows_by_month):
+    """(live text, {archive path: text}) for one choice of entries to keep."""
+    # Assign months, inheriting from the newest kept entry so an undated
+    # continuation lands with the entry it continues.
+    fallback = month_of(keep[-1][0], None) if keep else None
+    by_month = collections.OrderedDict()
+    for heading, body in move:
+        fallback = month_of(heading, fallback)
+        if fallback is None:
+            sys.exit("Cannot date entry: " + heading[:80])
+        by_month.setdefault(fallback, []).append(body)
+
+    pending = collections.OrderedDict()
+    for mo in sorted(set(by_month) | set(rows_by_month), reverse=True):
+        path = os.path.join(ARCHIVE_DIR, mo + ".md")
+        pending[path] = archive_text(path, mo, by_month.get(mo, []), rows_by_month.get(mo, {}))
+
+    kept_bodies = [b for _, b in keep]
+    live = (rebuild_archive_table(header, pending) + "\n"
+            + "\n".join(kept_bodies)
+            + register_separator(kept_bodies)
+            + "\n".join(b for _, b in registers))
+    return live, pending
 
 
 def main():
@@ -148,63 +304,61 @@ def main():
     text = read(LIVE)
     header, entries, registers = split_sections(text)
 
-    fixed = len(header.encode("utf-8")) + sum(len(b.encode("utf-8")) for _, b in registers)
-    budget = TARGET_BYTES - fixed
+    # Registers first: entries get what is left.
+    trimmed, rows_by_month, moved_rows = [], {}, 0
+    for heading, body in registers:
+        kept_body, rows, table_head = split_register(body)
+        trimmed.append((heading, kept_body))
+        moved_rows += len(rows)
+        for date, row in rows:
+            month = rows_by_month.setdefault(date[:7], {})
+            month.setdefault(heading.rstrip(), (table_head, []))[1].append(row)
+    registers = trimmed
 
-    keep, move, used = [], [], 0
-    for heading, body in entries:
-        n = len(body.encode("utf-8"))
-        if not move and used + n <= budget:
-            keep.append((heading, body))
-            used += n
-        else:
-            move.append((heading, body))
+    register_bytes = sum(size_of(b) for _, b in registers)
+    budget = TARGET_BYTES - size_of(header) - register_bytes
+    count, used = 0, 0
+    for _, body in entries:
+        used += size_of(body) + 1
+        if used > budget:
+            break
+        count += 1
 
-    if not move:
+    # The estimate above uses the old header. The Archive table grows with the
+    # rotation, so measure the text that would actually be written.
+    while True:
+        live, pending = plan(header, entries[:count], entries[count:], registers, rows_by_month)
+        if size_of(live) <= TARGET_BYTES or count == 0:
+            break
+        count -= 1
+
+    if size_of(live) > TARGET_BYTES or (entries and count == 0):
+        newest = size_of(entries[0][1]) if entries else 0
+        sys.exit(
+            "Cannot rotate: the newest entry does not fit under the %s-byte target.\n"
+            "  header: %s bytes\n"
+            "  running registers, after moving every row they may give up: %s bytes\n"
+            "  newest entry: %s bytes\n"
+            "Nothing was written. Shrink whichever of these is out of proportion: split the "
+            "entry, or look in the registers for lines that are not dated single-line rows, "
+            "which never move."
+            % tuple(format(n, ",") for n in (TARGET_BYTES, size_of(header), register_bytes, newest)))
+
+    move = entries[count:]
+    if not move and not moved_rows:
         print("Nothing to move.")
         return 0
-    if not keep:
-        sys.exit("The newest entry alone exceeds the target — split that entry, or raise TARGET_BYTES.")
-
-    # Assign months, inheriting from the newest kept entry so an undated
-    # continuation lands with the entry it continues.
-    fallback = month_of(keep[-1][0], None)
-    by_month = collections.OrderedDict()
-    for heading, body in move:
-        fallback = month_of(heading, fallback)
-        if fallback is None:
-            sys.exit("Cannot date entry: " + heading[:80])
-        by_month.setdefault(fallback, []).append((heading, body))
 
     os.makedirs(ARCHIVE_DIR, exist_ok=True)
-    for mo, items in by_month.items():
-        path = os.path.join(ARCHIVE_DIR, mo + ".md")
-        block = "\n".join(redepth(b) for _, b in items)
-        if os.path.exists(path):
-            # Newest-first ordering holds inside an archive too, so rotated
-            # entries go above what is already there.
-            existing = read(path)
-            marker = "\n---\n\n"
-            head, sep, rest = existing.partition(marker)
-            body = head + sep + block + "\n" + rest if sep else existing + "\n" + block
-        else:
-            body = ("# Changelog — " + pretty_month(mo) + "\n\n"
-                    "> Archived entries for " + pretty_month(mo) + ", newest first. "
-                    "For recent work see [the live changelog](../changelog.md).\n\n"
-                    "---\n\n" + block)
-        write(path, body)
-        print("  %-28s <- %d entries" % (path, len(items)))
-
-    header = rebuild_archive_table(header)
-    kept_bodies = [b for _, b in keep]
-    write(LIVE, header + "\n"
-          + "\n".join(kept_bodies)
-          + register_separator(kept_bodies)
-          + "\n".join(b for _, b in registers))
+    for path, content in pending.items():
+        write(path, content)
+        print("  %s updated" % path)
+    write(LIVE, live)
 
     update_summary()
 
-    print(f"moved {len(move)} entries; docs/changelog.md is now {normalised_size(LIVE):,} bytes")
+    print(f"moved {len(move)} entries and {moved_rows} register rows; "
+          f"docs/changelog.md is now {normalised_size(LIVE):,} bytes")
     return 0
 
 

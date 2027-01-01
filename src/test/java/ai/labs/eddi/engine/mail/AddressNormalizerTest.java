@@ -7,17 +7,24 @@ package ai.labs.eddi.engine.mail;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AddressNormalizerTest {
+
+    private static final String KELVIN_SIGN = Character.toString(0x212A);
+    private static final String DOTTED_CAPITAL_I = Character.toString(0x0130);
 
     @Test
     @DisplayName("lower-cases the whole address")
@@ -45,10 +52,91 @@ class AddressNormalizerTest {
         assertEquals("\"john doe\"@example.com", AddressNormalizer.normalize("\"John Doe\"@example.com."));
     }
 
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', textBlock = """
+            "alice"@example.com                    , alice@example.com
+            "Al\\ice.\\B"@example.com              , alice.b@example.com
+            "alice+x"@example.com                  , alice+x@example.com
+            "john\\ doe"@example.com               , "john doe"@example.com
+            "a..b"@example.com                     , "a..b"@example.com
+            "\\"a\\\\"@example.com                 , "\\"a\\\\"@example.com
+            ""@example.com                         , ""@example.com
+            """)
+    @DisplayName("a quoted local part has one spelling: without quotes and escapes it does not need")
+    void quotedSpellings(String address, String normalized) {
+        assertEquals(normalized, AddressNormalizer.normalize(address));
+        assertEquals(normalized, AddressNormalizer.normalize(normalized));
+    }
+
+    @Test
+    @DisplayName("two spellings of one address are the same, whichever comes first")
+    void isSame() {
+        assertTrue(AddressNormalizer.isSame("\"a\"@example.com", "a@example.com"));
+        assertTrue(AddressNormalizer.isSame("a@example.com", "\"a\"@example.com"));
+        assertTrue(AddressNormalizer.isSame("\"a\"@example.com", "\"A\"@Example.com"));
+        assertTrue(AddressNormalizer.isSame("no address", "no address"));
+        assertFalse(AddressNormalizer.isSame("a@example.com", "b@example.com"));
+        assertFalse(AddressNormalizer.isSame(null, "a@example.com"));
+        assertFalse(AddressNormalizer.isSame("a@example.com", null));
+        assertFalse(AddressNormalizer.isSame(null, null));
+    }
+
+    @Test
+    @DisplayName("lower-cases every letter of every script, except the two that would become ASCII")
+    void lowerCase() {
+        List<Integer> kept = new ArrayList<>();
+        Locale locale = Locale.getDefault();
+        try {
+            for (String language : List.of("en", "tr", "lt")) {
+                Locale.setDefault(Locale.forLanguageTag(language));
+                kept.clear();
+                for (int c = 0; c <= Character.MAX_CODE_POINT; c++) {
+                    if (c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE) {
+                        continue;
+                    }
+                    String letter = Character.toString(c);
+                    String address = "J" + letter + "XÜ" + letter + "@EXAMPLE.com";
+                    String lower = address.toLowerCase(Locale.ROOT);
+                    if (c >= 0x80 && letter.toLowerCase(Locale.ROOT).chars().anyMatch(l -> l < 0x80)) {
+                        kept.add(c);
+                        lower = "j" + letter + "xü" + letter + "@example.com";
+                    }
+                    assertEquals(lower, AddressNormalizer.lowerCase(address));
+                }
+                assertEquals(List.of(0x0130, 0x212A), kept);
+            }
+        } finally {
+            Locale.setDefault(locale);
+        }
+    }
+
+    @Test
+    @DisplayName("a sigma at the end of a word is lower-cased as String.toLowerCase does, also beside a letter that stays")
+    void lowerCaseInContext() {
+        String word = "ΟΔΟΣ";
+
+        assertEquals("οδος@example.com", AddressNormalizer.normalize(word + "@Example.com"));
+        // A full stop with a letter behind it does not end the word: not the final
+        // sigma here.
+        assertEquals("οδοσ." + DOTTED_CAPITAL_I + KELVIN_SIGN + "b",
+                AddressNormalizer.lowerCase(word + "." + DOTTED_CAPITAL_I + KELVIN_SIGN + "B"));
+    }
+
+    @Test
+    @DisplayName("addresses that differ in more than case stay apart")
+    void differentLetters() {
+        assertEquals(KELVIN_SIGN + "evin@example.com", AddressNormalizer.normalize(KELVIN_SIGN + "EVIN@Example.com"));
+        assertNotEquals(AddressNormalizer.normalize("Kevin@example.com"), AddressNormalizer.normalize(KELVIN_SIGN + "evin@example.com"));
+        assertEquals(DOTTED_CAPITAL_I + "nfo@example.com", AddressNormalizer.normalize(DOTTED_CAPITAL_I + "NFO@example.com"));
+        assertNotEquals(AddressNormalizer.normalize("info@example.com"), AddressNormalizer.normalize(DOTTED_CAPITAL_I + "nfo@example.com"));
+        assertEquals("kevin@example.com", AddressNormalizer.normalize("KEVIN@example.com"));
+    }
+
     @Test
     @DisplayName("accepts a non-ASCII local part (RFC 6532)")
     void utf8LocalPart() {
         assertEquals("jürgen@example.de", AddressNormalizer.normalize("Jürgen@example.de"));
+        assertEquals("jürgen@example.de", AddressNormalizer.normalize("JÜRGEN@example.de"));
     }
 
     @ParameterizedTest

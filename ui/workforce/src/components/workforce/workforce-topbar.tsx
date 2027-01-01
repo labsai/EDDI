@@ -71,6 +71,7 @@ export function WorkforceTopbar({
           size="icon"
           className="h-9 w-9 shrink-0"
           onClick={onMenuClick}
+          data-testid="workforce-open-menu"
           aria-label={t("Workforce.openMenu", "Open menu")}
         >
           <Menu className="h-5 w-5" />

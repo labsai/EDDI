@@ -112,7 +112,7 @@ class ConnectionResolverMailboxTest {
         // Refused before any token was fetched — not after spending the grant.
         verifyNoInteractions(accessTokenSupplier);
         assertEquals(1.0, meterRegistry.counter("eddi.connection.resolve.count", "authType", "OAUTH2_AUTHORIZATION_CODE", "binding", "MAILBOX",
-                "outcome", "unsupported_placement").count());
+                "outcome", "unsupported_placement", "purpose", "call").count());
     }
 
     @Nested

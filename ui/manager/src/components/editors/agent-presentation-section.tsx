@@ -253,7 +253,7 @@ export const AgentPresentationSection = memo(function AgentPresentationSection({
                 <input
                   value={titles.llmModel ?? ""}
                   onChange={(e) => patchTitles({ llmModel: e.target.value.trim() || undefined })}
-                  placeholder="gpt-4o-mini"
+                  placeholder="gpt-6-luna"
                   disabled={disabled}
                   className={inputClass}
                   data-testid="title-generation-model"

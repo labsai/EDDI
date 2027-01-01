@@ -38,8 +38,8 @@ describe("plural rendering", () => {
 
   it("renders English singular and plural from the same key", async () => {
     await i18next.changeLanguage("en");
-    expect(i18next.t("orphans.found", { count: 1 })).toBe("1 orphan found");
-    expect(i18next.t("orphans.found", { count: 5 })).toBe("5 orphans found");
+    expect(i18next.t("orphans.found", { count: 1 })).toBe("1 unused resource found");
+    expect(i18next.t("orphans.found", { count: 5 })).toBe("5 unused resources found");
     expect(i18next.t("conversations.endSuccess", { count: 1 })).toBe("Ended 1 conversation");
     expect(i18next.t("conversations.endSuccess", { count: 3 })).toBe("Ended 3 conversations");
     expect(i18next.t("groupTemplates.roleCount", { count: 1 })).toBe("1 role to assign");

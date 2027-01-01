@@ -191,6 +191,13 @@ public class SecretScrubber {
     private static final Pattern WORD_IDENTIFIER = Pattern.compile("[A-Za-z]++(?:[_.\\-][A-Za-z]++){0,64}+");
 
     /**
+     * The exact shape of an id EDDI generates: a canonical UUID or a 24-digit
+     * MongoDB ObjectId. See {@link #isWordIdentifierId}.
+     */
+    private static final Pattern RESOURCE_ID = Pattern
+            .compile("[0-9a-fA-F]{8}+-[0-9a-fA-F]{4}+-[0-9a-fA-F]{4}+-[0-9a-fA-F]{4}+-[0-9a-fA-F]{12}+|[0-9a-fA-F]{24}+");
+
+    /**
      * A path segment of four characters or more that mixes letters and digits. One
      * in a relative path ({@link #RELATIVE_URL_PATH}) means the path is judged
      * whole, as a single token, rather than segment by segment: segments under
@@ -200,6 +207,29 @@ public class SecretScrubber {
      * too short to count.
      */
     private static final Pattern RANDOM_LOOKING_SEGMENT = Pattern.compile("(?=[^\\d]{0,256}+\\d)(?=[^A-Za-z]{0,256}+[A-Za-z])[^/]{4,256}+");
+
+    /**
+     * Where a knowledge base's ingestion sources say what to read: ids, folder
+     * paths, names and filters, by their path from the document's root. None of
+     * them is meant to hold a credential — a source names a connection for that,
+     * and one pasted here is only caught when it has a credential's shape — but the
+     * entropy heuristic cannot tell {@code Projects/Drafts}, a Drive folder id or a
+     * source's UUID from a key, and an archive with a redacted folder was refused
+     * on import. By path, because {@code path} and {@code id} are judged everywhere
+     * else. The credential shape rules still apply — see {@link #sourceLocators}.
+     */
+    private static final Set<String> SOURCE_LOCATOR_PATHS = Set.of("sources[].id", "sources[].name", "sources[].web.userAgent",
+            "sources[].sitemap.userAgent",
+            "sources[].web.pathPrefix", "sources[].web.excludePatterns[]",
+            "sources[].sitemap.pathPrefix", "sources[].sitemap.excludePatterns[]",
+            "sources[].googleDrive.connection", "sources[].googleDrive.sharedDriveId", "sources[].googleDrive.folderIds[]",
+            "sources[].googleDrive.folders[].id", "sources[].googleDrive.folders[].path", "sources[].googleDrive.folders[].label",
+            "sources[].googleDrive.excludeFolders[].id", "sources[].googleDrive.excludeFolders[].path",
+            "sources[].googleDrive.excludeFolders[].label", "sources[].googleDrive.mimeTypes[]", "sources[].googleDrive.excludeNamePatterns[]",
+            "sources[].microsoft365Files.connection", "sources[].microsoft365Files.site", "sources[].microsoft365Files.driveName",
+            "sources[].microsoft365Files.driveId", "sources[].microsoft365Files.folders[].id", "sources[].microsoft365Files.folders[].path",
+            "sources[].microsoft365Files.folders[].label", "sources[].microsoft365Files.excludeFolders[].id",
+            "sources[].microsoft365Files.excludeFolders[].path", "sources[].microsoft365Files.excludeFolders[].label");
 
     /** Known secret field names (case-insensitive matching) */
     private static final Set<String> SECRET_FIELD_NAMES = Set.of("apikey", "api_key", "apitoken", "api_token", "password", "passwd", "secret",
@@ -442,7 +472,64 @@ public class SecretScrubber {
      */
     private void scrubNode(JsonNode node, String parentFieldName) {
         maskKeyNamedParameters(node, "");
+        List<Runnable> locators = new ArrayList<>();
+        if (!strict) {
+            sourceLocators(node, "", locators);
+        }
         scrubNode(node, parentFieldName, false);
+        locators.forEach(Runnable::run);
+    }
+
+    /**
+     * Collects, before the walk, how to put each value at one of the
+     * {@link #SOURCE_LOCATOR_PATHS} back after it. The walk edits the document in
+     * place, so the containers stay the same objects. A URL is left to the walk,
+     * which takes a credential out of it part by part. A value put back has had the
+     * name-bound and shape rules applied ({@link #locatorValue}).
+     */
+    private static void sourceLocators(JsonNode node, String pattern, List<Runnable> restore) {
+        if (node instanceof ObjectNode object) {
+            for (Map.Entry<String, JsonNode> field : object.properties()) {
+                String name = field.getKey();
+                String path = pattern.isEmpty() ? name : pattern + "." + name;
+                if (isSourceLocator(path, field.getValue())) {
+                    TextNode kept = locatorValue(field.getValue().asText());
+                    restore.add(() -> object.set(name, kept));
+                } else {
+                    sourceLocators(field.getValue(), path, restore);
+                }
+            }
+        } else if (node instanceof ArrayNode array) {
+            String path = pattern + "[]";
+            for (int i = 0; i < array.size(); i++) {
+                int index = i;
+                if (isSourceLocator(path, array.get(i))) {
+                    TextNode kept = locatorValue(array.get(i).asText());
+                    restore.add(() -> array.set(index, kept));
+                } else {
+                    sourceLocators(array.get(i), path, restore);
+                }
+            }
+        }
+    }
+
+    private static boolean isSourceLocator(String path, JsonNode value) {
+        return value.isTextual() && SOURCE_LOCATOR_PATHS.contains(path) && !looksLikeUrl(value.asText());
+    }
+
+    /**
+     * A locator as it leaves the export: only the entropy decision is waived. A
+     * credential named as one — in a query string, or as {@code api_key=…} — is
+     * redacted there as anywhere, and so is a token with a credential's shape.
+     */
+    private static TextNode locatorValue(String value) {
+        String result = redactCredentialQueryValues(value);
+        String named = redactFreeText(result);
+        if (named != null) {
+            result = named;
+        }
+        String shaped = redactCredentialShapes(result);
+        return new TextNode(shaped == null ? result : shaped);
     }
 
     /**
@@ -492,29 +579,40 @@ public class SecretScrubber {
                     if (replacement != null) {
                         objectNode.set(fieldName, new TextNode(replacement));
                     }
+                } else if (fieldValue.isArray()) {
+                    scrubArray((ArrayNode) fieldValue, fieldName, parentFieldName, embedded);
                 } else {
                     scrubNode(fieldValue, fieldName, embedded);
                 }
             }
         } else if (node.isArray()) {
-            ArrayNode arrayNode = (ArrayNode) node;
-            for (int i = 0; i < arrayNode.size(); i++) {
-                JsonNode element = arrayNode.get(i);
-                if (element.isTextual()) {
-                    // The hole this closes: the previous version recursed into an
-                    // array and handed each element to scrubNode with the PARENT's
-                    // field name — and scrubNode does nothing at all with a node that
-                    // is neither object nor array. So every string inside every array
-                    // was exported verbatim, including one under a field named
-                    // "apiKeys". An element is judged by the array's own field name,
-                    // which is the only name it has.
-                    String replacement = scrubTextValue(parentFieldName, null, element.asText(), embedded);
-                    if (replacement != null) {
-                        arrayNode.set(i, new TextNode(replacement));
-                    }
-                } else {
-                    scrubNode(element, parentFieldName, embedded);
+            scrubArray((ArrayNode) node, parentFieldName, null, embedded);
+        }
+    }
+
+    /**
+     * Scrubs one array. {@code arrayFieldName} is the name the array sits under and
+     * {@code containerName} the name of the object that holds it, so a string
+     * element is judged exactly like a scalar under that name in that container: an
+     * array under {@code id} inside a {@code queryParams} map is a query parameter,
+     * not a resource id.
+     */
+    private void scrubArray(ArrayNode arrayNode, String arrayFieldName, String containerName, boolean embedded) {
+        for (int i = 0; i < arrayNode.size(); i++) {
+            JsonNode element = arrayNode.get(i);
+            if (element.isTextual()) {
+                // The hole this closes: the previous version recursed into an array and
+                // handed each element to scrubNode with the PARENT's field name — and
+                // scrubNode does nothing at all with a node that is neither object nor
+                // array. So every string inside every array was exported verbatim,
+                // including one under a field named "apiKeys". An element is judged by
+                // the array's own field name, in its container, like a scalar there.
+                String replacement = scrubTextValue(arrayFieldName, containerName, element.asText(), embedded);
+                if (replacement != null) {
+                    arrayNode.set(i, new TextNode(replacement));
                 }
+            } else {
+                scrubNode(element, arrayFieldName, embedded);
             }
         }
     }
@@ -960,7 +1058,7 @@ public class SecretScrubber {
             // value goes into an exported config, where the angle brackets are not
             // URI characters and a vault placeholder is both legible and what the
             // importer expects an operator to replace.
-            String redactedUrl = redactCredentialQueryValues(UriRedactor.redactUri(textValue, REDACTED));
+            String redactedUrl = redactCredentialQueryValues(UriRedactor.redactUriKeepingReferences(textValue, REDACTED));
             return redactedUrl.equals(textValue) ? null : redactedUrl;
         }
 
@@ -1204,9 +1302,44 @@ public class SecretScrubber {
         // Only the configuration's own identifier, never a caller-defined parameter of
         // the same name: an "id" in a query-parameter or header map, or inside a
         // string-embedded document, is outbound data and is judged by entropy.
-        return !strict && !embedded && !isRequestMaterial(fieldName, parentFieldName) && !isQueryParamContainer(parentFieldName) && fieldName != null
-                && "id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches();
+        if (strict || embedded || isRequestMaterial(fieldName, parentFieldName) || isQueryParamContainer(parentFieldName) || fieldName == null) {
+            return false;
+        }
+        if ("id".equals(normalizeFieldName(fieldName)) && WORD_IDENTIFIER.matcher(value).matches()) {
+            return true;
+        }
+        // A resource id EDDI generated itself: a UUID (every id on PostgreSQL, and a
+        // schedule's id on both stores) or a MongoDB ObjectId, in a field named as an
+        // id. A UUID scores over the entropy threshold about half the time, so an
+        // export scrubbed a schedule's id and, on PostgreSQL, its
+        // persistentConversationId to the placeholder: the imported schedule lost the
+        // conversation it continues. The exact shape is required, so a random token
+        // in such a field is still judged.
+        return isIdFieldName(fieldName) && RESOURCE_ID.matcher(value).matches();
     }
+
+    /**
+     * {@code id}, or a name ending in {@code Id}, {@code _id} or {@code -id}
+     * ({@code agentId}, {@code persistentConversationId}) — not every name ending
+     * in "id" ({@code paid}, {@code valid}), and never one whose stem names a
+     * credential: a HashiCorp AppRole {@code secret_id} is a UUID and a credential,
+     * and {@code secretId}, {@code apiKeyId} or {@code tokenId} may be one too.
+     */
+    static boolean isIdFieldName(String fieldName) {
+        if ("id".equalsIgnoreCase(fieldName)) {
+            return true;
+        }
+        boolean idSuffix = fieldName.endsWith("Id") || fieldName.endsWith("ID") || fieldName.endsWith("_id") || fieldName.endsWith("-id");
+        if (!idSuffix) {
+            return false;
+        }
+        String stem = fieldName.substring(0, fieldName.length() - (fieldName.endsWith("Id") || fieldName.endsWith("ID") ? 2 : 3))
+                .toLowerCase(Locale.ROOT);
+        return CREDENTIAL_STEM_WORDS.stream().noneMatch(stem::contains);
+    }
+
+    /** Words that, in the stem of an id-named field, mark a possible credential. */
+    private static final List<String> CREDENTIAL_STEM_WORDS = List.of("secret", "key", "token", "password", "credential");
 
     /**
      * Whether any segment of {@code remainder} looks like a secret — the same

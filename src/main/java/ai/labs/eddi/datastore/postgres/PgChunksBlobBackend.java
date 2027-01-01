@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.engine.attachments.blob.BlobBackend;
+import ai.labs.eddi.engine.attachments.blob.BlobDamagedException;
 import ai.labs.eddi.engine.attachments.blob.BlobKeys;
 import ai.labs.eddi.engine.attachments.blob.BlobStat;
 import ai.labs.eddi.engine.attachments.blob.BlobStreams;
@@ -303,7 +304,7 @@ public class PgChunksBlobBackend implements BlobBackend {
                 }
                 int firstChunkBytes = rs.getInt(2);
                 if (rs.wasNull()) {
-                    throw new IOException("Blob has no first chunk");
+                    throw new BlobDamagedException("Blob has no first chunk");
                 }
                 return new Layout(lastSeq, firstChunkBytes);
             }
@@ -323,7 +324,7 @@ public class PgChunksBlobBackend implements BlobBackend {
             ps.setInt(2, seq);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
-                    throw new IOException("Blob changed while it was being read: chunk " + seq + " is missing");
+                    throw new BlobDamagedException("Blob changed while it was being read: chunk " + seq + " is missing");
                 }
                 return rs.getBytes(1);
             }
