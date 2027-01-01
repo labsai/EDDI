@@ -49,7 +49,7 @@ class WorkPayloadsTokenTest {
         for (WorkItem item : new WorkItem[]{WorkItem.withdrawMedia("img", Partition.IMPLICIT, "image", null),
                 WorkItem.delete("img", Partition.IMPLICIT)}) {
             WorkItem back = WorkPayloads.decode(new IngestionWorkQueue.WorkClaim("img", 1, IngestionWorkQueue.DELETE_TOKEN,
-                    WorkPayloads.encode(item), 0));
+                    WorkPayloads.encode(item), 0, false));
             assertEquals(WorkItem.Action.DELETE, back.action());
             assertEquals(item.hints(), back.hints());
         }

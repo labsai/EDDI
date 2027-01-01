@@ -62,9 +62,16 @@ import java.util.function.Function;
  * newer work stays pending.</li>
  * <li><b>Deferring is not failing.</b> {@link #deferWork} moves a row's
  * {@code notBefore} and leaves its attempts alone — for a throttle, a budget
- * stop or lost ownership. Only {@link #failWork} counts an attempt, and a row
- * that reaches the cap is poisoned until its version changes or
+ * stop or lost ownership. {@link #failWork} counts an attempt, and a row that
+ * reaches the cap is poisoned until its version changes or
  * {@link #retryFailedWork} re-arms it.</li>
+ * <li><b>A lost run counts against the document it was working on.</b>
+ * {@link #startWork} marks the row before its document is processed, and
+ * everything that settles or releases the claim takes the mark away. A mark
+ * that is still there when the row is claimed again means the run ended in the
+ * middle — most likely with the process. That is an attempt, so a document that
+ * ends the process cannot do so for ever. The rows the run had claimed and not
+ * started are untouched.</li>
  * </ul>
  *
  * <p>
@@ -161,8 +168,16 @@ public interface IngestionWorkQueue {
         FENCED
     }
 
-    /** A claimed row, handed to the drain. */
-    record WorkClaim(String documentId, long workVersion, String versionToken, String payload, int attempts) {
+    /**
+     * A claimed row, handed to the drain.
+     *
+     * @param attempts
+     *            what it has failed so far, a run lost while working on it included
+     * @param interrupted
+     *            whether the last run that worked on it was lost in the middle;
+     *            that attempt is already in {@code attempts}
+     */
+    record WorkClaim(String documentId, long workVersion, String versionToken, String payload, int attempts, boolean interrupted) {
     }
 
     /** What {@link #failWork} did. */
@@ -267,9 +282,17 @@ public interface IngestionWorkQueue {
      * ({@link #DELETE_TOKEN}) before anything else, each group oldest
      * {@code notBefore} first. Due are pending rows due by {@code now}, and claimed
      * rows whose lease passed or that another run holds. Only rows {@code claimer}
-     * owns are claimed.
+     * owns are claimed. A row whose processing was started and never settled counts
+     * one more attempt with the claim ({@link #startWork}).
      */
     List<WorkClaim> claimWork(String sourceId, String claimer, int limit, Instant now, Instant claimUntil);
+
+    /**
+     * Notes that a claimed row's document is about to be processed, so that losing
+     * the run in the middle counts as an attempt. Conditional on the claimer and
+     * the version.
+     */
+    boolean startWork(String sourceId, String documentId, String claimer, long workVersion);
 
     /** Marks a claimed row done. Conditional on the claimer and the version. */
     boolean completeWork(String sourceId, String documentId, String claimer, long workVersion);

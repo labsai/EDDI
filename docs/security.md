@@ -1410,6 +1410,24 @@ PDFBox's lenient repair is held to the same cap. The repair scans the whole file
 
 ---
 
+## Office File and Image Header Bounds
+
+A knowledge base parses files its editors upload and files anyone may have put into an indexed Google Drive or SharePoint folder. Two kinds of small file used to take a server down: a 250 KB Word file that kept the parser busy for hours, and a 400-byte TIFF that made the JDK allocate 2 GiB, which ends a server started with `-XX:+ExitOnOutOfMemoryError` as the container image is. Chat attachments and personal library files do not reach these parsers.
+
+| Risk | Bound | On exceeding it |
+|---|---|---|
+| Time spent in an Office file (`.docx`, `.xlsx`, `.pptx`) | 60 s in a run, 10 s at upload (`ExtractionDeadline`), asked while the archive is unpacked, between XML events, and each time the parser reads on within one | The file is refused |
+| Prefixes looked up against every namespace declaration in scope | 256 words in one `mc:Ignorable`, `mc:ProcessContent` or `Requires`, each distinct prefix looked up once; 1,000 declarations in scope | Refused as damaged |
+| Slow files taking the threads chat runs on | Parsing and image decoding run on `ExtractionPool`: half the processors, one to four platform threads per node. A parser that ignores its limit is interrupted 5 s later and its caller released | Other ingestion waits; chat does not |
+| Memory of concurrent uploads | Four uploaded files handled at once per node, 32 waiting without their bytes loaded; unpacked only on an `ExtractionPool` thread, at most 64 MB of XML each | `429` with `Retry-After`, or the file is listed as refused |
+| A TIFF's claimed sizes | `ImageHeaderGuard` reads the directory before the JDK does. Every strip or tile and every field must lie inside the file, each field be stated once; at most 1,000,000 strips or tiles, 16 samples a pixel, and 1 to 16, 32 or 64 bits a sample (17 to 31 would size a lookup table of up to 2<sup>31</sup> entries) | The image is refused, at upload and in a run |
+| Images inside images | A JPEG-compressed TIFF and a BMP wrapping a JPEG or PNG carry a second header with sizes of its own (the BMP's is also allocated as claimed) | Refused |
+| Very wide images | The full-width rows a reader unpacks count against the 128 MB a decode may take: a PNG of 100,000,000 × 1 pixels is within the pixel cap and needs over 2 GB | Refused |
+| A JPEG of thousands of passes | At most 100 scans; each goes over the whole image inside native code that cannot be interrupted. Other decodes stop at 60 s | Refused |
+| A file that ends the server all the same | The document a lost run was processing is charged an attempt ([The work table](rag.md#the-work-table)) | Given up after `eddi.rag.ingestion.work.max-attempts` |
+
+---
+
 ## PDF Image Bounds
 
 A PDF's images are the part of the file whose declared size has least to do with its real size: a hundred bytes of dictionary can declare a 100,000 × 100,000 raster, a few hundred kilobytes of Flate data can decompress to gigabytes, and a page can draw a form that draws itself. Every PDF read already runs under two bounds: a raw-byte pre-scan of its compressed streams, and a decode budget that counts what PDFBox's filters decode (64 MB per stream, 128 MB per document by default). Neither covers image rasters. The pre-scan skips image streams, and the budget counts what a filter writes, not the raster or buffer PDFBox then sizes from the image's dictionary.

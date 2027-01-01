@@ -86,7 +86,7 @@ class RestRagIngestionFilesTest {
                 new IngestedFileService.FileStatus(storedFile(), IngestedFileService.IndexState.INDEXED)));
         when(sourceIngestionService.admissibleMedia(anyString(), any(), any()))
                 .thenReturn(IngestionPipeline.MediaPermit.NONE);
-        when(ingestedFileService.upload(anyString(), any(), any(), any(), anyLong()))
+        when(ingestedFileService.upload(anyString(), any(), any(), any(), anyLong(), any()))
                 .thenReturn(new IngestedFileService.UploadOutcome(List.of(storedFile()), List.of()));
         when(ingestedFileService.delete(anyString(), any(), any(), anyString()))
                 .thenReturn(IngestedFileService.DeleteOutcome.DELETED);
@@ -138,7 +138,7 @@ class RestRagIngestionFilesTest {
 
         rest.uploadSourceFiles(KB_ID, UPLOAD_SOURCE, 1, List.of(part("a.txt", "hello")));
 
-        verify(ingestedFileService).upload(anyString(), any(), any(), eq(Set.of(MediaModality.IMAGE)), eq(123L));
+        verify(ingestedFileService).upload(anyString(), any(), any(), eq(Set.of(MediaModality.IMAGE)), eq(123L), any());
     }
 
     @Test
@@ -160,7 +160,7 @@ class RestRagIngestionFilesTest {
         var file = part("a.txt", "hello");
         assertThrows(ForbiddenException.class,
                 () -> rest.uploadSourceFiles(KB_ID, UPLOAD_SOURCE, 1, List.of(file)));
-        verify(ingestedFileService, never()).upload(anyString(), any(), any(), any(), anyLong());
+        verify(ingestedFileService, never()).upload(anyString(), any(), any(), any(), anyLong(), any());
     }
 
     @Test
@@ -176,7 +176,7 @@ class RestRagIngestionFilesTest {
     @Test
     @DisplayName("reports what was stored and what was refused")
     void reportsBothOutcomes() throws IOException {
-        when(ingestedFileService.upload(anyString(), any(), any(), any(), anyLong())).thenReturn(
+        when(ingestedFileService.upload(anyString(), any(), any(), any(), anyLong(), any())).thenReturn(
                 new IngestedFileService.UploadOutcome(
                         List.of(storedFile()),
                         List.of(new IngestedFileService.RejectedFile("locked.pdf", "This PDF is encrypted."))));
@@ -196,7 +196,7 @@ class RestRagIngestionFilesTest {
     @Test
     @DisplayName("a batch where nothing could be stored is a 400 that says why")
     void nothingStoredIsABadRequest() throws IOException {
-        when(ingestedFileService.upload(anyString(), any(), any(), any(), anyLong())).thenReturn(
+        when(ingestedFileService.upload(anyString(), any(), any(), any(), anyLong(), any())).thenReturn(
                 new IngestedFileService.UploadOutcome(List.of(),
                         List.of(new IngestedFileService.RejectedFile("chart.png", "Images hold no text."))));
 
@@ -208,12 +208,26 @@ class RestRagIngestionFilesTest {
     }
 
     @Test
+    @DisplayName("an upload the server had no room to check is a 429, not the file's fault")
+    void busyIsTooManyRequests() throws IOException {
+        var busy = new IngestedFileService.UploadOutcome(List.of(),
+                List.of(new IngestedFileService.RejectedFile("a.docx", IngestedFileService.UPLOADS_BUSY)));
+        when(ingestedFileService.upload(anyString(), any(), any(), any(), anyLong(), any())).thenReturn(busy);
+
+        Response response = rest.uploadSourceFiles(KB_ID, UPLOAD_SOURCE, 1, List.of(part("a.docx", "x")));
+
+        assertEquals(429, response.getStatus());
+        assertEquals("30", response.getHeaderString("Retry-After"));
+        assertEquals(1, ((List<?>) ((Map<?, ?>) response.getEntity()).get("rejected")).size());
+    }
+
+    @Test
     @DisplayName("a request with no files says what to send instead of storing nothing quietly")
     void emptyRequestIsABadRequest() {
         Response response = rest.uploadSourceFiles(KB_ID, UPLOAD_SOURCE, 1, List.of());
 
         assertEquals(400, response.getStatus());
-        verify(ingestedFileService, never()).upload(anyString(), any(), any(), any(), anyLong());
+        verify(ingestedFileService, never()).upload(anyString(), any(), any(), any(), anyLong(), any());
     }
 
     @Test
@@ -225,7 +239,7 @@ class RestRagIngestionFilesTest {
         // and telling the caller it is missing sends them looking for a bug
         // somewhere else.
         assertEquals(409, response.getStatus());
-        verify(ingestedFileService, never()).upload(anyString(), any(), any(), any(), anyLong());
+        verify(ingestedFileService, never()).upload(anyString(), any(), any(), any(), anyLong(), any());
     }
 
     @Test

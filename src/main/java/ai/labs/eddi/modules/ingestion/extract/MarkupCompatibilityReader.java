@@ -9,13 +9,14 @@ import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 import javax.xml.stream.util.StreamReaderDelegate;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.StringTokenizer;
 
 /**
  * An Office part as the application reads it (markup compatibility, ISO/IEC
@@ -30,8 +31,38 @@ import java.util.Set;
  * <p>
  * Which namespaces are understood depends on the application, so it follows
  * from the part's root element.
+ * <p>
+ * Every part is read through here, so this is also where the time and the
+ * statements an author may make are bounded: the {@link ExtractionDeadline} is
+ * asked between events, and a part with more prefixes in one
+ * {@code mc:Ignorable} or {@code mc:ProcessContent} than {@value #MAX_WORDS},
+ * or with more than {@value #MAX_DECLARATIONS} namespace declarations in scope,
+ * is refused. The parser answers what a prefix means by going through all
+ * declarations in scope, so without those caps one element of a small file
+ * costs hours.
  */
 final class MarkupCompatibilityReader extends StreamReaderDelegate {
+
+    /**
+     * Prefixes one attribute may list. Word writes about ten, once per part.
+     */
+    static final int MAX_WORDS = 256;
+
+    /**
+     * Namespace declarations in scope at any point. Office declares some forty on
+     * the root element; a generator that repeats them on every level stays far
+     * below this too.
+     */
+    static final int MAX_DECLARATIONS = 1_000;
+
+    /**
+     * Characters of one element's text that are kept: far more than any document's
+     * limit, and far less than an archive may unpack to.
+     */
+    static final int MAX_TEXT = 4_000_000;
+
+    /** Events between two looks at the clock. */
+    private static final int EVENTS_PER_DEADLINE_CHECK = 256;
 
     private static final String MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
@@ -102,9 +133,15 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
     /** The same for the element names whose content is processed. */
     private final Map<String, Integer> processed = new HashMap<>();
     private Set<String> application;
+    private final ExtractionDeadline deadline;
+    private int events;
+    /** How many namespaces each open element declares, left out or not. */
+    private final Deque<Integer> declarations = new ArrayDeque<>();
+    private int declared;
 
-    MarkupCompatibilityReader(XMLStreamReader reader) {
+    MarkupCompatibilityReader(XMLStreamReader reader, ExtractionDeadline deadline) {
         super(reader);
+        this.deadline = deadline;
     }
 
     /** {@code names} below {@code base}; a full URI stands for itself. */
@@ -119,7 +156,7 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
     @Override
     public int next() throws XMLStreamException {
         while (true) {
-            int event = super.next();
+            int event = advance();
             if (event == XMLStreamConstants.START_ELEMENT) {
                 Element element = opened();
                 if (element == null) {
@@ -142,6 +179,26 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
         }
     }
 
+    /** The parser's next event, counted against the time and the declarations. */
+    private int advance() throws XMLStreamException {
+        if (++events % EVENTS_PER_DEADLINE_CHECK == 0) {
+            deadline.check();
+        }
+        int event = super.next();
+        if (event == XMLStreamConstants.START_ELEMENT) {
+            int here = getNamespaceCount();
+            declarations.push(here);
+            declared += here;
+            if (declared > MAX_DECLARATIONS) {
+                throw new UnreadableDocumentException("This file is damaged: a part of it declares more than " + MAX_DECLARATIONS
+                        + " namespaces at once.");
+            }
+        } else if (event == XMLStreamConstants.END_ELEMENT) {
+            declared -= declarations.pop();
+        }
+        return event;
+    }
+
     /** As specified, but through {@link #next()}, so that it sees the same part. */
     @Override
     public String getElementText() throws XMLStreamException {
@@ -153,7 +210,7 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
         while ((event = next()) != XMLStreamConstants.END_ELEMENT) {
             switch (event) {
                 case XMLStreamConstants.CHARACTERS, XMLStreamConstants.CDATA, XMLStreamConstants.SPACE, XMLStreamConstants.ENTITY_REFERENCE ->
-                    text.append(getText());
+                    append(text, getText());
                 case XMLStreamConstants.PROCESSING_INSTRUCTION, XMLStreamConstants.COMMENT -> {
                     // Not text.
                 }
@@ -161,6 +218,14 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
             }
         }
         return text.toString();
+    }
+
+    /** Adds to text that is being collected, up to {@link #MAX_TEXT}. */
+    static void append(StringBuilder text, String more) {
+        int room = MAX_TEXT - text.length();
+        if (more != null && room > 0) {
+            text.append(more, 0, Math.min(room, more.length()));
+        }
     }
 
     /** The element that starts here, or null to leave it out with its content. */
@@ -211,9 +276,14 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
             }
         }
         Set<String> names = new HashSet<>();
+        // Many names of few prefixes: each prefix is looked up once.
+        Map<String, Optional<String>> byPrefix = new HashMap<>();
         for (String qualified : words(processedHere)) {
             int colon = qualified.indexOf(':');
-            String namespace = colon <= 0 ? null : getNamespaceURI(qualified.substring(0, colon));
+            String namespace = colon <= 0
+                    ? null
+                    : byPrefix.computeIfAbsent(qualified.substring(0, colon), prefix -> Optional.ofNullable(getNamespaceURI(prefix)))
+                            .orElse(null);
             if (namespace != null) {
                 names.add(name(namespace, qualified.substring(colon + 1)));
             }
@@ -235,7 +305,7 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
     private void skipElement() throws XMLStreamException {
         int depth = 1;
         while (depth > 0) {
-            int event = super.next();
+            int event = advance();
             if (event == XMLStreamConstants.START_ELEMENT) {
                 depth++;
             } else if (event == XMLStreamConstants.END_ELEMENT) {
@@ -245,7 +315,7 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
     }
 
     private boolean understandsAll(String prefixes) {
-        List<String> required = words(prefixes);
+        Set<String> required = words(prefixes);
         return !required.isEmpty() && required.stream().allMatch(prefix -> understands(getNamespaceURI(prefix)));
     }
 
@@ -270,14 +340,23 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
         return "{" + namespace + "}" + localName;
     }
 
-    private static List<String> words(String value) {
-        List<String> words = new ArrayList<>();
-        if (value != null) {
-            for (String word : value.trim().split("\\s+")) {
-                if (!word.isEmpty()) {
-                    words.add(word);
-                }
+    /**
+     * The distinct words of an attribute, so that a repeated prefix is looked up
+     * once.
+     */
+    private static Set<String> words(String value) {
+        if (value == null) {
+            return Set.of();
+        }
+        Set<String> words = new LinkedHashSet<>();
+        // One at a time: a list of half a million words is never built.
+        StringTokenizer tokens = new StringTokenizer(value);
+        for (int count = 1; tokens.hasMoreTokens(); count++) {
+            if (count > MAX_WORDS) {
+                throw new UnreadableDocumentException("This file is damaged: one of its elements lists more than " + MAX_WORDS
+                        + " names to ignore or process.");
             }
+            words.add(tokens.nextToken());
         }
         return words;
     }

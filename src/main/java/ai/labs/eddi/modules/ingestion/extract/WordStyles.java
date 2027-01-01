@@ -61,11 +61,11 @@ final class WordStyles {
         this.defaults = defaults;
     }
 
-    static WordStyles read(byte[] stylesXml) {
+    static WordStyles read(byte[] stylesXml, ExtractionDeadline deadline) {
         Map<Key, Style> styles = new HashMap<>();
         Map<String, Key> defaultStyles = new HashMap<>();
         Style defaults = new Style();
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(stylesXml)) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(stylesXml, deadline)) {
             XMLStreamReader xml = reader.reader();
             // The style that is open, or the defaults.
             Style current = null;

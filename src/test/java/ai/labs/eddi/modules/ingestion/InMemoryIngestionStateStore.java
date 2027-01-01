@@ -972,6 +972,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         String lastError;
         String claimedBy;
         Instant claimUntil;
+        boolean started;
 
         Work(String sourceId, String documentId) {
             this.sourceId = sourceId;
@@ -1066,6 +1067,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         row.lastError = null;
         row.claimedBy = null;
         row.claimUntil = null;
+        row.started = false;
     }
 
     private static DocumentState withRunId(DocumentState state, String runId) {
@@ -1101,7 +1103,10 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             row.state = WorkState.CLAIMED;
             row.claimedBy = claimer;
             row.claimUntil = claimUntil;
-            claims.add(new WorkClaim(row.documentId, row.version, row.token, row.payload, row.attempts));
+            boolean interrupted = row.started;
+            row.started = false;
+            row.attempts += interrupted ? 1 : 0;
+            claims.add(new WorkClaim(row.documentId, row.version, row.token, row.payload, row.attempts, interrupted));
         }
         return claims;
     }
@@ -1116,12 +1121,23 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized boolean startWork(String sourceId, String documentId, String claimer, long workVersion) {
+        Work row = held(sourceId, documentId, claimer, workVersion);
+        if (row == null) {
+            return false;
+        }
+        row.started = true;
+        return true;
+    }
+
+    @Override
     public synchronized boolean completeWork(String sourceId, String documentId, String claimer, long workVersion) {
         Work row = held(sourceId, documentId, claimer, workVersion);
         if (row == null) {
             return false;
         }
         row.state = WorkState.DONE;
+        row.started = false;
         row.claimedBy = null;
         row.claimUntil = null;
         row.notBefore = null;
@@ -1139,6 +1155,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             return false;
         }
         row.state = WorkState.PENDING;
+        row.started = false;
         row.notBefore = notBefore;
         row.claimedBy = null;
         row.claimUntil = null;
@@ -1153,6 +1170,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             return FailOutcome.NOT_CLAIMED;
         }
         row.attempts++;
+        row.started = false;
         row.lastError = error;
         row.claimedBy = null;
         row.claimUntil = null;
@@ -1172,6 +1190,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         for (Work row : work.values()) {
             if (row.sourceId.equals(sourceId) && row.state == WorkState.CLAIMED && claimer.equals(row.claimedBy)) {
                 row.state = WorkState.PENDING;
+                row.started = false;
                 row.claimedBy = null;
                 row.claimUntil = null;
                 released++;

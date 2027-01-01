@@ -36,8 +36,9 @@ public class WordTextExtractor implements DocumentTextExtractor {
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
         boolean visibleOnly = limits.visibleTextOnly();
+        ExtractionDeadline deadline = ExtractionDeadline.after(limits.maxDuration(), "Word document");
         OpenXmlPackage archive = OpenXmlPackage.read(content, name -> isWanted(name, visibleOnly), OpenXmlPackage.NO_METADATA,
-                read -> wantedParts(read, visibleOnly), limits);
+                read -> wantedParts(read, visibleOnly), limits, deadline);
         String document = archive.mainPart(DOCUMENT_PART);
         if (!archive.has(document)) {
             throw new UnreadableDocumentException("This file is not a Word document (no word/document.xml).");
@@ -48,7 +49,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
         String pendingStyle = null;
         boolean inNumbering = false;
         String stylesPart = visibleOnly ? stylesPart(archive, document) : null;
-        WordStyles styles = archive.has(stylesPart) ? WordStyles.read(archive.part(stylesPart)) : WordStyles.NONE;
+        WordStyles styles = archive.has(stylesPart) ? WordStyles.read(archive.part(stylesPart), deadline) : WordStyles.NONE;
         // Text of a run marked hidden (w:vanish) or set at one point or less is what a
         // reader never sees, and what a prompt-injection carrier is made of. One entry
         // per open w:r or m:r (a math run carries its own w:rPr): a run nested in it
@@ -65,7 +66,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
         // (w:rPrChange, w:pPrChange).
         int depth = 0;
 
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(document))) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(document), deadline)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext() && markdown.length() < limits.maxCharacters()) {
                 int event = xml.next();
@@ -77,7 +78,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                             String text = xml.getElementText();
                             depth--;
                             if (!hidden(runs)) {
-                                paragraph.append(text);
+                                MarkupCompatibilityReader.append(paragraph, text);
                             }
                         }
                         case "r" -> {

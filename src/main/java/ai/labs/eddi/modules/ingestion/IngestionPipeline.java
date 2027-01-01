@@ -47,7 +47,9 @@ import ai.labs.eddi.modules.ingestion.connector.WorkItem;
 import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
 import ai.labs.eddi.modules.ingestion.crawl.WebSourceConnector;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBusyException;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import ai.labs.eddi.modules.ingestion.extract.HtmlDocumentExtractor;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
@@ -97,6 +99,7 @@ import org.jboss.logging.Logger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -236,6 +239,20 @@ public class IngestionPipeline {
 
     /** Added to a run's time budget before it counts as abandoned. */
     private static final Duration STALE_RUN_MARGIN = Duration.ofMinutes(15);
+
+    /**
+     * How long a run counts as alive without a sign of life. The run renews it
+     * every {@link MaintenanceClaimLease#RENEW_EVERY}, so a run whose process died
+     * stops blocking its source — "Run now", a file delete, a purge — after this
+     * and not after its whole time budget.
+     */
+    static final Duration RUN_LEASE = Duration.ofMinutes(5);
+
+    /** Renews the runs' leases; replaced in tests. */
+    MaintenanceClaimLease.Heartbeat heartbeat = MaintenanceClaimLease.SCHEDULED;
+
+    /** How long a run without a deadline waits for an extraction thread. */
+    private static final Duration EXTRACTION_WAIT = Duration.ofMinutes(10);
 
     /**
      * How often a crawl asks whether it still owns its source. Between pages only —
@@ -543,9 +560,28 @@ public class IngestionPipeline {
     public Optional<String> reserveRun(String ragConfigId, IngestionSource source) {
         // A run whose process died is still marked RUNNING and would block this
         // source indefinitely; nothing else calls this.
+        return claimSlot(ragConfigId, source, RUN_LEASE);
+    }
+
+    private Optional<String> claimSlot(String ragConfigId, IngestionSource source, Duration lease) {
         String sourceKey = stateKey(ragConfigId, source);
         stateStore.reapStaleRuns(sourceKey, staleBefore(source));
-        return stateStore.startRun(sourceKey, staleAfterClaim(source));
+        return stateStore.startRun(sourceKey, Instant.now().plus(lease));
+    }
+
+    /**
+     * Keeps a run's claim alive while this process works on it, for as long as a
+     * run may take at all: one that hangs past its budget and the margin is given
+     * up as before.
+     */
+    private MaintenanceClaimLease keepAlive(String sourceKey, String runId, IngestionSource source) {
+        Instant now = Instant.now();
+        Instant last = now.plus(staleRunThreshold(source));
+        return new MaintenanceClaimLease(runId, now, RUN_LEASE, () -> {
+            Instant next = Instant.now().plus(RUN_LEASE);
+            Instant until = next.isBefore(last) ? next : last;
+            return stateStore.renewRun(sourceKey, runId, until) ? Optional.of(until) : Optional.empty();
+        }, heartbeat, Clock.systemUTC(), "source " + source.getName());
     }
 
     /**
@@ -695,7 +731,7 @@ public class IngestionPipeline {
                 runId = reservedRunId;
             } else {
                 stateStore.reapStaleRuns(sourceKey, staleBefore(source));
-                var claimed = stateStore.startRun(sourceKey, staleAfterClaim(source));
+                var claimed = stateStore.startRun(sourceKey, Instant.now().plus(RUN_LEASE));
                 if (claimed.isEmpty()) {
                     // Not an error: an operator clicking "run now" while a scheduled run
                     // is in flight should be told, not start a second crawl into one
@@ -727,6 +763,7 @@ public class IngestionPipeline {
         // is reaped. The ways out are not all RuntimeExceptions — a state-store
         // failure, an OutOfMemoryError, or a StackOverflowError from a pathological
         // page are each enough.
+        MaintenanceClaimLease lease = mode == Mode.INGEST ? keepAlive(sourceKey, runId, source) : null;
         try {
             reconcileStoreFingerprint(mode, ragConfigId, knowledgeBase, knowledgeBaseId, source, sourceKey, collector);
             reconcileStateGeneration(mode, ragConfigId, knowledgeBase, knowledgeBaseId, source, sourceKey, collector);
@@ -842,6 +879,10 @@ public class IngestionPipeline {
                 LOGGER.errorf(closingFailure, "Could not close the failed ingestion run for source '%s' — it will "
                         + "be reaped", LogSanitizer.sanitize(source.getName()));
                 throw closingFailure;
+            }
+        } finally {
+            if (lease != null) {
+                lease.close();
             }
         }
     }
@@ -2322,7 +2363,7 @@ public class IngestionPipeline {
      *         it
      */
     public Optional<String> claimForMaintenance(String ragConfigId, IngestionSource source) {
-        return reserveRun(ragConfigId, source);
+        return claimSlot(ragConfigId, source, staleRunThreshold(source));
     }
 
     /**
@@ -3077,6 +3118,24 @@ public class IngestionPipeline {
             collector.poisoned++;
             return;
         }
+        if (claim.interrupted() && !IngestionWorkQueue.DELETE_TOKEN.equals(claim.versionToken())) {
+            int attempts = Math.max(1, maxWorkAttempts);
+            // Named here because nothing could be logged when it happened: a process that
+            // runs out of memory says nothing about what it was doing.
+            LOGGER.warnf("An earlier run of source '%s' was lost while it processed document '%s' (attempt %d of %d); this file may be "
+                    + "what ended it", LogSanitizer.sanitize(collector.source.getName()), LogSanitizer.sanitize(claim.documentId()),
+                    claim.attempts(), attempts);
+            if (claim.attempts() >= attempts) {
+                stateStore.failWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
+                        "Not tried again: the run processing this document was lost " + (attempts == 1 ? "once" : "repeatedly")
+                                + ", after " + claim.attempts() + " attempts in all. The file may be what ends the server.",
+                        clock.get(), 1);
+                collector.failed++;
+                collector.poisoned++;
+                return;
+            }
+        }
+        stateStore.startWork(sourceKey, claim.documentId(), runId, claim.workVersion());
         collector.workOutcome = WorkOutcome.RELEASE;
         collector.relistIfRemovalFails = false;
         collector.queuedForMedia = WorkPayloads.hasComparedKey(claim.versionToken());
@@ -3766,16 +3825,18 @@ public class IngestionPipeline {
     }
 
     /**
-     * The deadline recorded on a run claimed now: from the budget it runs under, so
-     * a later change to the source's settings cannot move it.
+     * The deadline recorded on a maintenance claim taken or renewed now: from the
+     * source's own budget, so a later change to its settings cannot move it. A
+     * run's claim is shorter and renewed ({@link #RUN_LEASE}).
      */
     private static Instant staleAfterClaim(IngestionSource source) {
         return Instant.now().plus(staleRunThreshold(source));
     }
 
     /**
-     * How long a run may be in flight before it is treated as abandoned: its own
-     * time budget plus a margin, so a slow but healthy run is never reaped.
+     * How long a run may be in flight, alive or not, before it is treated as
+     * abandoned: its own time budget plus a margin, so a slow but healthy run is
+     * never reaped.
      */
     private static Duration staleRunThreshold(IngestionSource source) {
         return Duration.ofMinutes(source.settings().timeBudgetMinutesOrDefault()).plus(STALE_RUN_MARGIN);
@@ -5045,6 +5106,9 @@ public class IngestionPipeline {
                         throttledFetch = throttled;
                     }
                     return;
+                } catch (ExtractionBusyException e) {
+                    notRead(item.documentId(), e);
+                    return;
                 }
                 if (!item.documentId().equals(document.documentId())) {
                     throw new IllegalStateException("Source type '" + connector.type() + "' fetched document '"
@@ -6023,13 +6087,16 @@ public class IngestionPipeline {
             try {
                 // Off unless the source asks: a page hides accordions and tabs that script
                 // reveals, which a knowledge base wants — see IngestionSettings.
-                String html = source.settings().visibleTextOnlyOrDefault(false)
-                        ? HtmlDocumentExtractor.withoutHiddenElements(page.html())
-                        : page.html();
-                String markdown = converter.convert(html, document.citationUrl(),
-                        source.settings().maxContentLengthOrDefault());
+                String markdown = offCarrier(() -> {
+                    String html = source.settings().visibleTextOnlyOrDefault(false)
+                            ? HtmlDocumentExtractor.withoutHiddenElements(page.html())
+                            : page.html();
+                    return converter.convert(html, document.citationUrl(), source.settings().maxContentLengthOrDefault());
+                }, extractionLimits().maxDuration());
                 logIfTruncated(document);
                 acceptDocument(document, markdown);
+            } catch (ExtractionBusyException e) {
+                notRead(document.documentId(), e);
             } catch (RuntimeException e) {
                 recordDocumentFailure(document.documentId(), e);
             }
@@ -6047,7 +6114,7 @@ public class IngestionPipeline {
             }
             ExtractionLimits limits = extractionLimits();
             try {
-                String markdown = extractors.extract(file.bytes(), file.mimeType(), limits);
+                String markdown = extractors.extract(file.bytes(), file.mimeType(), limits, threadWait(), this::stillWanted);
                 if (markdown.isBlank()) {
                     // A scan with no text layer, or a document with nothing in it. The file
                     // is the whole of this source's evidence, so this is a definitive
@@ -6071,7 +6138,44 @@ public class IngestionPipeline {
                 }
             } catch (UnreadableDocumentException e) {
                 onUnreadable(document, describe(e));
+            } catch (ExtractionBusyException e) {
+                notRead(document.documentId(), e);
             }
+        }
+
+        /**
+         * Runs the parsing of one document on the extraction threads. This run is on a
+         * virtual thread, and so are chat turns: parsing here would keep a carrier
+         * until it is done, and a few slow files would take them all.
+         */
+        private <T> T offCarrier(Supplier<T> work, Duration limit) {
+            return ExtractionPool.shared().run(work, limit, threadWait(), this::stillWanted);
+        }
+
+        /** How long to wait for an extraction thread: what is left of the run. */
+        private Duration threadWait() {
+            if (deadline == null) {
+                return EXTRACTION_WAIT;
+            }
+            Duration left = Duration.between(clock.get(), deadline);
+            return left.isNegative() ? Duration.ZERO : left;
+        }
+
+        /**
+         * Whether the run would still use a file that is being read: its time is not
+         * up, and its source has not been purged, removed or taken over.
+         */
+        private boolean stillWanted() {
+            return (deadline == null || clock.get().isBefore(deadline)) && stillOwnsRun(false);
+        }
+
+        /**
+         * Not read to its end, which says nothing about the file: the next run does.
+         */
+        private void notRead(String documentId, ExtractionBusyException e) {
+            LOGGER.infof("Document '%s' of source '%s' was left for the next run: %s", LogSanitizer.sanitize(documentId),
+                    LogSanitizer.sanitize(source.getName()), e.getMessage());
+            ownershipUnverified(documentId, mode == Mode.INGEST && stateStore.lookup(sourceKey, documentId).isPresent());
         }
 
         private void onText(SourceDocument document, Content.Text text) {
@@ -6096,7 +6200,12 @@ public class IngestionPipeline {
 
         private ExtractionLimits extractionLimits() {
             if (extractionLimits == null) {
-                extractionLimits = ExtractionLimits.defaults()
+                // At most half the run, so that a run which starts with a slow file reaches a
+                // verdict on it: one cut off by the run's own end is only tried again.
+                Duration half = Duration.ofMinutes(source.settings().timeBudgetMinutesOrDefault()).dividedBy(2);
+                ExtractionLimits defaults = ExtractionLimits.defaults();
+                extractionLimits = defaults
+                        .withMaxDuration(half.compareTo(defaults.maxDuration()) < 0 ? half : defaults.maxDuration())
                         .withMaxCharacters(source.settings().maxContentLengthOrDefault())
                         .withVisibleTextOnly(source.settings().visibleTextOnlyOrDefault(source.isUpload()));
             }
@@ -7354,9 +7463,12 @@ public class IngestionPipeline {
             }
             List<MediaSegment> parts;
             try {
-                parts = ImageSegmenter.segment(file.bytes(), file.mimeType());
+                parts = offCarrier(() -> ImageSegmenter.segment(file.bytes(), file.mimeType()), extractionLimits().maxDuration());
             } catch (UnreadableDocumentException e) {
                 onUnreadable(document, describe(e));
+                return;
+            } catch (ExtractionBusyException e) {
+                notRead(document.documentId(), e);
                 return;
             } catch (ImageSegmenter.DecodeBusyException e) {
                 // Every decode slot was taken: says nothing about the file.

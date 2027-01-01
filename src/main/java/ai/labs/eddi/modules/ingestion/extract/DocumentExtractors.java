@@ -9,6 +9,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * Picks the extractor for an uploaded file, and says what the file actually is.
@@ -26,6 +28,11 @@ import java.util.Set;
  * and .docx, .xlsx and .pptx are all ZIP archives, so neither distinguishes
  * them: a spreadsheet saved with a .docx name would otherwise be handed to the
  * Word extractor and refused as corrupt.
+ *
+ * <p>
+ * Whatever parses a file here runs on the {@link ExtractionPool}, never on the
+ * caller's thread: the caller is an ingestion run or an upload request, and a
+ * file written to be slow must cost neither the threads chat runs on.
  */
 @ApplicationScoped
 public class DocumentExtractors {
@@ -54,6 +61,12 @@ public class DocumentExtractors {
     private static final Set<String> TEXT_MIMES = Set.of(
             "text/plain", "text/markdown", "text/csv", "text/tab-separated-values",
             "text/html", "application/json", "application/xml", "application/yaml");
+
+    /**
+     * How long a caller that names no other time waits for a thread. Longer than
+     * the files ahead of it can hold one.
+     */
+    private static final Duration DEFAULT_WAIT = Duration.ofMinutes(10);
 
     private final List<DocumentTextExtractor> extractors;
 
@@ -88,6 +101,20 @@ public class DocumentExtractors {
 
     /** As above, with the budget the archive sniff runs under. */
     public String resolveMimeType(String fileName, byte[] content, ExtractionLimits limits) {
+        return resolveMimeType(fileName, content, limits, DEFAULT_WAIT, () -> true);
+    }
+
+    /**
+     * As above, for a caller with a time of its own.
+     *
+     * @param wait
+     *            how long to wait for an extraction thread
+     * @param wanted
+     *            see {@link ExtractionPool#run}
+     * @throws ExtractionBusyException
+     *             when the file was not looked at to its end
+     */
+    public String resolveMimeType(String fileName, byte[] content, ExtractionLimits limits, Duration wait, BooleanSupplier wanted) {
         if (content == null || content.length == 0) {
             throw new UnreadableDocumentException("This file is empty.");
         }
@@ -107,7 +134,8 @@ public class DocumentExtractors {
                 return "application/pdf";
             }
             case "application/zip" -> {
-                String office = OpenXmlPackage.detectOfficeFormat(content, limits);
+                String office = ExtractionPool.shared().run(() -> OpenXmlPackage.detectOfficeFormat(content, limits), limits.maxDuration(),
+                        wait, wanted);
                 if (office == null) {
                     throw new UnreadableDocumentException(
                             "This is a ZIP archive rather than a document. Upload the files inside it instead.");
@@ -133,10 +161,25 @@ public class DocumentExtractors {
      *             when no extractor handles the type, or the file is damaged
      */
     public String extract(byte[] content, String mimeType, ExtractionLimits limits) {
-        return extractorFor(mimeType)
+        return extract(content, mimeType, limits, DEFAULT_WAIT, () -> true);
+    }
+
+    /**
+     * As above, for a caller with a time of its own.
+     *
+     * @param wait
+     *            how long to wait for an extraction thread
+     * @param wanted
+     *            see {@link ExtractionPool#run}
+     * @throws ExtractionBusyException
+     *             when the file was not read to its end, for a reason that says
+     *             nothing about it
+     */
+    public String extract(byte[] content, String mimeType, ExtractionLimits limits, Duration wait, BooleanSupplier wanted) {
+        DocumentTextExtractor extractor = extractorFor(mimeType)
                 .orElseThrow(() -> new UnreadableDocumentException(
-                        "Files of type " + mimeType + " cannot be ingested."))
-                .extract(content, limits);
+                        "Files of type " + mimeType + " cannot be ingested."));
+        return ExtractionPool.shared().run(() -> extractor.extract(content, limits), limits.maxDuration(), wait, wanted);
     }
 
     /**
@@ -153,7 +196,12 @@ public class DocumentExtractors {
      *             naming the reason, when the file cannot be read or holds no text
      */
     public void requireText(byte[] content, String mimeType, ExtractionLimits limits) {
-        String text = extract(content, mimeType, limits.withMaxCharacters(PROBE_CHARACTERS));
+        requireText(content, mimeType, limits, DEFAULT_WAIT, () -> true);
+    }
+
+    /** As above, waiting as {@link #extract} does. */
+    public void requireText(byte[] content, String mimeType, ExtractionLimits limits, Duration wait, BooleanSupplier wanted) {
+        String text = extract(content, mimeType, limits.withMaxCharacters(PROBE_CHARACTERS), wait, wanted);
         if (text.isBlank()) {
             throw new UnreadableDocumentException(emptyDocumentReason(mimeType));
         }

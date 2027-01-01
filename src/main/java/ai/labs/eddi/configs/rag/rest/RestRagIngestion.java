@@ -38,6 +38,8 @@ import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
 import ai.labs.eddi.modules.rag.evaluation.RetrievalMetrics;
 import ai.labs.eddi.engine.exception.SecretNotGrantedExceptionMapper;
 import ai.labs.eddi.secrets.SecretResolver;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -56,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * REST implementation for RAG document ingestion. Delegates to
@@ -94,6 +97,10 @@ public class RestRagIngestion implements IRestRagIngestion {
      */
     @Inject
     KnowledgeBaseFailureRedactor failureRedactor;
+
+    /** The request being answered; null in unit tests. */
+    @Inject
+    CurrentVertxRequest currentVertxRequest;
 
     /**
      * Whether the caller may use the connection a source names. Field-injected;
@@ -1392,7 +1399,7 @@ public class RestRagIngestion implements IRestRagIngestion {
         // image too.
         var media = sourceIngestionService.admissibleMedia(ragConfigId, resolved.knowledgeBase(), resolved.source());
         var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming, media.modalities(),
-                media.maxMediaBytes());
+                media.maxMediaBytes(), clientIsThere());
         List<Map<String, Object>> rejected = new ArrayList<>();
         outcome.rejected().forEach(rejection -> rejected
                 .add(Map.of("fileName", rejection.fileName(), "reason", rejection.reason())));
@@ -1407,10 +1414,28 @@ public class RestRagIngestion implements IRestRagIngestion {
         // a success with a caveat, and a client that treats 4xx as "nothing
         // happened" would leave the operator re-uploading files that are already
         // there.
+        if (outcome.busy()) {
+            // Nothing is wrong with the files: 429, as for a preview without a slot.
+            body.put("error", outcome.rejected().getFirst().reason());
+            return Response.status(429).header("Retry-After", "30").entity(body).build();
+        }
         Response.Status status = outcome.accepted().isEmpty()
                 ? Response.Status.BAD_REQUEST
                 : Response.Status.OK;
         return Response.status(status).entity(body).build();
+    }
+
+    /**
+     * Whether the client of this request still waits for the answer; always true
+     * where there is no request to ask.
+     */
+    private BooleanSupplier clientIsThere() {
+        try {
+            RoutingContext current = currentVertxRequest == null ? null : currentVertxRequest.getCurrent();
+            return current == null ? () -> true : () -> !current.response().closed();
+        } catch (RuntimeException e) {
+            return () -> true;
+        }
     }
 
     @Override

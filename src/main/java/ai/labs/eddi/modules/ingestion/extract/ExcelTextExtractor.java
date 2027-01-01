@@ -9,7 +9,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -53,12 +52,12 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
 
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
-        Instant deadline = Instant.now().plus(limits.maxDuration());
+        ExtractionDeadline deadline = ExtractionDeadline.after(limits.maxDuration(), "workbook");
         // The table parts are only read for the filters they carry, which only
         // visibleTextOnly asks about; they are counted apart from the sheets.
         OpenXmlPackage archive = OpenXmlPackage.read(content, ExcelTextExtractor::isWanted,
                 limits.visibleTextOnly() ? ExcelTextExtractor::isTableMetadata : OpenXmlPackage.NO_METADATA,
-                new LinkedParts(limits, deadline), limits);
+                new LinkedParts(limits, deadline), limits, deadline);
         String workbook = archive.mainPart(WORKBOOK);
         if (!archive.has(workbook)) {
             throw new UnreadableDocumentException("This file is not an Excel workbook (no xl/workbook.xml).");
@@ -77,7 +76,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         for (Map.Entry<String, String> sheet : sheets.entrySet()) {
             // Between worksheets too: readSheet counts its events per sheet, so a workbook
             // of many small ones would otherwise never meet the deadline.
-            requireBefore(deadline);
+            deadline.check();
             if (rendered >= limits.maxParts() || markdown.length() >= limits.maxCharacters()) {
                 break;
             }
@@ -101,11 +100,11 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     }
 
     /** The parts the workbook leads to, whatever they are called. */
-    private record LinkedParts(ExtractionLimits limits, Instant deadline) implements OpenXmlPackage.Index {
+    private record LinkedParts(ExtractionLimits limits, ExtractionDeadline deadline) implements OpenXmlPackage.Index {
 
         @Override
         public Set<String> pages(OpenXmlPackage archive) {
-            requireBefore(deadline);
+            deadline.check();
             Set<String> wanted = OpenXmlPackage.names(List.of(OpenXmlPackage.PACKAGE_RELATIONSHIPS));
             String workbook = archive.mainPart(WORKBOOK);
             if (workbook != null) {
@@ -171,7 +170,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         List<int[]> ranges = new ArrayList<>();
         for (String tablePart : tableParts(archive, sheetPart)) {
             if (archive.has(tablePart)) {
-                int[] range = rangeByTablePart.computeIfAbsent(tablePart, part -> tableFilterRange(archive.part(part)));
+                int[] range = rangeByTablePart.computeIfAbsent(tablePart, part -> tableFilterRange(archive.part(part), archive.deadline()));
                 if (range[0] > 0) {
                     ranges.add(range);
                 }
@@ -202,8 +201,8 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     /**
      * The rows of a table part's {@code autoFilter}; {@code [-1, -1]} without one.
      */
-    private static int[] tableFilterRange(byte[] tableXml) {
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(tableXml)) {
+    private static int[] tableFilterRange(byte[] tableXml, ExtractionDeadline deadline) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(tableXml, deadline)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 if (xml.next() == XMLStreamConstants.START_ELEMENT && "autoFilter".equals(xml.getLocalName())) {
@@ -237,7 +236,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         Map<String, String> sheets = new LinkedHashMap<>();
         Set<String> listedParts = OpenXmlPackage.names(List.of());
         boolean skippedHidden = false;
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(workbook))) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(workbook), archive.deadline())) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 if (xml.next() == XMLStreamConstants.START_ELEMENT && "sheet".equals(xml.getLocalName())) {
@@ -290,19 +289,15 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         return byId;
     }
 
-    private static List<String> readSharedStrings(byte[] sharedStringsXml, Instant deadline) {
+    private static List<String> readSharedStrings(byte[] sharedStringsXml, ExtractionDeadline deadline) {
         List<String> strings = new ArrayList<>();
         StringBuilder current = new StringBuilder();
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sharedStringsXml)) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sharedStringsXml, deadline)) {
             XMLStreamReader xml = reader.reader();
-            int events = 0;
             while (xml.hasNext()) {
                 int event = xml.next();
-                if (++events % EVENTS_PER_DEADLINE_CHECK == 0) {
-                    requireBefore(deadline);
-                }
                 if (event == XMLStreamConstants.START_ELEMENT && "t".equals(xml.getLocalName())) {
-                    current.append(xml.getElementText());
+                    MarkupCompatibilityReader.append(current, xml.getElementText());
                 } else if (event == XMLStreamConstants.END_ELEMENT && "si".equals(xml.getLocalName())) {
                     strings.add(current.toString());
                     current.setLength(0);
@@ -314,24 +309,14 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         return strings;
     }
 
-    /** XML events between two looks at the clock. */
-    private static final int EVENTS_PER_DEADLINE_CHECK = 4096;
-
     /**
-     * The extraction's time budget ({@link ExtractionLimits#maxDuration()}), which
-     * the upload probe sets to a few seconds. A sheet of empty rows never reaches
-     * the row or character caps, and a sheet past its row cap is still read to its
-     * end for the autoFilter that follows the data, so only time stops either.
+     * A sheet of empty rows never reaches the row or character caps, and a sheet
+     * past its row cap is still read to its end for the autoFilter that follows the
+     * data, so only the deadline its reader keeps stops either.
      */
-    private static void requireBefore(Instant deadline) {
-        if (Instant.now().isAfter(deadline) || Thread.currentThread().isInterrupted()) {
-            throw new UnreadableDocumentException(
-                    "This workbook took too long to read. Split it into smaller files and upload those.");
-        }
-    }
-
     private static List<List<String>> readSheet(byte[] sheetXml, List<String> sharedStrings, ExtractionLimits limits,
-                                                List<int[]> tableFilters, boolean filtersIncomplete, int metadataCeiling, Instant deadline) {
+                                                List<int[]> tableFilters, boolean filtersIncomplete, int metadataCeiling,
+                                                ExtractionDeadline deadline) {
         List<List<String>> rows = new ArrayList<>();
         List<String> row = new ArrayList<>();
         String cellType = null;
@@ -357,15 +342,10 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         // the data.
         boolean full = false;
 
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sheetXml)) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sheetXml, deadline)) {
             XMLStreamReader xml = reader.reader();
-            int events = 0;
             while (xml.hasNext()) {
                 int event = xml.next();
-                // Before the skips below: the events of a sheet past its row cap count too.
-                if (++events % EVENTS_PER_DEADLINE_CHECK == 0) {
-                    requireBefore(deadline);
-                }
                 if (full && event == XMLStreamConstants.START_ELEMENT && !"autoFilter".equals(xml.getLocalName())) {
                     continue;
                 }
@@ -394,7 +374,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
                             column = columnOf(OpenXmlPackage.attribute(xml, "r"));
                             cell.setLength(0);
                         }
-                        case "v", "t" -> cell.append(xml.getElementText());
+                        case "v", "t" -> MarkupCompatibilityReader.append(cell, xml.getElementText());
                         default -> {
                             // Styles, merges, conditional formatting.
                         }

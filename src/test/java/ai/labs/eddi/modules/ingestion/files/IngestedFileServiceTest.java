@@ -29,11 +29,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -172,6 +174,56 @@ class IngestedFileServiceTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("only so many uploads are read at once; one that gets no slot in time is not read, and says to send it again")
+    void uploadsAreAdmittedAFewAtATime() throws Exception {
+        service.uploadWait = Duration.ofMillis(50);
+        var source = source(500, 1024L, 1_000_000L);
+        var reading = new CountDownLatch(IngestedFileService.UPLOAD_SLOTS);
+        var finish = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(IngestedFileService.UPLOAD_SLOTS);
+        try {
+            List<Future<IngestedFileService.UploadOutcome>> held = new ArrayList<>();
+            for (int i = 0; i < IngestedFileService.UPLOAD_SLOTS; i++) {
+                var slow = new IngestedFileService.IncomingFile("slow" + i + ".txt", 4, () -> {
+                    reading.countDown();
+                    try {
+                        finish.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return "text".getBytes(StandardCharsets.UTF_8);
+                });
+                held.add(pool.submit(() -> service.upload(KB_ID, source, List.of(slow))));
+            }
+            assertTrue(reading.await(30, TimeUnit.SECONDS));
+            var read = new AtomicBoolean();
+
+            var refused = service.upload(KB_ID, source, List.of(new IngestedFileService.IncomingFile("more.txt", 4, () -> {
+                read.set(true);
+                return "text".getBytes(StandardCharsets.UTF_8);
+            })));
+
+            assertTrue(refused.busy());
+            assertFalse(read.get(), "its bytes were not even loaded");
+            finish.countDown();
+            for (var upload : held) {
+                assertEquals(1, upload.get(30, TimeUnit.SECONDS).accepted().size());
+            }
+            assertEquals(1, service.upload(KB_ID, source, List.of(file("more.txt", 10))).accepted().size(), "the slots are free again");
+        } finally {
+            finish.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("nothing is read for a client that hung up")
+    void aClientThatHungUp() {
+        var outcome = service.upload(KB_ID, source(5, 1024L, 1_000_000L), List.of(file("a.txt", 10)), Set.of(), 1024L, () -> false);
+        assertTrue(outcome.accepted().isEmpty());
     }
 
     /**

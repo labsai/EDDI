@@ -39,8 +39,8 @@ import java.util.zip.ZipInputStream;
  * Every bound here is load-bearing, because the file comes from whoever
  * uploaded it: a small archive can declare enormous entries (a zip bomb), an
  * entry can be repeated, and an XML document can expand entities into
- * gigabytes. Reading is capped by total decompressed bytes, entity expansion is
- * off, and external entities and DTDs are refused outright.
+ * gigabytes. Reading is capped by total decompressed bytes and by time, entity
+ * expansion is off, and external entities and DTDs are refused outright.
  *
  * <p>
  * Which part is which is said by the package's relationships, not by the names,
@@ -112,12 +112,20 @@ final class OpenXmlPackage {
     private final boolean metadataSkipped;
     private final Predicate<String> asked;
     private final Predicate<String> pagesSkipped;
+    private final ExtractionDeadline deadline;
 
-    private OpenXmlPackage(Map<String, byte[]> parts, boolean metadataSkipped, Predicate<String> asked, Predicate<String> pagesSkipped) {
+    private OpenXmlPackage(Map<String, byte[]> parts, boolean metadataSkipped, Predicate<String> asked, Predicate<String> pagesSkipped,
+            ExtractionDeadline deadline) {
         this.parts = parts;
         this.metadataSkipped = metadataSkipped;
         this.asked = asked;
         this.pagesSkipped = pagesSkipped;
+        this.deadline = deadline;
+    }
+
+    /** When the reading of this file has to end, its parts included. */
+    ExtractionDeadline deadline() {
+        return deadline;
     }
 
     /** The parts a format needs, going by what has been read of a file so far. */
@@ -136,8 +144,9 @@ final class OpenXmlPackage {
      * for each walk, so such a file may cost up to {@value #MAX_PASSES} times as
      * much.
      */
-    static OpenXmlPackage read(byte[] content, Predicate<String> usual, Predicate<String> usualMetadata, Index index, ExtractionLimits limits) {
-        OpenXmlPackage archive = read(content, usual, usualMetadata, limits);
+    static OpenXmlPackage read(byte[] content, Predicate<String> usual, Predicate<String> usualMetadata, Index index, ExtractionLimits limits,
+                               ExtractionDeadline deadline) {
+        OpenXmlPackage archive = read(content, usual, usualMetadata, limits, deadline);
         for (int pass = 1;; pass++) {
             Set<String> pages = names(index.pages(archive));
             Set<String> metadata = names(index.metadata(archive));
@@ -147,9 +156,9 @@ final class OpenXmlPackage {
             }
             if (pass == MAX_PASSES) {
                 // What the last walk brought up is not read any more, and that is said.
-                return metadataSettled ? archive : new OpenXmlPackage(archive.parts, true, archive.asked, archive.pagesSkipped);
+                return metadataSettled ? archive : new OpenXmlPackage(archive.parts, true, archive.asked, archive.pagesSkipped, deadline);
             }
-            archive = read(content, pages::contains, metadata.isEmpty() ? NO_METADATA : metadata::contains, limits);
+            archive = read(content, pages::contains, metadata.isEmpty() ? NO_METADATA : metadata::contains, limits, deadline);
         }
     }
 
@@ -196,7 +205,7 @@ final class OpenXmlPackage {
         // The targets are relative to the part the relationships are of.
         String base = relationshipsPart.substring(0, relationshipsPart.lastIndexOf("_rels/"));
         List<Relationship> result = new ArrayList<>();
-        try (Part reader = readerFor(part(relationshipsPart))) {
+        try (Part reader = readerFor(part(relationshipsPart), deadline)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 if (xml.next() == XMLStreamConstants.START_ELEMENT && "Relationship".equals(xml.getLocalName())) {
@@ -268,7 +277,7 @@ final class OpenXmlPackage {
      *             decompresses past the limit
      */
     static OpenXmlPackage read(byte[] content, Predicate<String> wanted, ExtractionLimits limits) {
-        return read(content, wanted, NO_METADATA, limits);
+        return read(content, wanted, NO_METADATA, limits, ExtractionDeadline.after(limits.maxDuration(), "file"));
     }
 
     /**
@@ -280,7 +289,8 @@ final class OpenXmlPackage {
      * page ceiling the archive is still walked for metadata, under the same byte
      * budget, because a part that comes after the pages may belong to one of them.
      */
-    static OpenXmlPackage read(byte[] content, Predicate<String> wanted, Predicate<String> metadata, ExtractionLimits limits) {
+    static OpenXmlPackage read(byte[] content, Predicate<String> wanted, Predicate<String> metadata, ExtractionLimits limits,
+                               ExtractionDeadline deadline) {
         Map<String, byte[]> parts = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         long budget = limits.maxUncompressedBytes();
         int partCeiling = limits.maxParts() + AUXILIARY_PARTS;
@@ -292,6 +302,7 @@ final class OpenXmlPackage {
             ZipEntry entry;
             byte[] buffer = new byte[COPY_BUFFER];
             while ((entry = zip.getNextEntry()) != null && (pages < partCeiling || metadata != NO_METADATA)) {
+                deadline.check();
                 boolean isPage = pages < partCeiling && wanted.test(entry.getName());
                 boolean isMetadata = !isPage && !wanted.test(entry.getName()) && metadata.test(entry.getName());
                 if (isMetadata && metadataLeft <= 0) {
@@ -304,7 +315,7 @@ final class OpenXmlPackage {
                     // file whose first entry deflates a thousand to one would cost
                     // gigabytes of CPU per read with the budget untouched — an entry
                     // nobody wanted was the cheapest place to hide a zip bomb.
-                    budget = drain(zip, buffer, budget, limits);
+                    budget = drain(zip, buffer, budget, limits, deadline);
                     continue;
                 }
                 if (parts.containsKey(entry.getName())) {
@@ -315,7 +326,7 @@ final class OpenXmlPackage {
                             "This file contains the same part twice (" + entry.getName() + ") and was not read.");
                 }
                 ByteArrayOutputStream part = new ByteArrayOutputStream();
-                budget = copy(zip, buffer, budget, limits, part);
+                budget = copy(zip, buffer, budget, limits, part, deadline);
                 parts.put(entry.getName(), part.toByteArray());
                 if (isPage) {
                     pages++;
@@ -330,7 +341,8 @@ final class OpenXmlPackage {
         }
         // At the ceiling the pages after it were not kept, so nothing is known of them.
         boolean full = pages >= partCeiling;
-        return new OpenXmlPackage(parts, skipped, name -> wanted.test(name) || metadata.test(name), name -> full && wanted.test(name));
+        return new OpenXmlPackage(parts, skipped, name -> wanted.test(name) || metadata.test(name), name -> full && wanted.test(name),
+                deadline);
     }
 
     /**
@@ -349,17 +361,20 @@ final class OpenXmlPackage {
      * The declared sizes in a ZIP header are not evidence of anything; this is what
      * the entry actually decompressed to.
      */
-    private static long drain(ZipInputStream zip, byte[] buffer, long budget, ExtractionLimits limits)
+    private static long drain(ZipInputStream zip, byte[] buffer, long budget, ExtractionLimits limits, ExtractionDeadline deadline)
             throws IOException {
 
-        return copy(zip, buffer, budget, limits, OutputStream.nullOutputStream());
+        return copy(zip, buffer, budget, limits, OutputStream.nullOutputStream(), deadline);
     }
 
     /** Writes an entry to {@code out}; returns what is left of the budget. */
-    private static long copy(ZipInputStream zip, byte[] buffer, long budget, ExtractionLimits limits, OutputStream out) throws IOException {
+    private static long copy(ZipInputStream zip, byte[] buffer, long budget, ExtractionLimits limits, OutputStream out,
+                             ExtractionDeadline deadline)
+            throws IOException {
         long remaining = budget;
         int read;
         while ((read = zip.read(buffer)) != -1) {
+            deadline.check();
             remaining -= read;
             if (remaining < 0) {
                 throw tooLarge(limits);
@@ -392,6 +407,7 @@ final class OpenXmlPackage {
         Map<String, byte[]> index = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         String byName = null;
         long budget = limits.maxUncompressedBytes();
+        ExtractionDeadline deadline = ExtractionDeadline.after(limits.maxDuration(), "file");
         byte[] buffer = new byte[COPY_BUFFER];
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(content))) {
             ZipEntry entry;
@@ -400,15 +416,15 @@ final class OpenXmlPackage {
                 String name = entry.getName();
                 if (CONTENT_TYPES.equalsIgnoreCase(name) || PACKAGE_RELATIONSHIPS.equalsIgnoreCase(name)) {
                     ByteArrayOutputStream part = new ByteArrayOutputStream();
-                    budget = copy(zip, buffer, budget, limits, part);
+                    budget = copy(zip, buffer, budget, limits, part, deadline);
                     index.putIfAbsent(name, part.toByteArray());
-                    String declared = index.size() == 2 ? declaredFormat(index) : null;
+                    String declared = index.size() == 2 ? declaredFormat(index, deadline) : null;
                     if (declared != null) {
                         return declared;
                     }
                 } else {
                     byName = byName == null ? formatOfName(name) : byName;
-                    budget = drain(zip, buffer, budget, limits);
+                    budget = drain(zip, buffer, budget, limits, deadline);
                 }
                 if (index.size() == 2 && byName != null) {
                     return byName;
@@ -433,9 +449,9 @@ final class OpenXmlPackage {
     }
 
     /** The format the content type of the main part names, or null. */
-    private static String declaredFormat(Map<String, byte[]> index) {
-        OpenXmlPackage archive = new OpenXmlPackage(index, false, index::containsKey, name -> false);
-        try (Part reader = readerFor(archive.part(CONTENT_TYPES))) {
+    private static String declaredFormat(Map<String, byte[]> index, ExtractionDeadline deadline) {
+        OpenXmlPackage archive = new OpenXmlPackage(index, false, index::containsKey, name -> false, deadline);
+        try (Part reader = readerFor(archive.part(CONTENT_TYPES), deadline)) {
             String main = archive.mainPart(null);
             if (main == null) {
                 return null;
@@ -493,14 +509,36 @@ final class OpenXmlPackage {
      * file is third-party XML, and the billion-laughs attack is older than the
      * format. It reports what the application would read
      * ({@link MarkupCompatibilityReader}).
+     * <p>
+     * The reader stops at {@code deadline}: between two events, and — since one
+     * event can take in most of a file, such as an element with a million
+     * attributes — whenever the parser asks for more of the part.
      */
-    static Part readerFor(byte[] xml) throws XMLStreamException {
+    static Part readerFor(byte[] xml, ExtractionDeadline deadline) throws XMLStreamException {
         XMLInputFactory factory = XMLInputFactory.newFactory();
         factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, Boolean.FALSE);
         factory.setProperty(XMLInputFactory.SUPPORT_DTD, Boolean.FALSE);
-        factory.setProperty(XMLInputFactory.IS_COALESCING, Boolean.TRUE);
-        InputStream in = new ByteArrayInputStream(xml);
-        return new Part(new MarkupCompatibilityReader(factory.createXMLStreamReader(in)));
+        // In pieces, not one string per text: MarkupCompatibilityReader.getElementText
+        // joins them, and keeps only so much.
+        factory.setProperty(XMLInputFactory.IS_COALESCING, Boolean.FALSE);
+        InputStream in = new DeadlineInputStream(xml, deadline);
+        return new Part(new MarkupCompatibilityReader(factory.createXMLStreamReader(in), deadline));
+    }
+
+    /** A part's bytes, given out while there is time left. */
+    private static final class DeadlineInputStream extends ByteArrayInputStream {
+        private final ExtractionDeadline deadline;
+
+        private DeadlineInputStream(byte[] bytes, ExtractionDeadline deadline) {
+            super(bytes);
+            this.deadline = deadline;
+        }
+
+        @Override
+        public int read(byte[] target, int offset, int length) {
+            deadline.check();
+            return super.read(target, offset, Math.min(length, COPY_BUFFER));
+        }
     }
 
     /** {@link XMLStreamReader} predates try-with-resources; this closes it. */

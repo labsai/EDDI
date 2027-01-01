@@ -335,12 +335,13 @@ public class RagSourceIngestionService {
      *
      * <p>
      * A worker is a virtual thread that simply stops with the JVM, leaving its run
-     * {@code RUNNING} until the next claim reaps it — its time budget plus a
-     * quarter of an hour, so by default twenty-five minutes in which "Run now"
-     * answers 409 and every scheduled fire reports the run as already going. On a
-     * rolling restart that was every crawl in flight. Each is closed here as
-     * {@code CANCELLED}, and its worker interrupted; a worker that wakes up after
-     * this finds its run no longer active and stops before its next embedding.
+     * {@code RUNNING} until its lease runs out
+     * ({@link IngestionPipeline#RUN_LEASE}) and the next claim reaps it — minutes
+     * in which "Run now" answers 409 and every scheduled fire reports the run as
+     * already going. On a rolling restart that was every crawl in flight. Each is
+     * closed here as {@code CANCELLED}, and its worker interrupted; a worker that
+     * wakes up after this finds its run no longer active and stops before its next
+     * embedding.
      */
     void onShutdown(@Observes ShutdownEvent event) {
         cancelInFlightRuns();

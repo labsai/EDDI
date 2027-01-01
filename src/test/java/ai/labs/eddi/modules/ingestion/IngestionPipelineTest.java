@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -66,6 +67,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -1255,6 +1257,56 @@ class IngestionPipelineTest {
             assertEquals(1, history.size());
             assertEquals(1, history.getFirst().documentsFailed(), "the real run, with its failure, is still on top");
             assertTrue(stateStore.activeRun(sourceKey).isEmpty());
+        }
+
+        @Test
+        @DisplayName("the source of a run whose process died is free after the short lease: a delete or purge needs no database access")
+        void aDeadRunReleasesItsSourceAfterTheLease() {
+            var pipeline = uploadPipeline();
+            var source = uploadSource();
+            List<Instant> leases = new ArrayList<>();
+            var recording = spy(stateStore);
+            doAnswer(invocation -> {
+                leases.add(invocation.getArgument(1));
+                return invocation.callRealMethod();
+            }).when(recording).startRun(anyString(), any());
+            var claiming = new IngestionPipeline(mock(WebCrawler.class), new HtmlToMarkdownConverter(), recording, fileStore,
+                    mock(DocumentExtractors.class), mock(EmbeddingModelFactory.class), mock(EmbeddingStoreFactory.class),
+                    new SimpleMeterRegistry());
+            Instant before = Instant.now();
+
+            claiming.reserveRun(KB_RESOURCE_ID, source).orElseThrow();
+
+            assertFalse(leases.getFirst().isBefore(before.plus(IngestionPipeline.RUN_LEASE)));
+            assertTrue(leases.getFirst().isBefore(before.plus(pipeline.claimLease(source))), "not the whole budget and its margin");
+            String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+            assertTrue(claiming.claimForMaintenance(KB_RESOURCE_ID, source).isEmpty(), "while it may be alive, the run holds the source");
+            recording.expireClaimDeadlines(sourceKey);
+            assertTrue(claiming.claimForMaintenance(KB_RESOURCE_ID, source).isPresent(), "then whoever comes next takes it");
+        }
+
+        @Test
+        @DisplayName("a live run renews its lease, and stops once it has ended")
+        void aLiveRunRenewsItsLease() {
+            var pipeline = uploadPipeline();
+            var source = uploadSource();
+            String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+            AtomicReference<Runnable> tick = new AtomicReference<>();
+            AtomicInteger stopped = new AtomicInteger();
+            List<Integer> reapedWhileAlive = new ArrayList<>();
+            pipeline.heartbeat = (interval, renew) -> {
+                tick.set(renew);
+                // The run has just been claimed: let its lease run out, and renew it.
+                stateStore.expireClaimDeadlines(sourceKey);
+                renew.run();
+                reapedWhileAlive.add(stateStore.reapStaleRuns(sourceKey, Instant.now()));
+                return stopped::incrementAndGet;
+            };
+
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST);
+
+            assertEquals(List.of(0), reapedWhileAlive, "the renewal kept the run");
+            assertEquals(1, stopped.get(), "and the heartbeat ended with it");
         }
 
         @Test

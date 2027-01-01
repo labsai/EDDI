@@ -949,6 +949,16 @@ value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.c
 `max-entry-chars` or `max-total-chars` if you need it. See
 [Size limits](passing-context-information.md#size-limits).
 
+### Knowledge bases refuse some images and Office files they used to take
+
+- **Images.** A TIFF compressed with JPEG, one with more than 16 samples a pixel or 17 to 31 bits a sample,
+  a BMP that wraps a JPEG or PNG, and a JPEG stored in more than 100 passes are refused, at upload and by a run. A
+  run that finds such a file retires what was indexed from it, as for any file it cannot read. Convert it to PNG or JPEG.
+- **Word and PowerPoint files** keep to the time limit Excel files already had: 60 seconds in a run.
+- **Uploads can answer `429`** with `Retry-After` when the node is busy checking others; a client that sends many files
+  in parallel should send them again.
+- **Nothing to configure.** See [Security → Office File and Image Header Bounds](security.md#office-file-and-image-header-bounds).
+
 ### Saving the model price catalog needs every field
 
 *Affects scripts that call `PUT /administration/model-prices`.* A request with a field missing is refused with `400`.

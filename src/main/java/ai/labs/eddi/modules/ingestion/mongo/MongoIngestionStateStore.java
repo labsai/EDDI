@@ -227,6 +227,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_LAST_ERROR = "lastError";
     private static final String FIELD_CLAIMED_BY = "claimedBy";
     private static final String FIELD_CLAIM_UNTIL = "claimUntil";
+    /**
+     * Set while a claimed document is processed; see IngestionWorkQueue.startWork.
+     */
+    private static final String FIELD_WORK_STARTED = "workStarted";
+    /** Whether the claim found that mark left by a run that was lost. */
+    private static final String FIELD_WORK_INTERRUPTED = "workInterrupted";
 
     /** The longest error text a work row keeps. */
     private static final int MAX_WORK_ERROR_LENGTH = 1_000;
@@ -1449,7 +1455,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                                     Filters.in(FIELD_FENCING_RUN_ID, reaped)),
                             Updates.unset(FIELD_FENCING_RUN_ID)));
             // The dead runs' claims go back to pending now, rather than once their
-            // leases pass: the crash costs the run its slice, not the documents.
+            // leases pass: the crash costs the run its slice, not the documents. The mark
+            // on the document it was processing stays, for the next claim to count.
             translating("release a reaped run's claims",
                     () -> documents.updateMany(
                             Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
@@ -1582,6 +1589,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.set(FIELD_NOT_BEFORE, Date.from(now)),
                 Updates.set(FIELD_ATTEMPTS, 0),
                 Updates.unset(FIELD_LAST_ERROR),
+                Updates.unset(FIELD_WORK_STARTED),
                 Updates.unset(FIELD_CLAIMED_BY),
                 Updates.unset(FIELD_CLAIM_UNTIL)));
         if (request.folderChain() != null) {
@@ -1629,10 +1637,17 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
                                 Filters.or(Filters.lte(FIELD_CLAIM_UNTIL, at),
                                         Filters.ne(FIELD_CLAIMED_BY, claimer)))));
-        Bson claim = Updates.combine(
-                Updates.set(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
-                Updates.set(FIELD_CLAIMED_BY, claimer),
-                Updates.set(FIELD_CLAIM_UNTIL, Date.from(claimUntil)));
+        // A pipeline update: a mark left by a lost run becomes an attempt in the same
+        // write that claims the row. Every expression reads the row as it was.
+        Document interrupted = new Document("$eq", Arrays.asList("$" + FIELD_WORK_STARTED, true));
+        List<Bson> claim = List.of(new Document("$set", new Document(FIELD_WORK_STATE, WorkState.CLAIMED.name())
+                .append(FIELD_CLAIMED_BY, new Document("$literal", claimer))
+                .append(FIELD_CLAIM_UNTIL, Date.from(claimUntil))
+                .append(FIELD_WORK_INTERRUPTED, interrupted)
+                .append(FIELD_WORK_STARTED, false)
+                .append(FIELD_ATTEMPTS, new Document("$add", List.of(
+                        new Document("$ifNull", List.of("$" + FIELD_ATTEMPTS, 0)),
+                        new Document("$cond", List.of(interrupted, 1, 0)))))));
         var options = new FindOneAndUpdateOptions()
                 .sort(Sorts.ascending(FIELD_NOT_BEFORE, FIELD_DOCUMENT_ID))
                 .returnDocument(ReturnDocument.AFTER);
@@ -1647,7 +1662,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         && (claimed = documents.findOneAndUpdate(filter, claim, options)) != null) {
                     claims.add(new WorkClaim(claimed.getString(FIELD_DOCUMENT_ID),
                             longOrZero(claimed, FIELD_WORK_VERSION), claimed.getString(FIELD_WORK_TOKEN),
-                            claimed.getString(FIELD_WORK_PAYLOAD), intOrZero(claimed, FIELD_ATTEMPTS)));
+                            claimed.getString(FIELD_WORK_PAYLOAD), intOrZero(claimed, FIELD_ATTEMPTS),
+                            Boolean.TRUE.equals(claimed.getBoolean(FIELD_WORK_INTERRUPTED))));
                 }
             }
             return claims;
@@ -1663,6 +1679,13 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean startWork(String sourceId, String documentId, String claimer, long workVersion) {
+        return translating("start a queued document", () -> documents.updateOne(
+                held(sourceId, documentId, claimer, workVersion), Updates.set(FIELD_WORK_STARTED, true))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
     public boolean completeWork(String sourceId, String documentId, String claimer, long workVersion) {
         return translating("complete a queued document", () -> documents.updateOne(
                 held(sourceId, documentId, claimer, workVersion),
@@ -1673,6 +1696,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.unset(FIELD_CLAIM_UNTIL),
                         Updates.unset(FIELD_NOT_BEFORE),
                         Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_WORK_STARTED),
                         Updates.unset(FIELD_WORK_PAYLOAD)))
                 .getMatchedCount() > 0);
     }
@@ -1689,6 +1713,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.unset(FIELD_CLAIM_UNTIL),
                         Updates.unset(FIELD_NOT_BEFORE),
                         Updates.set(FIELD_LAST_ERROR, IngestionWorkQueue.pricedOutNote(costMicros)),
+                        Updates.unset(FIELD_WORK_STARTED),
                         Updates.unset(FIELD_WORK_PAYLOAD)))
                 .getMatchedCount() > 0);
     }
@@ -1713,6 +1738,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.combine(
                         Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
                         Updates.set(FIELD_NOT_BEFORE, Date.from(notBefore)),
+                        Updates.unset(FIELD_WORK_STARTED),
                         Updates.unset(FIELD_CLAIMED_BY),
                         Updates.unset(FIELD_CLAIM_UNTIL)))
                 .getMatchedCount() > 0);
@@ -1735,7 +1761,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         // $literal: an error text starting with "$" must not be read as a
                         // field path by the pipeline update.
                         .append(FIELD_LAST_ERROR, new Document("$literal", truncate(error)))),
-                new Document("$unset", List.of(FIELD_CLAIMED_BY, FIELD_CLAIM_UNTIL)));
+                new Document("$unset", List.of(FIELD_CLAIMED_BY, FIELD_CLAIM_UNTIL, FIELD_WORK_STARTED)));
         return translating("record a failed attempt", () -> {
             Document after = documents.findOneAndUpdate(held(sourceId, documentId, claimer, workVersion), update,
                     new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
@@ -1755,6 +1781,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
                         Filters.eq(FIELD_CLAIMED_BY, claimer)),
                 Updates.combine(Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Updates.unset(FIELD_WORK_STARTED),
                         Updates.unset(FIELD_CLAIMED_BY), Updates.unset(FIELD_CLAIM_UNTIL)))
                 .getModifiedCount());
     }

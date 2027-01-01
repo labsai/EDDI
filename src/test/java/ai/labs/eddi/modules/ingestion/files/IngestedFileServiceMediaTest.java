@@ -103,6 +103,20 @@ class IngestedFileServiceMediaTest {
     }
 
     @Test
+    @DisplayName("the 400-byte TIFF that ended the server is refused at upload")
+    void tiffThatClaimsTooMuchRefused() throws Exception {
+        byte[] evil;
+        try (var in = getClass().getResourceAsStream("/fixtures/ingestion/evil.tif")) {
+            evil = in.readAllBytes();
+        }
+        var outcome = service.upload(KB_ID, source(), List.of(IngestedFileService.IncomingFile.of("evil.tif", evil)),
+                Set.of(MediaModality.IMAGE));
+
+        assertTrue(outcome.accepted().isEmpty());
+        assertTrue(outcome.rejected().getFirst().reason().contains("damaged"), outcome.rejected().getFirst().reason());
+    }
+
+    @Test
     @DisplayName("a decompression bomb is refused at upload")
     void bombRefused() {
         var outcome = service.upload(KB_ID, source(),
