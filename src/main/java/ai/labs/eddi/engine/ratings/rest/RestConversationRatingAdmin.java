@@ -242,7 +242,8 @@ public class RestConversationRatingAdmin implements IRestConversationRatingAdmin
     /**
      * Whether the caller may open the rated conversation: it still exists, and the
      * conversation-read rule admits them — owner, administrator, or a maintainer of
-     * an agent version with conversation review enabled.
+     * its agent when one of its turns ran on a version with conversation review
+     * enabled.
      */
     boolean canOpenTranscript(String conversationId) {
         ConversationDescriptor descriptor;
@@ -258,7 +259,7 @@ public class RestConversationRatingAdmin implements IRestConversationRatingAdmin
             return false;
         }
         return conversationAccessGuard.canAccessConversation(descriptor.getUserId())
-                || conversationAccessGuard.canReview(descriptor.getAgentResource());
+                || conversationAccessGuard.canReviewConversation(conversationId, descriptor);
     }
 
     private static RatingRow toRow(ConversationRating rating, boolean includeUserId, boolean canOpenTranscript) {

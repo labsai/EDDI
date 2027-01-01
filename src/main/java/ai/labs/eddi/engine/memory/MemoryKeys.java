@@ -528,6 +528,20 @@ public final class MemoryKeys {
      */
     public static final MemoryKey<Map<String, Integer>> AGENT_VERSION_CHANGE = MemoryKey.of("agent:switch");
 
+    /**
+     * The other versions a step ran on before a rerun on a different one. Absent
+     * unless that happened.
+     * <p>
+     * A rerun overwrites {@link #AGENT_VERSION} but keeps the user's message, which
+     * was written to the earlier version. Conversation review shows a step only
+     * when every version it ran on had review enabled, so the earlier ones must not
+     * be lost. Not {@code agent:version…}, for the reason
+     * {@link #AGENT_VERSION_CHANGE} gives.
+     *
+     * @since 6.8.0
+     */
+    public static final MemoryKey<List<Integer>> AGENT_VERSIONS_BEFORE_RERUN = MemoryKey.of("agent:rerunOf");
+
     // ---- Properties ----
 
     /** Context prefix key. Used for dynamic keys like "context:output". */

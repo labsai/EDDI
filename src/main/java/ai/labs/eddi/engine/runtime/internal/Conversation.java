@@ -1009,11 +1009,32 @@ public class Conversation implements IConversation {
             return;
         }
         var currentStep = conversationMemory.getCurrentStep();
+        List<Integer> ranBefore = versionsBeforeRerun(currentStep, agentVersion);
         currentStep.set(MemoryKeys.AGENT_VERSION, agentVersion);
         Integer previousVersion = conversationMemory.takePreviousAgentVersion();
         if (previousVersion != null) {
             currentStep.set(MemoryKeys.AGENT_VERSION_CHANGE, Map.of("from", previousVersion, "to", agentVersion));
         }
+        if (!ranBefore.isEmpty()) {
+            currentStep.set(MemoryKeys.AGENT_VERSIONS_BEFORE_RERUN, ranBefore);
+        }
+    }
+
+    /**
+     * The versions other than {@code agentVersion} this step already ran on — empty
+     * for a new step. See {@link MemoryKeys#AGENT_VERSIONS_BEFORE_RERUN}.
+     */
+    private static List<Integer> versionsBeforeRerun(IConversationMemory.IConversationStep step, Integer agentVersion) {
+        Set<Integer> versions = new LinkedHashSet<>();
+        IData<List<Integer>> earlier = step.getLatestData(MemoryKeys.AGENT_VERSIONS_BEFORE_RERUN);
+        if (earlier != null && earlier.getResult() != null) {
+            versions.addAll(earlier.getResult());
+        }
+        IData<Integer> last = step.getLatestData(MemoryKeys.AGENT_VERSION);
+        if (last != null && last.getResult() != null && !last.getResult().equals(agentVersion)) {
+            versions.add(last.getResult());
+        }
+        return new ArrayList<>(versions);
     }
 
     /**

@@ -709,9 +709,23 @@ hash in practice cannot.
 ### Conversation review
 
 Conversations stay private to the person chatting — the agent's owner cannot
-read them. The exception is an administrator: `eddi-admin` passes the same
-owner-or-admin check as the owner, on every conversation, whether or not the
-agent opted in to review, and is not limited to the dialogue as a reviewer is.
+read them. There are three exceptions:
+
+- **An administrator.** `eddi-admin` passes the same owner-or-admin check as the
+  owner, on every conversation, whether or not the agent opted in to review, and
+  is not limited to the dialogue as a reviewer is.
+- **Conversation review**, when the agent opts in — described below.
+- **[Sampled audit](hitl-oversight.md#sampled-audit)**, when the agent's
+  `hitlConfig.oversight.sampledAudit` has a rule. It opens no conversation, but
+  a sample shows one tool call of it: the tool, the secret-redacted arguments,
+  the conversation id and, with `includeResult`, what the tool returned. What a
+  person typed is often in there. Samples are read by administrators, by the
+  people who may edit the agent, and by every `eddi-approver` — for all agents,
+  whatever the workspaces say. `conversationReview` is not needed for it.
+
+The chat notice below names conversation review and sampled audit, each when the
+deployed version has it.
+
 An agent can opt in to review:
 
 ```json
@@ -727,12 +741,34 @@ chat-only `eddi-user`, viewer or approver in it does not review. They may
 (`/conversationstore/conversations/simple/{id}`), without the detailed view and
 without the conversation's properties, which carry the person's long-term
 memory from other conversations. The raw memory document stays owner-only.
-Each review read is logged naming the reader. The opt-in is per version: a version
-that did not opt in grants nothing, whatever later versions say. Every chat
-window — the Manager and the Chat UI — shows the notice before the first
-message (without a custom `notice`, a default sentence), from
+Each review read is logged naming the reader.
+
+The opt-in is per version, and it is applied **turn by turn**: a version that did
+not opt in grants nothing, whatever later versions say. A conversation can
+[follow its agent to a newer version](deployment-management-of-agents.md), so one
+conversation may hold both kinds of turn. A reviewer then sees only the turns
+that ran on a version with review enabled:
+
+- Every step records the version that ran it. A step that records none (older
+  than 6.5), or whose version's configuration can no longer be read, is withheld.
+  So is a step that was run again on a reviewing version after it was written to
+  one without review.
+- A conversation is listed, and can be opened from a rating, only when it has at
+  least one reviewable turn. When others are withheld, its row has no title — the
+  title is written from the conversation — and counts only the turns the reviewer
+  can open.
+- Withheld turns leave nothing behind in the read: no undone turns, no pending
+  approval, no share of the cost. What a reviewable answer itself says is shown
+  as it was given, even where it refers to an earlier turn.
+
+Every chat window — the Manager and the Chat UI — shows the notice before the
+first message (without a custom `notice`, a default sentence), from
 `GET /agents/{agentId}/profile`, which anybody who may chat with the agent can
-read.
+read. A chat window that is already open when its conversation moves to a
+reviewing version shows the notice once it reads the profile again; the turn's
+response names the version it ran on (`agentVersion`). Slack, Teams, `/v1` and
+MCP never show the notice, so an agent reachable there should say it in its
+greeting.
 
 `GET /agents/{agentId}/usage` (`VIEW` on the agent) answers how many
 conversations an agent has had, how many are active and how many distinct

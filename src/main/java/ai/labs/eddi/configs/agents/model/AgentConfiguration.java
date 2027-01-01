@@ -541,9 +541,10 @@ public class AgentConfiguration {
      * before they type ({@code GET /agents/{id}/profile} carries it). Channels EDDI
      * does not render — Slack, Teams, the {@code /v1} API, MCP clients — cannot
      * show it, so an agent reachable there should say so itself, in its greeting.
-     * Only conversations started while the agent version they ran on had review
-     * enabled are readable: switching it on later does not expose what was said
-     * before anybody was told.
+     * Decided turn by turn: only turns that ran on a version with review enabled
+     * are readable, so switching it on later does not expose what was said before
+     * anybody was told — also not in a conversation that then moves to the new
+     * version. A turn that does not record its version is not readable.
      * <p>
      * Every review read is logged with who read what. Reviewers can read; they
      * cannot continue, delete or otherwise act on somebody else's conversation.

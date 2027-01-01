@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
+import ai.labs.eddi.engine.memory.model.StepAgentVersions;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import com.mongodb.MongoException;
@@ -109,6 +110,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     private static final String KEY_ENVIRONMENT = "environment";
     /** Computed by the listing projection; never stored. */
     private static final String KEY_STEP_COUNT = "stepCount";
+    private static final String KEY_STEP_VERSIONS = "stepVersions";
     /** Computed by the activity projection; never stored. */
     private static final String KEY_LAST_INTERACTION = "lastInteraction";
     /**
@@ -1567,6 +1569,48 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                     stepCount instanceof Number number ? number.intValue() : 0));
         }
         return summaries;
+    }
+
+    /**
+     * One {@code $in} query; the server picks the recorded versions out of the
+     * steps, and no step is sent.
+     */
+    @Override
+    public Map<String, List<Set<Integer>>> loadStepAgentVersions(Collection<String> conversationIds) {
+        Map<String, List<Set<Integer>>> versions = new HashMap<>();
+        Map<ObjectId, String> requested = new HashMap<>();
+        for (String conversationId : conversationIds) {
+            if (conversationId != null && ObjectId.isValid(conversationId)) {
+                requested.put(new ObjectId(conversationId), conversationId);
+            }
+        }
+        if (requested.isEmpty()) {
+            return versions;
+        }
+        Bson projection = Projections.fields(Projections.computed(KEY_STEP_VERSIONS, stepVersionsExpression("$" + KEY_CONVERSATION_STEPS)));
+        for (Document document : conversationCollectionDocument.find(scoped(Filters.in(OBJECT_ID, requested.keySet()))).projection(projection)) {
+            List<Set<Integer>> steps = new ArrayList<>();
+            if (document.get(KEY_STEP_VERSIONS) instanceof List<?> recorded) {
+                for (Object step : recorded) {
+                    steps.add(StepAgentVersions.fromRecorded(step instanceof List<?> values ? values : null));
+                }
+            }
+            versions.put(requested.get(document.getObjectId(OBJECT_ID)), steps);
+        }
+        return versions;
+    }
+
+    /**
+     * Per step of {@code path}, the {@code result} of each of its
+     * {@link StepAgentVersions#KEYS} entries.
+     */
+    private static Document stepVersionsExpression(String path) {
+        var entries = new Document("$filter", new Document("input", arrayOrEmpty("$$this.lifecycleTasks")).append("as", "entry")
+                .append("cond", new Document("$in", Arrays.asList("$$entry.key", StepAgentVersions.KEYS))));
+        var perWorkflow = new Document("$map", new Document("input", entries).append("as", "entry").append("in", "$$entry.result"));
+        var perStep = new Document("$reduce", new Document("input", arrayOrEmpty("$$step.workflows")).append("initialValue", List.of())
+                .append("in", new Document("$concatArrays", Arrays.asList("$$value", perWorkflow))));
+        return new Document("$map", new Document("input", arrayOrEmpty(path)).append("as", "step").append("in", perStep));
     }
 
     /**

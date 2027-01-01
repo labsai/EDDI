@@ -207,13 +207,13 @@ class RestConversationRatingAdminTest {
             when(descriptorStore.readDescriptor("c1", 0)).thenReturn(reviewable);
             when(descriptorStore.readDescriptor("c2", 0)).thenReturn(privateOne);
             when(descriptorStore.readDescriptor("purged", 0)).thenThrow(new ResourceNotFoundException("gone"));
-            when(conversationGuard.canReview(reviewable.getAgentResource())).thenReturn(true);
+            when(conversationGuard.canReviewConversation("c1", reviewable)).thenReturn(true);
             when(store.query(any(), any(), anyInt(), anyInt()))
                     .thenReturn(List.of(rating("c1", null), rating("c2", null), rating("purged", null)));
 
             List<RatingRow> rows = rest.listRatings(RatingQueryParams.ofAgent(AGENT), null, 0, 20).ratings();
 
-            assertTrue(rows.get(0).canOpenTranscript(), "review is enabled on that version");
+            assertTrue(rows.get(0).canOpenTranscript(), "a turn of it is open to review");
             assertFalse(rows.get(1).canOpenTranscript(), "no review, not the owner: the comment is visible, the dialogue is not");
             assertFalse(rows.get(2).canOpenTranscript(), "the conversation is gone");
         }

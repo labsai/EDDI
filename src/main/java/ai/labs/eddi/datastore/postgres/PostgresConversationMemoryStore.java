@@ -25,6 +25,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
+import ai.labs.eddi.engine.memory.model.StepAgentVersions;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import io.quarkus.arc.DefaultBean;
@@ -1508,6 +1509,60 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             throw new RuntimeException("Failed to load conversation listing summaries", e);
         }
         return summaries;
+    }
+
+    /**
+     * Per step, in order, the {@code result} of each of its
+     * {@link StepAgentVersions#KEYS} entries.
+     */
+    private static final String STEP_VERSIONS_SQL = "SELECT id, (SELECT jsonb_agg(jsonb_path_query_array(s.step, "
+            + "'$.workflows[*].lifecycleTasks[*] ? ("
+            + StepAgentVersions.KEYS.stream().map(key -> "@.key == \"" + key + "\"").collect(Collectors.joining(" || "))
+            + ").result') ORDER BY s.position) "
+            + "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(data->'conversationSteps') = 'array' THEN data->'conversationSteps' "
+            + "ELSE '[]'::jsonb END) WITH ORDINALITY AS s(step, position)) AS step_versions "
+            + "FROM conversation_memories WHERE id = ANY(?)";
+
+    /** One query; the recorded versions are picked out by the server. */
+    @Override
+    public Map<String, List<Set<Integer>>> loadStepAgentVersions(Collection<String> conversationIds) {
+        ensureSchema();
+        Map<String, List<Set<Integer>>> versions = new HashMap<>();
+        Map<UUID, String> requested = new HashMap<>();
+        for (String conversationId : conversationIds) {
+            try {
+                if (conversationId != null) {
+                    requested.put(UUID.fromString(conversationId), conversationId);
+                }
+            } catch (IllegalArgumentException e) {
+                // not a UUID, so not a conversation this store can hold: no entry
+            }
+        }
+        if (requested.isEmpty()) {
+            return versions;
+        }
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(STEP_VERSIONS_SQL + org.sql())) {
+            ps.setArray(1, conn.createArrayOf("uuid", requested.keySet().toArray()));
+            org.bind(ps, 2);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    List<Set<Integer>> steps = new ArrayList<>();
+                    // No steps aggregate to SQL NULL.
+                    String recorded = rs.getString("step_versions");
+                    if (recorded != null) {
+                        for (Object step : jsonSerialization.deserialize(recorded, List.class)) {
+                            steps.add(StepAgentVersions.fromRecorded(step instanceof List<?> values ? values : null));
+                        }
+                    }
+                    versions.put(requested.get(rs.getObject("id", UUID.class)), steps);
+                }
+            }
+        } catch (IOException | SQLException e) {
+            throw new RuntimeException("Failed to load the agent versions of conversation steps", e);
+        }
+        return versions;
     }
 
     /**

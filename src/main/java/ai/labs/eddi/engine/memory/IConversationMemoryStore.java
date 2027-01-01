@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
 import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
+import ai.labs.eddi.engine.memory.model.StepAgentVersions;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
@@ -171,6 +172,35 @@ public interface IConversationMemoryStore {
             }
         }
         return summaries;
+    }
+
+    /**
+     * Which agent versions ran each step of several conversations, in step order —
+     * what conversation review is decided on. See {@link StepAgentVersions}: an
+     * empty set is a step whose version is not known.
+     * <p>
+     * The default loads each conversation in full and is only there so a test fake
+     * keeps working; both stores override it with a single projected query.
+     *
+     * @param conversationIds
+     *            the conversations to look up
+     * @return one list per conversation that exists, keyed by its id; an id the
+     *         store does not hold, or cannot hold, has no entry
+     */
+    default Map<String, List<Set<Integer>>> loadStepAgentVersions(Collection<String> conversationIds)
+            throws IResourceStore.ResourceStoreException {
+        Map<String, List<Set<Integer>>> versions = new HashMap<>();
+        for (String conversationId : conversationIds) {
+            try {
+                var snapshot = loadConversationMemorySnapshot(conversationId);
+                if (snapshot != null) {
+                    versions.put(conversationId, StepAgentVersions.ofSteps(snapshot.getConversationSteps()));
+                }
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                // not stored: no entry
+            }
+        }
+        return versions;
     }
 
     /**

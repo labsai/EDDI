@@ -49,6 +49,11 @@ class ConversationAgentVersionTest {
         return data != null ? data.getResult() : null;
     }
 
+    private List<Integer> versionsBeforeRerun() {
+        var data = memory.getCurrentStep().getLatestData(MemoryKeys.AGENT_VERSIONS_BEFORE_RERUN);
+        return data != null ? data.getResult() : null;
+    }
+
     private Map<String, Integer> changeOnCurrentStep() {
         var data = memory.getCurrentStep().getLatestData(MemoryKeys.AGENT_VERSION_CHANGE);
         return data != null ? data.getResult() : null;
@@ -91,6 +96,24 @@ class ConversationAgentVersionTest {
 
         assertEquals(6, versionOfCurrentStep());
         assertEquals(Map.of("from", 5, "to", 6), changeOnCurrentStep());
+        assertEquals(List.of(5), versionsBeforeRerun(), "the message was written to version 5: conversation review needs to know");
+
+        memory.switchAgentVersion(7);
+        conversation.rerun(new HashMap<>());
+        assertEquals(List.of(5, 6), versionsBeforeRerun());
+
+        conversation.say("next", new HashMap<>());
+        assertNull(versionsBeforeRerun(), "a new step ran on one version");
+    }
+
+    @Test
+    @DisplayName("a rerun on the same version records no earlier one")
+    void rerunOnSameVersion() throws Exception {
+        conversation.init(new HashMap<>());
+        conversation.say("hello", new HashMap<>());
+        conversation.rerun(new HashMap<>());
+
+        assertNull(versionsBeforeRerun());
     }
 
     @Test
