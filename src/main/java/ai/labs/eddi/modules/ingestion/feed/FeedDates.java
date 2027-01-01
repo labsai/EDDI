@@ -55,11 +55,12 @@ final class FeedDates {
         try {
             Matcher iso = ISO_8601.matcher(text);
             if (iso.matches()) {
-                int hour = iso.group(4) == null ? 0 : Integer.parseInt(iso.group(4));
-                int minute = iso.group(5) == null ? 0 : Integer.parseInt(iso.group(5));
-                Instant second = instant(Integer.parseInt(iso.group(1)), Integer.parseInt(iso.group(2)), Integer.parseInt(iso.group(3)),
-                        hour, minute, iso.group(6), iso.group(8));
-                return second == null ? null : second.plusNanos(nanos(iso.group(7)));
+                int hour = iso.group(4) == null ? 0 : digits(iso.group(4));
+                int minute = iso.group(5) == null ? 0 : digits(iso.group(5));
+                Instant second = instant(digits(iso.group(1)), digits(iso.group(2)), digits(iso.group(3)), hour, minute, iso.group(6),
+                        iso.group(8));
+                int nanos = nanos(iso.group(7));
+                return second == null || nanos < 0 ? null : second.plusNanos(nanos);
             }
             Matcher rfc = RFC_822.matcher(text);
             if (rfc.matches()) {
@@ -67,22 +68,30 @@ final class FeedDates {
                 if (month == null) {
                     return null;
                 }
-                int year = Integer.parseInt(rfc.group(3));
+                int year = digits(rfc.group(3));
                 if (rfc.group(3).length() == 2) {
                     year += year < 50 ? 2000 : 1900;
                 }
-                return instant(year, month, Integer.parseInt(rfc.group(1)), Integer.parseInt(rfc.group(4)),
-                        Integer.parseInt(rfc.group(5)), rfc.group(6), rfc.group(7));
+                return instant(year, month, digits(rfc.group(1)), digits(rfc.group(4)), digits(rfc.group(5)), rfc.group(6), rfc.group(7));
             }
             return null;
-        } catch (DateTimeException | NumberFormatException e) {
+        } catch (DateTimeException e) {
             return null;
+        }
+    }
+
+    /** The number, or -1 when the text is none. */
+    private static int digits(String text) {
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            return -1;
         }
     }
 
     /** The digits of a fraction of a second; past nanoseconds they are dropped. */
     private static int nanos(String fraction) {
-        return fraction == null ? 0 : Integer.parseInt((fraction + "00000000").substring(0, 9));
+        return fraction == null ? 0 : digits((fraction + "00000000").substring(0, 9));
     }
 
     private static Instant instant(int year, int month, int day, int hour, int minute, String second, String zone) {
@@ -90,7 +99,7 @@ final class FeedDates {
         if (offset == null) {
             return null;
         }
-        int seconds = second == null ? 0 : Integer.parseInt(second);
+        int seconds = second == null ? 0 : digits(second);
         if (seconds > 60) {
             return null;
         }
@@ -104,9 +113,9 @@ final class FeedDates {
         }
         if (zone.charAt(0) == '+' || zone.charAt(0) == '-') {
             String digits = zone.substring(1).replace(":", "");
-            int hours = Integer.parseInt(digits.substring(0, 2));
-            int minutes = digits.length() > 2 ? Integer.parseInt(digits.substring(2)) : 0;
-            if (minutes > 59) {
+            int hours = digits(digits.substring(0, 2));
+            int minutes = digits.length() > 2 ? digits(digits.substring(2)) : 0;
+            if (hours < 0 || minutes < 0 || minutes > 59) {
                 return null;
             }
             int total = hours * 3600 + minutes * 60;

@@ -73,7 +73,7 @@ public class WatchPreview {
             sources.add(switch (result) {
                 case FeedFetchResult.Fetched fetched -> read(source, settings, fetched);
                 case FeedFetchResult.Failed failure -> failed(source, failure.reason());
-                case FeedFetchResult.NotModified ignored -> failed(source, "The server answered 304 to a request without validators.");
+                case FeedFetchResult.NotModified _ -> failed(source, "The server answered 304 to a request without validators.");
             });
         }
         return new Preview(sources);

@@ -191,7 +191,11 @@ public class FeedFetcher {
         Duration wait;
         if (value.chars().allMatch(c -> c >= '0' && c <= '9')) {
             String digits = value.replaceFirst("^0+(?=.)", "");
-            wait = digits.length() > 9 ? MAX_RETRY_AFTER : Duration.ofSeconds(Long.parseLong(digits));
+            try {
+                wait = digits.length() > 9 ? MAX_RETRY_AFTER : Duration.ofSeconds(Long.parseLong(digits));
+            } catch (NumberFormatException e) {
+                return null;
+            }
         } else {
             Instant until = FeedDates.parse(value);
             if (until == null) {
