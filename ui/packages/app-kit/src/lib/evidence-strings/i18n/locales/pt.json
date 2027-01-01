@@ -1,5 +1,7 @@
 {
   "evidence": {
+    "loadFailed": "Não foi possível carregar as folhas de evidências.",
+    "retry": "Tentar novamente",
     "title": "Fichas de evidências",
     "note": "Uma fonte indicada não é uma fonte verificada: o motor não confirma o que a fonte diz.",
     "claimCount": "Afirmações: {{claims}}",

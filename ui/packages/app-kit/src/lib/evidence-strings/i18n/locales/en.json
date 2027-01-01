@@ -1,5 +1,7 @@
 {
   "evidence": {
+    "loadFailed": "The evidence sheets could not be loaded.",
+    "retry": "Retry",
     "title": "Evidence sheets",
     "note": "A named source is not a checked one: the engine does not verify what a source says.",
     "claimCount": "Claims: {{claims}}",

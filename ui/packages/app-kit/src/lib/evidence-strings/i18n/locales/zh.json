@@ -1,5 +1,7 @@
 {
   "evidence": {
+    "loadFailed": "无法加载证据表。",
+    "retry": "重试",
     "title": "证据表",
     "note": "列出来源不等于已核实：引擎不会验证来源的内容。",
     "claimCount": "主张：{{claims}}",

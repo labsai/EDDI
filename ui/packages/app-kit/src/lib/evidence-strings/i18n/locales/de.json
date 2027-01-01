@@ -1,5 +1,7 @@
 {
   "evidence": {
+    "loadFailed": "Die Beleglisten konnten nicht geladen werden.",
+    "retry": "Erneut versuchen",
     "title": "Beleglisten",
     "note": "Eine genannte Quelle ist keine geprüfte: Die Engine überprüft nicht, was eine Quelle aussagt.",
     "claimCount": "Behauptungen: {{claims}}",

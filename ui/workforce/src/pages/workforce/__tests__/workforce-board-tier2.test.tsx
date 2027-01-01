@@ -383,6 +383,27 @@ describe("WorkforceBoard — the team's evidence sheets", () => {
     expect(screen.queryByTestId("evidence-toggle")).toBeNull();
   });
 
+  it("offers the button when loading fails, says why in the panel, and loads on retry", async () => {
+    let failing = true;
+    server.use(
+      conversation(),
+      http.get("*/groupstore/groups/:groupId/evidence", () =>
+        failing ? new HttpResponse(null, { status: 500 }) : HttpResponse.json([sheet]),
+      ),
+    );
+    renderBoard("/workforce/grp1?conversation=gc-a");
+    const toggle = await screen.findByTestId("evidence-toggle");
+    expect(toggle).toHaveAccessibleName("Evidence sheets");
+    fireEvent.click(toggle);
+    const retry = await screen.findByTestId("evidence-retry");
+
+    failing = false;
+    fireEvent.click(retry);
+
+    expect(await screen.findByTestId("evidence-sheet-s1")).toBeInTheDocument();
+    expect(screen.getByTestId("evidence-toggle")).toHaveAccessibleName("Evidence sheets (1)");
+  });
+
   it("closes the panel when the last sheet goes, and does not reopen it by itself", async () => {
     let sheets: unknown[] = [sheet];
     server.use(conversation(), http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json(sheets)));

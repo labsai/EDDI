@@ -467,9 +467,12 @@ function WorkforceBoard() {
 
   // The team's evidence sheets. The server lets only editors and administrators
   // read them, so nobody else is asked; no sheets (or a refusal) shows no button.
+  // A failure shows it: the panel says what went wrong and offers a retry.
   const evidence = useEvidenceSheets(boardId ?? "", canAuthor);
   const evidenceCount = canAuthor ? (evidence.data?.length ?? 0) : 0;
-  const evidenceStringsReady = useEvidenceStrings(evidenceCount > 0);
+  const refused = (evidence.error as { status?: number } | null)?.status;
+  const evidenceShown = evidenceCount > 0 || (evidence.isError && refused !== 403 && refused !== 404);
+  const evidenceStringsReady = useEvidenceStrings(evidenceShown);
   // A discussion polled to its end (no stream in this tab) may have written sheets.
   const { refetch: refetchEvidence } = evidence;
   const selectedState = selectedConversation?.state;
@@ -477,9 +480,10 @@ function WorkforceBoard() {
     if (canAuthor && selectedState) void refetchEvidence({ cancelRefetch: false });
   }, [selectedState, canAuthor, refetchEvidence]);
   // If the last sheet goes away, the panel closes rather than reopening by itself later.
+  const evidenceGone = !evidenceShown && !evidence.isFetching;
   useEffect(() => {
-    if (evidenceCount === 0) setShowEvidence(false);
-  }, [evidenceCount]);
+    if (evidenceGone) setShowEvidence(false);
+  }, [evidenceGone]);
 
   // ─── A member's turn and a decision, announced (T2.1) ──────────
   const pendingHuman =
@@ -1200,7 +1204,7 @@ function WorkforceBoard() {
               <span className="text-xs tabular-nums">{artifactCount}</span>
             </Button>
           )}
-          {evidenceCount > 0 && evidenceStringsReady && (
+          {(evidenceShown || showEvidence) && evidenceStringsReady && (
             <Button
               variant="ghost"
               size="sm"
@@ -1212,12 +1216,12 @@ function WorkforceBoard() {
                 setShowArtifacts(false);
               }}
               className={cn("h-8 gap-1 px-2", showEvidence && "bg-primary/10")}
-              aria-label={t("Workforce.board.evidence", "Evidence sheets ({{n}})", { n: evidenceCount })}
+              aria-label={evidenceCount ? t("Workforce.board.evidence", "Evidence sheets ({{n}})", { n: evidenceCount }) : t("evidence.title", "Evidence sheets")}
               aria-expanded={showEvidence}
               data-testid="evidence-toggle"
             >
               <ListChecks className="h-4 w-4" aria-hidden="true" />
-              <span className="text-xs tabular-nums">{evidenceCount}</span>
+              <span className="text-xs tabular-nums">{evidenceCount || "!"}</span>
             </Button>
           )}
           <ExportMenu
@@ -1681,7 +1685,7 @@ function WorkforceBoard() {
         </>
       )}
 
-      {showEvidence && evidenceCount > 0 && (
+      {showEvidence && (
         <>
           <div
             className="absolute inset-0 z-30 bg-black/30"

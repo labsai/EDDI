@@ -87,7 +87,10 @@ export function EvidenceSheetsCard({ groupId }: { groupId: string }) {
     if (status === 403 || status === 404) return null;
     return (
       <p className="text-xs text-destructive" role="alert" data-testid="evidence-error">
-        {getErrorMessage(sheets.error)}
+        {t("evidence.loadFailed", "The evidence sheets could not be loaded.")} {getErrorMessage(sheets.error)}{" "}
+        <button type="button" className="underline" onClick={() => void sheets.refetch()} data-testid="evidence-retry">
+          {t("evidence.retry", "Retry")}
+        </button>
       </p>
     );
   }

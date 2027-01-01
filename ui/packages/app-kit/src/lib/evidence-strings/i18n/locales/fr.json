@@ -1,5 +1,7 @@
 {
   "evidence": {
+    "loadFailed": "Impossible de charger les fiches de preuves.",
+    "retry": "Réessayer",
     "title": "Fiches de preuves",
     "note": "Une source citée n'est pas une source vérifiée : le moteur ne contrôle pas ce qu'elle dit.",
     "claimCount": "Affirmations : {{claims}}",
