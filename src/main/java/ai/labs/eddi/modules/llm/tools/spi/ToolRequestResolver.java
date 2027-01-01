@@ -19,7 +19,8 @@ import dev.langchain4j.agent.tool.ToolExecutionRequest;
  * is a built-in whose argument is looked up again when it runs:
  * {@code addToTeamLibrary} ({@code LibraryToolsProvider}) pins the file the
  * argument named at the pause, and {@code handoff_to_team}
- * ({@code TeamHandoffToolsProvider}) the files and the receiving team.
+ * ({@code TeamHandoffToolsProvider}) the files and the receiving team. An A2A
+ * call that carries files is pinned to them as well ({@code A2AToolsProvider}).
  * {@code public} (unlike most SPI-adjacent types, which stay package-private)
  * because it is referenced from three packages: the providers that produce it
  * ({@code HttpCallToolsProvider}, {@code McpToolsProvider},

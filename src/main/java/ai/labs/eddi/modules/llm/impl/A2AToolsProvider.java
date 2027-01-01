@@ -5,16 +5,20 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.attachments.EgressGate;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.ApproverRule;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.PeerBinding;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
+import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -71,6 +75,9 @@ class A2AToolsProvider implements ToolSourceProvider {
     static final String ATTACHMENTS_DESCRIPTION = "Names of files from this conversation to send along, exactly as they are listed "
             + "(whole files only). A call that sends files waits for a human approval before anything leaves.";
 
+    static final String REFUSED_CHANGED = "the files this call names, or the request itself, are not what was approved any more, so nothing was "
+            + "sent; make the call again to ask for a new approval";
+
     static final String REFUSED_NO_FILES = "Error: this tool does not send files; call it again without 'attachments'.";
 
     private final A2AToolProviderManager a2aToolProviderManager;
@@ -112,6 +119,7 @@ class A2AToolsProvider implements ToolSourceProvider {
 
         List<ToolSpecification> specs = new ArrayList<>();
         Map<String, ToolExecutor> executors = new HashMap<>();
+        Map<String, ToolRequestResolver> resolvers = new HashMap<>(result.requestResolvers());
         for (ToolSpecification spec : result.toolSpecs()) {
             String name = spec.name();
             ToolExecutor executor = name != null ? result.executors().get(name) : null;
@@ -122,7 +130,9 @@ class A2AToolsProvider implements ToolSourceProvider {
             }
             if (approvalConfigured && eligible(peer)) {
                 specs.add(withAttachments(spec));
-                executors.put(name, fileExecutor(executor, peer, ctx.memory(), ctx.task()));
+                var pinning = new FilePinningResolver(resolvers.get(name), peer, ctx.memory());
+                resolvers.put(name, pinning);
+                executors.put(name, fileExecutor(executor, peer, ctx.memory(), ctx.task(), pinning));
                 fileTools.put(name, peer);
             } else {
                 specs.add(spec);
@@ -132,7 +142,7 @@ class A2AToolsProvider implements ToolSourceProvider {
         // Resolvers, so a gated A2A call is pinnable. Passing Map.of() here — which
         // is what this did — is what left an approver looking at a tool name with no
         // peer URL and no fingerprint to re-check against.
-        return new ToolContribution(specs, executors, Map.of(), Map.of(), List.of(), Map.of(), result.requestResolvers());
+        return new ToolContribution(specs, executors, Map.of(), Map.of(), List.of(), Map.of(), resolvers);
     }
 
     /**
@@ -261,10 +271,69 @@ class A2AToolsProvider implements ToolSourceProvider {
     }
 
     /**
-     * A file tool's executor: without files, the plain call; with files, the names
-     * go to {@link EgressGate#clear} and only what it clears is sent.
+     * Pins a call that carries files to the files themselves, not their names: a
+     * file can be deleted and another uploaded under its name while the call waits
+     * for its approval. The resume refuses a call whose names stand for other files
+     * now, and the executor asks {@link #stillApproved} again once it holds the
+     * bytes. A call without files is pinned as before.
      */
-    private ToolExecutor fileExecutor(ToolExecutor delegate, PeerBinding peer, IConversationMemory memory, LlmConfiguration.Task task) {
+    private final class FilePinningResolver implements RemoteToolRequestResolvers.Envelope {
+
+        private final ToolRequestResolver request;
+        private final IConversationMemory memory;
+
+        FilePinningResolver(ToolRequestResolver request, PeerBinding peer, IConversationMemory memory) {
+            this.request = request != null ? request : RemoteToolRequestResolvers.forA2A(peer.endpoint().url(), false);
+            this.memory = memory;
+        }
+
+        @Override
+        public ResolvedRequest resolve(ToolExecutionRequest call) throws LifecycleException {
+            ResolvedRequest resolved = request.resolve(call);
+            if (resolved == null || !A2AFileArguments.carriesFiles(call.arguments())) {
+                return resolved;
+            }
+            List<String> fields = new ArrayList<>(List.of("a2a-files", String.valueOf(resolved.fingerprint())));
+            try {
+                fields.addAll(egressGate.filesNamed(memory, A2AFileArguments.names(call.arguments())));
+            } catch (IllegalArgumentException e) {
+                fields.add("unreadable");
+            }
+            return new ResolvedRequest(resolved.method(), resolved.uri(), resolved.queryParams(), resolved.headers(), resolved.body(),
+                    LibraryToolsProvider.fingerprint(fields.toArray(String[]::new)));
+        }
+
+        @Override
+        public String refusalReason(ToolExecutionRequest call) {
+            return A2AFileArguments.carriesFiles(call.arguments()) ? REFUSED_CHANGED : request.refusalReason(call);
+        }
+
+        /**
+         * Whether the files the approver was asked about are still the ones those names
+         * stand for. Read from the arguments that were approved, so it also holds for a
+         * call the approver amended: a name they kept is still that file.
+         */
+        boolean stillApproved(ToolExecutionRequest call) {
+            ApprovedCallScope.ApprovedCall approved = ApprovedCallScope.approvedCall(memory.getConversationId());
+            if (approved == null || approved.requestFingerprint() == null) {
+                return false;
+            }
+            try {
+                ResolvedRequest now = resolve(call.toBuilder().arguments(approved.approvedArguments()).build());
+                return now != null && approved.requestFingerprint().equals(now.fingerprint());
+            } catch (LifecycleException | RuntimeException e) {
+                return false;
+            }
+        }
+    }
+
+    /**
+     * A file tool's executor: without files, the plain call; with files, the names
+     * go to {@link EgressGate#clear} and only what it clears, and the approval
+     * covers, is sent.
+     */
+    private ToolExecutor fileExecutor(ToolExecutor delegate, PeerBinding peer, IConversationMemory memory, LlmConfiguration.Task task,
+                                      FilePinningResolver pinning) {
         return keepingGrantCheck(delegate, (request, memoryId, target) -> {
             List<String> names;
             String message;
@@ -281,6 +350,10 @@ class A2AToolsProvider implements ToolSourceProvider {
                     a2aToolProviderManager.filePolicy(peer.config()));
             if (!outcome.cleared()) {
                 return "Error: no files were sent and the message was not delivered — " + outcome.refusalText();
+            }
+            // After the bytes were read: a file swapped before that shows here.
+            if (!pinning.stillApproved(request)) {
+                return "Error: " + REFUSED_CHANGED + ".";
             }
             A2AToolProviderManager.FileCallResult result = a2aToolProviderManager.executeWithFiles(peer, message, outcome.files());
             if (result.sent()) {
