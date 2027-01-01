@@ -960,6 +960,15 @@ Read the catalog with `GET`, change it and send all of it back.
 time, so every date condition leaves them out. Purge and run the ingestion source, send the document again with
 `replace=true`, or index a library document again. See [Metadata filters](rag.md#metadata-filters).
 
+### Upgrade every node before using the new 6.8 settings
+
+*Affects mixed clusters and rollbacks to 6.7.* A 6.7 node does not know `evidenceConfig`, knowledge base filters,
+the `near-copy` guardrail or correction tasks. Judging from its code (not tested): it ignores unknown fields, so a
+filtered search would search everything; it skips an unknown guardrail type on input and output with a warning, so
+answers would go unchecked, and refuses to deploy an agent whose `toolCallGuardrails` name one; and it may fail to
+read the workspace of a team that holds a correction task. Use these only once every
+node runs 6.8, and take them out of use before a rollback.
+
 ### Deployment files, installer and Helm chart
 
 | If you run | Do this |

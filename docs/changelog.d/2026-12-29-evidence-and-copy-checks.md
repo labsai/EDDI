@@ -6,7 +6,7 @@
 
 Three general features for work that rests on sources. None of them knows about news.
 
-- **Evidence sheets** ([`docs/evidence-sheets.md`](../evidence-sheets.md)). A group can keep claims with their sources beyond one discussion and share them with named groups. Changing a claim that others used files a correction task for them.
+- **Evidence sheets** ([`docs/evidence-sheets.md`](../evidence-sheets.md)). A group can keep claims with their sources beyond one discussion and share them with named groups. Changing a claim that others used files a correction task for them, subject to the receiving team's consent and limits.
 - **Near-copy guardrail** (`near-copy`). Compares output, or the arguments of a tool call, with the sources of the same turn and flags long shared word runs.
 - **Metadata filters** ([`docs/rag.md`](../rag.md)). A knowledge base reference can restrict retrieval by source, title, URL, document id and ingestion date. The store applies the filter while searching.
 - **Manager, Workforce and Platform Operator.** The Manager configures evidence sharing, the guardrail and the filters, and shows a team's evidence sheets. Workforce shows them read-only to authors. The operator explains all three.

@@ -395,9 +395,9 @@ The audit reason is `near_copy:run:<words>` or `near_copy:overlap:<percent>`. It
 
 ### What counts as a source
 
-The retrieved context of the turn and the results of the tools it called, as the model received them (truncated or summarised results are compared in that form). Failed and refused calls are left out. The user's own message, the conversation history and the system prompt are not sources. In a group, each member has its own conversation, so a writer only sees what **its own** turn retrieved or read, not what a researcher read.
+The retrieved context of the turn and the results of the tools it called, as the model received them (truncated or summarised results are compared in that form). Failed and refused calls are left out. A result that holds JSON is compared twice, each reading on its own: as written, and value by value with escapes decoded. The user's own message, the conversation history and the system prompt are not sources. In a group, each member has its own conversation, so a writer only sees what **its own** turn retrieved or read, not what a researcher read.
 
-A turn with **no source text** cannot be checked. It passes, and a `warn` with reason `near_copy_no_sources` is recorded (per screened field for tool calls), so a writer without sources is not blocked and the gap is visible. A text too short to be a finding records nothing.
+A turn with **no source text** cannot be checked. By default it passes, and a `warn` with reason `near_copy_no_sources` is recorded (per screened field for tool calls), so a writer without sources is not blocked and the gap is visible. With `failMode` set to `closed` explicitly, such a turn is refused instead. A text too short to be a finding records nothing and passes either way.
 
 | Path | Sources seen |
 | --- | --- |
@@ -412,9 +412,9 @@ For a task with a `near-copy` guardrail the turn's retrieved context is kept in 
 
 - It finds **copying**. It does not find a paraphrase, a translation, or text copied from anything that was not a source of this turn.
 - It is an editorial aid, **not legal clearance**. A passage that is quoted correctly may still be more than you may reproduce, and a quoted passage is not checked for attribution. Several short quotations in a row are all exempt.
-- Each source is compared on its own: a run is never pieced together from two sources, or from two places of one, also where `allow` leaves words uncounted. A very long run's reported length joins the overlapping passages found in one source.
+- Each source is compared on its own: a run is never pieced together from two sources, or from two places of one, also where `allow` leaves words uncounted. A run is a stretch that stands word for word in one place of the text and in one place of the source.
 - In a JSON answer, a passage under a repeated key that a later one shadows, or in a second JSON object of the same reply, is read as plain text only: the quotation marks of the syntax can then exempt it.
-- Inputs are capped: 200,000 characters of screened text, 1,000,000 characters and 128 entries of source text. Of the retrieved context, the first 200,000 characters are kept in the turn's step data (`guardrail:sources:retrieved:<task id>`, also returned by `returnDetailed=true`), and only when the type is configured; reaching that length counts as cut. An `allow` list that stretches the compared passages to more than 128 different lengths is treated like cut text. When a cap cuts something and nothing was found in what was read, the guardrail **could not decide** (`near_copy_text_too_large`, `near_copy_sources_too_large`) and `failMode` applies.
+- Inputs are capped: 200,000 characters of screened text, 1,000,000 characters and 128 entries of source text. Of the retrieved context, the first 200,000 characters are kept in the turn's step data (`guardrail:sources:retrieved:<task id>`, also returned by `returnDetailed=true`), and only when the type is configured; reaching that length counts as cut. A tool result that a pause for approval shortened, with no complete copy in the model's transcript, counts as cut too. When a cap cuts something and nothing was found in what was read, the guardrail **could not decide** (`near_copy_text_too_large`, `near_copy_sources_too_large`) and `failMode` applies.
 - What a human approver edits in a tool call is screened again after approval (a finding refuses the call). An edited **answer** is screened only when the task's review settings ask for it. Text a person writes after that is not checked.
 
 ## Where guardrails run

@@ -1215,7 +1215,7 @@ These tools are assembled from the conversation or the group rather than from th
 | `conversationRecall` | Recall of turns the rolling summary compressed | `conversationSummary.enabled` is true |
 | `artifacts` | Shared group artifacts | The agent takes part in a group whose `artifactConfig` is set with `allowArtifactTools: true`; see [Group Conversations](group-conversations.md) |
 | `group_tasks` | Group task list and bids | The group's `taskListConfig` is set with `allowAgentTaskCreation: true` |
-| `evidence` | [Evidence sheet](evidence-sheets.md) tools | The group's `evidenceConfig` is set with `allowEvidenceTools: true` |
+| `evidence` | [Evidence sheet](evidence-sheets.md) tools | The group's `evidenceConfig` is set with `allowEvidenceTools: true`, and the member does not require peer verification |
 | `team_handoff` | `handoff_to_team` | The task's `teamHandoff` (or the group's handoff policy) names at least one target; see [Cross-Team Handoff](team-handoff.md) |
 | `team_scorecard`, `propose_team_budget`, `schedule_followup` | Agent-operations tools | Only when the whitelist names them — an omitted whitelist does not include them; see [Agent-ops tools](agent-ops-tools.md) |
 | `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted. `converse_with_agent` takes an `attachments` argument when [`documents.sharing.delegation`](#handing-files-to-a-delegated-agent) is on |
