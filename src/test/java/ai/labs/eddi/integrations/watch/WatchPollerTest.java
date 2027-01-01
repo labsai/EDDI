@@ -24,6 +24,7 @@ import ai.labs.eddi.integrations.channels.EventDispatcher.Refusal;
 import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory.WatchIntegration;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.ItemQuery;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.State;
+import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.Payload;
 import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.WatchItem;
 import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.SourceState;
 import ai.labs.eddi.integrations.watch.ledger.InMemoryWatchItemLedger;
@@ -337,6 +338,26 @@ class WatchPollerTest {
 
         assertEquals(State.FILTERED, row(waiting).state());
         verify(dispatcher, times(1)).startAgentTurn(any());
+    }
+
+    @Test
+    @DisplayName("a change the filter refuses leaves a claimed item alone and is read again")
+    void claimedItemNowExcluded() throws Exception {
+        var filter = new WatchSettings.Filter(null, List.of("quiz"), null);
+        settings(settings(filter, null, null, null, null));
+        baselined();
+        ledger.insertIfAbsent(List.of(WatchItem.seen(ID, "src", "held", "h1", new Payload("t", null, null, null, null, null, null),
+                State.PENDING, clock.instant())));
+        ledger.claim(ID, 1, clock.instant(), clock.instant().plus(Duration.ofDays(1))).orElseThrow();
+        feed(item("held", "Now a quiz", "h2"), item("old"));
+
+        poll();
+
+        assertEquals(State.CLAIMED, row("held").state());
+        assertEquals("h1", row("held").contentHash());
+        var source = stateStore.readSource(ID, "src").orElseThrow();
+        assertNull(source.etag());
+        assertNull(source.lastModified());
     }
 
     @Test

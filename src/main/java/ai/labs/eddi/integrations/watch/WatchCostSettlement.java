@@ -23,6 +23,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -54,6 +56,21 @@ public class WatchCostSettlement {
     static final Duration OLD_RECHECK = Duration.ofMinutes(15);
     /** Rows one settlement reads. */
     static final int BATCH = 200;
+
+    /** Reported costs kept while the state store cannot take them. */
+    static final int MAX_UNBOOKED = 1000;
+
+    private record TurnRef(String integrationId, String conversationId) {
+    }
+
+    private record Reported(double totalUsd, LocalDate day) {
+    }
+
+    /**
+     * A turn that was not stored has its cost nowhere but here until it is booked.
+     * Held in memory: a node that stops loses what it could not book.
+     */
+    private final Map<TurnRef, Reported> unbooked = new ConcurrentHashMap<>();
 
     private final IWatchStateStore stateStore;
     private final IConversationMemoryStore conversationStore;
@@ -94,11 +111,39 @@ public class WatchCostSettlement {
         if (costUsd == null) {
             return;
         }
-        try {
-            stateStore.readCost(integrationId, conversationId).ifPresent(row -> book(row, costUsd, today()));
-        } catch (RuntimeException e) {
-            LOGGER.warnf("Watch %s: the cost of a turn could not be recorded yet: %s", sanitize(integrationId), sanitize(e.getMessage()));
+        var turn = new TurnRef(integrationId, conversationId);
+        var reported = new Reported(costUsd, today());
+        if (book(turn, reported)) {
+            return;
         }
+        if (unbooked.size() < MAX_UNBOOKED) {
+            unbooked.merge(turn, reported, (a, b) -> a.totalUsd() >= b.totalUsd() ? a : b);
+        } else {
+            LOGGER.warnf("Watch %s: the cost of a turn is lost, too many wait to be booked", sanitize(integrationId));
+        }
+    }
+
+    /** @return false when the reported cost still has to be booked */
+    private boolean book(TurnRef turn, Reported reported) {
+        try {
+            var row = stateStore.readCost(turn.integrationId(), turn.conversationId());
+            return row.isPresent() && book(row.get(), reported.totalUsd(), reported.day());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Watch %s: the cost of a turn could not be recorded yet: %s", sanitize(turn.integrationId()),
+                    sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    private void bookUnbooked(String integrationId) {
+        unbooked.forEach((turn, reported) -> {
+            if (turn.integrationId().equals(integrationId)) {
+                track(integrationId, turn.conversationId(), CostKind.AGENT);
+                if (book(turn, reported)) {
+                    unbooked.remove(turn, reported);
+                }
+            }
+        });
     }
 
     /** Reads what the watch's open work cost and books what is new. */
@@ -106,6 +151,7 @@ public class WatchCostSettlement {
         try {
             Instant now = clock.instant();
             LocalDate today = today();
+            bookUnbooked(integrationId);
             for (TrackedCost row : stateStore.openCosts(integrationId, BATCH)) {
                 if (Thread.currentThread().isInterrupted()) {
                     return;
@@ -124,6 +170,9 @@ public class WatchCostSettlement {
 
     /** Removes rows nothing settles any more. */
     void purge() {
+        // Those of a watch that no longer polls are never booked.
+        LocalDate oldest = today().minusDays(MAX_AGE.toDays());
+        unbooked.values().removeIf(reported -> reported.day().isBefore(oldest));
         try {
             stateStore.purgeCosts(clock.instant().minus(MAX_AGE).minus(Duration.ofDays(1)));
         } catch (RuntimeException e) {
@@ -189,11 +238,9 @@ public class WatchCostSettlement {
         return Double.isFinite(totalUsd) && totalUsd > row.countedUsd();
     }
 
-    private void book(TrackedCost row, double totalUsd, LocalDate today) {
-        if (isNew(row, totalUsd)) {
-            // False when another node booked first; the next check sees its figure.
-            stateStore.bookCost(row.integrationId(), row.refId(), row.countedUsd(), totalUsd, today);
-        }
+    /** @return false when another node booked first and the figure may be short */
+    private boolean book(TrackedCost row, double totalUsd, LocalDate day) {
+        return !isNew(row, totalUsd) || stateStore.bookCost(row.integrationId(), row.refId(), row.countedUsd(), totalUsd, day);
     }
 
     private LocalDate today() {

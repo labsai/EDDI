@@ -10,8 +10,10 @@ Three things to know first:
   your agent reads. Titles and summaries are handed to templates as data only, but a
   model can still be talked into things by the text it reads. Give the target agent only
   the tools it needs, and keep approvals on tools that change something.
-- **Delivery is at least once.** After a crash an item can be delivered again, under the
-  same delivery id. Make actions that must not repeat check that id.
+- **An item can arrive twice.** A delivery that fails or is interrupted is tried again
+  under the same delivery id, so make actions that must not repeat check that id. It is
+  not a promise that every item arrives: one is given up after `limits.maxAttempts`
+  attempts, or dropped beyond `limits.maxWaitingItems`, and is then listed as failed.
 - **A cost budget is checked before a start, not during it.** `dailyCostBudgetUsd` stops
   further starts; work already running can exceed it. See [costs](#costs).
 
@@ -53,7 +55,7 @@ cannot be edited or forged through the schedule API.
 | `timeZone` | `eddi.schedule.default-timezone` | IANA zone the `cron` is read in. Only with `cron` |
 | `filter.includeAny` / `excludeAny` | none | Case-insensitive plain text, searched in title, summary and categories |
 | `filter.maxAgeHours` | none | Older items are ignored. An item without a date passes |
-| `events` | `["NEW"]` | Add `"CHANGED"` to also hear about items whose title or summary changed. Without it changes are noted and never delivered later |
+| `events` | `["NEW"]` | Add `"CHANGED"` to also hear about items whose title or summary changed. Without it changes are noted and never delivered later. A waiting item whose new title or summary the `filter` terms refuse leaves the queue as filtered |
 | `firstRun` | `"BASELINE"` | The first read only records what is there. `"LATEST"` also delivers the newest `maxItems` |
 | `delivery.mode` | `"DIGEST"` | One start per poll holding up to `maxItems` items. `"PER_ITEM"` starts one per item |
 | `delivery.maxItems` | 20 (1–50) | Items in one digest; the rest follow with the next poll |
@@ -250,6 +252,8 @@ Not counted:
 - anything a conversation does not record as its own cost, such as background summaries
   or embeddings, and a group member turn that ended without its cost reaching the group's
   total;
+- a turn that ran but could not be stored, when the node stops before its reported cost
+  could be recorded;
 - the spending of work whose watch was deleted, and of a start that could not be recorded
   (a crash right after it; the item is then delivered again).
 
@@ -259,7 +263,8 @@ The tenant quota and a team's budget apply to the same work independently.
 
 - A source that fails is retried with a growing pause, up to 24 hours. `Retry-After` is
   respected. `410 Gone` stops the source until you change its URL.
-- Changing a URL starts a new baseline; nothing old is delivered.
+- Changing a URL starts a new baseline; nothing old is delivered, also when the first
+  reads of the new address fail.
 - If a read contains no item that was seen before, the source is marked with a
   **possible gap**: the feed moved faster than the poll interval.
 - A target that is busy, over quota or during a cluster outage leaves items waiting and

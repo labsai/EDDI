@@ -191,7 +191,8 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
         if (rows.updateOne(Filters.and(expected, state(State.PENDING)), Updates.combine(filtered)).getMatchedCount() == 1) {
             return MarkResult.UPDATED;
         }
-        if (rows.countDocuments(Filters.and(expected, state(State.CLAIMED))) > 0) {
+        // Claimed, or claimed a moment ago and pending again: left for the next read.
+        if (rows.countDocuments(Filters.and(expected, Filters.in(F_STATE, State.CLAIMED.name(), State.PENDING.name()))) > 0) {
             return MarkResult.BUSY;
         }
         return acceptChange(integrationId, sourceId, itemKey, expectedHash, newHash, payload, now);
@@ -225,6 +226,7 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
         if (!lock(integrationId, token)) {
             return Optional.empty();
         }
+        boolean ungrouped = false;
         try {
             Bson due = Filters.and(integration(integrationId), state(State.PENDING), Filters.lte(F_NEXT, date(now)));
             Document head = rows.find(due).sort(oldestFirst()).first();
@@ -238,6 +240,7 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
                 rows.updateMany(Filters.and(integration(integrationId), Filters.eq(F_DELIVERY, deliveryId), state(State.PENDING)),
                         Updates.combine(claim));
             } else {
+                ungrouped = true;
                 deliveryId = UUID.randomUUID().toString();
                 List<Bson> first = new ArrayList<>(claim);
                 first.add(Updates.set(F_DELIVERY, deliveryId));
@@ -254,8 +257,29 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
                 items.add(toItem(document));
             }
             return items.isEmpty() ? Optional.empty() : Optional.of(new Delivery(deliveryId, token, items));
+        } catch (RuntimeException e) {
+            giveBack(integrationId, token, ungrouped, e);
+            throw e;
         } finally {
             locks.deleteOne(Filters.and(Filters.eq("_id", integrationId), Filters.eq("owner", token)));
+        }
+    }
+
+    /**
+     * Undoes a claim that failed half way: rows it had already taken would
+     * otherwise be delivered apart from the rest of their group.
+     */
+    private void giveBack(String integrationId, String token, boolean ungrouped, RuntimeException failure) {
+        List<Bson> back = new ArrayList<>(
+                List.of(Updates.set(F_STATE, State.PENDING.name()), Updates.set(F_CLAIM, null), Updates.set(F_DEADLINE, null)));
+        if (ungrouped) {
+            back.add(Updates.set(F_DELIVERY, null));
+        }
+        try {
+            rows.updateMany(held(integrationId, token), Updates.combine(back));
+        } catch (RuntimeException e) {
+            // The claim deadline recovers them.
+            failure.addSuppressed(e);
         }
     }
 
