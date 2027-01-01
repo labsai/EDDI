@@ -42,7 +42,6 @@
       "emptyDescription": "提出一个问题，你的智能体团队会进行讨论。",
       "emptyTitle": "准备好讨论",
       "error": "出现问题",
-      "fileTooLarge": "文件必须小于 10MB",
       "fileTypeNotAllowed": "不支持此文件类型",
       "hideConfig": "隐藏详情面板",
       "live": "实时",
@@ -129,7 +128,6 @@
       "questionLabel": "问题",
       "responseLabel": "回复",
       "send": "发送",
-      "sendError": "抱歉，出现了错误。请重试。",
       "startingConversation": "正在开始对话…",
       "toggleContext": "切换上下文",
       "placeholderNamed": "发送消息给 {{name}}…",
@@ -150,7 +148,6 @@
       "auditLogs": "审计日志",
       "openStudio": "在管理器中打开",
       "triggers": "查看触发器",
-      "starterSelected": "提示词已添加到输入框",
       "title": "聊天",
       "hideAgentDetails": "隐藏代理详情",
       "showAgentDetails": "显示代理详情"
@@ -527,7 +524,6 @@
     "themeLight": "浅色",
     "themeSystem": "跟随系统",
     "toggleSidebar": "切换侧边栏",
-    "toggleTheme": "切换主题",
     "untitled": "无标题",
     "useTemplate": "使用",
     "wizard": {
@@ -806,7 +802,6 @@
     "manageWorkforce": "管理智能体"
   },
   "workforce": {
-    "addAgent": "部署代理",
     "count": "{{count}} 个智能体",
     "loadIncomplete": "部分智能体无法加载。",
     "ready": "就绪",

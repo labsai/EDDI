@@ -42,7 +42,6 @@
       "emptyDescription": "Haz una pregunta y tu equipo de agentes la debatirá.",
       "emptyTitle": "Listo para debatir",
       "error": "Algo salió mal",
-      "fileTooLarge": "El archivo debe pesar menos de 10 MB",
       "fileTypeNotAllowed": "Este tipo de archivo no es compatible",
       "hideConfig": "Ocultar panel de detalles",
       "live": "En vivo",
@@ -132,7 +131,6 @@
       "questionLabel": "Pregunta",
       "responseLabel": "Respuesta",
       "send": "Enviar",
-      "sendError": "Lo sentimos, se produjo un error. Inténtalo de nuevo.",
       "startingConversation": "Iniciando conversación…",
       "toggleContext": "Alternar contexto",
       "placeholderNamed": "Mensaje para {{name}}…",
@@ -153,7 +151,6 @@
       "auditLogs": "Registros de auditoría",
       "openStudio": "Abrir en Manager",
       "triggers": "Ver disparadores",
-      "starterSelected": "Prompt añadido al campo de entrada",
       "title": "Chat",
       "hideAgentDetails": "Ocultar detalles del agente",
       "showAgentDetails": "Mostrar detalles del agente"
@@ -532,7 +529,6 @@
     "themeLight": "Claro",
     "themeSystem": "Sistema",
     "toggleSidebar": "Alternar barra lateral",
-    "toggleTheme": "Cambiar tema",
     "untitled": "Sin título",
     "useTemplate": "Usar",
     "wizard": {
@@ -811,7 +807,6 @@
     "manageWorkforce": "Gestionar agentes"
   },
   "workforce": {
-    "addAgent": "Desplegar agente",
     "count": "{{count}} agentes",
     "loadIncomplete": "No se pudieron cargar algunos agentes.",
     "ready": "Listo",

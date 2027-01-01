@@ -47,6 +47,7 @@ import {
 import {
   MODEL_SUGGESTIONS,
   acceptsOptionalApiKey,
+  AZURE_EXAMPLE_BASE_URL,
   acceptsOptionalToken,
   isBaseUrlRequired,
   isProvisionableBySetup,
@@ -1190,6 +1191,8 @@ function LlmStep({
                   ? "http://localhost:11434"
                   : selfHosted
                     ? SELF_HOSTED_EXAMPLES.baseUrl
+                    : provider === "azure-openai"
+                    ? AZURE_EXAMPLE_BASE_URL
                     : (defaultBaseUrl ?? t("setupWizard.baseUrlPlaceholder", "Custom endpoint URL"))
               }
               className="w-full rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-shadow"
@@ -1210,6 +1213,10 @@ function LlmStep({
                     "setupWizard.baseUrlHintSelfHosted",
                     "Required — your server's OpenAI API URL, usually ending in /v1. http:// is fine inside your network."
                   )
+                : provider === "azure-openai"
+                ? t("llmProviders.baseUrl.hintAzure", "Your Azure OpenAI resource endpoint, e.g. {{example}}.", {
+                    example: AZURE_EXAMPLE_BASE_URL,
+                  })
                 : baseUrlRequired
                 ? t(
                     "setupWizard.baseUrlHintLocal",

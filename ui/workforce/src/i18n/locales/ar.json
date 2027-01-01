@@ -42,7 +42,6 @@
       "emptyDescription": "اطرح سؤالًا وسيناقشه فريق الوكلاء.",
       "emptyTitle": "جاهز للنقاش",
       "error": "حدث خطأ ما",
-      "fileTooLarge": "يجب أن يكون حجم الملف أقل من 10 ميغابايت",
       "fileTypeNotAllowed": "نوع الملف هذا غير مدعوم",
       "hideConfig": "إخفاء لوحة التفاصيل",
       "live": "مباشر",
@@ -141,7 +140,6 @@
       "questionLabel": "السؤال",
       "responseLabel": "الرد",
       "send": "إرسال",
-      "sendError": "عذراً، حدث خطأ. يرجى المحاولة مرة أخرى.",
       "startingConversation": "جارٍ بدء المحادثة…",
       "toggleContext": "تبديل السياق",
       "placeholderNamed": "رسالة إلى {{name}}…",
@@ -162,7 +160,6 @@
       "auditLogs": "سجلات المراجعة",
       "openStudio": "فتح في المدير",
       "triggers": "عرض المشغلات",
-      "starterSelected": "تمت إفادة الإدخال بالموجه",
       "title": "محادثة",
       "hideAgentDetails": "إخفاء تفاصيل الوكيل",
       "showAgentDetails": "عرض تفاصيل الوكيل"
@@ -547,7 +544,6 @@
     "themeLight": "فاتح",
     "themeSystem": "النظام",
     "toggleSidebar": "تبديل الشريط الجانبي",
-    "toggleTheme": "تبديل السمة",
     "untitled": "بدون عنوان",
     "useTemplate": "استخدام",
     "wizard": {
@@ -826,7 +822,6 @@
     "manageWorkforce": "إدارة الوكلاء"
   },
   "workforce": {
-    "addAgent": "نشر وكيل",
     "count": "{{count}} وكلاء",
     "loadIncomplete": "تعذّر تحميل بعض الوكلاء.",
     "ready": "جاهز",
