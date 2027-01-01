@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.slack.SlackConfig;
 import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import ai.labs.eddi.secrets.ISecretProvider;
@@ -27,6 +28,7 @@ import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -595,6 +597,37 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         assertDoesNotThrow(() -> sut.createChannel(
                 signedWith(slack("other", "COTHER01", "TOTHER01", "${vault:other-bot}"), "${vault:other/victim-signing}")));
         verify(channelStore).create(any());
+    }
+
+    private static ChannelIntegrationConfiguration approvedBy(String approver, String agentId) {
+        var config = slack("sales", "CSALES01", "TSALES01", "${vault:sales-bot}");
+        var settings = config.getPlatformConfig();
+        settings.put("hitlApproverUserIds", approver);
+        config.setPlatformConfig(settings);
+        config.getTargets().get(0).setTargetId(agentId);
+        return config;
+    }
+
+    @Test
+    @DisplayName("who may edit an integration, but not its agent, cannot use its owner's right to appoint approvers")
+    void ownersApprovalRightIsNotLent() throws Exception {
+        sut.approverAuthority = mock(ChannelApproverAuthority.class);
+        when(sut.approverAuthority.ownerMayEdit(MALLORY_ID, "agent-p")).thenReturn(true);
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(approvedBy("U0OWNER", "agent-p"));
+
+        assertThrows(ForbiddenException.class, () -> sut.updateChannel(MALLORY_ID, 1, null, approvedBy("U0EDITOR2", "agent-p")));
+        // Not in two steps either: the list first, the agent afterwards.
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(approvedBy("U0EDITOR2", "own-agent"));
+        assertThrows(ForbiddenException.class, () -> sut.updateChannel(MALLORY_ID, 1, null, approvedBy("U0EDITOR2", "agent-p")));
+        verify(channelStore, never()).update(any(), any(), any());
+
+        // A list that does not count, and a save that leaves the settings alone.
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, approvedBy("U0SOMEONE", "own-agent")));
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(approvedBy("U0OWNER", "agent-p"));
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, approvedBy("U0OWNER", "agent-p")));
+
+        when(accessGuard.hasAccess("agent-p", AccessLevel.EDIT)).thenReturn(true);
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, approvedBy("U0EDITOR2", "agent-p")));
     }
 
     /**

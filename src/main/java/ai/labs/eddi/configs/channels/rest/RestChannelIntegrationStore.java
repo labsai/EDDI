@@ -41,6 +41,7 @@ import ai.labs.eddi.engine.mail.MentionExtractor;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTypeDescriptor;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
 import ai.labs.eddi.integrations.email.SenderPatterns;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
@@ -886,6 +887,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             refuseBorrowedLegacySlackIdentity(channelConfiguration, stored);
             refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
+            refuseBorrowedApproval(id, channelConfiguration, stored);
             EmailSenderLists.Change senders = null;
             List<String> roleChanges = List.of();
             List<String> sendOutChanges = List.of();
@@ -2553,6 +2555,60 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         return vaultHostAllowlist == null || slackConfig == null
                 ? null
                 : metadata -> vaultHostAllowlist.requireAllowed(reference, metadata, slackConfig.getApiBaseUrl(), "Slack integration bot token");
+    }
+
+    /**
+     * Whose approver list may decide for an agent. Field-injected so the
+     * constructors keep their shape; null when built outside the container, where
+     * {@link #refuseBorrowedApproval} is skipped.
+     */
+    @Inject
+    ChannelApproverAuthority approverAuthority;
+
+    private static final String KEY_APPROVERS = "hitlApproverUserIds";
+
+    /**
+     * Refuses (403) a change that would let somebody use the integration owner's
+     * right over an agent they may not edit themselves. An integration's approver
+     * list decides for an agent its <em>owner</em> may edit
+     * ({@link ChannelApproverAuthority}), and everybody who may edit the
+     * integration can write that list, or replace the app whose signature vouches
+     * for the approvers, or point it at another agent. Such a change therefore
+     * takes edit access to every agent or group it would count for; without a list
+     * there is nothing to decide, and a list that does not count changes nothing.
+     *
+     * @param stored
+     *            the version the save replaces; when its settings are unchanged
+     *            only added targets are judged. {@code null} judges every target
+     */
+    private void refuseBorrowedApproval(String id, ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
+        if (approverAuthority == null || resourceAccessGuard == null || resourceAccessGuard.seesEverything() || config.getTargets() == null
+                || blankToNull(config.getPlatformConfig().get(KEY_APPROVERS)) == null) {
+            return;
+        }
+        Set<String> targets = targetIds(config);
+        if (stored != null && Objects.equals(stored.getChannelType(), config.getChannelType())
+                && stored.getPlatformConfig().equals(config.getPlatformConfig())) {
+            targets.removeAll(targetIds(stored));
+        }
+        for (String targetId : targets) {
+            if (!resourceAccessGuard.hasAccess(targetId, AccessLevel.EDIT) && approverAuthority.ownerMayEdit(id, targetId)) {
+                String message = "This integration's approver list (platformConfig." + KEY_APPROVERS + ") decides for its targets because the "
+                        + "integration's owner may edit them, and you may not edit all of them. Changing its settings or adding such a target "
+                        + "is up to the owner, an administrator, or somebody who may edit those agents and groups.";
+                throw new ForbiddenException(message, Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON)
+                        .entity(Map.of("error", message)).build());
+            }
+        }
+    }
+
+    private static Set<String> targetIds(ChannelIntegrationConfiguration config) {
+        Set<String> ids = new HashSet<>();
+        if (config.getTargets() != null) {
+            config.getTargets().stream().filter(target -> target != null && target.getTargetId() != null)
+                    .forEach(target -> ids.add(target.getTargetId()));
+        }
+        return ids;
     }
 
     /**

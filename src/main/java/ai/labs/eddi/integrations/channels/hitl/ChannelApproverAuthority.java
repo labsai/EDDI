@@ -39,12 +39,19 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * change its approval settings anyway; or</li>
  * <li>the agent or group <b>names the integration itself</b>
  * ({@code hitlConfig.notify.slack}), its author's explicit choice, and its
- * owner may use the integration, so that a name somebody else took does not
- * count; or</li>
+ * owner may use the integration. The name is resolved when it is needed, so
+ * naming one that does not exist (any more) leaves the choice to whoever
+ * creates an integration of that name and shares it with the agent's owner;
+ * or</li>
  * <li>it names none and the integration is the <b>deployment default</b>
  * ({@code eddi.slack.hitl.notify.default-integration}), the operator's
  * choice.</li>
  * </ul>
+ * The owner's right is lent to everybody who may edit the integration, so
+ * {@code RestChannelIntegrationStore} asks {@link #ownerMayEdit} too and
+ * refuses a change of the list, or of the app behind it, by somebody who may
+ * not edit the agents it would then decide for.
+ * <p>
  * Every channel that can decide asks this twice: when it posts the card (no
  * buttons otherwise) and when a decision arrives, since shares change in
  * between. Only the REST and MCP routes stay open otherwise.
@@ -127,13 +134,21 @@ public class ChannelApproverAuthority {
             if (integrationId == null) {
                 return false;
             }
-            String owner = guard.ownerOf(integrationId);
-            return guard.principalMayEdit(resourceId, owner, teamsOf(owner)) || named(integration, integrationId, resourceId, notify);
+            return ownerMayEdit(integrationId, resourceId) || named(integration, integrationId, resourceId, notify);
         } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException | RuntimeException e) {
             LOGGER.warnf("Could not tell whether channel integration '%s' may decide for %s - it may not: %s", sanitize(integration.getName()),
                     sanitize(resourceId), sanitize(e.getMessage()));
             return false;
         }
+    }
+
+    /**
+     * Whether the owner of the integration {@code integrationId} may edit the agent
+     * or group {@code resourceId}, as the decision rule judges it.
+     */
+    public boolean ownerMayEdit(String integrationId, String resourceId) {
+        String owner = guard.ownerOf(integrationId);
+        return guard.principalMayEdit(resourceId, owner, teamsOf(owner));
     }
 
     private boolean named(ChannelIntegrationConfiguration integration, String integrationId, String resourceId, NotifyReader notify)

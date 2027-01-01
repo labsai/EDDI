@@ -35,7 +35,9 @@ resolves a connector's secrets for its agent. Channel integrations stay outside 
 an integration's approver list decides for an agent or group only when the integration's owner may edit it, when it names
 the integration in `hitlConfig.notify.slack`, or when the integration is the deployment default. Checked when a card is
 posted (no buttons otherwise) and again when a decision arrives, for Slack and Discord. Teams and email have no decision
-path. Without workspace enforcement nothing changes.
+path (a reviewer of held mail decides whether that mail runs, not an agent's pause). Without workspace enforcement
+nothing changes. Somebody who may edit the integration but not the agent cannot borrow the owner's right: the channel
+store refuses their change of the list, of the app behind it, or of the targets.
 
 Slack decisions record the workspace: `decidedBy: slack:<teamId>:<userId>` when Slack confirms it for the bot token,
 `slack:<userId>` otherwise. GDPR erasure already covered both forms.

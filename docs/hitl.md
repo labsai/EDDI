@@ -755,10 +755,12 @@ Every route to a decision applies `deciders`: REST `/resume` and `/resume/stream
 A Slack or Discord integration lists its approvers itself (`platformConfig.hitlApproverUserIds`), and creating one takes only `USE` on the agent it routes to. So the list alone is not enough: with workspaces enforced it may decide for an agent — every pause of it, whatever `deciders` says — only when one of these holds:
 
 - **The integration's owner may edit the agent** (own it, hold an `EDIT` share, or be in the team space it lives in). They could change its approval settings anyway.
-- **The agent names the integration itself**, in `hitlConfig.notify.slack` ([below](#slack-cards-for-pauses-started-anywhere)), its author's explicit choice, and the agent's owner may use that integration. Slack only.
+- **The agent names the integration itself**, in `hitlConfig.notify.slack` ([below](#slack-cards-for-pauses-started-anywhere)), its author's explicit choice, and the agent's owner may use that integration. Slack only. The name is resolved when it is needed: do not leave the name of an integration that no longer exists in an agent, or whoever creates one under it can fill the gap.
 - **The agent names none, and the integration is the deployment default** (`eddi.slack.hitl.notify.default-integration`), the operator's choice.
 
 Otherwise the card is posted **without buttons**, with a line that says where to decide. The rule is asked again when a decision arrives, because shares change: a click on a card whose integration lost the right is refused, logged (`SLACK_HITL_DECISION_REFUSED`, `DISCORD_HITL_DECISION_REFUSED`), and the conversation stays paused for a decision in the Manager, over REST or MCP. Group approvals follow the same rule with the group in place of the agent.
+
+Everybody who may edit an integration could write its list, so changing the settings of an integration that has approvers, or adding a target to it, is refused (`403`) for somebody who may not edit an agent or group its list would decide for.
 
 The owner is judged without a request of theirs: by what they own, the shares they hold, and the teams their last sign-in listed (the [user directory](workspaces.md)). Whether they are an administrator cannot be seen, so **an integration an administrator created for somebody else's agent needs one more step**: give the integration's owner an `EDIT` share on the agent, or name the integration in the agent's `hitlConfig.notify.slack`. Anything that cannot be read counts as no.
 
