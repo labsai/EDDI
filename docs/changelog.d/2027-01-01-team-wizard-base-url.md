@@ -24,6 +24,8 @@ already accepted `baseUrl`.
   inherits the team's model and URL only on the team's provider, and the key only on the team's
   endpoint. A change of the team default drops the member keys (and, for members following the
   default provider, model and URL) that it would take elsewhere.
+- The new English strings took the Workforce first load to 280.1 KB against its 280 KB budget. The
+  budget stays: 31 strings no code referenced were removed from every locale instead (279.6 KB).
 
 **Files:** [`llm-endpoint-fields.tsx`](../../ui/packages/app-kit/src/components/shared/llm-endpoint-fields.tsx),
 [`member-validation.ts`](../../ui/packages/app-kit/src/components/workforce/wizard/member-validation.ts),

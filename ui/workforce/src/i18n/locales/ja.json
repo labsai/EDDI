@@ -42,7 +42,6 @@
       "emptyDescription": "質問すると、エージェントチームが議論します。",
       "emptyTitle": "ディスカッションの準備完了",
       "error": "問題が発生しました",
-      "fileTooLarge": "ファイルは 10MB 未満にしてください",
       "fileTypeNotAllowed": "このファイル形式はサポートされていません",
       "hideConfig": "詳細パネルを非表示",
       "live": "ライブ",
@@ -129,7 +128,6 @@
       "questionLabel": "質問",
       "responseLabel": "回答",
       "send": "送信",
-      "sendError": "申し訳ありません。エラーが発生しました。もう一度お試しください。",
       "startingConversation": "会話を開始しています…",
       "toggleContext": "コンテキストの表示切替",
       "placeholderNamed": "{{name}} にメッセージ…",
@@ -150,7 +148,6 @@
       "auditLogs": "監査ログ",
       "openStudio": "マネージャーで開く",
       "triggers": "トリガーを表示",
-      "starterSelected": "プロンプトを入力欄に追加しました",
       "title": "チャット",
       "hideAgentDetails": "エージェントの詳細を非表示",
       "showAgentDetails": "エージェントの詳細を表示"
@@ -527,7 +524,6 @@
     "themeLight": "ライト",
     "themeSystem": "システム",
     "toggleSidebar": "サイドバーの表示切替",
-    "toggleTheme": "テーマを切り替え",
     "untitled": "無題",
     "useTemplate": "使用",
     "wizard": {
@@ -806,7 +802,6 @@
     "manageWorkforce": "エージェントを管理"
   },
   "workforce": {
-    "addAgent": "エージェントをデプロイ",
     "count": "{{count}} 件のエージェント",
     "loadIncomplete": "一部のエージェントを読み込めませんでした。",
     "ready": "準備完了",

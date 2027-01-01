@@ -42,7 +42,6 @@
       "emptyDescription": "ถามคำถาม แล้วทีมเอเจนต์ของคุณจะร่วมกันอภิปราย",
       "emptyTitle": "พร้อมสำหรับการอภิปราย",
       "error": "เกิดข้อผิดพลาดบางอย่าง",
-      "fileTooLarge": "ไฟล์ต้องมีขนาดน้อยกว่า 10MB",
       "fileTypeNotAllowed": "ไม่รองรับไฟล์ประเภทนี้",
       "hideConfig": "ซ่อนแผงรายละเอียด",
       "live": "สด",
@@ -129,7 +128,6 @@
       "questionLabel": "คำถาม",
       "responseLabel": "คำตอบ",
       "send": "ส่ง",
-      "sendError": "ขออภัย เกิดข้อผิดพลาด กรุณาลองอีกครั้ง",
       "startingConversation": "กำลังเริ่มการสนทนา…",
       "toggleContext": "สลับบริบท",
       "placeholderNamed": "ส่งข้อความถึง {{name}}…",
@@ -150,7 +148,6 @@
       "auditLogs": "บันทึกการตรวจสอบ",
       "openStudio": "เปิดใน Manager",
       "triggers": "ดูตัวทริกเกอร์",
-      "starterSelected": "เพิ่มพรอมต์ลงในกล่องข้อความแล้ว",
       "title": "แชท",
       "hideAgentDetails": "ซ่อนรายละเอียดเอเจนต์",
       "showAgentDetails": "แสดงรายละเอียดเอเจนต์"
@@ -527,7 +524,6 @@
     "themeLight": "สว่าง",
     "themeSystem": "ตามระบบ",
     "toggleSidebar": "สลับแถบด้านข้าง",
-    "toggleTheme": "สลับธีม",
     "untitled": "ไม่มีชื่อ",
     "useTemplate": "ใช้",
     "wizard": {
@@ -806,7 +802,6 @@
     "manageWorkforce": "จัดการเอเจนต์"
   },
   "workforce": {
-    "addAgent": "ปรับใช้เอเจนต์",
     "count": "เอเจนต์ {{count}} ตัว",
     "loadIncomplete": "โหลดเอเจนต์บางตัวไม่ได้",
     "ready": "พร้อม",

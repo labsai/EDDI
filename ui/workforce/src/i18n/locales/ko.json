@@ -42,7 +42,6 @@
       "emptyDescription": "질문하면 에이전트 팀이 토론합니다.",
       "emptyTitle": "토론 준비 완료",
       "error": "문제가 발생했습니다",
-      "fileTooLarge": "파일은 10MB 미만이어야 합니다",
       "fileTypeNotAllowed": "지원되지 않는 파일 형식입니다",
       "hideConfig": "세부 정보 패널 숨기기",
       "live": "실시간",
@@ -129,7 +128,6 @@
       "questionLabel": "질문",
       "responseLabel": "응답",
       "send": "보내기",
-      "sendError": "죄송합니다. 오류가 발생했습니다. 다시 시도해 주세요.",
       "startingConversation": "대화를 시작하는 중…",
       "toggleContext": "컨텍스트 전환",
       "placeholderNamed": "{{name}}에게 메시지…",
@@ -150,7 +148,6 @@
       "auditLogs": "감사 로그",
       "openStudio": "매니저에서 열기",
       "triggers": "트리거 보기",
-      "starterSelected": "프롬프트가 입력창에 추가되었습니다",
       "title": "채팅",
       "hideAgentDetails": "에이전트 세부 정보 숨기기",
       "showAgentDetails": "에이전트 세부 정보 표시"
@@ -527,7 +524,6 @@
     "themeLight": "라이트",
     "themeSystem": "시스템",
     "toggleSidebar": "사이드바 전환",
-    "toggleTheme": "테마 전환",
     "untitled": "제목 없음",
     "useTemplate": "사용",
     "wizard": {
@@ -806,7 +802,6 @@
     "manageWorkforce": "에이전트 관리"
   },
   "workforce": {
-    "addAgent": "에이전트 배포",
     "count": "에이전트 {{count}}개",
     "loadIncomplete": "일부 에이전트를 불러오지 못했습니다.",
     "ready": "준비됨",
