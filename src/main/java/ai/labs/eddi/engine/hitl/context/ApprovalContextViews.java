@@ -53,9 +53,9 @@ public final class ApprovalContextViews {
 
     /**
      * A copy of {@code context} with every label and text passed through reference
-     * masking and the current {@code SecretRedactionFilter}; the digest is kept as
-     * stored (it identifies what was rendered, not what is served). {@code null}
-     * for a null or empty context.
+     * masking and the current masking rules; the digest is kept as stored (it
+     * identifies what was rendered, not what is served). {@code null} for a null or
+     * empty context.
      */
     public static RenderedApprovalContext reRedacted(RenderedApprovalContext context) {
         if (context == null || context.isEmpty()) {

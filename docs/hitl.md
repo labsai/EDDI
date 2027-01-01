@@ -552,7 +552,7 @@ For an `http`-sourced call, the tool name alone tells an approver little: it com
 
 `GET .../approval-status` surfaces this: each entry in `pauseDetails.calls[]` carries `requestPinned` (boolean) and, when the call could be resolved at all, `requestPreview` — `{method, uri, queryParams, headers, body, bodyTruncated}`. Credentials in it are masked:
 
-- **JSON** is masked value by value. In a **form** (`a=1&b=2`), also one inside a tool argument, the fields after a credential stay visible.
+- **JSON** is masked value by value. In a **form** (`a=1&b=2`), also one inside a tool argument, the fields after a credential stay visible. A form on the same line as a cookie header is the exception: there they can be masked with it.
 - **A secret from the vault or a connection** is matched by value. In the body it normally reads `${vault:<REDACTED>}`. A credential that was written into the request (by the configuration or the model) reads `<REDACTED>`, and the Manager warns about it. A vault secret combined with other text in a credential field also reads `<REDACTED>`.
 - **A value the model passes** is recognised only by its field name or its shape. A secret under a neutral name (`ref=…`) is shown as it is, and a short one (under 8 characters) may be. Keep credentials in the vault.
 

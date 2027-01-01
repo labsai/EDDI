@@ -19,6 +19,8 @@ import io.quarkus.qute.Engine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -239,6 +241,40 @@ class ApprovalContextRendererTest {
         assertTrue(text.startsWith("hello world / PUBLIC / "), text);
         assertFalse(text.contains("RAW-ONLY-VALUE"));
         assertTrue(text.contains("\"apiKey\":\"<REDACTED>\""), "the argument itself is listed: " + text);
+    }
+
+    @ParameterizedTest
+    @DisplayName("the fields after a credential in a form stay visible, in any text, and reading the stored text again changes nothing")
+    @CsvSource(delimiter = '|', value = {
+            "api_key=fixturefixture&amount=5000&to=bob | api_key=<REDACTED>&amount=5000&to=bob",
+            "Body: amount=5000&password=fixturefixture&to=bob, please check | Body: amount=5000&password=<REDACTED>&to=bob, please check",
+            "api_key=${vault:pay-key}&amount=5000 | api_key=[secret]&amount=5000",
+            "amount=5000&api_key=${vault:pay-key} | amount=5000&api_key=[secret]",
+            "amount=5000&token=Bearer+${vault:pay-key}&to=bob | amount=5000&token=Bearer+[secret]&to=bob",
+            "Cookie: access_token=${vault:pay-key}; sid=fixtureSID99 | Cookie: access_token=<REDACTED>; sid=<REDACTED>",
+            "password=pw1&amount=5000 | password=<REDACTED>&amount=5000",
+            "the password: fixturefixture is used | the password: <REDACTED> is used"})
+    void formFieldsStayVisible(String value, String expected) {
+        converted.put("properties", Map.of("body", value));
+
+        var ctx = renderer.renderForConversation(memory, List.of(block("Request", "{properties.body}", null)), null);
+
+        assertEquals(expected, ctx.getItems().get(0).getText());
+        assertEquals(expected, ApprovalContextViews.reRedacted(ctx).getItems().get(0).getText());
+    }
+
+    @Test
+    @DisplayName("a form inside the listed tool arguments keeps its fields")
+    void formInArgumentsStaysVisible() {
+        var cfg = new ToolApprovalsConfig();
+        cfg.setRules(List.of(rule("http:pay", block("Args", "{call.arguments}", null))));
+        PendingToolCall call = call("c1", "pay", "{}", "http:pay");
+        call.setArgumentsRaw("{\"body\":\"api_key=fixturefixture&amount=5000&to=bob\"}");
+        pauseWith(cfg, call);
+
+        var ctx = renderer.renderForConversation(memory, null, null);
+
+        assertEquals("{\"body\":\"api_key=<REDACTED>&amount=5000&to=bob\"}", ctx.getItems().get(0).getText());
     }
 
     @Test

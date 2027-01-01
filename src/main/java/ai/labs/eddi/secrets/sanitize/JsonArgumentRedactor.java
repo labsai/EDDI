@@ -135,6 +135,21 @@ public final class JsonArgumentRedactor {
 
     private static final Pattern SCHEME_WORD = Pattern.compile(SCHEME);
 
+    /**
+     * Where something starts that the text rules mask as one: they walk it pair by
+     * pair, or read past a {@code &}. Nothing is taken out of it, because that
+     * would end their walk and show what comes after. The value of a bearer or
+     * basic scheme is among it, as its start can read like a name.
+     */
+    private static final Pattern ONE_FOR_THE_TEXT_RULES = Pattern.compile("(?i)(?<!(?<!\\\\)[a-z0-9_])(?:"
+            + "(?<cookie>cookie(?:\\\\*+[\"'])?+\\s*+[:=]\\s*+)|(?<digest>digest\\s++[^\\s=,\"']{1,100}+\\s*+=)|(?<scheme>(?:bearer|basic)\\s++))"
+            + "|(?<key>subscription-key[\"']?+\\s*+:\\s*+[\"']?+)|(?<uri>(?:mongodb|postgres|mysql|redis|amqp)[a-z+]{0,5}+://)");
+
+    /** The groups of {@link #ONE_FOR_THE_TEXT_RULES}. */
+    private static final List<String> SPAN_KINDS = List.of("cookie", "digest", "scheme", "key", "uri");
+
+    private static final Pattern COOKIE_NAME = Pattern.compile("(?i)(?:set-)?+cookie");
+
     private static final String VALUE_CHAR = "(?:\\$\\{vault:<REDACTED>\\}|<REDACTED>|[^&\\s\"'<>;,])";
 
     /**
@@ -154,6 +169,10 @@ public final class JsonArgumentRedactor {
     /** Around the number of a credential that is taken out of a text. */
     private static final char OUT = 0xE001;
     private static final char OUT_END = 0xE002;
+    /**
+     * Makes what stands for it long enough for the rules that spare a short value.
+     */
+    private static final int OUT_OFFSET = 10_000_000;
     private static final Pattern TAKEN_OUT = Pattern.compile(OUT + "(\\d++)" + OUT_END);
 
     /**
@@ -221,6 +240,19 @@ public final class JsonArgumentRedactor {
         return redacted != null || body == null ? redacted : redactText(null, body, reader);
     }
 
+    /**
+     * Text of any kind for a reader who decides: prose with a form or a JSON
+     * document in it. The text rules, except that the fields of a form stay visible
+     * after a credential.
+     *
+     * @param secretMark
+     *            what the caller already put in place of a reference to a secret;
+     *            kept where it is the whole value of a form credential
+     */
+    public static String redactForApprover(String text, String secretMark) {
+        return text == null ? null : redactText(null, text, Reader.approver(Set.of(secretMark))).replace(FROM_VAULT, secretMark);
+    }
+
     /** {@link #redactBody} for a copy that is stored. */
     public static String redactBodyForRecord(String body) {
         return orAsText(body, redactDocument(body, true, Reader.RECORD));
@@ -235,6 +267,9 @@ public final class JsonArgumentRedactor {
      * credential and one in prose.
      */
     private static String redactText(String key, String text, Reader reader) {
+        if (key != null && COOKIE_NAME.matcher(key).matches()) {
+            return isMaskedNextTo(key, text) ? SecretRedactionFilter.REDACTED : SecretRedactionFilter.redact(text);
+        }
         text = text.replace(OUT, (char) 0xFFFD).replace(OUT_END, (char) 0xFFFD);
         // the mark of an earlier pass reads like the secret it stands for
         List<String> secrets = Stream.concat(Stream.of(FROM_VAULT), reader.secrets().stream()).filter(s -> s != null && !s.isEmpty())
@@ -242,9 +277,18 @@ public final class JsonArgumentRedactor {
         List<String> out = new ArrayList<>();
         var rest = new StringBuilder(text.length());
         var name = NAME.matcher(text);
+        List<Span> whole = spansForTheTextRules(text);
+        int next = 0;
         int done = 0;
         int from = 0;
         while (name.find(from)) {
+            while (next < whole.size() && whole.get(next).end() <= name.start()) {
+                next++;
+            }
+            if (next < whole.size() && whole.get(next).start() < name.end()) {
+                from = whole.get(next).end();
+                continue;
+            }
             from = name.end();
             String masked = null;
             int end = -1;
@@ -270,8 +314,8 @@ public final class JsonArgumentRedactor {
                     }
                 }
             }
-            if (masked != null) {
-                rest.append(text, done, name.start()).append(OUT).append(out.size()).append(OUT_END);
+            if (masked != null && !holdsWalked(whole, next, end)) {
+                rest.append(text, done, name.start()).append(OUT).append(OUT_OFFSET + out.size()).append(OUT_END);
                 out.add(SecretRedactionFilter.redact(name.group(1)) + name.group(2) + masked);
                 done = end;
                 from = end;
@@ -289,7 +333,104 @@ public final class JsonArgumentRedactor {
         }
         return out.isEmpty()
                 ? redacted
-                : TAKEN_OUT.matcher(redacted).replaceAll(match -> Matcher.quoteReplacement(out.get(Integer.parseInt(match.group(1)))));
+                : TAKEN_OUT.matcher(redacted).replaceAll(match -> Matcher.quoteReplacement(out.get(Integer.parseInt(match.group(1)) - OUT_OFFSET)));
+    }
+
+    /**
+     * A part of a text that is left to the text rules.
+     *
+     * @param walked
+     *            whether it may not even be part of a value that is taken out
+     */
+    private record Span(int start, int end, boolean walked) {
+    }
+
+    /**
+     * In order, and none overlaps the one before it: one that starts inside another
+     * can end later, so both become one.
+     */
+    private static List<Span> spansForTheTextRules(String text) {
+        List<Span> spans = new ArrayList<>();
+        var found = ONE_FOR_THE_TEXT_RULES.matcher(text);
+        // where the last one of a kind ended, so that a run of them is read once
+        int[] ends = new int[SPAN_KINDS.size()];
+        int from = 0;
+        while (from < text.length() && found.find(from)) {
+            int kind = 0;
+            while (found.start(SPAN_KINDS.get(kind)) < 0) {
+                kind++;
+            }
+            if (found.end() > ends[kind]) {
+                ends[kind] = endOfSpan(text, found.end(), SPAN_KINDS.get(kind));
+            }
+            var span = new Span(found.start(), ends[kind], !SPAN_KINDS.get(kind).equals("scheme"));
+            Span last = spans.isEmpty() ? null : spans.getLast();
+            if (last != null && span.start() < last.end()) {
+                spans.set(spans.size() - 1, new Span(last.start(), Math.max(last.end(), span.end()), last.walked() || span.walked()));
+            } else {
+                spans.add(span);
+            }
+            from = found.start() + 1;
+        }
+        return spans;
+    }
+
+    private static int endOfSpan(String text, int from, String kind) {
+        String stop = switch (kind) {
+            case "cookie", "digest" -> null;
+            case "uri" -> "\"'";
+            case "key" -> ",;\"'\\{}[]";
+            default -> ",;\"'\\{}[]&";
+        };
+        if (stop == null) {
+            return kind.equals("cookie") ? endOfLine(text, from) : endOfDigest(text, from);
+        }
+        int end = from;
+        while (end < text.length() && !Character.isWhitespace(text.charAt(end)) && stop.indexOf(text.charAt(end)) < 0) {
+            end++;
+        }
+        return end;
+    }
+
+    /**
+     * Whether something that is walked starts before {@code end}, from the span at
+     * {@code next} on.
+     */
+    private static boolean holdsWalked(List<Span> spans, int next, int end) {
+        for (int i = next; i < spans.size() && spans.get(i).start() < end; i++) {
+            if (spans.get(i).walked()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int endOfLine(String text, int from) {
+        int end = from;
+        while (end < text.length() && text.charAt(end) != '\r' && text.charAt(end) != '\n') {
+            end++;
+        }
+        return end;
+    }
+
+    /** A digest header goes on in the next line after, or before, a comma. */
+    private static int endOfDigest(String text, int from) {
+        int end = endOfLine(text, from);
+        while (end < text.length()) {
+            int before = end - 1;
+            while (before > from && Character.isWhitespace(text.charAt(before))) {
+                before--;
+            }
+            int after = end;
+            while (after < text.length() && Character.isWhitespace(text.charAt(after))) {
+                after++;
+            }
+            if (after >= text.length() || text.charAt(before) != ',' && text.charAt(after) != ',' && text.charAt(before) != '=') {
+                return end;
+            }
+            end = endOfLine(text, after);
+        }
+        return end;
     }
 
     /**

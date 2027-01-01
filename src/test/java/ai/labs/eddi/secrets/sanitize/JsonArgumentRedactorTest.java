@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -256,5 +257,50 @@ class JsonArgumentRedactorTest {
         assertEquals(shown.replace('\'', '"'), redacted);
         assertEquals(redacted, JsonArgumentRedactor.redactArguments(redacted), "idempotent");
         assertEquals(redacted, JsonArgumentRedactor.redactBody(json.replace('\'', '"')));
+    }
+
+    @ParameterizedTest
+    @DisplayName("headers that hold several pairs are masked whole, as the text rules do")
+    @ValueSource(strings = {"Cookie: session_token=fixtureAAA1&uid=42; PHPSESSID=fixtureSID99",
+            "Cookie: access_token=vaultvalue123; PHPSESSID=fixtureSID99", "Set-Cookie: token=vaultvalue123; sid=fixtureSID99; Path=/",
+            "cookie=session_token=fixtureAAA1&uid=42; sid=fixtureSID99", "Cookie: sid=\"fixtureAAA1\"; token=vaultvalue123; id=fixtureSID99",
+            "Authorization: Digest username=bob, token=vaultvalue123, response=fixtureSID99",
+            "Bearer fixturefixturefixturetoken=ab&x=1"})
+    void headersWithSeveralPairs(String header) {
+        assertEquals(SecretRedactionFilter.redact(header), JsonArgumentRedactor.redactBody(header, Set.of("vaultvalue123")));
+        String json = "{\"raw\":\"" + header.replace("\"", "\\\"") + "\"}";
+        String shown = JsonArgumentRedactor.redactArguments(json);
+        assertFalse(shown.contains("fixtureSID99") || shown.contains("fixtureAAA1") || shown.contains("fixturefixture"), shown);
+    }
+
+    @ParameterizedTest
+    @DisplayName("what the text rules read as one is masked as they do, also over a line break and inside another one")
+    @ValueSource(strings = {"Cookie:\n  access_token=vaultvalue123; sid=fixtureSID99", "Cookie:\r\n\ttoken=fixtureAAA1&uid=42; sid=fixtureSID99",
+            "Authorization: Digest username=\"bob\",\n  token=vaultvalue123, response=\"fixtureSID99\"",
+            "Authorization: Digest user-name2=bob\n , token=vaultvalue123, response=fixtureSID99",
+            "mongodb://u:fix@PW99tail&token=x@host/db?a=1&b=2", "a\\nBearer fixturefixturefixturetoken=ab&x=1",
+            "subscription-key: passwordfixturefixnote: vaultvalue123", "Ocp-Apim-Subscription-Key: ab9&token=abcdefgh",
+            "say \"password\":\"token=abcdefgh&c=d\"", "password:  token=abcdefgh&x=1",
+            "Ocp-Apim-Subscription-Key:\nCookie: access_token=vaultvalue123; sid=fixtureSID99",
+            "db=redis://h/0;Cookie: access_token=vaultvalue123; sid=fixtureSID99", "Cookie: a=1 cookie:\n token=vaultvalue123; sid=fixtureSID99",
+            "Authorization: Digest a=b,\nCookie:\n token=vaultvalue123; sid=fixtureSID99",
+            "Bearer Cookie:token=vaultvalue123&x=1; response=fixtureSID99", "access_token : Cookie:token=vaultvalue123&x=1; sid=fixtureSID99"})
+    void leftToTheTextRules(String text) {
+        assertEquals(SecretRedactionFilter.redact(text), JsonArgumentRedactor.redactBody(text, Set.of("vaultvalue123")));
+    }
+
+    @ParameterizedTest
+    @DisplayName("a form after a cookie or an authorization line still keeps its fields")
+    @CsvSource(delimiter = '|', value = {"Cookie: sid=fixtureSID99 | Cookie: sid=<REDACTED>",
+            "Authorization: Bearer fixturefixturefixture1 | Authorization: Bearer <REDACTED>"})
+    void formOnAnotherLine(String header, String masked) {
+        assertEquals(masked + "\napi_key=<REDACTED>&amount=5000", JsonArgumentRedactor.redactBody(header + "\napi_key=fixturefixture&amount=5000"));
+    }
+
+    @Test
+    @DisplayName("a cookie field is masked whole when one of its cookies came from the vault")
+    void cookieFieldWithVaultSecret() {
+        assertEquals("{\"Cookie\":\"<REDACTED>\"}",
+                JsonArgumentRedactor.redactBody("{\"Cookie\":\"access_token=${vault:<REDACTED>}; PHPSESSID=fixtureSID99\"}"));
     }
 }
