@@ -10,11 +10,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,6 +61,24 @@ class CiControlPinsTest {
                 "the merge options must be run through git log before gitleaks: gitleaks exits 0 when git rejects an"
                         + " option, so a bad option would make the pass scan nothing and succeed");
         assertTrue(scan.contains("set -euo pipefail"), "the scan step must stop on the first failing command");
+    }
+
+    /**
+     * {@code gh pr list --head} matches the branch name in every fork, so a fork
+     * pull request from a branch called like a bot's stopped that bot: it took the
+     * pull request for its own.
+     */
+    @Test
+    @DisplayName("the maintenance bots look only at pull requests from this repository")
+    void botLookupsIgnoreForkPullRequests() throws IOException {
+        for (String workflow : List.of("changelog-collate.yml", "post-release.yml", "base-image-check.yml")) {
+            String text = Files.readString(Path.of(".github", "workflows", workflow), StandardCharsets.UTF_8).replace("\r\n", "\n");
+            String lookup = "gh pr list --head \"$BRANCH\"";
+            assertEquals(1, text.split(Pattern.quote(lookup), -1).length - 1, workflow + " should have one lookup");
+            String command = text.substring(text.indexOf(lookup), text.indexOf(")", text.indexOf("// empty'")));
+            assertTrue(command.contains("--json number,isCrossRepository")
+                    && command.contains("-q '[.[] | select(.isCrossRepository == false)][0].number // empty'"), workflow + ": " + command);
+        }
     }
 
     /**

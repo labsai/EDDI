@@ -109,7 +109,11 @@ jobs:
           # Deliberately NOT `|| echo ""`. A failed lookup is indistinguishable
           # from "no PR is open", and the next steps delete the branch — which
           # would close the very PR this step exists to protect.
-          if ! EXISTING=$(gh pr list --head "$BRANCH" --state open --json number -q '.[0].number'); then
+          # --head matches the branch NAME, in forks too (gh does not support "owner:branch"
+          # there), so anybody's fork PR from a branch called like this one would count as
+          # this workflow's own. Only a PR from this repository does.
+          if ! EXISTING=$(gh pr list --head "$BRANCH" --state open --limit 200 --json number,isCrossRepository \
+              -q '[.[] | select(.isCrossRepository == false)][0].number // empty'); then
             echo "::error::Could not list open PRs for ${BRANCH}. Refusing to collate: a failed lookup"
             echo "::error::here is indistinguishable from 'no collation PR is open', and acting on that"
             echo "::error::would delete the branch of an open PR and close it."
