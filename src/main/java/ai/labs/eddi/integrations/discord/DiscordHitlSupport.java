@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.discord.DiscordApiClient.InteractionRef;
 import ai.labs.eddi.integrations.discord.DiscordHitlCards.Action;
@@ -132,6 +133,14 @@ public class DiscordHitlSupport {
     Duration correctionRepeat = Duration.ofSeconds(4);
     long bookmarkReadDelayMs = BOOKMARK_READ_DELAY_MS;
 
+    /**
+     * Whether an integration's approver list may decide for an agent.
+     * Field-injected so the constructor keeps its shape; null in hand-built tests,
+     * where every list may.
+     */
+    @Inject
+    ChannelApproverAuthority approverAuthority;
+
     @Inject
     public DiscordHitlSupport(ChannelTargetRouter router, IConversationService conversationService, DiscordApiClient api,
             ISlackApprovalRecordStore approvalRecords, DiscordMetrics metrics) {
@@ -196,7 +205,11 @@ public class DiscordHitlSupport {
         boolean approvers = !approvers(integration).isEmpty();
         String key = recordKey(integration);
         String[] recordFailure = new String[1];
-        ChatHitlNotices.CardPlan plan = ChatHitlNotices.planApprovalCard(target, approvers, true, bookmark, (cardId, pauseEpoch) -> {
+        // The list is the integration author's word; it decides only for an agent they
+        // may speak for.
+        boolean entitled = !approvers || approverAuthority == null
+                || approverAuthority.mayDecideForAgent(integration, agentId, bookmark != null ? bookmark.getAgentVersion() : null);
+        ChatHitlNotices.CardPlan plan = ChatHitlNotices.planApprovalCard(target, approvers, entitled, true, bookmark, (cardId, pauseEpoch) -> {
             try {
                 return approvalRecords.tryRecord(key, conversationId, pauseEpoch, cardId, target);
             } catch (RuntimeException e) {
@@ -288,6 +301,11 @@ public class DiscordHitlSupport {
                     || check.verdict() == ChatHitlNotices.CardVerdict.PAUSE_UNREADABLE;
             return refused(check.verdict().name().toLowerCase(Locale.ROOT), transientFailure ? RETRY : NOT_THIS_CARD, integration,
                     interaction);
+        }
+        // 4. Asked again, not remembered from when the card was posted: the
+        // integration's owner may have lost the agent since.
+        if (!approversMayDecide(integration, subject)) {
+            return refused("the integration's owner may not edit the agent", ChannelApproverAuthority.NOT_ENTITLED_REFUSAL, integration, interaction);
         }
         if (action.verb() == DiscordHitlCards.REVIEW) {
             metrics.hitl("modal_opened");
@@ -509,6 +527,19 @@ public class DiscordHitlSupport {
         } catch (RuntimeException e) {
             // a stale record only suppresses the next card for this pause
             LOGGER.debugf("[DISCORD] Could not delete the approval record of %s: %s", sanitize(subject), e.getMessage());
+        }
+    }
+
+    private boolean approversMayDecide(ChannelIntegrationConfiguration integration, String conversationId) {
+        if (approverAuthority == null) {
+            return true;
+        }
+        try {
+            ConversationMemorySnapshot snapshot = conversationService.getConversationMemorySnapshot(conversationId);
+            return snapshot != null && approverAuthority.mayDecideForAgent(integration, snapshot.getAgentId(), snapshot.getAgentVersion());
+        } catch (Exception e) {
+            LOGGER.warnf("[DISCORD] Could not read conversation %s to check who may decide it: %s", sanitize(conversationId), e.getMessage());
+            return false;
         }
     }
 

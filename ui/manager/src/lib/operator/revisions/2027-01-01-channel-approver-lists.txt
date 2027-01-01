@@ -1,0 +1,3 @@
+Knows why a Slack or Discord approval card has no buttons although approvers are
+listed: the integration's owner may not edit the agent, and the agent does not
+name the integration.

@@ -1,0 +1,9 @@
+# Lines of the default operator instructions that revision note 2027-01-01-channel-approver-lists added. Generated; see history.txt.
+0cfd3bf4
+151f2c2e
+487115f1
+a7e70b5e
+c215f107
+c7340b53
+e583c9ac
+f29fe56a

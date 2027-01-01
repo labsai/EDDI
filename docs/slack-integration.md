@@ -689,7 +689,10 @@ Data stored under the raw id keeps working, without a migration step:
 For **GDPR erasure or export** of a Slack user, address the namespaced id; until
 their legacy conversations have ended, also address the raw id. Group
 discussions started from Slack are owned by the namespaced id. The audit label
-`decidedBy: slack:<userId>` for Slack HITL decisions is unchanged.
+`decidedBy` of a Slack HITL decision is the namespaced id too, when Slack confirms
+the clicker's workspace for the integration's bot token; otherwise, and in
+entries written up to 6.7, it is `slack:<userId>`. An erasure or export of the
+namespaced id covers both forms.
 
 Slack HITL approval buttons are bound to the card they were posted on: each
 card's buttons carry a random card id that is recorded with the card, and a
@@ -828,8 +831,6 @@ Deprecated since 6.1.0; EDDI converts these into `ChannelIntegrationConfiguratio
   }
 }
 ```
-
----
 
 ## Retry & Error Handling
 

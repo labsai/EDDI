@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.DiscussionOutcome;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.engine.org.OrgPropagation;
@@ -22,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
  * Streams a multi-agent group discussion into a Slack channel in real-time.
@@ -94,6 +96,7 @@ public class SlackGroupDiscussionListener implements GroupDiscussionEventListene
     private volatile boolean showApprovalContext = false;
     private volatile SlackConfig slackConfig;
     private volatile Executor cardExecutor = Runnable::run;
+    private volatile BooleanSupplier approversEntitled = () -> true;
 
     /**
      * Context snapshot for an agent's participation — used for follow-up
@@ -163,6 +166,14 @@ public class SlackGroupDiscussionListener implements GroupDiscussionEventListene
     void deliverApprovalCardsWith(SlackConfig slackConfig, Executor executor) {
         this.slackConfig = slackConfig;
         this.cardExecutor = executor;
+    }
+
+    /**
+     * Whether the integration's approver list may decide for the group
+     * ({@code ChannelApproverAuthority}), asked when a card is posted.
+     */
+    void setApproversEntitled(BooleanSupplier approversEntitled) {
+        this.approversEntitled = approversEntitled;
     }
 
     /**
@@ -491,6 +502,10 @@ public class SlackGroupDiscussionListener implements GroupDiscussionEventListene
             String pauseEpoch = ISlackApprovalRecordStore.pauseEpochOf(event.pausedAt());
             boolean recorded = false;
             String noButtonsNote = null;
+            if (includeButtons && !approversEntitled.getAsBoolean()) {
+                includeButtons = false;
+                noButtonsNote = ChannelApproverAuthority.NOT_ENTITLED_NOTE;
+            }
             if (includeButtons && ISlackApprovalRecordStore.UNKNOWN_PAUSE.equals(pauseEpoch)) {
                 // A card that does not know its pause matches none (see matchesPause).
                 includeButtons = false;

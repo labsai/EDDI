@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore.SlackApprovalRecord;
 import ai.labs.eddi.integrations.slack.hitl.InMemorySlackApprovalRecordStore;
@@ -24,6 +25,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
@@ -260,6 +263,67 @@ class SlackInteractivityHandlerTest {
         assertTrue(decision.getNote().contains("U_APPROVER"));
         verify(slackApi).updateMessage(anyString(), eq("C_APPROVAL"), eq("1700000000.000100"),
                 contains("Approved"), any());
+    }
+
+    /**
+     * A decision through an integration that may not (any more) speak for the agent
+     * is refused, and the pause and the card stay.
+     */
+    @Test
+    void approversNotEntitled_cannotDecide() throws Exception {
+        var cfg = integrationWith(INT_NAME, "U_APPROVER", "s");
+        bindIntegration(cfg);
+        var paused = conversationSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT);
+        paused.setAgentId("agent-p");
+        paused.setAgentVersion(3);
+        when(conversationService.getConversationMemorySnapshot("conv-1")).thenReturn(paused);
+        handler.approverAuthority = mock(ChannelApproverAuthority.class);
+
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+
+        verify(conversationService, never()).resumeConversation(any(), any(), any());
+        verify(slackApi).postMessage(anyString(), eq("C_APPROVAL"), eq("1700000000.000100"),
+                contains(ChannelApproverAuthority.NOT_ENTITLED_REFUSAL));
+        verify(slackApi, never()).updateMessage(any(), any(), any(), any(), any());
+
+        when(handler.approverAuthority.mayDecideForAgent(cfg, "agent-p", 3)).thenReturn(true);
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+        verify(conversationService).resumeConversation(eq("conv-1"), any(), notNull());
+    }
+
+    @Test
+    void approversNotEntitled_cannotDecideForAGroup() throws Exception {
+        var cfg = integrationWith(INT_NAME, "U_APPROVER", "s");
+        bindIntegration(cfg);
+        var gc = groupConversation(GroupConversationState.AWAITING_APPROVAL, PAUSED_AT);
+        gc.setGroupId("group-1");
+        when(groupConversationService.readGroupConversation("gc-7")).thenReturn(gc);
+        handler.approverAuthority = mock(ChannelApproverAuthority.class);
+
+        handler.handlePayload(approvePayload("U_APPROVER", value(GROUP_SUBJECT)));
+        verify(groupConversationService, never()).resumeDiscussion(any(), any(), any());
+
+        when(handler.approverAuthority.mayDecideForGroup(cfg, "group-1")).thenReturn(true);
+        handler.handlePayload(approvePayload("U_APPROVER", value(GROUP_SUBJECT)));
+        verify(groupConversationService).resumeDiscussion(eq("gc-7"), any(), isNull());
+    }
+
+    /** The workspace is Slack's answer for the token, never the payload's word. */
+    @ParameterizedTest(name = "clicker of {0}, token of {1}: {2}")
+    @CsvSource(nullValues = "-", value = {"T024BE7LD, T024BE7LD, slack:T024BE7LD:U0APPROVER", "T0VICTIM0, T024BE7LD, slack:U0APPROVER",
+            "T024BE7LD, -, slack:U0APPROVER"})
+    void decidedByNamesTheConfirmedWorkspace(String claimed, String confirmed, String decidedBy) throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U0APPROVER", "s"));
+        handler.workspaceVerifier = mock(SlackWorkspaceVerifier.class);
+        when(handler.workspaceVerifier.workspaceOf("xoxb-token")).thenReturn(new SlackWorkspaceVerifier.Workspace(
+                confirmed == null ? SlackWorkspaceVerifier.Outcome.REFUSED : SlackWorkspaceVerifier.Outcome.VERIFIED, confirmed));
+
+        handler.handlePayload(approvePayload("U0APPROVER", value("conv-1")).replace("\"id\":\"U0APPROVER\"",
+                "\"id\":\"U0APPROVER\",\"team_id\":\"" + claimed + "\""));
+
+        ArgumentCaptor<HitlDecision> captor = ArgumentCaptor.forClass(HitlDecision.class);
+        verify(conversationService).resumeConversation(eq("conv-1"), captor.capture(), notNull());
+        assertEquals(decidedBy, captor.getValue().getDecidedBy());
     }
 
     @Test

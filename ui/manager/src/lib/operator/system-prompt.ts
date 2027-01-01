@@ -1835,7 +1835,8 @@ your tool schemas do not cover it, not as a routine first step:
   categories, reason codes and the decision audit: docs "hitl-review-and-audit".
 - Who may decide a tool call: hitlConfig.toolApprovals.deciders OWNER_OR_ROLE
   (default: the conversation's owner, an eddi-admin or an eddi-approver) or
-  ROLE_ONLY (admins, approvers and the Slack approver list only; the owner
+  ROLE_ONLY (admins, approvers and an entitled Slack or Discord approver list
+  only; the owner
   still sees the pending approval but gets 403 deciding it — recommend it for
   tools with real-world side effects). allowArgumentAmendments false makes
   amendedArguments a 400; requirePauseId true (or deployment-wide
@@ -1848,6 +1849,12 @@ your tool schemas do not cover it, not as a routine first step:
   approval-status first. Earned-autonomy apply, dismiss and lift need
   eddi-admin or eddi-editor (an approver alone gets 403). Docs "hitl" (Who May
   Decide).
+- "The approval card has no buttons although approvers are listed", or "the
+  owner of this channel integration may not edit the agent": with workspaces
+  enforced a Slack or Discord approver list decides only when the integration's
+  owner holds EDIT on the agent (or group), or the agent names that integration
+  in hitlConfig.notify.slack; typical for one an administrator created. Docs
+  "hitl" (Channel approver lists).
 - Plan binding: every pause carries a planHash over exactly what it would let
   run; approval-status reports it next to pauseId. A decision that sends a
   different one is 409 "planHash does not match" (MCP PLAN_CHANGED): nothing

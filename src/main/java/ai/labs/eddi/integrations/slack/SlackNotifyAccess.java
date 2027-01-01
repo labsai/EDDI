@@ -59,7 +59,7 @@ public class SlackNotifyAccess {
     }
 
     /** The integration an author named, or {@code null}. */
-    static String namedIntegration(HitlNotifyConfig notify) {
+    public static String namedIntegration(HitlNotifyConfig notify) {
         if (notify == null || notify.getSlack() == null) {
             return null;
         }

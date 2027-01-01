@@ -413,6 +413,34 @@ public class ResourceAccessGuard {
         return principalHolds(resourceId, principal, principalIsAdmin, AccessLevel.VIEW);
     }
 
+    /**
+     * Whether the named principal may edit a resource, for engine work that asks
+     * without their request: their own rights and shares, and those of the teams in
+     * {@code teamSubjects}. A principal of {@code null} (nobody) may edit only what
+     * every editor may. Stricter than {@link #checkPrincipalLevel} where nothing is
+     * recorded: a resource without a descriptor is editable by nobody but an
+     * administrator ({@link #requireAccess}), whom this cannot recognise. Never
+     * throws; an unreadable descriptor is {@code false}.
+     */
+    public boolean principalMayEdit(String resourceId, String principal, Collection<String> teamSubjects) {
+        if (!settings.isEnforcing()) {
+            return true;
+        }
+        if (resourceId == null || resourceId.isBlank()) {
+            return false;
+        }
+        try {
+            if (!isRecorded(resourceId)) {
+                return false;
+            }
+        } catch (ForbiddenException unreadable) {
+            return false;
+        }
+        return principal == null || principal.isBlank()
+                ? principalHolds(resourceId, null, false, AccessLevel.EDIT)
+                : checkPrincipalLevel(resourceId, principal, teamSubjects, false, AccessLevel.EDIT) == UseCheck.ALLOWED;
+    }
+
     private boolean principalHolds(String resourceId, String principal, boolean principalIsAdmin, AccessLevel required) {
         if (!settings.isEnforcing() || principalIsAdmin) {
             return true;

@@ -111,6 +111,7 @@ class SlackHitlResumeObserverTest {
 
     @Test
     void decisionSummary_rejected() {
+        assertEquals("<@U9>", SlackHitlResumeObserver.slackMention("slack:T024BE7LD:U9"));
         String s = SlackHitlResumeObserver.decisionSummary(HitlVerdict.REJECTED, "slack:U9", snapshotWithText("x"));
         assertTrue(s.contains("rejected"));
     }

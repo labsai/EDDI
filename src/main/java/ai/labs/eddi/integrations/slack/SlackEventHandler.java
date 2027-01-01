@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ObserveGate;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
@@ -270,6 +271,14 @@ public class SlackEventHandler {
                 userConversationStore, cacheFactory, slackConfig, approvalRecords, userMemoryStore,
                 new SimpleMeterRegistry());
     }
+
+    /**
+     * Whether an integration's approver list may decide for an agent or group.
+     * Field-injected so the constructors keep their shape; null in hand-built
+     * tests, where every list may.
+     */
+    @Inject
+    ChannelApproverAuthority approverAuthority;
 
     @Inject
     public SlackEventHandler(ChannelTargetRouter channelTargetRouter,
@@ -1504,6 +1513,10 @@ public class SlackEventHandler {
 
         String approverIds = platformConfig.get(SlackHitlSupport.CFG_HITL_APPROVER_USER_IDS);
         boolean includeButtons = !SlackHitlSupport.parseApproverUserIds(approverIds).isEmpty();
+        // The list is the integration author's word; it decides only for an agent they
+        // may speak for.
+        boolean entitled = !includeButtons || approverAuthority == null
+                || approverAuthority.mayDecideForAgent(integration, agentId, bookmark != null ? bookmark.getAgentVersion() : null);
 
         // Idempotency (H8/F12) and decision binding: record the card BEFORE posting
         // it, keyed by PAUSE IDENTITY (the bookmark's hitlPausedAt), NOT by
@@ -1523,7 +1536,7 @@ public class SlackEventHandler {
         String integrationName = integration.getName();
         boolean bindable = SlackHitlSupport.isBindableIntegrationName(integrationName);
         RuntimeException[] recordFailure = new RuntimeException[1];
-        ChatHitlNotices.CardPlan plan = ChatHitlNotices.planApprovalCard(approvalChannel, includeButtons, bindable, bookmark,
+        ChatHitlNotices.CardPlan plan = ChatHitlNotices.planApprovalCard(approvalChannel, includeButtons, entitled, bindable, bookmark,
                 (cardId, pauseEpoch) -> {
                     try {
                         return approvalRecords.tryRecord(integrationName, conversationId, pauseEpoch, cardId, approvalChannel);
@@ -1707,6 +1720,9 @@ public class SlackEventHandler {
                 hitlApprovalChannel, hitlApproverUserIds, integrationName, approvalRecords);
         listener.setShowApprovalContext(SlackApprovalContextBlocks.enabled(integration != null ? integration.getPlatformConfig() : null));
         listener.deliverApprovalCardsWith(slackConfig, executorService);
+        if (approverAuthority != null) {
+            listener.setApproversEntitled(() -> approverAuthority.mayDecideForGroup(integration, groupId));
+        }
 
         String question = resolved.strippedMessage() != null ? resolved.strippedMessage() : originalText;
         String threadKey = threadTs != null ? threadDiscussionKey(integrationName, groupId, channelId, threadTs) : null;

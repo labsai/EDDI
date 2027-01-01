@@ -773,6 +773,18 @@ non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; 
 apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
 startup continues: check the migration log, fix the cause and restart to retry.
 
+### Approval buttons need an integration that may speak for the agent
+
+With workspaces enforced, a Slack or Discord approval card has buttons only when the owner of the integration may **edit**
+the agent (or group), or the agent names the integration in `hitlConfig.notify.slack`, or it is
+`eddi.slack.hitl.notify.default-integration` ([Channel approver lists](hitl.md#channel-approver-lists)). Before, anybody
+who could use an agent could list themselves as its approver. Clicks on cards posted before the upgrade follow the rule
+too. Check integrations **an administrator created for somebody else's agent**: give the integration's owner an `EDIT`
+share on the agent, or name the integration in the agent's approval settings. Until then such a pause is decided in the
+Manager, over REST or MCP. Without workspace enforcement nothing changes.
+
+Slack decisions are now recorded as `decidedBy: slack:<teamId>:<userId>`; adjust reports that match `slack:<userId>`.
+
 ### Vault grants are checked at every resolution: knowledge-base keys must be open to every agent
 
 6.7 checked a secret's `allowedAgents` grant only when an agent was deployed. It is now checked again

@@ -301,7 +301,7 @@ reviewer, as a decider in the decision facts and as the actor in the autonomy st
 removes the `userId` from the decision facts of their conversations (the rows stay — they hold no content, and keep the
 analytics correct). Export includes their samples and decision rows; another person named in a row (the owner of a
 conversation they decided in) is masked. A decision, review or autonomy action taken through a channel records the
-person in the channel's form — `mcp:<userId>`, or `slack:<slackUserId>` for a Slack user `slack:<team>:<slackUserId>` —
+person in the channel's form — `mcp:<userId>`, or `slack:<slackUserId>` for a Slack user `slack:<team>:<slackUserId>` whose workspace was not recorded —
 and erasure and export cover those forms too; each form is replaced by its own keyed pseudonym, the one a rebuild writes
 for it.
 

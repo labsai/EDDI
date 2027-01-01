@@ -38,8 +38,9 @@ import java.util.function.UnaryOperator;
  * its pause. If delivery fails the adapter deletes the record, so a later retry
  * is not suppressed.</li>
  * <li><b>Accepting a decision</b> — {@link #checkCard}: after the adapter has
- * verified who clicked (its own approver list, fail closed), the click must
- * carry a card id, match a card this integration recorded for the subject, the
+ * verified who clicked (its own approver list, fail closed, and only where
+ * {@link ChannelApproverAuthority} lets that list decide), the click must carry
+ * a card id, match a card this integration recorded for the subject, the
  * subject must be paused now, and that pause must be the one the card was
  * posted for. Only {@link CardCheck#accepted()} may resume anything, and the
  * resulting {@link CardCheck#pauseId()} goes into the decision
@@ -195,6 +196,11 @@ public final class ChatHitlNotices {
         NONE,
         /** No approver is configured: a notification only, by design. */
         NO_APPROVERS,
+        /**
+         * The approver list may not decide for this agent or group; see
+         * {@link ChannelApproverAuthority}.
+         */
+        NOT_ENTITLED,
         /** The integration name cannot be carried in an action. */
         UNBINDABLE_INTEGRATION,
         /**
@@ -255,6 +261,23 @@ public final class ChatHitlNotices {
      */
     public static CardPlan planApprovalCard(String approvalTarget, boolean approversConfigured, boolean integrationBindable,
                                             ConversationMemorySnapshot bookmark, CardRecorder recorder) {
+        return planApprovalCard(approvalTarget, approversConfigured, true, integrationBindable, bookmark, recorder);
+    }
+
+    /**
+     * {@link #planApprovalCard(String, boolean, boolean, ConversationMemorySnapshot, CardRecorder)}
+     * for an integration whose approver list is checked first.
+     *
+     * @param approversEntitled
+     *            whether that list may decide here
+     *            ({@link ChannelApproverAuthority}); the card says so when it may
+     *            not. It is recorded all the same, so the pause gets one card
+     */
+    public static CardPlan planApprovalCard(String approvalTarget, boolean approversListed, boolean approversEntitled,
+                                            boolean integrationBindable, ConversationMemorySnapshot bookmark, CardRecorder recorder) {
+        boolean approversConfigured = approversListed && approversEntitled;
+        NoActionsReason withoutApprovers = approversListed ? NoActionsReason.NOT_ENTITLED : NoActionsReason.NO_APPROVERS;
+        String withoutApproversNote = approversListed ? ChannelApproverAuthority.NOT_ENTITLED_NOTE : null;
         String reason = bookmark != null ? bookmark.getHitlPauseReason() : null;
         String timeout = timeoutInfo(bookmark);
         String cardId = newCardId();
@@ -270,8 +293,8 @@ public final class ChatHitlNotices {
             // A card that does not know its pause could approve a later one: no actions,
             // no record. The user's next message in the thread posts a card for the real
             // pause.
-            return new CardPlan(CardOutcome.POST, false, approversConfigured ? NoActionsReason.UNKNOWN_PAUSE : NoActionsReason.NO_APPROVERS,
-                    false, cardId, pauseEpoch, approversConfigured ? UNKNOWN_PAUSE_NOTE : null, reason, timeout);
+            return new CardPlan(CardOutcome.POST, false, approversConfigured ? NoActionsReason.UNKNOWN_PAUSE : withoutApprovers, false,
+                    cardId, pauseEpoch, approversConfigured ? UNKNOWN_PAUSE_NOTE : withoutApproversNote, reason, timeout);
         }
         boolean recorded;
         try {
@@ -284,8 +307,8 @@ public final class ChatHitlNotices {
             // Fail closed: without a record no decision on this card could be accepted.
             return new CardPlan(CardOutcome.POST, false, NoActionsReason.RECORD_FAILED, false, cardId, pauseEpoch, null, reason, timeout);
         }
-        return new CardPlan(CardOutcome.POST, approversConfigured, approversConfigured ? NoActionsReason.NONE : NoActionsReason.NO_APPROVERS,
-                recorded, cardId, pauseEpoch, null, reason, timeout);
+        return new CardPlan(CardOutcome.POST, approversConfigured, approversConfigured ? NoActionsReason.NONE : withoutApprovers, recorded,
+                cardId, pauseEpoch, approversConfigured ? null : withoutApproversNote, reason, timeout);
     }
 
     // ─── Accepting a decision ───────────────────────────────────────────────

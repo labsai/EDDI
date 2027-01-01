@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChannelApproverAuthority;
 import ai.labs.eddi.integrations.slack.hitl.InMemorySlackApprovalRecordStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.integrations.channels.ObserveGate;
@@ -232,6 +233,30 @@ class SlackEventHandlerTest {
     }
 
     // ─── notifyApprovers idempotency (HITL / F12) ───
+
+    @Test
+    @DisplayName("an integration whose approver list may not decide for the agent gets a card without buttons that says so")
+    void notifyApprovers_notEntitled_noButtons() {
+        var slackApi = mock(SlackWebApiClient.class);
+        var handler = newHandler(slackApi);
+        var resolved = resolvedWithApprovalChannel();
+        handler.approverAuthority = mock(ChannelApproverAuthority.class);
+        var first = bookmarkPausedAt(Instant.ofEpochMilli(1_000L));
+        first.setAgentVersion(3);
+        var second = bookmarkPausedAt(Instant.ofEpochMilli(2_000L));
+        second.setAgentVersion(4);
+        when(handler.approverAuthority.mayDecideForAgent(resolved.integration(), "agent-1", 4)).thenReturn(true);
+
+        handler.notifyApprovers(resolved, "conv-1", "agent-1", first);
+        handler.notifyApprovers(resolved, "conv-1", "agent-1", second);
+
+        var blocks = ArgumentCaptor.forClass(List.class);
+        verify(slackApi, times(2)).postBlocksMessage(anyString(), eq("C_APPROVAL"), any(), blocks.capture(), anyString());
+        String refused = blocks.getAllValues().get(0).toString();
+        assertFalse(refused.contains("type=actions"), refused);
+        assertTrue(refused.contains(ChannelApproverAuthority.NOT_ENTITLED_NOTE), refused);
+        assertTrue(blocks.getAllValues().get(1).toString().contains("type=actions"));
+    }
 
     /**
      * F12(a): two DISTINCT pauses on the same conversation (different hitlPausedAt)
