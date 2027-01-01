@@ -41,11 +41,13 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.secrets.LiteralCredentialGuard;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.ReferenceScanner;
 import ai.labs.eddi.secrets.model.SecretReference;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -205,6 +207,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Refuses a literal credential whose target an editor can re-point through a
+     * global variable. Field-injected like the allow-list above; null in
+     * direct-construction tests.
+     */
+    @Inject
+    LiteralCredentialGuard literalCredentialGuard;
 
     /**
      * Which variables an agent with a personal knowledge base names. Field-injected
@@ -1111,7 +1121,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
                     requestRedactor.redactHeaders(headers, built.connectionOwnedHeaders()),
                     body == null ? null : body.toString(),
                     !canExecuteDivergeFromResolve(call),
-                    built.request().getDefaultUserAgent()).withoutResolvedSecrets(built.resolvedSecrets());
+                    built.request().getDefaultUserAgent()).withoutResolvedSecrets(built.resolvedSecrets())
+                    .withoutConfiguredLiterals(configuredLiterals(targetServerUrl, call.getRequest()));
         } catch (ConfigReferenceRefusedException refused) {
             // Passed through as itself, unlike every other failure here, because it is
             // the one resolve() failure that is both deterministic and safe to read:
@@ -1965,6 +1976,11 @@ public class ApiCallExecutor implements IApiCallExecutor {
         return path.startsWith("http") ? path : (targetServerUrl == null ? "" : targetServerUrl) + path;
     }
 
+    private static ConfigSecretRedactor.RequestLiterals configuredLiterals(String targetServerUrl, Request request) {
+        return ConfigSecretRedactor.requestLiterals(targetDestination(targetServerUrl, request.getPath()), request.getHeaders(),
+                request.getQueryParams(), request.getBody());
+    }
+
     private BuiltRequest buildRequest(String targetServerUrl, ApiCall call, Map<String, Object> templateDataObjects, IConversationMemory memory,
                                       Map<String, Property> conversationProperties, Function<String, Context> secretContext,
                                       ResolvedSecrets resolvedSecrets, ToolArgumentBodyEscaper.Guard guard, boolean preview)
@@ -1973,6 +1989,13 @@ public class ApiCallExecutor implements IApiCallExecutor {
         Request requestConfig = call.getRequest();
         var targetDestination = targetDestination(targetServerUrl, requestConfig.getPath().trim());
         rejectTemplatedAuthority(targetDestination);
+        // A literal the configuration read hides is redacted wherever the request is
+        // recorded, and from a response that echoes it, like a resolved secret.
+        var configuredLiterals = configuredLiterals(targetServerUrl, requestConfig);
+        resolvedSecrets.addAll(configuredLiterals.values());
+        if (literalCredentialGuard != null && !configuredLiterals.values().isEmpty()) {
+            literalCredentialGuard.requireFixedTarget(targetDestination, "API call '" + call.getName() + "'");
+        }
         // The only host a ${context:…} header may go to: the configuration's own
         // target, with deployment-wide variables (never conversation data) applied.
         String configuredTarget = targetServerUrl.contains("${vars:") ? globalVariableResolver.resolveValue(targetServerUrl) : targetServerUrl;

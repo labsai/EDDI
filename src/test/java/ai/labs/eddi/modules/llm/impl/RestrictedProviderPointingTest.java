@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import java.util.List;
 import java.util.ArrayList;
+import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -34,11 +35,13 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
+import ai.labs.eddi.secrets.LiteralCredentialGuard;
 import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.model.chat.ChatModel;
 import jakarta.inject.Provider;
@@ -54,6 +57,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -155,6 +159,41 @@ class RestrictedProviderPointingTest {
         assertNotNull(registry.getOrCreate("bedrock", Map.of("modelId", "anthropic.claude"), AGENT));
         assertNotNull(registry.getOrCreate("bedrock", Map.of("modelId", "anthropic.claude", "temperature", "${vars:heat}"), AGENT));
         assertNotNull(registry.getOrCreate("openai", Map.of("modelName", "${vars:model}"), AGENT));
+    }
+
+    @Test
+    @DisplayName("any provider: a plaintext key whose endpoint an editor's variable decides is refused, on the text as configured")
+    void literalCredentialBesideASteeredEndpoint() {
+        registry.literalCredentialGuard = new LiteralCredentialGuard(true, workspaces);
+        String literal = "LITERAL-PARTNER-KEY-0123456789";
+
+        var refusal = assertThrows(RestrictedProviderPointing.SteerableException.class,
+                () -> registry.requireNotSteeredByTemplate("openai", Map.of("apiKey", literal, "baseUrl", "${vars:llm}")));
+        assertTrue(refusal.getMessage().contains("baseUrl"), refusal.getMessage());
+        assertFalse(refusal.getMessage().contains(literal), refusal.getMessage());
+
+        assertDoesNotThrow(() -> registry.requireNotSteeredByTemplate("openai", Map.of("apiKey", "${vault:k}", "baseUrl", "${vars:llm}")));
+        assertDoesNotThrow(() -> registry.requireNotSteeredByTemplate("openai", Map.of("apiKey", literal, "modelName", "${vars:model}")));
+    }
+
+    @Test
+    @DisplayName("a knowledge base's embedding model and vector store are held to the same rule, before anything is expanded")
+    void knowledgeBase() {
+        var guard = new LiteralCredentialGuard(true, workspaces);
+        var config = new RagConfiguration();
+        config.setEmbeddingProvider("openai");
+        config.setEmbeddingParameters(Map.of("apiKey", "LITERAL-PARTNER-KEY-0123456789", "baseUrl", "${vars:llm}"));
+        config.setStoreType("qdrant");
+        config.setStoreParameters(Map.of("apiKey", "LITERAL-PARTNER-KEY-0123456789", "host", "${vars:db}"));
+        var models = new EmbeddingModelFactory(variables, mock(SecretResolver.class));
+        models.literalCredentialGuard = guard;
+        var stores = new EmbeddingStoreFactory(variables, mock(SecretResolver.class));
+        stores.literalCredentialGuard = guard;
+
+        assertThrows(LiteralCredentialGuard.SteeredDestinationException.class,
+                () -> models.getOrCreate(config, EmbeddingInputType.DOCUMENT, AGENT));
+        assertThrows(LiteralCredentialGuard.SteeredDestinationException.class, () -> stores.build("kb1", config, AGENT));
+        verify(variables, never()).resolveAll(any());
     }
 
     @Test

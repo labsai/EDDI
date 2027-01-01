@@ -98,6 +98,8 @@ This ordering is important: a **variable's value** can be a `${vault:x}` (or `${
 
 Because a variable can point at a secret, **only an `eddi-admin` may store a variable whose value contains a `${vault:...}`, `${eddivault:...}` or `${connection:...}` reference**; an editor's `PUT` answers `403`. Otherwise an editor could redirect a deployed agent's credentials past the deploy-time grant check.
 
+**A destination read from a variable needs a credential from the vault.** With `authorization.enabled=true` and workspaces off, every editor can change a variable, so a configuration that pairs a *plaintext* credential with a host, endpoint or provider from `${vars:…}` is refused when the request or model is built. See [Security](security.md#editors-never-read-a-plaintext-credential-back).
+
 > **⚠️ Nesting is not supported.** `${vars:${vault:x}}` and `${vault:${vars:x}}` will NOT work. Each resolution layer operates independently on the fully-resolved output of the previous layer.
 
 ### Assembled references are refused

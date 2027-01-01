@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import com.fasterxml.jackson.annotation.JsonIgnoreType;
 
@@ -262,6 +263,22 @@ public record ResolvedRequest(
         return new ResolvedRequest(method, RequestRedactor.redactResolvedSecrets(uri, resolvedSecrets), queryParams == null ? null : shownQuery,
                 headers == null ? null : shownHeaders, RequestRedactor.redactResolvedSecrets(body, resolvedSecrets), fingerprint,
                 defaultUserAgent);
+    }
+
+    /**
+     * This request with the configured literals that are hidden by position — the
+     * query parameters and body fields whose literal the configuration read hides —
+     * replaced in what is displayed; the fingerprint is kept. Only the configured
+     * names: an approver still sees a {@code key} or {@code token} that the call
+     * took from its arguments.
+     */
+    public ResolvedRequest withoutConfiguredLiterals(ConfigSecretRedactor.RequestLiterals literals) {
+        var shownQuery = queryParams == null ? null : new LinkedHashMap<>(queryParams);
+        if (shownQuery != null) {
+            shownQuery.replaceAll((name, value) -> literals.queryNames().contains(name) ? RequestRedactor.REDACTED : value);
+        }
+        return new ResolvedRequest(method, ConfigSecretRedactor.hideQueryValues(uri, literals.queryNames()), shownQuery, headers,
+                ConfigSecretRedactor.hideBodyFields(body, literals.bodyFields()), fingerprint, defaultUserAgent);
     }
 
     /** Whether this request was pinned to a fingerprint at gate time. */

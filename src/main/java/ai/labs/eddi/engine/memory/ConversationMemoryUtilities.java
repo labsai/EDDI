@@ -497,7 +497,10 @@ public class ConversationMemoryUtilities {
             String masked = SecretRedactionFilter.maskCredentialValue(asText);
             return masked.equals(asText) ? value : masked;
         }
-        if (value instanceof Map<?, ?> map) {
+        if (value instanceof Map<?, ?> stored) {
+            // A record written before the request redactor knew the configuration read's
+            // names holds a configured ?key= or "pwd" literal in full.
+            Map<?, ?> map = ConfigSecretRedactor.isRecordedRequest(stored) ? ConfigSecretRedactor.redactRecordedRequest(stored) : stored;
             var redacted = new LinkedHashMap<Object, Object>();
             for (var entry : map.entrySet()) {
                 boolean credentialKey = underCredentialKey
@@ -1086,8 +1089,64 @@ public class ConversationMemoryUtilities {
         redactRevisionCandidateTranscripts(snapshot.getConversationSteps());
         redactRevisionCandidateTranscripts(snapshot.getRedoCache());
         stripFileNumbering(snapshot);
+        redactRecordedRequests(snapshot);
         return snapshot;
     }
+
+    /**
+     * The request records of every httpcall, as the executor would record them
+     * today: one stored by an earlier release can hold a configured literal the
+     * configuration read hides, and the raw read returns the document as stored.
+     */
+    private static void redactRecordedRequests(ConversationMemorySnapshot snapshot) {
+        if (snapshot.getConversationOutputs() != null) {
+            for (var output : snapshot.getConversationOutputs()) {
+                if (output != null && output.get(HTTP_CALLS) instanceof Map<?, ?> calls) {
+                    var shown = new LinkedHashMap<Object, Object>();
+                    calls.forEach((name, value) -> shown.put(name, recordedRequestForRead(value)));
+                    output.put(HTTP_CALLS, shown);
+                }
+            }
+        }
+        redactRecordedRequests(snapshot.getConversationSteps());
+        redactRecordedRequests(snapshot.getRedoCache());
+    }
+
+    private static void redactRecordedRequests(Collection<ConversationStepSnapshot> steps) {
+        if (steps == null) {
+            return;
+        }
+        for (var step : steps) {
+            if (step == null || step.getWorkflows() == null) {
+                continue;
+            }
+            for (var workflow : step.getWorkflows()) {
+                if (workflow == null || workflow.getLifecycleTasks() == null) {
+                    continue;
+                }
+                for (var result : workflow.getLifecycleTasks()) {
+                    if (result == null || result.getKey() == null || !result.getKey().startsWith(HTTP_CALLS + ":")) {
+                        continue;
+                    }
+                    result.setResult(recordedRequestForRead(result.getResult()));
+                    if (result.getPossibleResults() != null) {
+                        var shown = new ArrayList<Object>(result.getPossibleResults().size());
+                        for (Object possible : result.getPossibleResults()) {
+                            shown.add(recordedRequestForRead(possible));
+                        }
+                        result.setPossibleResults(shown);
+                    }
+                }
+            }
+        }
+    }
+
+    private static Object recordedRequestForRead(Object value) {
+        return ConfigSecretRedactor.isRecordedRequest(value) ? ConfigSecretRedactor.redactRecordedRequest((Map<?, ?>) value) : value;
+    }
+
+    /** Output key and step-key prefix of what httpcalls store. */
+    private static final String HTTP_CALLS = "httpCalls";
 
     /**
      * Fields of a persisted {@link HitlRevisionCandidate} that carry frozen model

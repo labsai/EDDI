@@ -954,6 +954,22 @@ value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.c
 *Affects scripts that call `PUT /administration/model-prices`.* A request with a field missing is refused with `400`.
 Read the catalog with `GET`, change it and send all of it back.
 
+### A plaintext credential beside a `${vars:…}` host is refused
+
+*Affects deployments with `authorization.enabled=true` and workspaces off.* Any editor can change a global variable, and
+with it the host a stored credential is sent to. An httpcall, LLM task, cascade step, judge or knowledge base that holds
+a plaintext credential and takes its host, endpoint or provider from a `${vars:…}` therefore no longer runs; the error
+names the field. Move the credential into the vault with `allowedHosts`, or write the host literally. See
+[Security](security.md#editors-never-read-a-plaintext-credential-back).
+
+### Credentials written literally into an httpcall: rotate those that conversations recorded
+
+Until 6.8 the request record of a conversation held some literals the configuration read hides: a query parameter named
+`key`, `accessKey`, `appKey`, `licenseKey`, `clientKey`, `signingKey` or `subscription-key`, a `pwd`, `passwd`, `passphrase`
+or `credential` field of a JSON body, and any body credential shorter than 8 characters. Anyone who chatted with the agent
+could read them from their own conversation. Reads hide them now, in old conversations too, but the stored documents are
+not rewritten. If you have such a literal, move it into the vault and rotate it.
+
 ### Deployment files, installer and Helm chart
 
 | If you run | Do this |
