@@ -961,6 +961,7 @@ Read the catalog with `GET`, change it and send all of it back.
 | An install made by `install.ps1` or `install.sh` | Run the current installer once with `-RepairPermissions -EddiDir <folder>` (PowerShell) or `--repair-permissions` (bash); `eddi update` does not do it. See [Security](security.md) |
 | The Keycloak overlay | Back up the Keycloak volume, then update: Keycloak moves from 26.8.2 to 26.8.4 |
 | Helm with `keycloak.enabled` and your own `keycloak.image` | Update `tag` and `digest` together; the digest wins |
+| Helm with `ingress.className: nginx` and a request body limit of your own in the ingress-nginx controller's ConfigMap | Set `ingress.proxyBodySize` to your limit, or to `""` to keep the ConfigMap's. Otherwise the chart now puts EDDI's 60 MB on the Ingress (more when large uploads are on), which replaces yours whether it is higher or lower. A `proxy-body-size` annotation you already set under `ingress.annotations` still wins, and then there is nothing to do |
 | Helm with `eddi.datastore.externalJdbcUsername` or `externalJdbcPassword` | Write the plain value. One pre-escaped for the old file (a doubled backslash, or two dollar signs before a brace) is escaped again and the login fails |
 | The monitoring overlay | Grafana moves from 11 to 13.4.1. Back up its volume first if you keep your own dashboards |
 | The Open WebUI demo | Open WebUI moves from 0.6.5 to 0.14.3. Back up its volume first if you want to go back |
