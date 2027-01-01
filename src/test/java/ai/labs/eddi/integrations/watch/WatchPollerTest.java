@@ -293,6 +293,53 @@ class WatchPollerTest {
     }
 
     @Test
+    @DisplayName("a changed url stays a new baseline when its first read fails")
+    void changedUrlWhoseFirstReadFails() throws Exception {
+        settings(settings(null, null, "LATEST", null, null));
+        feed(item("old"));
+        poll();
+        var changed = new WatchSettings(900, List.of(new WatchSettings.Source("src", null, URL + "?v=2", null, null)), null, null,
+                "LATEST", null, null, null);
+        settings(changed);
+        result(new FeedFetchResult.Failed(FeedFetchResult.Kind.HTTP_ERROR, 500, null, "HTTP 500"));
+        poll();
+        feed(item("other-1"), item("other-2"));
+        clock.now = clock.now.plus(Duration.ofHours(1));
+
+        poll();
+
+        verify(dispatcher, times(1)).startAgentTurn(any());
+        assertEquals(State.BASELINE, row("other-1").state());
+        assertEquals(State.BASELINE, row("other-2").state());
+        // Recorded once: what comes later is news again.
+        feed(item("later"), item("other-1"));
+        poll();
+        assertEquals(State.DELIVERED, row("later").state());
+    }
+
+    @Test
+    @DisplayName("a waiting item that changes so that the filter excludes it is not delivered")
+    void waitingItemNowExcluded() throws Exception {
+        var filter = new WatchSettings.Filter(null, List.of("quiz"), null);
+        var oneADay = new WatchSettings.Limits(null, 1, null);
+        settings(settings(filter, null, null, new WatchSettings.DeliveryOptions("PER_ITEM", null), oneADay));
+        baselined();
+        feed(item("first"), item("second"), item("old"));
+        poll();
+        String waiting = row("first").state() == State.PENDING ? "first" : "second";
+        assertEquals(State.PENDING, row(waiting).state());
+        String delivered = waiting.equals("first") ? "second" : "first";
+
+        feed(item(waiting, "Now a quiz", "h2"), item(delivered), item("old"));
+        poll();
+        clock.now = clock.now.plus(Duration.ofDays(1));
+        poll();
+
+        assertEquals(State.FILTERED, row(waiting).state());
+        verify(dispatcher, times(1)).startAgentTurn(any());
+    }
+
+    @Test
     @DisplayName("include, exclude and age filters keep items out, and editing the filter does not bring them back")
     void filters() throws Exception {
         settings(settings(new WatchSettings.Filter(List.of("budget"), List.of("quiz"), 48), null, null, null, null));

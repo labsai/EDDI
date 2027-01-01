@@ -202,6 +202,17 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
     @Override
     public MarkResult acceptChange(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
                                    Instant now) {
+        return accept(integrationId, sourceId, itemKey, expectedHash, newHash, payload, now, false);
+    }
+
+    @Override
+    public MarkResult excludeChange(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
+                                    Instant now) {
+        return accept(integrationId, sourceId, itemKey, expectedHash, newHash, payload, now, true);
+    }
+
+    private MarkResult accept(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
+                              Instant now, boolean excluded) {
         String where = " WHERE integration_id = ? AND source_id = ? AND item_key = ?";
         String key = IWatchItemLedger.itemKey(itemKey);
         try (Connection connection = connection()) {
@@ -223,8 +234,14 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
                         return MarkResult.STALE;
                     }
                 }
-                Payload kept = state == State.BASELINE || state == State.FILTERED ? payload.stripped() : payload;
-                String sql = "UPDATE " + TABLE + " SET content_hash = ?, " + SET_PAYLOAD + ", last_seen_at = GREATEST(last_seen_at, ?)" + where;
+                if (excluded && state == State.CLAIMED) {
+                    connection.rollback();
+                    return MarkResult.BUSY;
+                }
+                boolean leaves = excluded && state == State.PENDING;
+                Payload kept = leaves || state == State.BASELINE || state == State.FILTERED ? payload.stripped() : payload;
+                String sql = "UPDATE " + TABLE + " SET content_hash = ?, " + SET_PAYLOAD + ", last_seen_at = GREATEST(last_seen_at, ?)"
+                        + (leaves ? ", state = 'FILTERED', delivery_id = NULL, next_attempt_at = NULL, last_error = NULL" : "") + where;
                 try (PreparedStatement update = connection.prepareStatement(sql)) {
                     int i = 1;
                     update.setString(i++, WatchText.cap(newHash, MAX_HASH));

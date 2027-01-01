@@ -184,7 +184,9 @@ public interface IWatchItemLedger {
          */
         QUEUED_AFTER_DELIVERY,
         /** The stored hash is not the expected one; nothing changed. */
-        STALE, NOT_FOUND
+        STALE, NOT_FOUND,
+        /** The row is claimed: it was left as it is, to be looked at again. */
+        BUSY
     }
 
     /** A position in {@link #page}; opaque to clients. */
@@ -271,6 +273,18 @@ public interface IWatchItemLedger {
      */
     MarkResult acceptChange(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
                             Instant now);
+
+    /**
+     * {@link #acceptChange} for content the watch's filter refuses: a pending row
+     * leaves the queue as {@code FILTERED}, so that the refused content is never
+     * delivered. A claimed row is not touched, hash included: its delivery goes on
+     * with the content it was claimed with, and the next read finds the change
+     * again.
+     *
+     * @return {@code UPDATED}, {@code BUSY}, {@code STALE} or {@code NOT_FOUND}
+     */
+    MarkResult excludeChange(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
+                             Instant now);
 
     /**
      * Moves {@code lastSeenAt} of the known keys forward to {@code seenAt} (never

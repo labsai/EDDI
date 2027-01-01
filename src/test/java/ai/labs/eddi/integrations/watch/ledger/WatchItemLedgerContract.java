@@ -562,6 +562,33 @@ interface WatchItemLedgerContract {
         assertEquals(State.DELIVERED, row("a").state());
     }
 
+    @Test
+    @DisplayName("refused content takes a waiting row out of the queue and leaves a claimed row alone")
+    default void excludeChange() {
+        ledger().insertIfAbsent(List.of(item("src", "base", State.BASELINE, T0), item("src", "held", State.PENDING, T0.plusSeconds(1))));
+        Delivery held = claim(1, T0.plusSeconds(5));
+        ledger().insertIfAbsent(List.of(item("src", "waiting", State.PENDING, T0.plusSeconds(2))));
+
+        assertEquals(MarkResult.UPDATED,
+                ledger().excludeChange("int-1", "src", "waiting", "h1", "h2", payload("bad"), T0.plusSeconds(10)));
+        assertEquals(State.FILTERED, row("waiting").state());
+        assertEquals("h2", row("waiting").contentHash());
+        assertNull(row("waiting").payload().summary());
+        assertNull(row("waiting").nextAttemptAt());
+        assertTrue(ledger().claim("int-1", 10, T0.plusSeconds(11), LEASE).isEmpty());
+
+        assertEquals(MarkResult.BUSY, ledger().excludeChange("int-1", "src", "held", "h1", "h2", payload("bad"), T0.plusSeconds(10)));
+        assertEquals("h1", row("held").contentHash());
+        assertEquals("held", row("held").payload().title());
+        assertEquals(State.CLAIMED, row("held").state());
+        assertEquals(1, ledger().complete("int-1", held.claimToken(), RESULT, T0.plusSeconds(12)));
+
+        assertEquals(MarkResult.UPDATED, ledger().excludeChange("int-1", "src", "base", "h1", "h2", payload("bad"), T0));
+        assertEquals(State.BASELINE, row("base").state());
+        assertEquals(MarkResult.STALE, ledger().excludeChange("int-1", "src", "base", "h1", "h3", payload("x"), T0));
+        assertEquals(MarkResult.NOT_FOUND, ledger().excludeChange("int-1", "src", "nope", "h1", "h3", payload("x"), T0));
+    }
+
     private static List<Delivery> race(ExecutorService pool, IWatchItemLedger[] nodes, int calls, int max) throws Exception {
         List<Callable<Optional<Delivery>>> tasks = new ArrayList<>();
         for (int i = 0; i < calls; i++) {

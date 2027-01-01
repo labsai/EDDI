@@ -60,10 +60,14 @@ public interface IWatchStateStore {
      *            the last poll that found no item it already knew, or null
      * @param tdmReservation
      *            the source's text-and-data-mining reservation as read, or null
+     * @param newAddress
+     *            the address was changed and its feed has not been recorded yet:
+     *            that first recording only baselines, however many reads fail
+     *            before it
      */
     record SourceState(String integrationId, String sourceId, String sourceUrl, String etag, String lastModified, Instant baselinedAt,
             Instant lastListedAt, Instant lastPolledAt, int failures, Instant backoffUntil, String lastError, boolean stopped, Instant possibleGapAt,
-            String tdmReservation) {
+            String tdmReservation, boolean newAddress) {
 
         public SourceState {
             if (integrationId == null || sourceId == null) {
@@ -83,7 +87,7 @@ public interface IWatchStateStore {
 
         /** A source never polled. */
         public static SourceState initial(String integrationId, String sourceId, String sourceUrl) {
-            return new SourceState(integrationId, sourceId, sourceUrl, null, null, null, null, null, 0, null, null, false, null, null);
+            return new SourceState(integrationId, sourceId, sourceUrl, null, null, null, null, null, 0, null, null, false, null, null, false);
         }
     }
 

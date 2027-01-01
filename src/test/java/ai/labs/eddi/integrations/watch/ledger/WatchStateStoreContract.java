@@ -49,7 +49,7 @@ interface WatchStateStoreContract {
     default void sourceRoundTrip() {
         assertTrue(store().readSource("int-1", "a").isEmpty());
         SourceState full = new SourceState("int-1", "b", "https://example.org/feed", "\"etag\"", "Mon, 28 Dec 2026 09:00:00 GMT", NOW, NOW, NOW,
-                3, NOW.plusSeconds(60), "http 500", true, NOW, "reserved");
+                3, NOW.plusSeconds(60), "http 500", true, NOW, "reserved", true);
         store().saveSource(full);
         store().saveSource(SourceState.initial("int-1", "a", "https://example.org/a"));
         store().saveSource(SourceState.initial("int-2", "a", "https://example.org/a"));

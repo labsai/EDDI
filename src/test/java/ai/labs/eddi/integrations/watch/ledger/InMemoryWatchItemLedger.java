@@ -151,6 +151,25 @@ public class InMemoryWatchItemLedger implements IWatchItemLedger {
     }
 
     @Override
+    public synchronized MarkResult excludeChange(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash,
+                                                 Payload payload, Instant now) {
+        Key key = key(integrationId, sourceId, itemKey);
+        WatchItem r = rows.get(key);
+        if (r != null && Objects.equals(r.contentHash(), expectedHash)) {
+            if (r.state() == State.CLAIMED) {
+                return MarkResult.BUSY;
+            }
+            if (r.state() == State.PENDING) {
+                rows.put(key, seen(new WatchItem(r.integrationId(), r.sourceId(), r.itemKey(), newHash, r.change(), payload.stripped(),
+                        State.FILTERED, null, null, null, r.conversationId(), r.groupConversationId(), r.taskId(), r.attempts(), null, null,
+                        r.firstSeenAt(), r.lastSeenAt()), millis(now)));
+                return MarkResult.UPDATED;
+            }
+        }
+        return acceptChange(integrationId, sourceId, itemKey, expectedHash, newHash, payload, now);
+    }
+
+    @Override
     public synchronized long touch(String integrationId, String sourceId, Collection<String> itemKeys, Instant seenAt) {
         long found = 0;
         for (Key key : itemKeys.stream().map(k -> key(integrationId, sourceId, k)).distinct().toList()) {

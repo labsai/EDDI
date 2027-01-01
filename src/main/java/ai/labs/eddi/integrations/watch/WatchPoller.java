@@ -207,7 +207,9 @@ public class WatchPoller {
         String url = source.url().strip();
         SourceState previous = states.get(source.id());
         boolean urlChanged = previous != null && !url.equals(previous.sourceUrl());
-        SourceState state = previous == null || urlChanged ? SourceState.initial(integrationId, source.id(), url) : previous;
+        SourceState state = urlChanged
+                ? new SourceState(integrationId, source.id(), url, null, null, null, null, null, 0, null, null, false, null, null, true)
+                : previous == null ? SourceState.initial(integrationId, source.id(), url) : previous;
         Instant now = clock.instant();
         if (state.stopped() || state.backoffUntil() != null && state.backoffUntil().isAfter(now)) {
             return null;
@@ -219,9 +221,10 @@ public class WatchPoller {
         SourceState next = switch (result) {
             case FeedFetchResult.NotModified unchanged -> new SourceState(integrationId, source.id(), url, state.etag(), state.lastModified(),
                     state.baselinedAt(), state.lastListedAt(), clock.instant(), 0, null, null, false, state.possibleGapAt(),
-                    unchanged.tdmReservation() == TdmReservation.UNKNOWN ? state.tdmReservation() : unchanged.tdmReservation().name());
+                    unchanged.tdmReservation() == TdmReservation.UNKNOWN ? state.tdmReservation() : unchanged.tdmReservation().name(),
+                    state.newAddress());
             case FeedFetchResult.Failed failure -> failed(settings, state, failure);
-            case FeedFetchResult.Fetched fetched -> record(integrationId, settings, source, state, fetched, urlChanged);
+            case FeedFetchResult.Fetched fetched -> record(integrationId, settings, source, state, fetched);
         };
         stateStore.saveSource(next);
         if (next.stopped() && !state.stopped()) {
@@ -258,11 +261,11 @@ public class WatchPoller {
                 : failure.kind().name().toLowerCase(Locale.ROOT) + ": " + failure.reason();
         return new SourceState(state.integrationId(), state.sourceId(), state.sourceUrl(), state.etag(), state.lastModified(),
                 state.baselinedAt(), state.lastListedAt(), now, failures, gone ? null : now.plus(wait), reason, gone,
-                state.possibleGapAt(), state.tdmReservation());
+                state.possibleGapAt(), state.tdmReservation(), state.newAddress());
     }
 
     private SourceState record(String integrationId, WatchSettings settings, WatchSettings.Source source, SourceState state,
-                               FeedFetchResult.Fetched fetched, boolean urlChanged) {
+                               FeedFetchResult.Fetched fetched) {
         String sourceId = source.id();
         List<FeedItem> items = fetched.feed().items();
         boolean firstRun = state.baselinedAt() == null;
@@ -275,7 +278,7 @@ public class WatchPoller {
         fresh.sort(Comparator.comparing((FeedItem i) -> i.publishedAt() == null ? Instant.EPOCH : i.publishedAt()).reversed());
         // A changed address is a new baseline and never delivers, whatever firstRun
         // says.
-        int latest = firstRun && !urlChanged && settings.latestOnFirstRun() ? settings.maxItems() : 0;
+        int latest = firstRun && !state.newAddress() && settings.latestOnFirstRun() ? settings.maxItems() : 0;
         List<State> decided = new ArrayList<>(fresh.size());
         for (FeedItem item : fresh) {
             boolean passes = WatchFilter.rejection(settings.effectiveFilter(), item, base) == null;
@@ -303,14 +306,20 @@ public class WatchPoller {
             }, 1);
         }
 
+        boolean busy = false;
         for (FeedItem item : items) {
             WatchItem row = known.get(item.itemKey());
             if (row == null || Objects.equals(row.contentHash(), item.contentHash())) {
                 continue;
             }
-            boolean deliver = !firstRun && settings.deliversChanges()
-                    && WatchFilter.rejection(settings.effectiveFilter(), item, base) == null;
-            if (deliver) {
+            String rejection = WatchFilter.rejection(settings.effectiveFilter(), item, base);
+            // Terms, not age: an item does not become unwanted by waiting.
+            if ("include".equals(rejection) || "exclude".equals(rejection)) {
+                busy |= ledger.excludeChange(integrationId, sourceId, item.itemKey(), row.contentHash(), item.contentHash(), payload(item),
+                        base) == MarkResult.BUSY;
+                continue;
+            }
+            if (!firstRun && settings.deliversChanges() && rejection == null) {
                 MarkResult result = ledger.markChanged(integrationId, sourceId, item.itemKey(), row.contentHash(), item.contentHash(),
                         payload(item), base);
                 if (result == MarkResult.UPDATED || result == MarkResult.QUEUED_AFTER_DELIVERY) {
@@ -330,9 +339,11 @@ public class WatchPoller {
         // lastSeenAt: retention reads both.
         Instant listedAt = fetched.feed().complete() ? base.minusMillis(fresh.size()) : state.lastListedAt();
         String warnings = fetched.feed().warnings().isEmpty() ? null : String.join("; ", fetched.feed().warnings());
-        return new SourceState(integrationId, sourceId, state.sourceUrl(), fetched.etag(), fetched.lastModified(),
+        // Without validators the next poll reads the feed again, and a change that had
+        // to leave a claimed row alone is seen again.
+        return new SourceState(integrationId, sourceId, state.sourceUrl(), busy ? null : fetched.etag(), busy ? null : fetched.lastModified(),
                 firstRun ? base : state.baselinedAt(), listedAt, base, 0, null, warnings, false, gap ? base : state.possibleGapAt(),
-                fetched.tdmReservation().name());
+                fetched.tdmReservation().name(), false);
     }
 
     private void expire(String integrationId, WatchSettings settings, Map<String, SourceState> states) {

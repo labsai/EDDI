@@ -179,6 +179,24 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
         return rows.countDocuments(row) == 0 ? MarkResult.NOT_FOUND : MarkResult.STALE;
     }
 
+    @Override
+    public MarkResult excludeChange(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
+                                    Instant now) {
+        Bson expected = Filters.and(source(integrationId, sourceId), Filters.eq(F_KEY, IWatchItemLedger.itemKey(itemKey)),
+                Filters.eq(F_HASH, WatchText.cap(expectedHash, MAX_HASH)));
+        List<Bson> filtered = new ArrayList<>(payloadUpdates(payload.stripped()));
+        filtered.addAll(List.of(Updates.set(F_HASH, WatchText.cap(newHash, MAX_HASH)), Updates.max(F_LAST, date(now)),
+                Updates.set(F_STATE, State.FILTERED.name()), Updates.set(F_DELIVERY, null), Updates.set(F_NEXT, null),
+                Updates.set(F_ERROR, null)));
+        if (rows.updateOne(Filters.and(expected, state(State.PENDING)), Updates.combine(filtered)).getMatchedCount() == 1) {
+            return MarkResult.UPDATED;
+        }
+        if (rows.countDocuments(Filters.and(expected, state(State.CLAIMED))) > 0) {
+            return MarkResult.BUSY;
+        }
+        return acceptChange(integrationId, sourceId, itemKey, expectedHash, newHash, payload, now);
+    }
+
     /** {@code updates} plus: pending, due now, as a delivery of its own. */
     private static List<Bson> fresh(List<Bson> updates, Instant now) {
         List<Bson> result = new ArrayList<>(updates);

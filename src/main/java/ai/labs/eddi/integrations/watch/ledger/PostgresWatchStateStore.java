@@ -56,6 +56,7 @@ public class PostgresWatchStateStore implements IWatchStateStore {
                 stopped BOOLEAN NOT NULL DEFAULT FALSE,
                 possible_gap_at TIMESTAMPTZ,
                 tdm_reservation TEXT,
+                new_address BOOLEAN NOT NULL DEFAULT FALSE,
                 PRIMARY KEY (integration_id, source_id)
             )
             """, """
@@ -88,7 +89,8 @@ public class PostgresWatchStateStore implements IWatchStateStore {
             "CREATE INDEX IF NOT EXISTS idx_watch_costs_started ON watch_costs (started_at)"};
 
     private static final String COLUMNS = "integration_id, source_id, source_url, etag, last_modified, baselined_at, last_listed_at, "
-            + "last_polled_at, failures, backoff_until, last_error, stopped, possible_gap_at, tdm_reservation";
+            + "last_polled_at, failures, backoff_until, last_error, stopped, possible_gap_at, tdm_reservation, "
+            + "new_address";
 
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
@@ -144,7 +146,7 @@ public class PostgresWatchStateStore implements IWatchStateStore {
                             rows.getString("etag"), rows.getString("last_modified"), instant(rows.getTimestamp("baselined_at")),
                             instant(rows.getTimestamp("last_listed_at")), instant(rows.getTimestamp("last_polled_at")), rows.getInt("failures"),
                             instant(rows.getTimestamp("backoff_until")), rows.getString("last_error"), rows.getBoolean("stopped"),
-                            instant(rows.getTimestamp("possible_gap_at")), rows.getString("tdm_reservation")));
+                            instant(rows.getTimestamp("possible_gap_at")), rows.getString("tdm_reservation"), rows.getBoolean("new_address")));
                 }
             }
             return result;
@@ -155,12 +157,12 @@ public class PostgresWatchStateStore implements IWatchStateStore {
 
     @Override
     public void saveSource(SourceState state) {
-        String sql = "INSERT INTO " + SOURCES + " (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        String sql = "INSERT INTO " + SOURCES + " (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 + "ON CONFLICT (integration_id, source_id) DO UPDATE SET source_url = EXCLUDED.source_url, etag = EXCLUDED.etag, "
                 + "last_modified = EXCLUDED.last_modified, baselined_at = EXCLUDED.baselined_at, last_listed_at = EXCLUDED.last_listed_at, "
                 + "last_polled_at = EXCLUDED.last_polled_at, failures = EXCLUDED.failures, backoff_until = EXCLUDED.backoff_until, "
                 + "last_error = EXCLUDED.last_error, stopped = EXCLUDED.stopped, possible_gap_at = EXCLUDED.possible_gap_at, "
-                + "tdm_reservation = EXCLUDED.tdm_reservation";
+                + "tdm_reservation = EXCLUDED.tdm_reservation, new_address = EXCLUDED.new_address";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, state.integrationId());
             statement.setString(2, state.sourceId());
@@ -176,6 +178,7 @@ public class PostgresWatchStateStore implements IWatchStateStore {
             statement.setBoolean(12, state.stopped());
             statement.setTimestamp(13, timestamp(state.possibleGapAt()));
             statement.setString(14, state.tdmReservation());
+            statement.setBoolean(15, state.newAddress());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write the watch source state", e);

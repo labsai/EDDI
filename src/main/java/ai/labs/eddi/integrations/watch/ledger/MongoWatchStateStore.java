@@ -88,7 +88,8 @@ public class MongoWatchStateStore implements IWatchStateStore {
                 .append("baselinedAt", date(state.baselinedAt())).append("lastListedAt", date(state.lastListedAt()))
                 .append("lastPolledAt", date(state.lastPolledAt())).append("failures", state.failures())
                 .append("backoffUntil", date(state.backoffUntil())).append("lastError", state.lastError()).append("stopped", state.stopped())
-                .append("possibleGapAt", date(state.possibleGapAt())).append("tdmReservation", state.tdmReservation());
+                .append("possibleGapAt", date(state.possibleGapAt())).append("tdmReservation", state.tdmReservation())
+                .append("newAddress", state.newAddress());
         sources.replaceOne(source(state.integrationId(), state.sourceId()), document, new ReplaceOptions().upsert(true));
     }
 
@@ -236,7 +237,8 @@ public class MongoWatchStateStore implements IWatchStateStore {
                 document.getString("etag"), document.getString("lastModified"), instant(document.getDate("baselinedAt")),
                 instant(document.getDate("lastListedAt")), instant(document.getDate("lastPolledAt")), (int) number(document.get("failures")),
                 instant(document.getDate("backoffUntil")), document.getString("lastError"), Boolean.TRUE.equals(document.getBoolean("stopped")),
-                instant(document.getDate("possibleGapAt")), document.getString("tdmReservation"));
+                instant(document.getDate("possibleGapAt")), document.getString("tdmReservation"),
+                Boolean.TRUE.equals(document.getBoolean("newAddress")));
     }
 
     private static double number(Object value) {
