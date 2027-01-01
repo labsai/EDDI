@@ -1,6 +1,6 @@
 ## Attachment outages are server errors, and a summary names why a document was not read (2026-12-25)
 
-**Repo:** EDDI (`fix/document-outage-answers`)
+**Repo:** EDDI (`fix/document-outage-codes`)
 
 ### What changed and why
 

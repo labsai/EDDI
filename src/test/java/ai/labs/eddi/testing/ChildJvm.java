@@ -67,6 +67,10 @@ public final class ChildJvm {
             Files.writeString(argFile, "-cp\n" + quote(System.getProperty("java.class.path")) + "\n", StandardCharsets.UTF_8);
             List<String> command = new ArrayList<>();
             command.add(java.toString());
+            // Redirected to a file, both streams would use the platform's encoding (on
+            // Windows not UTF-8).
+            command.add("-Dstdout.encoding=UTF-8");
+            command.add("-Dstderr.encoding=UTF-8");
             command.addAll(jvmOptions);
             command.add("@" + argFile);
             command.add(mainClass.getName());
@@ -76,7 +80,7 @@ public final class ChildJvm {
                 if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                     process.destroyForcibly();
                     process.waitFor(10, TimeUnit.SECONDS);
-                    return new Result(-1, Files.readString(output, StandardCharsets.UTF_8), true);
+                    return new Result(-1, read(output), true);
                 }
             } catch (InterruptedException e) {
                 // Discarding the Process does not end the child: kill it, then let the
@@ -94,11 +98,19 @@ public final class ChildJvm {
                 Thread.currentThread().interrupt();
                 throw e;
             }
-            return new Result(process.exitValue(), Files.readString(output, StandardCharsets.UTF_8), false);
+            return new Result(process.exitValue(), read(output), false);
         } finally {
             Files.deleteIfExists(argFile);
             Files.deleteIfExists(output);
         }
+    }
+
+    /**
+     * Never throws on a byte that is not UTF-8 (a message of the JVM itself, or of
+     * a native library): the output must not hide how the child ended.
+     */
+    private static String read(Path output) throws IOException {
+        return new String(Files.readAllBytes(output), StandardCharsets.UTF_8);
     }
 
     /** In an argfile, a quoted token treats a backslash as an escape character. */
