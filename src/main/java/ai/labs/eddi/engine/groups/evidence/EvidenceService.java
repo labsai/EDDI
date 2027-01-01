@@ -527,9 +527,8 @@ public class EvidenceService {
 
     private HandoffResult fileCorrection(EvidenceSheet sheet, Claim before, Claim after, Actor actor, String targetGroupId,
                                          List<String> references, boolean stillReadable) {
-        // Opaque: the key is stored with the task in the receiving team's workspace,
-        // and
-        // a team that lost access must learn nothing about the sheet from it.
+        // Opaque: the receiving team stores the key with its task, and a team that
+        // lost access must learn nothing about the sheet from it.
         String dedupeKey = "evidence:" + sha256(sheet.getId() + ":" + after.id() + ":" + sheet.getVersion());
         String works = abbreviate(String.join("; ", references), 500);
         String subject;
