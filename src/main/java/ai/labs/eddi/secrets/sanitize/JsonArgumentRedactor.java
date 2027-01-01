@@ -13,14 +13,19 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.IntNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.BiPredicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Redacts a JSON document value by value, so that what a reader is shown has
@@ -107,6 +112,76 @@ public final class JsonArgumentRedactor {
             "(?:max|min|total|num|number|count|prompt|completion|input|output|cache|reasoning|thinking|context|used|remaining)"
                     + "(?:(?!apikey|token|secret|password|authorization).)*+tokens");
 
+    /**
+     * What a preview shows in place of a secret the engine itself put in from the
+     * vault or a connection. Written as a reference, because that is what the
+     * configuration holds: a bare {@link SecretRedactionFilter#REDACTED} says that
+     * the secret was written into the request.
+     */
+    public static final String FROM_VAULT = "${vault:" + SecretRedactionFilter.REDACTED + "}";
+
+    private static final String SCHEME = "(?i:bearer|basic|token|digest|apikey)(?:[ +]|%20)";
+
+    /** A value that is one secret, or an authentication scheme and one secret. */
+    private static final Pattern SCHEME_AND_SECRET = Pattern.compile("(" + SCHEME + ")?(.*)", Pattern.DOTALL);
+
+    /** Short names of a credential, which are one only as the whole name. */
+    private static final Set<String> SHORT_CREDENTIAL = Set.of("pwd", "pass", "pin", "otp", "cvv", "cvc");
+
+    private static final String NAME_CHARS = "\\p{L}\\p{N}_.$%+\\-\\[\\]";
+
+    /** A name and what separates it from its value, in a form or in plain text. */
+    private static final Pattern NAME = Pattern.compile("(?<![" + NAME_CHARS + "])([" + NAME_CHARS + "]{1,200}+)([ ]?[:=][ ]?)");
+
+    private static final Pattern SCHEME_WORD = Pattern.compile(SCHEME);
+
+    private static final String VALUE_CHAR = "(?:\\$\\{vault:<REDACTED>\\}|<REDACTED>|[^&\\s\"'<>;,])";
+
+    /**
+     * The value of a form field that another field follows. What stands between two
+     * {@code &} and is no field is the rest of a value that holds one itself.
+     */
+    private static final Pattern VALUE_BEFORE_FIELD = Pattern.compile("(" + VALUE_CHAR + "*+)((?:&(?:<REDACTED>|[^&=\\s\"'<>;,])*+"
+            + "(?:==?(?=&))?(?=&)(?<!&[" + NAME_CHARS + "&&[^\\d]]{0,60}=))*+)(?=&+[" + NAME_CHARS + "*/@]++ ?[:=])");
+
+    /**
+     * The value of the last field of a form, up to a space or the end. Not one that
+     * ends in a colon: that is a name of its own, and its value comes next.
+     */
+    private static final Pattern VALUE_OF_LAST_FIELD = Pattern
+            .compile("(" + VALUE_CHAR + "*+)((?:&(?:<REDACTED>|[^&=\\s\"'<>;,])*+)*+)(?=\\s|\\z)(?<!:)");
+
+    /** Around the number of a credential that is taken out of a text. */
+    private static final char OUT = 0xE001;
+    private static final char OUT_END = 0xE002;
+    private static final Pattern TAKEN_OUT = Pattern.compile(OUT + "(\\d++)" + OUT_END);
+
+    /**
+     * The start of {@code scheme://user:password@host}, up to inside the password.
+     */
+    private static final Pattern INSIDE_URL_PASSWORD = Pattern.compile("://[^\\s/@:]*+:[^\\s@]*+$");
+
+    private static final Pattern DIGITS = Pattern.compile("\\d{1,9}");
+
+    /**
+     * Who reads the redacted document.
+     *
+     * @param credentialName
+     *            whether a value is a credential because of its name
+     * @param secrets
+     *            the plaintexts the engine put into the document
+     * @param forms
+     *            whether the fields of a form stay visible after a credential
+     */
+    private record Reader(BiPredicate<String, JsonNode> credentialName, Set<String> secrets, boolean forms) {
+
+        static final Reader RECORD = new Reader(JsonArgumentRedactor::mayHoldCredential, Set.of(), false);
+
+        static Reader approver(Set<String> secrets) {
+            return new Reader(JsonArgumentRedactor::holdsCredential, secrets, true);
+        }
+    }
+
     private JsonArgumentRedactor() {
     }
 
@@ -117,36 +192,177 @@ public final class JsonArgumentRedactor {
      * when there is nothing to mask.
      */
     public static String redactArguments(String json) {
-        return redactDocument(json, false, JsonArgumentRedactor::holdsCredential);
+        return redactDocument(json, false, Reader.approver(Set.of()));
     }
 
     /** {@link #redactArguments} for a copy that is stored. */
     public static String redactArgumentsForRecord(String json) {
-        return redactDocument(json, false, JsonArgumentRedactor::mayHoldCredential);
+        return redactDocument(json, false, Reader.RECORD);
     }
 
     /**
      * A request body as a reader may see it: value by value when it is a JSON
-     * object or array, as plain text otherwise.
+     * object or array, as text otherwise. In text, the fields of a form stay
+     * visible after a credential.
      */
     public static String redactBody(String body) {
-        return orAsText(body, redactDocument(body, true, JsonArgumentRedactor::holdsCredential));
+        return redactBody(body, Set.of());
+    }
+
+    /**
+     * {@link #redactBody(String)} for a body the engine put secrets into: a value
+     * that is one of them reads {@link #FROM_VAULT}. Only whole values are
+     * recognised here; the caller still has to remove the plaintexts from the
+     * result.
+     */
+    public static String redactBody(String body, Set<String> secrets) {
+        Reader reader = Reader.approver(secrets);
+        String redacted = redactDocument(body, true, reader);
+        return redacted != null || body == null ? redacted : redactText(null, body, reader);
     }
 
     /** {@link #redactBody} for a copy that is stored. */
     public static String redactBodyForRecord(String body) {
-        return orAsText(body, redactDocument(body, true, JsonArgumentRedactor::mayHoldCredential));
+        return orAsText(body, redactDocument(body, true, Reader.RECORD));
+    }
+
+    /**
+     * The text rules, for a reader who decides. They read a credential up to the
+     * next space, so {@code api_key=…&amount=5000} lost the amount and a reviewer
+     * approved a request whose other fields were hidden. So a credential in a form
+     * is taken out first and masked at any length, because the rules, which spare a
+     * short value, would now see where it ends. The rest is left to them: a quoted
+     * credential and one in prose.
+     */
+    private static String redactText(String key, String text, Reader reader) {
+        text = text.replace(OUT, (char) 0xFFFD).replace(OUT_END, (char) 0xFFFD);
+        // the mark of an earlier pass reads like the secret it stands for
+        List<String> secrets = Stream.concat(Stream.of(FROM_VAULT), reader.secrets().stream()).filter(s -> s != null && !s.isEmpty())
+                .sorted(Comparator.comparingInt(String::length).reversed()).toList();
+        List<String> out = new ArrayList<>();
+        var rest = new StringBuilder(text.length());
+        var name = NAME.matcher(text);
+        int done = 0;
+        int from = 0;
+        while (name.find(from)) {
+            from = name.end();
+            String masked = null;
+            int end = -1;
+            boolean credential = isFormCredential(UriRedactor.decodeQueryComponent(name.group(1)), name.group(2), text, from);
+            if (credential) {
+                int start = from;
+                var scheme = SCHEME_WORD.matcher(text).region(from, text.length());
+                int value = scheme.lookingAt() ? scheme.end() : from;
+                end = endOfVaultSecret(text, value, secrets);
+                if (end >= 0) {
+                    masked = text.substring(start, value) + FROM_VAULT;
+                } else {
+                    var field = VALUE_BEFORE_FIELD.matcher(text).region(value, text.length()).useTransparentBounds(true);
+                    boolean found = field.lookingAt();
+                    if (!found && name.start() > 0 && text.charAt(name.start() - 1) == '&' && name.group(2).equals("=")) {
+                        field = VALUE_OF_LAST_FIELD.matcher(text).region(value, text.length());
+                        found = field.lookingAt();
+                    }
+                    if (found && !(field.group().indexOf('@') >= 0 && isInsideUrlPassword(text, name.start()))) {
+                        end = field.end();
+                        masked = maskFormCredential(text.substring(start, value), field.group(1), secrets)
+                                + field.group(2).replaceAll("&[^&]++", "&" + SecretRedactionFilter.REDACTED);
+                    }
+                }
+            }
+            if (masked != null) {
+                rest.append(text, done, name.start()).append(OUT).append(out.size()).append(OUT_END);
+                out.add(SecretRedactionFilter.redact(name.group(1)) + name.group(2) + masked);
+                done = end;
+                from = end;
+            } else if (credential) {
+                // left to the text rules, with all they read as its value: taking
+                // something out of it would change where they stop
+                while (from < text.length() && "\"'<>;,".indexOf(text.charAt(from)) < 0 && !Character.isWhitespace(text.charAt(from))) {
+                    from++;
+                }
+            }
+        }
+        String redacted = SecretRedactionFilter.redact(rest.append(text, done, text.length()).toString());
+        if (isMaskedNextTo(key, redacted)) {
+            return SecretRedactionFilter.REDACTED;
+        }
+        return out.isEmpty()
+                ? redacted
+                : TAKEN_OUT.matcher(redacted).replaceAll(match -> Matcher.quoteReplacement(out.get(Integer.parseInt(match.group(1)))));
+    }
+
+    /**
+     * The end of the vault secret that is the whole value at {@code start}, or -1.
+     */
+    private static int endOfVaultSecret(String text, int start, List<String> secrets) {
+        for (String secret : secrets) {
+            int end = start + secret.length();
+            if (text.startsWith(secret, start) && (end == text.length() || "& \t\r\n\"'<>;,".indexOf(text.charAt(end)) >= 0)) {
+                return end;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isInsideUrlPassword(String text, int at) {
+        return at > 2000 || INSIDE_URL_PASSWORD.matcher(text.substring(0, at)).find();
+    }
+
+    /**
+     * More names than in JSON, where such a value is shown today: in a form it was
+     * hidden whenever a credential stood before it. The same rule as for a query
+     * string. Before a colon only the names the text rules know, and never
+     * {@code Cookie:}, whose value holds {@code name=value} pairs.
+     */
+    private static boolean isFormCredential(String name, String separator, String text, int at) {
+        int end = at;
+        while (end < text.length() && end - at < 10 && Character.isDigit(text.charAt(end))) {
+            end++;
+        }
+        String digits = text.substring(at, end);
+        boolean number = DIGITS.matcher(digits).matches() && (end == text.length() || text.charAt(end) == '&');
+        if (holdsCredential(name, number ? IntNode.valueOf(Integer.parseInt(digits)) : TextNode.valueOf(""))) {
+            return true;
+        }
+        String plain = withoutSeparators(name);
+        return separator.indexOf('=') >= 0 && CREDENTIAL_WORDS.stream().noneMatch(plain::contains)
+                && (SHORT_CREDENTIAL.contains(plain) || OTHER_CREDENTIAL.matcher(plain).find() || UriRedactor.isSensitiveHeaderName(name));
+    }
+
+    /** Masked at any length: the text rules never saw where the value ends. */
+    private static String maskFormCredential(String scheme, String value, List<String> secrets) {
+        if (value.isEmpty() || value.equals(FROM_VAULT)) {
+            return scheme + value;
+        }
+        if (secrets.contains(UriRedactor.decodeQueryComponent(value))) {
+            return scheme + FROM_VAULT;
+        }
+        return scheme + (value.length() < 8 ? SecretRedactionFilter.REDACTED : SecretRedactionFilter.maskCredentialValue(value));
+    }
+
+    /** {@code value} as {@link #FROM_VAULT}, or null when it is not one secret. */
+    private static String fromVault(String value, Reader reader) {
+        if (reader.secrets().isEmpty()) {
+            return null;
+        }
+        if (reader.secrets().contains(value)) {
+            return FROM_VAULT;
+        }
+        var parts = SCHEME_AND_SECRET.matcher(value);
+        return parts.matches() && parts.group(1) != null && reader.secrets().contains(parts.group(2)) ? parts.group(1) + FROM_VAULT : null;
+    }
+
+    private static boolean isFromVault(String value) {
+        var parts = SCHEME_AND_SECRET.matcher(value);
+        return parts.matches() && parts.group(2).equals(FROM_VAULT);
     }
 
     private static String orAsText(String body, String redacted) {
         return redacted != null ? redacted : SecretRedactionFilter.redact(body);
     }
 
-    /**
-     * @param credentialName
-     *            whether a value is a credential because of its name
-     */
-    private static String redactDocument(String json, boolean arrayAllowed, BiPredicate<String, JsonNode> credentialName) {
+    private static String redactDocument(String json, boolean arrayAllowed, Reader reader) {
         if (json == null || json.isBlank()) {
             return null;
         }
@@ -156,7 +372,7 @@ public final class JsonArgumentRedactor {
                 return null;
             }
             boolean[] changed = {false};
-            JsonNode redacted = redactNode(null, document, false, credentialName, changed);
+            JsonNode redacted = redactNode(null, document, false, reader, changed);
             if (redacted == null) {
                 return null;
             }
@@ -167,7 +383,7 @@ public final class JsonArgumentRedactor {
     }
 
     /** The redacted copy of {@code node}; null when one of its keys is a secret. */
-    private static JsonNode redactNode(String key, JsonNode node, boolean credential, BiPredicate<String, JsonNode> credentialName,
+    private static JsonNode redactNode(String key, JsonNode node, boolean credential, Reader reader,
                                        boolean[] changed) {
         if (node instanceof ObjectNode object) {
             if (credential && !namesAreOrdinary(object)) {
@@ -180,7 +396,7 @@ public final class JsonArgumentRedactor {
                 if (!name.equals(SecretRedactionFilter.redact(name))) {
                     return null;
                 }
-                JsonNode child = redactNode(name, field.getValue(), credential || credentialName.test(name, field.getValue()), credentialName,
+                JsonNode child = redactNode(name, field.getValue(), credential || reader.credentialName().test(name, field.getValue()), reader,
                         changed);
                 if (child == null) {
                     return null;
@@ -192,7 +408,7 @@ public final class JsonArgumentRedactor {
         if (node instanceof ArrayNode array) {
             ArrayNode copy = STRICT.createArrayNode();
             for (JsonNode item : array) {
-                JsonNode child = redactNode(key, item, credential, credentialName, changed);
+                JsonNode child = redactNode(key, item, credential, reader, changed);
                 if (child == null) {
                     return null;
                 }
@@ -204,17 +420,29 @@ public final class JsonArgumentRedactor {
             return node;
         }
         String value = node.asText();
-        String redacted = SecretRedactionFilter.redact(credential ? SecretRedactionFilter.maskCredentialValue(value) : value);
-        // Asked about the masked value too: what is left of it can still be masked
-        // because of the name, and a second pass must change nothing.
-        if (isMaskedNextTo(key, redacted)) {
-            redacted = SecretRedactionFilter.REDACTED;
-        }
+        String redacted = redactValue(key, value, credential, reader);
         if (redacted.equals(value)) {
             return node;
         }
         changed[0] = true;
         return TextNode.valueOf(redacted);
+    }
+
+    private static String redactValue(String key, String value, boolean credential, Reader reader) {
+        String fromVault = fromVault(value, reader);
+        if (fromVault != null) {
+            return fromVault;
+        }
+        if (credential && reader.forms() && isFromVault(value)) {
+            return value;
+        }
+        if (!credential && reader.forms()) {
+            return redactText(key, value, reader);
+        }
+        String redacted = SecretRedactionFilter.redact(credential ? SecretRedactionFilter.maskCredentialValue(value) : value);
+        // Asked about the masked value too: what is left of it can still be masked
+        // because of the name, and a second pass must change nothing.
+        return isMaskedNextTo(key, redacted) ? SecretRedactionFilter.REDACTED : redacted;
     }
 
     /**

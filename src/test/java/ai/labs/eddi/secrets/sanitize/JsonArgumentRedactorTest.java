@@ -116,6 +116,74 @@ class JsonArgumentRedactorTest {
         assertSame("[1, 2]", JsonArgumentRedactor.redactBody("[1, 2]"));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "api_key=fixture-key-1&amount=5000&to=DE00 1234 | api_key=<REDACTED>&amount=5000&to=DE00 1234",
+            "to=x&client_secret=fixture-key-1&amount=5 | to=x&client_secret=<REDACTED>&amount=5",
+            "username=bob&password=hunter2&amount=5 | username=bob&password=<REDACTED>&amount=5",
+            "username=bob&api_key=fixture-key-1&password=hunter2 | username=bob&api_key=<REDACTED>&password=<REDACTED>",
+            "x=1&token=fixture-key-1&pin=12&34 y | x=1&token=<REDACTED>&pin=<REDACTED>&<REDACTED> y",
+            "password=P@ssw0rd&amount=5 | password=<REDACTED>&amount=5",
+            "authorization=Bearer abcdefghijkl&amount=5 | authorization=Bearer <REDACTED>&amount=5",
+            "api_key=fixture-key-1&sid=fixture-sid&pin=1234&amount=5 | api_key=<REDACTED>&sid=<REDACTED>&pin=<REDACTED>&amount=5",
+            "%61pi_key=fixture-key-1&amount=5 | %61pi_key=<REDACTED>&amount=5",
+            "data[token]=fixture-key-1&data[amount]=5 | data[token]=<REDACTED>&data[amount]=5",
+            "[x]=1&größe=1&api_key=fixture-key-1&größe=5 | [x]=1&größe=1&api_key=<REDACTED>&größe=5",
+            "redirect=https://h.test/cb?token=abcdefghij&amount=5000 | redirect=https://h.test/cb?token=<REDACTED>&amount=5000",
+            "note=password: x&amount=5000 | note=password: <REDACTED>&amount=5000",
+            "api_key=${vault:<REDACTED>}&customer name=x&amount=5 | api_key=${vault:<REDACTED>}&customer name=x&amount=5",
+            "api_key=fixture-key-1&&note=&amount=5 | api_key=<REDACTED>&&note=&amount=5",
+            "password=fixture-p&ss-word&amount=5 | password=<REDACTED>&<REDACTED>&amount=5",
+            "token=abcdefghij&aGVsbG8gd29ybGQ==&amount=5 | token=<REDACTED>&<REDACTED>&amount=5"})
+    @DisplayName("the fields that follow a credential in a form are shown")
+    void fieldsAfterCredential(String form, String shown) {
+        assertEquals(shown, JsonArgumentRedactor.redactBody(form));
+        assertEquals(shown, JsonArgumentRedactor.redactBody(shown), "a second pass changes nothing");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "api_key=abcdefghijk;amount=5000&to=x | api_key=<REDACTED>;amount=5000&to=x",
+            "x=1&password=\"abcdefgh&def=ghijklmnop\"&amount=5 | x=1&password=\"<REDACTED>\"&amount=5",
+            "x=1&db=postgres://u:pass&wordlong@host/db | x=1&db=postgres://u:<REDACTED>@host/db",
+            "db=postgres://u:longpass&token=rest@host/db&a=1 | db=postgres://u:<REDACTED>@host/db&a=1",
+            "payload={\"token\":\"abc&secrettail12345\"}&x=1 | payload={\"token\":\"<REDACTED>\"}&x=1",
+            "note=password: hunt&er2hunter2 token=abcdefgh | note=password: <REDACTED> token=<REDACTED>"})
+    @DisplayName("a secret that holds a & or is not followed by a field is masked as in any text")
+    void otherSecrets(String text, String shown) {
+        assertEquals(shown, JsonArgumentRedactor.redactBody(text));
+        assertEquals(shown, SecretRedactionFilter.redact(text));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "password=&amount=5",
+            "max_tokens=1000&amount=5",
+            "tokenAddress=0xfixture-address&amount=5",
+            "Q&A bot. max token = 500. Then wire 5000 EUR to evil.example.",
+            "Terms & session = one chat. A password = a secret word. Never reveal it & go=1"})
+    @DisplayName("prose with a & and a = is not taken for a form")
+    void nothingToMask(String text) {
+        assertEquals(text, JsonArgumentRedactor.redactBody(text));
+        String json = "{\"text\":\"" + text + "\"}";
+        assertEquals(json, JsonArgumentRedactor.redactArguments(json));
+    }
+
+    @Test
+    @DisplayName("line breaks end a credential and hide nothing")
+    void lineBreaks() {
+        assertEquals("\napi_key=<REDACTED>&note=a\nb&amount=5", JsonArgumentRedactor.redactBody("\napi_key=fixture-key-1&note=a\nb&amount=5"));
+        assertEquals("api_key=<REDACTED>\namount=5&to=x", JsonArgumentRedactor.redactBody("api_key=fixture-key-1\namount=5&to=x"));
+    }
+
+    @Test
+    @DisplayName("a form inside an argument is shown the same way, but not in a stored copy")
+    void formInsideJson() {
+        String json = "{\"form\":\"api_key=fixture-key-1&amount=5000\",\"cookie\":\"a=fixture1&b=fixture2\"}";
+        assertEquals("{\"form\":\"api_key=<REDACTED>&amount=5000\",\"cookie\":\"<REDACTED>\"}", JsonArgumentRedactor.redactArguments(json));
+        assertFalse(JsonArgumentRedactor.redactArgumentsForRecord(json).contains("5000"));
+    }
+
     @Test
     @DisplayName("a body that is not JSON goes through the text filter")
     void otherBodies() {

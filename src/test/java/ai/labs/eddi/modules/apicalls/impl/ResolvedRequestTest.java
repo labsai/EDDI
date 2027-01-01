@@ -400,8 +400,8 @@ class ResolvedRequestTest {
         private static final String NEW_AGENT = "EDDI.TECHNOLOGY/6.8.0";
 
         private static ResolvedRequest resolved(String uri, String query, String body) {
-            return ResolvedRequest.of("POST", uri, Map.of("q", List.of(query)), Map.of("User-Agent", NEW_AGENT), body, true, NEW_AGENT)
-                    .withoutResolvedSecrets(Set.of(SECRET, "otheropaque"));
+            return ResolvedRequest.of("POST", uri, Map.of("q", List.of(query)), Map.of("User-Agent", NEW_AGENT), body, true, NEW_AGENT,
+                    Set.of(SECRET, "otheropaque"));
         }
 
         /** What 6.7.1 stored: every header hashed, its User-Agent included. */
@@ -412,6 +412,43 @@ class ResolvedRequestTest {
 
         private static ResolvedRequest current() {
             return resolved("https://x/y/" + SECRET, SECRET, "{\"note\":\"" + SECRET + "\"}");
+        }
+
+        private static String shownBody(String body, String... secrets) {
+            return ResolvedRequest.of("POST", "https://x/y", Map.of(), Map.of(), body, true, null, Set.of(secrets)).body();
+        }
+
+        @Test
+        @DisplayName("in the body a secret from the vault reads as a reference, one written in does not")
+        void referencedAndWrittenSecretsAreToldApart() {
+            String key = "fixture-vault-key";
+            assertEquals("api_key=${vault:<REDACTED>}&amount=5000", shownBody("api_key=" + key + "&amount=5000", key));
+            assertEquals("{\"apiKey\":\"${vault:<REDACTED>}\",\"n\":1}", shownBody("{\"apiKey\":\"" + key + "\",\"n\":1}", key));
+            assertEquals("{\"authorization\":\"Bearer ${vault:<REDACTED>}\"}", shownBody("{\"authorization\":\"Bearer " + key + "\"}", key));
+            assertEquals("api_key=<REDACTED>&amount=5000", shownBody("api_key=written-by-the-model&amount=5000", key));
+            assertEquals("{\"apiKey\":\"<REDACTED>\"}", shownBody("{\"apiKey\":\"" + key + "-and-more\"}", key));
+        }
+
+        @Test
+        @DisplayName("no vault value keeps the other rules from masking, and none is shown")
+        void awkwardSecrets() {
+            assertEquals("api_key=${vault:<REDACTED>}&amount=5", shownBody("api_key=ab&cd=efghijkl&amount=5", "ab&cd=efghijkl"));
+            assertEquals("api_key=Bearer%20${vault:<REDACTED>}&amount=5", shownBody("api_key=Bearer%20fixture-key-1&amount=5", "fixture-key-1"));
+            assertEquals("api_key=${vault:<REDACTED>}", shownBody("api_key=fixture-key-1", "fixture-key-1"));
+            for (int i = 0; i < 20; i++) { // whatever order the set has
+                assertEquals("note=${vault:<REDACTED>}&y=1",
+                        shownBody("note=Xa&bcdefghijk&y=1", "Xa&b", "a&bcdefghijk", "Xa&bcdefghijk", "other" + i));
+            }
+            String words = shownBody("grant_type=password&password=Fixture2026!&amount=5", "password");
+            assertFalse(words.contains("Fixture2026!"), words);
+            String json = shownBody("{\"password\":\"written-by-model\"}", "password");
+            assertFalse(json.contains("written-by-model"), json);
+            String shape = shownBody("{\"x\":\"Bearer abcdefghijklmnopqrstuvwxyz0123\"}", "klm");
+            assertFalse(shape.contains("wxyz0123"), shape);
+            String overlap = shownBody("x=v1abcdefghijkl&y=1", "v1", "1abcdefghijkl");
+            assertFalse(overlap.contains("abcdefghijkl"), overlap);
+            String escaped = shownBody("{\"apiKey\":\"x-written-long\",\"n\":\"\\u0073ecretvalue1\"}", "secretvalue1");
+            assertFalse(escaped.contains("secretvalue1"), escaped);
         }
 
         @Test

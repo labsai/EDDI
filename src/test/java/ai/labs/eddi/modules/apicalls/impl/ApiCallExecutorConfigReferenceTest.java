@@ -318,7 +318,7 @@ class ApiCallExecutorConfigReferenceTest {
 
         assertNotNull(preview.fingerprint());
         assertFalse(String.valueOf(preview).contains(SECRET), "preview: " + preview);
-        assertEquals("{\"key\":\"" + RequestRedactor.REDACTED + "\"}", preview.body());
+        assertEquals("{\"key\":\"${vault:<REDACTED>}\"}", preview.body());
     }
 
     @Test

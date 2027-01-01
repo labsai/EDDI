@@ -550,7 +550,13 @@ The Platform Operator uses this for multi-step changes: it lists the whole plan 
 
 For an `http`-sourced call, the tool name alone tells an approver little: it comes from the endpoint's `operationId` (or a generated slug) and says nothing about which resource is targeted or with what body. So at gate time each gated httpcall tool is **resolved** — `IApiCallExecutor.resolve` builds the method, URL, query, headers and body it would send, without sending it — and both a **redacted preview** and a **SHA-256 fingerprint** of that resolved request are persisted on the pause (`PendingToolCall.requestPreview`, `.requestFingerprint`). The preview is what an approver should actually look at, not the raw tool arguments.
 
-`GET .../approval-status` surfaces this: each entry in `pauseDetails.calls[]` carries `requestPinned` (boolean) and, when the call could be resolved at all, `requestPreview` — `{method, uri, queryParams, headers, body, bodyTruncated}`, all already redacted. The raw fingerprint itself is never exposed; it is an internal comparison value with no meaning to a human.
+`GET .../approval-status` surfaces this: each entry in `pauseDetails.calls[]` carries `requestPinned` (boolean) and, when the call could be resolved at all, `requestPreview` — `{method, uri, queryParams, headers, body, bodyTruncated}`. Credentials in it are masked:
+
+- **JSON** is masked value by value. In a **form** (`a=1&b=2`), also one inside a tool argument, the fields after a credential stay visible.
+- **A secret from the vault or a connection** is matched by value. In the body it normally reads `${vault:<REDACTED>}`. A credential that was written into the request (by the configuration or the model) reads `<REDACTED>`, and the Manager warns about it. A vault secret combined with other text in a credential field also reads `<REDACTED>`.
+- **A value the model passes** is recognised only by its field name or its shape. A secret under a neutral name (`ref=…`) is shown as it is, and a short one (under 8 characters) may be. Keep credentials in the vault.
+
+The raw fingerprint itself is never exposed; it is an internal comparison value with no meaning to a human.
 
 **The two fields are independent, and a client must not infer one from the other.** `requestPinned` says whether a fingerprint will be *enforced* before execution — not whether a preview exists. An `http` call carrying `preRequest.propertyInstructions` is previewed best-effort but deliberately left unpinnable, so it arrives with `requestPinned: false` and a non-null `requestPreview`: show it, but do not present it as guaranteed to be what runs. `requestPreview: null` means there was nothing to resolve (every non-`http` tool), which is not a resolution failure a caller should treat as an error.
 

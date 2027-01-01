@@ -363,6 +363,11 @@ describe("inlineCredential", () => {
     expect(detectEscalationFlags(body)).toEqual([]);
   });
 
+  it("tells a vault key from a written-in one in a form body", () => {
+    expect(detectEscalationFlags("api_key=${vault:<REDACTED>}&amount=5000")).toEqual([]);
+    expect(detectEscalationFlags("api_key=<REDACTED>&amount=5000").map((f) => f.id)).toEqual(["inlineCredential"]);
+  });
+
   it("flags a raw sk- key an older backend failed to redact, without echoing it", () => {
     const key = "sk-ant-api03-CeIJ4onq59Mf_oN4mICgfgScyJO5bfxFSS3Sdvo1Zgo2F7zUfEvx";
     const body = JSON.stringify({ llm: { apiKey: key } });
