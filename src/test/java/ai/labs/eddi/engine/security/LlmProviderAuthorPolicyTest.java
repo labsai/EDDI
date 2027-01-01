@@ -115,6 +115,28 @@ class LlmProviderAuthorPolicyTest {
         }
 
         @Test
+        @DisplayName("an editor may not swap, weaken or take off the guardrail of an administrator's Bedrock task")
+        void guardrailIsTheAdministrators() {
+            String guarded = "\"modelId\":\"m\",\"guardrailId\":\"g1\",\"guardrailVersion\":\"3\"";
+            String stored = task("bedrock", guarded);
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(task("bedrock", guarded + ",\"systemMessage\":\"b\""), stored, "langchain"));
+            for (String changed : List.of("\"modelId\":\"m\"", guarded.replace("g1", "g2"), guarded.replace("\"3\"", "\"DRAFT\""),
+                    guarded + ",\"guardrailStreamMode\":\"async\"")) {
+                assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(task("bedrock", changed), stored, "langchain"), changed);
+            }
+        }
+
+        @Test
+        @DisplayName("refusesNamedModel: a model another document only names, judged for the caller")
+        void namedModel() {
+            assertTrue(asEditor().refusesNamedModel("{\"type\":\"bedrock\",\"parameters\":{\"modelId\":\"m\"}}"));
+            assertTrue(asEditor().refusesNamedModel("{\"embeddingProvider\":\"vertex\",\"embeddingParameters\":{}}"));
+            assertTrue(asEditor().refusesNamedModel("{\"type\":\"${vars:p}\",\"parameters\":{}}"));
+            assertFalse(asEditor().refusesNamedModel("{\"type\":\"openai\",\"parameters\":{\"logRequests\":\"true\"}}"));
+            assertFalse(policy(admin, true, List.of("bedrock"), false, null).refusesNamedModel("{\"type\":\"bedrock\",\"parameters\":{}}"));
+        }
+
+        @Test
         @DisplayName("Vertex, OCI and Jlama are restricted too; a provider with its own key is not")
         void otherProviders() {
             var policy = asEditor();
@@ -250,6 +272,19 @@ class LlmProviderAuthorPolicyTest {
                     () -> policy.requireMayAuthor(task("gemini", "\"logRequestsAndResponses\":\"{properties.debug}\""), null, "langchain"));
             assertDoesNotThrow(
                     () -> policy.requireMayAuthor(task("openai", "\"logRequests\":\"false\",\"logResponses\":\"false\""), null, "langchain"));
+        }
+
+        @Test
+        @DisplayName("a flag stored as a variable is not the flag switched on: only the value the administrator wrote carries over")
+        void valueCounts() {
+            String stored = task("gemini", "\"logRequestsAndResponses\":\"${vars:debug}\",\"systemMessage\":\"a\"");
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(
+                    task("gemini", "\"logRequestsAndResponses\":\"${vars:debug}\",\"systemMessage\":\"b\""), stored, "langchain"));
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(task("gemini", "\"logRequestsAndResponses\":\"false\""), stored, "langchain"),
+                    "switching it off needs nobody");
+            var e = assertThrows(ForbiddenException.class,
+                    () -> asEditor().requireMayAuthor(task("gemini", "\"logRequestsAndResponses\":\"true\""), stored, "langchain"));
+            assertTrue(e.getMessage().contains("'logRequestsAndResponses'"), e.getMessage());
         }
 
         @Test

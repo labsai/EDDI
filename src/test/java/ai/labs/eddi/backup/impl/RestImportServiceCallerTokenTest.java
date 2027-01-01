@@ -12,18 +12,21 @@ import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.migration.IDocumentMigration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
 import ai.labs.eddi.configs.migration.TemplateSyntaxMigrator;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
@@ -47,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -68,6 +72,8 @@ class RestImportServiceCallerTokenTest {
     private static final String WORKFLOW_ID = "bbbb11112222333344445551";
     private static final String HTTPCALLS_ID = "dddd11112222333344445555";
 
+    private IZipArchive zipArchive;
+    private ILlmStore llmStore;
     private IJsonSerialization jsonSerialization;
     private IDocumentDescriptorStore documentDescriptorStore;
     private RestImportService importService;
@@ -80,7 +86,7 @@ class RestImportServiceCallerTokenTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        var zipArchive = mock(IZipArchive.class);
+        zipArchive = mock(IZipArchive.class);
         jsonSerialization = mock(IJsonSerialization.class);
         documentDescriptorStore = mock(IDocumentDescriptorStore.class);
         var migrator = mock(TemplateSyntaxMigrator.class);
@@ -116,6 +122,7 @@ class RestImportServiceCallerTokenTest {
 
         policy = mock(CallerTokenAuthorPolicy.class);
         importService.useCallerTokenAuthorPolicy(policy);
+        llmStore = mock(ILlmStore.class);
         apiCallsStore = mock(IApiCallsStore.class);
         restApiCallsStore = mock(IRestApiCallsStore.class);
         workflowStore = mock(IWorkflowStore.class);
@@ -130,6 +137,7 @@ class RestImportServiceCallerTokenTest {
         try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
             CDI cdi = mock(CDI.class);
             cdiMock.when(CDI::current).thenReturn(cdi);
+            stubBean(cdi, ILlmStore.class, llmStore);
             stubBean(cdi, IApiCallsStore.class, apiCallsStore);
             stubBean(cdi, IRestApiCallsStore.class, restApiCallsStore);
             stubBean(cdi, IWorkflowStore.class, workflowStore);
@@ -149,6 +157,31 @@ class RestImportServiceCallerTokenTest {
         doThrow(new ForbiddenException("caller token")).when(policy).requireMayAuthor(same(httpCalls), anyString());
 
         importExpectingForbidden("create");
+    }
+
+    @Test
+    @DisplayName("an LLM config naming a configuration the importer may not use fails the import before it is stored")
+    void refusedNamedConfigurationFailsTheImport() throws Exception {
+        String llmId = "dddd11112222333344446666";
+        doAnswer(inv -> {
+            File dir = inv.getArgument(1);
+            File workflowDir = new File(new File(dir, WORKFLOW_ID), "1");
+            workflowDir.mkdirs();
+            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(), "AGENTJSON");
+            Files.writeString(new File(workflowDir, WORKFLOW_ID + ".workflow.json").toPath(),
+                    "{\"workflowSteps\":[{\"config\":{\"uri\":\"eddi://ai.labs.llm/llmstore/llms/" + llmId + "?version=1\"}}]}");
+            Files.writeString(new File(workflowDir, llmId + ".langchain.json").toPath(), "LLMJSON");
+            return null;
+        }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
+        var llm = new LlmConfiguration(List.of());
+        when(jsonSerialization.deserialize(eq("LLMJSON"), eq(LlmConfiguration.class))).thenReturn(llm);
+        var access = mock(ConfigurationReferenceAccess.class);
+        importService.useReferenceAccess(access);
+        doThrow(new ForbiddenException("not yours")).when(access).requireMayReference(same(llm), isNull(), eq(true));
+
+        importExpectingForbidden("create");
+
+        verify(llmStore, never()).create(any());
     }
 
     @Test

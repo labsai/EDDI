@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.SummaryCacheKey;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
@@ -371,13 +372,27 @@ public class DocumentSummaryService {
     // ------------------------------------------------------------------ model
 
     /**
-     * The model {@code request} names.
+     * Whether the agent a summary is made for may use the LLM configuration its
+     * task names. Field-injected so the constructors keep their shape; null in
+     * tests built by hand, which skips the check.
+     */
+    @Inject
+    ConfigurationReferenceAccess referenceAccess;
+
+    /**
+     * The model {@code request} names. A configuration the requesting agent may not
+     * use (now, whatever was checked when it was saved) is answered like one that
+     * does not exist.
      *
      * @throws SummaryModel.Unusable
      *             naming why there is none
      */
     public SummaryModel model(SummaryRequest request) throws SummaryModel.Unusable {
-        return SummaryModel.resolve(request.llm(), llmLookup, variables);
+        return SummaryModel.resolve(request.llm(),
+                reference -> referenceAccess == null || referenceAccess.agentMayUse(request.agentId(), reference.id())
+                        ? llmLookup.apply(reference)
+                        : null,
+                variables);
     }
 
     // ------------------------------------------------------------------ plan

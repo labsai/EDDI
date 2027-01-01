@@ -70,6 +70,7 @@ import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
@@ -292,6 +293,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useLlmProviderAuthorPolicy(LlmProviderAuthorPolicy policy) {
         this.llmProviderAuthorPolicy = policy;
+    }
+
+    /**
+     * Whether the caller may use the configurations an LLM configuration names (a
+     * summary model, a document index). Null when built outside the container,
+     * where the check is skipped.
+     */
+    private ConfigurationReferenceAccess referenceAccess;
+
+    @Inject
+    void useReferenceAccess(ConfigurationReferenceAccess access) {
+        this.referenceAccess = access;
     }
 
     /**
@@ -1875,6 +1888,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // needs rolling back.
                 llmProviderAuthorPolicy.requireMayAuthor(previous, document, "existing (restorable) " + localId);
             }
+            requireMayReference(previous, document);
             previousDescriptor = readCurrentDescriptorForRollback(localId);
             if (previousDescriptor == null) {
                 LOGGER.warnf("Merge updates %s '%s' without a readable descriptor; a failed import restores its content but not its name",
@@ -1886,6 +1900,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // A later write of the same resource: the rollback writes the ORIGINAL back
             // over this one, so it must be restorable over this document too.
             llmProviderAuthorPolicy.requireMayAuthor(tracked.original, document, "existing (restorable) " + localId);
+        }
+
+        if (tracked != null) {
+            requireMayReference(tracked.original, document);
         }
 
         Response response = restUpdate.update(localId, localVersion, document);
@@ -1941,6 +1959,16 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (previous instanceof RagConfiguration previousRag) {
             // Only its owner may write an OWNER knowledge base back.
             ownerGuard.requireOwner(previousRag);
+        }
+    }
+
+    /**
+     * The configurations an LLM configuration names by id need the same access here
+     * as when it is saved through its REST store.
+     */
+    private void requireMayReference(Object document, Object stored) {
+        if (referenceAccess != null && document instanceof LlmConfiguration llm) {
+            referenceAccess.requireMayReference(llm, stored instanceof LlmConfiguration before ? before : null, true);
         }
     }
 
@@ -2163,6 +2191,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // A new resource: nothing stored to carry a setting over from.
             llmProviderAuthorPolicy.requireMayAuthor(document, null, "imported");
         }
+        requireMayReference(document, null);
         try {
             IResourceStore<T> store = resolveStore(storeClass);
             IResourceId resourceId = store.create(document);

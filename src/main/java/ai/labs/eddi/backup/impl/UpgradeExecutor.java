@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
 import ai.labs.eddi.engine.runtime.service.WorkflowStoreService;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
@@ -153,6 +154,18 @@ public class UpgradeExecutor {
     @Inject
     void useLlmProviderAuthorPolicy(LlmProviderAuthorPolicy policy) {
         this.llmProviderAuthorPolicy = policy;
+    }
+
+    /**
+     * Whether the caller may use the configurations an LLM configuration names (a
+     * summary model, a document index). Null when built outside the container,
+     * where the check is skipped.
+     */
+    private ConfigurationReferenceAccess referenceAccess;
+
+    @Inject
+    void useReferenceAccess(ConfigurationReferenceAccess access) {
+        this.referenceAccess = access;
     }
 
     /**
@@ -1880,6 +1893,9 @@ public class UpgradeExecutor {
         if (llmProviderAuthorPolicy != null) {
             llmProviderAuthorPolicy.requireMayAuthor(content, null, type);
         }
+        if (referenceAccess != null && content instanceof LlmConfiguration llm) {
+            referenceAccess.requireMayReference(llm, null, true);
+        }
         if (content instanceof RagConfiguration rag && sourceConnectionAccess != null) {
             // Also here, not only at the final create: the workflow preflight runs this
             // before anything is written, and a refusal at the create boundary alone
@@ -1925,6 +1941,9 @@ public class UpgradeExecutor {
             }
             WorkflowReferenceAccess.requireAccessToReferences(resourceAccessGuard, preview, repointed);
             ownerGuard.requireMayBind(preview, repointed);
+            // The workflow's own inline settings as well: a parser step can name a
+            // restricted embedding provider in its semanticFallback.
+            requireMayCreate(preview, "workflow");
             // Every extension's authoring policies and hidden credentials too, before the
             // first is created: a refusal of the third (a restricted LLM config, say) once
             // the first two were written left those two behind, unreferenced, on every

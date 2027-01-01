@@ -272,8 +272,9 @@ public final class DocumentsConfigValidator {
      * {@code large.summary.llm} must be an LLM configuration reference — a URI
      * {@code eddi://ai.labs.llm/llmstore/llms/<id>} or a bare id — so a typo is
      * refused at save rather than found by the first summary. Whether the
-     * configuration exists is checked when a summary is asked for: it may be
-     * created after the agent. Reached only once the key is live.
+     * configuration exists and its author may use it needs the caller, and is
+     * checked by the REST store ({@code ConfigurationReferenceAccess}). Reached
+     * only once the key is live.
      */
     private static void checkSummaryModel(DocumentsConfig config, String fieldPath) {
         String reference = config.getLarge() == null || config.getLarge().getSummary() == null ? null : config.getLarge().getSummary().getLlm();

@@ -8,6 +8,7 @@ import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.parser.IRestParserStore;
@@ -42,6 +43,11 @@ public class RestParserStore implements IRestParserStore {
     private final IParserStore parserStore;
     private final RestVersionInfo<ParserConfiguration> restVersionInfo;
     private final ResourceAccessGuard resourceAccessGuard;
+
+    // Field-injected so the direct constructions in tests keep compiling; null
+    // there, which skips the check.
+    @Inject
+    LlmProviderAuthorPolicy llmProviderAuthorPolicy;
 
     @Inject
     public RestParserStore(IParserStore parserStore, IDocumentDescriptorStore documentDescriptorStore,
@@ -100,6 +106,26 @@ public class RestParserStore implements IRestParserStore {
         }
     }
 
+    /**
+     * {@code semanticFallback} names an embedding provider: a restricted one needs
+     * an administrator unless {@code stored}, the version being replaced, already
+     * had it — see {@link LlmProviderAuthorPolicy}.
+     */
+    private void requireMayAuthorProvider(ParserConfiguration candidate, ParserConfiguration stored) {
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(candidate, stored, "parser");
+        }
+    }
+
+    /** The stored version; null when it cannot be read (no carry-over then). */
+    private ParserConfiguration storedOrNull(String id, Integer version) {
+        try {
+            return parserStore.read(id, version);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     @Override
     public List<DocumentDescriptor> readParserDescriptors(String filter, Integer index, Integer limit) {
         return restVersionInfo.readDescriptors(filter, index, limit);
@@ -126,14 +152,18 @@ public class RestParserStore implements IRestParserStore {
     public Response updateParser(String id, Integer version, ParserConfiguration parserConfiguration) {
         restVersionInfo.requireEditAccess(id);
         RedactionMarkerGuard.requireNone(parserConfiguration);
-        requireAccessToReferences(parserConfiguration, referencedKeysOfStoredVersion(id, version));
-        return restVersionInfo.update(id, version, parserConfiguration);
+        // Resolved once: the version the checks read is the version updated.
+        Integer target = restVersionInfo.validateParameters(id, version);
+        requireAccessToReferences(parserConfiguration, referencedKeysOfStoredVersion(id, target));
+        requireMayAuthorProvider(parserConfiguration, storedOrNull(id, target));
+        return restVersionInfo.update(id, target, parserConfiguration);
     }
 
     @Override
     public Response createParser(ParserConfiguration parserConfiguration) {
         RedactionMarkerGuard.requireNone(parserConfiguration);
         requireAccessToReferences(parserConfiguration, Set.of());
+        requireMayAuthorProvider(parserConfiguration, null);
         return restVersionInfo.create(parserConfiguration);
     }
 
@@ -147,9 +177,10 @@ public class RestParserStore implements IRestParserStore {
         restVersionInfo.validateParameters(id, version);
         ParserConfiguration parserConfiguration = restVersionInfo.read(id, version);
         RedactionMarkerGuard.requireNone(parserConfiguration);
-        // The copy belongs to whoever duplicates it, so its references are theirs to
-        // justify.
+        // The copy belongs to whoever duplicates it, so its references and its
+        // embedding provider are theirs to justify.
         requireAccessToReferences(parserConfiguration, Set.of());
+        requireMayAuthorProvider(parserConfiguration, null);
         return restVersionInfo.create(parserConfiguration);
     }
 

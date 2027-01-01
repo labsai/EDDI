@@ -23,6 +23,7 @@ import ai.labs.eddi.configs.apicalls.IApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.parser.model.ParserConfiguration;
+import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
@@ -35,6 +36,7 @@ import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceAccess;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
@@ -439,6 +441,57 @@ class UpgradeExecutorReviewFixesTest {
         verify(ragStore, never()).create(any());
         verify(wfStore, never()).create(any());
         verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("a new workflow whose own parser step a policy refuses is not created, nor are its extensions")
+    void refusedInlineWorkflowSettingLeavesNoOrphans() throws Exception {
+        var policy = mock(LlmProviderAuthorPolicy.class);
+        executor.useLlmProviderAuthorPolicy(policy);
+        doThrow(new ForbiddenException("restricted provider")).when(policy).requireMayAuthor(any(WorkflowConfiguration.class), isNull(),
+                anyString());
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(new RagConfiguration());
+        var ragStore = mock(IRagStore.class);
+        lenient().when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+        var wfStore = mock(IWorkflowStore.class);
+
+        var source = newWorkflowWithRag(ragWorkflow());
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(ragStore, never()).create(any());
+        verify(wfStore, never()).create(any());
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("a new LLM configuration naming a configuration the caller may not use is refused before anything is written")
+    void refusedNamedConfigurationLeavesNoOrphans() throws Exception {
+        var access = mock(ConfigurationReferenceAccess.class);
+        executor.useReferenceAccess(access);
+        var llm = new LlmConfiguration(List.of());
+        when(jsonSerialization.deserialize(eq("{\"llm\":1}"), eq(LlmConfiguration.class))).thenReturn(llm);
+        doThrow(new ForbiddenException("not yours")).when(access).requireMayReference(same(llm), isNull(), eq(true));
+        var llmStore = mock(ILlmStore.class);
+        var wfStore = mock(IWorkflowStore.class);
+        WorkflowConfiguration config = llmWorkflow(LLM_ID);
+        givenAgentWith(new ArrayList<>());
+        when(jsonSerialization.serialize(config)).thenReturn("wf-json");
+        when(jsonSerialization.deserialize("wf-json", WorkflowConfiguration.class))
+                .thenAnswer(inv -> new ObjectMapper().convertValue(config, WorkflowConfiguration.class));
+        var source = source(List.of(new WorkflowSourceData("src-wf", "WF", 0, config, Map.of(WorkflowExtensions.scan(config).getFirst().key(),
+                new ExtensionSourceData("src-llm", "LLM", "langchain", "eddi://ai.labs.llm", "{\"llm\":1}")))));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.SKIP, AGENT_ID, 1, "targetAgent", null, null, -1),
+                new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-llm", "langchain", "LLM", DiffAction.CREATE, null, null, null, null, null, 0)));
+
+        UpgradeResult result = withStoresInCdi(Map.of(ILlmStore.class, llmStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(llmStore, never()).create(any());
+        verify(wfStore, never()).create(any());
         assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
     }
 

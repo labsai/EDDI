@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.runtime.IWorkflowFactory;
 import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
@@ -79,6 +80,10 @@ public class RestWorkflowStore implements IRestWorkflowStore {
     /** Field-injected (null in tests built with {@code new}). */
     @Inject
     IWorkflowFactory workflowFactory;
+
+    /** Field-injected (null in tests built with {@code new}, which skips it). */
+    @Inject
+    LlmProviderAuthorPolicy llmProviderAuthorPolicy;
 
     @Inject
     public RestWorkflowStore(IWorkflowStore workflowStore, ResourceClientLibrary resourceClientLibrary,
@@ -184,7 +189,32 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         // marker in place of the credential.
         RedactionMarkerGuard.requireNone(workflowConfiguration);
         ownerGuard.requireMayBind(workflowConfiguration, referencedIdsOfStoredVersion(id, version));
-        return restVersionInfo.update(id, version, workflowConfiguration);
+        // Resolved once: the version the carry-over check reads is the version updated.
+        Integer target = restVersionInfo.validateParameters(id, version);
+        requireMayAuthorProvider(workflowConfiguration, id, target);
+        return restVersionInfo.update(id, target, workflowConfiguration);
+    }
+
+    /**
+     * A parser step's inline {@code semanticFallback} names an embedding provider:
+     * a restricted one needs an administrator unless the version being replaced
+     * already had it — see {@link LlmProviderAuthorPolicy}. {@code id} is null for
+     * a new workflow.
+     */
+    private void requireMayAuthorProvider(WorkflowConfiguration candidate, String id, Integer version) {
+        if (llmProviderAuthorPolicy == null) {
+            return;
+        }
+        WorkflowConfiguration stored = null;
+        if (id != null) {
+            try {
+                stored = workflowStore.read(id, version);
+            } catch (Exception e) {
+                // Nothing to carry over from, which only makes the check stricter.
+                log.debugf("Could not read workflow %s v%s to compare its providers: %s", sanitize(id), version, sanitize(e.getMessage()));
+            }
+        }
+        llmProviderAuthorPolicy.requireMayAuthor(candidate, stored, "workflow");
     }
 
     /** Who may bind a knowledge base with audience {@code OWNER}. */
@@ -452,6 +482,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         RedactionMarkerGuard.requireNone(workflowConfiguration);
         ownerGuard.requireMayBind(workflowConfiguration, Set.of());
         requireAccessToReferences(workflowConfiguration, Set.of());
+        requireMayAuthorProvider(workflowConfiguration, null, null);
         return restVersionInfo.create(workflowConfiguration);
     }
 
@@ -805,6 +836,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             // them to duplicate it.
             ownerGuard.requireMayBind(workflowConfig, Set.of());
             requireAccessToReferences(workflowConfig, Set.of());
+            requireMayAuthorProvider(workflowConfig, null, null);
             if (deepCopy) {
                 for (var workflowStep : workflowConfig.getWorkflowSteps()) {
                     // Guarded exactly as deleteWorkflow guards it: a stored step without a
