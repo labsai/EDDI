@@ -464,6 +464,49 @@ class ConfigJsonPatcherTest {
         assertEquals("https://attacker.example", admin.getTargetServerUrl());
     }
 
+    private ApiCallsConfiguration httpcallsWithHeader(String name, String value) throws Exception {
+        return mapper.readValue("{\"targetServerUrl\":\"https://api.example.com\",\"httpCalls\":[{\"name\":\"ping\",\"actions\":[\"a\"],"
+                + "\"request\":{\"method\":\"GET\",\"path\":\"/v1/ping\",\"headers\":{\"" + name + "\":\"" + value + "\"}}}]}",
+                ApiCallsConfiguration.class);
+    }
+
+    private void assertRelocationRefused(ApiCallsConfiguration httpcalls, String patch, String secret) {
+        var e = assertThrows(BadRequestException.class, () -> patcher.apply(httpcalls, patch, ApiCallsConfiguration.class, true));
+        String body = String.valueOf(e.getResponse().getEntity());
+        assertTrue(body.contains("copies or moves a stored credential"), body);
+        assertFalse(body.contains(secret), body);
+    }
+
+    @Test
+    @DisplayName("M1: a hidden header credential cannot be copied or moved to a query parameter the read hides as well")
+    void headerCredentialCannotBeRelocatedToAQueryParameter() throws Exception {
+        String secret = "9f8e7d6c5b4a39281706f5e4d3c2b1a0";
+        var httpcalls = httpcallsWithHeader("X-Api-Key", secret);
+        for (String op : List.of("copy", "move")) {
+            for (String path : List.of("queryParams/key", "headers/Authorization", "headers/0")) {
+                assertRelocationRefused(httpcalls, "[{\"op\":\"" + op + "\",\"from\":\"/httpCalls/0/request/headers/X-Api-Key\","
+                        + "\"path\":\"/httpCalls/0/request/" + path + "\"}]", secret);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("L7: nor a multi-cookie header to a header where the read hides only one of the cookies")
+    void partlyRedactedRelocationIsRefused() throws Exception {
+        assertRelocationRefused(httpcallsWithHeader("Cookie", "sid=Zx81kQ0pLm7Tt2; token=abcdefgh12345678"),
+                "[{\"op\":\"copy\",\"from\":\"/httpCalls/0/request/headers/Cookie\",\"path\":\"/httpCalls/0/request/headers/X-Debug\"}]",
+                "Zx81kQ0pLm7Tt2");
+    }
+
+    @Test
+    @DisplayName("M1: an array shift of the call that holds the credential still works")
+    void headerCredentialSurvivesAnArrayShift() throws Exception {
+        var httpcalls = httpcallsWithHeader("X-Api-Key", "9f8e7d6c5b4a39281706f5e4d3c2b1a0");
+        var patched = patcher.apply(httpcalls, "[{\"op\":\"add\",\"path\":\"/httpCalls/0\",\"value\":{\"name\":\"first\",\"actions\":[\"b\"],"
+                + "\"request\":{\"method\":\"GET\",\"path\":\"/v1/first\"}}}]", ApiCallsConfiguration.class, true);
+        assertEquals("9f8e7d6c5b4a39281706f5e4d3c2b1a0", patched.getHttpCalls().get(1).getRequest().getHeaders().get("X-Api-Key"));
+    }
+
     @Test
     @DisplayName("an administrator may point a literal credential at another endpoint")
     void adminMayChangeTheDestination() throws Exception {
