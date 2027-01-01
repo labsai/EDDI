@@ -153,8 +153,7 @@ public class WatchDelivery {
                 return;
             }
             if (!stateStore.tryReserveDelivery(id, day, settings.maxDeliveriesPerDay())) {
-                alert(integration, WatchAlertEvent.DAILY_DELIVERY_LIMIT, settings.maxDeliveriesPerDay());
-                noticeOnce(id, "deliveries:" + day, now, "the daily delivery limit is reached; items wait for the next UTC day");
+                dailyLimitReached(integration, day, now);
                 return;
             }
             Optional<Delivery> claimed = ledger.claim(id, perItem ? 1 : Math.min(settings.maxItems(), remaining), now,
@@ -174,6 +173,11 @@ public class WatchDelivery {
                 return;
             }
         }
+    }
+
+    private void dailyLimitReached(WatchIntegration integration, LocalDate day, Instant now) {
+        alert(integration, WatchAlertEvent.DAILY_DELIVERY_LIMIT, integration.settings().maxDeliveriesPerDay());
+        noticeOnce(integration.id(), "deliveries:" + day, now, "the daily delivery limit is reached; items wait for the next UTC day");
     }
 
     /**
@@ -242,7 +246,8 @@ public class WatchDelivery {
                 costs.track(id, group ? outcome.groupConversationId() : outcome.conversationId(),
                         group ? CostKind.GROUP : CostKind.AGENT);
                 ledger.complete(id, delivery.claimToken(),
-                        new DeliveryResult(outcome.conversationId(), outcome.groupConversationId(), null), clock.instant());
+                        new DeliveryResult(outcome.conversationId(), outcome.groupConversationId(), null, group ? target.getTargetId() : null),
+                        clock.instant());
                 recorded.set(true);
                 if (notRun.get()) {
                     requeue.run();
@@ -286,8 +291,7 @@ public class WatchDelivery {
         String id = integration.id();
         int attempts = delivery.items().stream().mapToInt(WatchItem::attempts).max().orElse(0) + 1;
         if (attempts >= integration.settings().maxAttempts()) {
-            ledger.fail(id, delivery.claimToken(), reason, clock.instant());
-            givenUp.addAndGet(delivery.items().size());
+            givenUp.addAndGet(ledger.fail(id, delivery.claimToken(), reason, clock.instant()));
             metrics.delivery(kind, "failed");
         } else {
             Duration wait = Duration.ofSeconds((long) integration.settings().backoffBaseSeconds() << Math.min(attempts - 1, 20));
@@ -298,88 +302,100 @@ public class WatchDelivery {
     }
 
     /**
-     * Files each item of the delivery as a task of {@code groupId}. A delivery
-     * normally holds one item; one claimed before the watch got a backlog target
-     * holds several, and repeating it is harmless since each is deduplicated.
+     * Files each item of the delivery as a task of {@code groupId} and records each
+     * on its own, with its own task reference. A delivery normally holds one item;
+     * one claimed before the watch got a backlog target holds several.
+     * <p>
+     * Every task newly filed uses one of the day's deliveries. A slot in hand is
+     * counted as used before the item is recorded, so a crash in between keeps it,
+     * and the repeated filing is then a duplicate, which uses none.
      *
-     * @return false when the team cannot take more now
+     * @return false when no more can be filed now
      */
     private boolean fileInBacklog(WatchIntegration integration, Delivery delivery, String groupId, LocalDate day, AtomicInteger givenUp) {
         String id = integration.id();
-        String reference = null;
-        HandoffResult result = null;
-        boolean filed = false;
-        for (WatchItem item : delivery.items()) {
-            HandoffResult answer = handoffs.file(WatchBacklogTask.request(id, groupId, item, source(integration.settings(), item.sourceId())));
-            // A refusal for good that is about this item alone: the others are still
-            // offered.
-            if (answer.outcome() == HandoffResult.Outcome.DECLINED_RECENTLY || answer.outcome() == HandoffResult.Outcome.INVALID) {
-                failItem(integration, delivery, item, refusalReason(answer), givenUp);
-                continue;
-            }
-            result = answer;
-            if (!result.success()) {
-                break;
-            }
-            filed |= result.outcome() != HandoffResult.Outcome.DUPLICATE;
-            reference = reference == null ? result.reference() : reference;
-        }
-        // A shutdown that interrupted the filing must still be able to record it.
-        boolean interrupted = Thread.interrupted();
-        try {
-            if (!filed) {
-                stateStore.releaseDelivery(id, day);
-            }
-            // Null when every item was refused and recorded already.
-            return result == null || recordFiled(integration, delivery, result, reference, groupId, givenUp);
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
-    }
-
-    private boolean recordFiled(WatchIntegration integration, Delivery delivery, HandoffResult result, String reference, String groupId,
-                                AtomicInteger givenUp) {
-        String id = integration.id();
         String claim = delivery.claimToken();
-        String code = result.outcome().name().toLowerCase(Locale.ROOT);
-        return switch (result.outcome()) {
-            case FILED, QUEUED_FOR_REVIEW, DUPLICATE -> {
-                ledger.complete(id, claim, new DeliveryResult(null, null, reference), clock.instant());
-                metrics.delivery("backlog", "started");
-                LOGGER.infof("Watch %s: delivery %s handed to group %s (%s)", sanitize(id), sanitize(delivery.deliveryId()),
-                        sanitize(groupId), code);
-                yield true;
+        int dailyCap = integration.settings().maxDeliveriesPerDay();
+        // The one the caller reserved for this delivery.
+        boolean slot = true;
+        // A shutdown that interrupted a filing must still be able to record it.
+        boolean interrupted = false;
+        String screened = null;
+        try {
+            for (WatchItem item : delivery.items()) {
+                if (interrupted) {
+                    ledger.release(id, claim, clock.instant(), "interrupted");
+                    return false;
+                }
+                if (!slot) {
+                    if (!stateStore.tryReserveDelivery(id, day, dailyCap)) {
+                        ledger.release(id, claim, clock.instant(), "the daily delivery limit is reached");
+                        dailyLimitReached(integration, day, clock.instant());
+                        return false;
+                    }
+                    slot = true;
+                }
+                var request = WatchBacklogTask.request(id, groupId, item, source(integration.settings(), item.sourceId()));
+                // Counts as used while the filing runs: one that throws may have filed.
+                slot = false;
+                HandoffResult result = handoffs.file(request);
+                slot = result.outcome() != HandoffResult.Outcome.FILED && result.outcome() != HandoffResult.Outcome.QUEUED_FOR_REVIEW;
+                interrupted |= Thread.interrupted();
+                String code = result.outcome().name().toLowerCase(Locale.ROOT);
+                switch (result.outcome()) {
+                    case FILED, QUEUED_FOR_REVIEW, DUPLICATE -> {
+                        ledger.completeItem(id, claim, item.sourceId(), item.itemKey(), new DeliveryResult(null, null, result.reference()),
+                                clock.instant());
+                        metrics.delivery("backlog", "started");
+                        LOGGER.infof("Watch %s: delivery %s handed to group %s (%s)", sanitize(id), sanitize(delivery.deliveryId()),
+                                sanitize(groupId), code);
+                    }
+                    // About this item alone: the others are still offered.
+                    case DECLINED_RECENTLY, INVALID -> failItem(integration, delivery, item, refusalReason(result), givenUp);
+                    // The team cannot take more, or a store is down: waits, no attempt counted.
+                    case RUN_CAPPED, DAY_CAPPED, INBOX_FULL, BACKLOG_FULL, UNAVAILABLE -> {
+                        ledger.release(id, claim, clock.instant().plus(PAUSED_RETRY), code);
+                        metrics.delivery("backlog", "temporary");
+                        LOGGER.infof("Watch %s: delivery waits: %s", sanitize(id), code);
+                        return false;
+                    }
+                    // Waits too, but must not keep the items behind it from being offered: it
+                    // stays claimed until the others are through.
+                    case REFUSED_ADMISSION -> {
+                        screened = code + ": " + result.message();
+                        metrics.delivery("backlog", "temporary");
+                        LOGGER.infof("Watch %s: delivery refused for now: %s", sanitize(id), sanitize(result.message()));
+                    }
+                    case NOT_ACCEPTED -> {
+                        failFiling(integration, delivery, givenUp, "not_accepted: the team does not exist or does not accept " + USER_PREFIX
+                                + id + "; list it in the group's handoffConfig.accept.from");
+                        return true;
+                    }
+                    case LOOP -> {
+                        failFiling(integration, delivery, givenUp, refusalReason(result));
+                        return true;
+                    }
+                    case CONFLICT -> {
+                        retryLater(integration, delivery, givenUp, "backlog", code, "");
+                        return true;
+                    }
+                }
             }
-            // The team cannot take more, or a store is down: waits, no attempt counted.
-            case RUN_CAPPED, DAY_CAPPED, INBOX_FULL, BACKLOG_FULL, UNAVAILABLE -> {
-                ledger.release(id, claim, clock.instant().plus(PAUSED_RETRY), code);
-                metrics.delivery("backlog", "temporary");
-                LOGGER.infof("Watch %s: delivery waits: %s", sanitize(id), code);
-                yield false;
+            if (screened != null) {
+                ledger.release(id, claim, clock.instant().plus(SCREENED_RETRY), screened);
             }
-            // Waits too, but must not keep the items behind it from being offered.
-            case REFUSED_ADMISSION -> {
-                ledger.release(id, claim, clock.instant().plus(SCREENED_RETRY), code + ": " + result.message());
-                metrics.delivery("backlog", "temporary");
-                LOGGER.infof("Watch %s: delivery refused for now: %s", sanitize(id), sanitize(result.message()));
-                yield true;
+            return !interrupted;
+        } finally {
+            try {
+                if (slot) {
+                    stateStore.releaseDelivery(id, day);
+                }
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
-            case NOT_ACCEPTED -> {
-                failFiling(integration, delivery, givenUp, "not_accepted: the team does not exist or does not accept " + USER_PREFIX + id
-                        + "; list it in the group's handoffConfig.accept.from");
-                yield true;
-            }
-            case DECLINED_RECENTLY, INVALID, LOOP -> {
-                failFiling(integration, delivery, givenUp, refusalReason(result));
-                yield true;
-            }
-            case CONFLICT -> {
-                retryLater(integration, delivery, givenUp, "backlog", code, "");
-                yield true;
-            }
-        };
+        }
     }
 
     private static String refusalReason(HandoffResult result) {
@@ -398,8 +414,8 @@ public class WatchDelivery {
 
     private void failFiling(WatchIntegration integration, Delivery delivery, AtomicInteger givenUp, String reason) {
         String integrationId = integration.id();
-        ledger.fail(integrationId, delivery.claimToken(), reason, clock.instant());
-        givenUp.addAndGet(delivery.items().size());
+        // Only what is still claimed: items already filed are not given up.
+        givenUp.addAndGet(ledger.fail(integrationId, delivery.claimToken(), reason, clock.instant()));
         metrics.delivery("backlog", "permanent");
         LOGGER.warnf("Watch %s: delivery failed: %s", sanitize(integrationId), sanitize(reason));
     }

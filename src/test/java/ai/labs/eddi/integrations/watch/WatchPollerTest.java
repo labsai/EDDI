@@ -522,6 +522,7 @@ class WatchPollerTest {
         verify(dispatcher).startGroupDiscussion(eq("agent-1"), question.capture(), eq("watch:watch-1"), eq(TurnOrigin.FEED));
         assertEquals("New items from Wire:\n- [Source] Title a https://example.org/a", question.getValue());
         assertEquals("gc-1", row("a").groupConversationId());
+        assertEquals("agent-1", row("a").groupId(), "the team that ran it, kept when the watch changes its target");
     }
 
     @Test

@@ -57,7 +57,8 @@ public class InMemoryWatchItemLedger implements IWatchItemLedger {
     private static WatchItem with(WatchItem r, State state, Change change, String deliveryId, String claimToken, Instant deadline,
                                   int attempts, Instant next, String error) {
         return new WatchItem(r.integrationId(), r.sourceId(), r.itemKey(), r.contentHash(), change, r.payload(), state, deliveryId, claimToken,
-                deadline, r.conversationId(), r.groupConversationId(), r.taskId(), attempts, next, error, r.firstSeenAt(), r.lastSeenAt());
+                deadline, r.conversationId(), r.groupConversationId(), r.taskId(), r.groupId(), attempts, next, error, r.firstSeenAt(),
+                r.lastSeenAt());
     }
 
     private static WatchItem fresh(WatchItem r, Change change, Instant now) {
@@ -66,7 +67,8 @@ public class InMemoryWatchItemLedger implements IWatchItemLedger {
 
     private static WatchItem seen(WatchItem r, Instant at) {
         return new WatchItem(r.integrationId(), r.sourceId(), r.itemKey(), r.contentHash(), r.change(), r.payload(), r.state(), r.deliveryId(),
-                r.claimToken(), r.claimDeadline(), r.conversationId(), r.groupConversationId(), r.taskId(), r.attempts(), r.nextAttemptAt(),
+                r.claimToken(), r.claimDeadline(), r.conversationId(), r.groupConversationId(), r.taskId(), r.groupId(), r.attempts(),
+                r.nextAttemptAt(),
                 r.lastError(), r.firstSeenAt(), at.isAfter(r.lastSeenAt()) ? at : r.lastSeenAt());
     }
 
@@ -117,7 +119,7 @@ public class InMemoryWatchItemLedger implements IWatchItemLedger {
             return MarkResult.STALE;
         }
         WatchItem changed = seen(new WatchItem(r.integrationId(), r.sourceId(), r.itemKey(), newHash, r.change(), payload, r.state(),
-                r.deliveryId(), r.claimToken(), r.claimDeadline(), r.conversationId(), r.groupConversationId(), r.taskId(), r.attempts(),
+                r.deliveryId(), r.claimToken(), r.claimDeadline(), r.conversationId(), r.groupConversationId(), r.taskId(), r.groupId(), r.attempts(),
                 r.nextAttemptAt(), r.lastError(), r.firstSeenAt(), r.lastSeenAt()), millis(now));
         switch (r.state()) {
             case CLAIMED -> {
@@ -145,7 +147,8 @@ public class InMemoryWatchItemLedger implements IWatchItemLedger {
         }
         Payload kept = r.state() == State.BASELINE || r.state() == State.FILTERED ? payload.stripped() : payload;
         rows.put(key, seen(new WatchItem(r.integrationId(), r.sourceId(), r.itemKey(), newHash, r.change(), kept, r.state(), r.deliveryId(),
-                r.claimToken(), r.claimDeadline(), r.conversationId(), r.groupConversationId(), r.taskId(), r.attempts(), r.nextAttemptAt(),
+                r.claimToken(), r.claimDeadline(), r.conversationId(), r.groupConversationId(), r.taskId(), r.groupId(), r.attempts(),
+                r.nextAttemptAt(),
                 r.lastError(), r.firstSeenAt(), r.lastSeenAt()), millis(now)));
         return MarkResult.UPDATED;
     }
@@ -161,7 +164,8 @@ public class InMemoryWatchItemLedger implements IWatchItemLedger {
             }
             if (r.state() == State.PENDING) {
                 rows.put(key, seen(new WatchItem(r.integrationId(), r.sourceId(), r.itemKey(), newHash, r.change(), payload.stripped(),
-                        State.FILTERED, null, null, null, r.conversationId(), r.groupConversationId(), r.taskId(), r.attempts(), null, null,
+                        State.FILTERED, null, null, null, r.conversationId(), r.groupConversationId(), r.taskId(), r.groupId(), r.attempts(), null,
+                        null,
                         r.firstSeenAt(), r.lastSeenAt()), millis(now)));
                 return MarkResult.UPDATED;
             }
@@ -205,10 +209,22 @@ public class InMemoryWatchItemLedger implements IWatchItemLedger {
 
     @Override
     public synchronized int complete(String integrationId, String claimToken, DeliveryResult result, Instant now) {
-        return change(held(integrationId, claimToken), r -> {
+        return completeHeld(held(integrationId, claimToken), result, now);
+    }
+
+    @Override
+    public synchronized int completeItem(String integrationId, String claimToken, String sourceId, String itemKey, DeliveryResult result,
+                                         Instant now) {
+        return completeHeld(
+                held(integrationId, claimToken).and(r -> r.sourceId().equals(sourceId) && r.itemKey().equals(IWatchItemLedger.itemKey(itemKey))),
+                result, now);
+    }
+
+    private int completeHeld(Predicate<WatchItem> held, DeliveryResult result, Instant now) {
+        return change(held, r -> {
             WatchItem withResult = new WatchItem(r.integrationId(), r.sourceId(), r.itemKey(), r.contentHash(), r.change(), r.payload(),
                     r.state(), r.deliveryId(), r.claimToken(), r.claimDeadline(), result.conversationId(), result.groupConversationId(),
-                    result.taskId(), r.attempts(), r.nextAttemptAt(), r.lastError(), r.firstSeenAt(), r.lastSeenAt());
+                    result.taskId(), result.groupId(), r.attempts(), r.nextAttemptAt(), r.lastError(), r.firstSeenAt(), r.lastSeenAt());
             return requeue.remove(key(r))
                     ? fresh(withResult, Change.CHANGED, now)
                     : with(withResult, State.DELIVERED, r.change(), r.deliveryId(), null, null, r.attempts(), r.nextAttemptAt(), null);

@@ -252,6 +252,26 @@ interface WatchItemLedgerContract {
     }
 
     @Test
+    @DisplayName("completing one item of a claim records its own result and leaves the others claimed")
+    default void completeOneItem() {
+        pending("a", "b");
+        Delivery delivery = claim(10, T0.plusSeconds(60));
+
+        assertEquals(1,
+                ledger().completeItem("int-1", delivery.claimToken(), "src", "a", new DeliveryResult(null, "gc-a", "task-a", "team"), T0));
+
+        assertEquals(State.DELIVERED, row("a").state());
+        assertEquals("task-a", row("a").taskId());
+        assertEquals("gc-a", row("a").groupConversationId());
+        assertEquals("team", row("a").groupId());
+        assertEquals(State.CLAIMED, row("b").state());
+        assertNull(row("b").taskId());
+        assertEquals(0, ledger().completeItem("int-1", "other-claim", "src", "b", RESULT, T0));
+        assertEquals(1, ledger().completeItem("int-1", delivery.claimToken(), "src", "b", RESULT, T0));
+        assertNull(row("b").groupId());
+    }
+
+    @Test
     @DisplayName("an expired claim is retried under the same delivery id until the last attempt")
     default void recoverExpired() {
         pending("a", "b");

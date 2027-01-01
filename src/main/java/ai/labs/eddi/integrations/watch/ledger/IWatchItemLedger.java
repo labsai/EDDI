@@ -119,8 +119,9 @@ public interface IWatchItemLedger {
      * @param claimToken
      *            the current claim, or null
      * @param conversationId
-     *            what the last delivery started, as are {@code groupConversationId}
-     *            and {@code taskId}
+     *            what the last delivery started, as are
+     *            {@code groupConversationId}, {@code taskId} and {@code groupId}
+     *            (the agent team that ran the discussion)
      * @param attempts
      *            attempts that ended without success
      * @param nextAttemptAt
@@ -132,7 +133,7 @@ public interface IWatchItemLedger {
      */
     record WatchItem(String integrationId, String sourceId, String itemKey, String contentHash, Change change, Payload payload, State state,
             String deliveryId, String claimToken, Instant claimDeadline, String conversationId, String groupConversationId, String taskId,
-            int attempts, Instant nextAttemptAt, String lastError, Instant firstSeenAt, Instant lastSeenAt) {
+            String groupId, int attempts, Instant nextAttemptAt, String lastError, Instant firstSeenAt, Instant lastSeenAt) {
 
         public WatchItem {
             Objects.requireNonNull(integrationId, "integrationId");
@@ -161,7 +162,7 @@ public interface IWatchItemLedger {
                 throw new IllegalArgumentException("A new item cannot be " + state);
             }
             return new WatchItem(integrationId, sourceId, itemKey, contentHash, Change.NEW,
-                    state == State.PENDING ? payload : payload.stripped(), state, null, null, null, null, null, null, 0,
+                    state == State.PENDING ? payload : payload.stripped(), state, null, null, null, null, null, null, null, 0,
                     state == State.PENDING ? now : null, null, now, now);
         }
     }
@@ -171,7 +172,12 @@ public interface IWatchItemLedger {
     }
 
     /** What a delivery started; any may be null. */
-    record DeliveryResult(String conversationId, String groupConversationId, String taskId) {
+    record DeliveryResult(String conversationId, String groupConversationId, String taskId, String groupId) {
+
+        /** A result that names no agent team: an agent turn or a filed task. */
+        public DeliveryResult(String conversationId, String groupConversationId, String taskId) {
+            this(conversationId, groupConversationId, taskId, null);
+        }
     }
 
     /** The outcome of {@link #markChanged}. */
@@ -311,6 +317,14 @@ public interface IWatchItemLedger {
      * @return the rows affected
      */
     int complete(String integrationId, String claimToken, DeliveryResult result, Instant now);
+
+    /**
+     * {@link #complete} for one item of a claim; the rest of the claim is
+     * untouched.
+     *
+     * @return the rows affected
+     */
+    int completeItem(String integrationId, String claimToken, String sourceId, String itemKey, DeliveryResult result, Instant now);
 
     /**
      * Gives a claim back without counting an attempt (the target is paused):

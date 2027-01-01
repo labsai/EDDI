@@ -277,9 +277,18 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
 
     @Override
     public int complete(String integrationId, String claimToken, DeliveryResult result, Instant now) {
-        Bson held = held(integrationId, claimToken);
+        return completeHeld(held(integrationId, claimToken), result, now);
+    }
+
+    @Override
+    public int completeItem(String integrationId, String claimToken, String sourceId, String itemKey, DeliveryResult result, Instant now) {
+        return completeHeld(heldItem(integrationId, claimToken, sourceId, itemKey), result, now);
+    }
+
+    private int completeHeld(Bson held, DeliveryResult result, Instant now) {
         List<Bson> ids = List.of(Updates.set("conversationId", result.conversationId()),
-                Updates.set("groupConversationId", result.groupConversationId()), Updates.set("taskId", result.taskId()));
+                Updates.set("groupConversationId", result.groupConversationId()), Updates.set("taskId", result.taskId()),
+                Updates.set("groupId", result.groupId()));
         List<Bson> delivered = new ArrayList<>(ids);
         delivered.addAll(List.of(Updates.set(F_STATE, State.DELIVERED.name()), Updates.set(F_CLAIM, null), Updates.set(F_DEADLINE, null),
                 Updates.set(F_ERROR, null)));
@@ -323,9 +332,7 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
 
     @Override
     public int failItem(String integrationId, String claimToken, String sourceId, String itemKey, String lastError, Instant now) {
-        Bson item = Filters.and(held(integrationId, claimToken), Filters.eq(F_SOURCE, sourceId),
-                Filters.eq(F_KEY, IWatchItemLedger.itemKey(itemKey)));
-        return (int) failHeld(item, lastError, now);
+        return (int) failHeld(heldItem(integrationId, claimToken, sourceId, itemKey), lastError, now);
     }
 
     private long failHeld(Bson held, String lastError, Instant now) {
@@ -441,6 +448,11 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
         return Filters.and(integration(integrationId), Filters.eq(F_CLAIM, claimToken), state(State.CLAIMED));
     }
 
+    private static Bson heldItem(String integrationId, String claimToken, String sourceId, String itemKey) {
+        return Filters.and(held(integrationId, claimToken), Filters.eq(F_SOURCE, sourceId),
+                Filters.eq(F_KEY, IWatchItemLedger.itemKey(itemKey)));
+    }
+
     private static Bson oldestFirst() {
         return Sorts.ascending(F_FIRST, F_SOURCE, F_KEY);
     }
@@ -464,7 +476,8 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
                 .append("language", payload.language()).append(F_STATE, item.state().name()).append(F_DELIVERY, item.deliveryId())
                 .append(F_CLAIM, item.claimToken()).append(F_DEADLINE, date(item.claimDeadline()))
                 .append("conversationId", item.conversationId()).append("groupConversationId", item.groupConversationId())
-                .append("taskId", item.taskId()).append(F_ATTEMPTS, item.attempts()).append(F_NEXT, date(item.nextAttemptAt()))
+                .append("taskId", item.taskId()).append("groupId", item.groupId()).append(F_ATTEMPTS, item.attempts())
+                .append(F_NEXT, date(item.nextAttemptAt()))
                 .append(F_ERROR, item.lastError()).append(F_FIRST, date(item.firstSeenAt())).append(F_LAST, date(item.lastSeenAt()));
     }
 
@@ -476,6 +489,7 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
                 document.getString(F_HASH), Change.valueOf(document.getString(F_CHANGE)), payload, State.valueOf(document.getString(F_STATE)),
                 document.getString(F_DELIVERY), document.getString(F_CLAIM), instant(document.getDate(F_DEADLINE)),
                 document.getString("conversationId"), document.getString("groupConversationId"), document.getString("taskId"),
+                document.getString("groupId"),
                 document.getInteger(F_ATTEMPTS, 0), instant(document.getDate(F_NEXT)), document.getString(F_ERROR),
                 instant(document.getDate(F_FIRST)), instant(document.getDate(F_LAST)));
     }

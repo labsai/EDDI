@@ -91,12 +91,13 @@ class WatchBacklogDeliveryTest {
         boolean crashOnComplete;
 
         @Override
-        public synchronized int complete(String integrationId, String claimToken, DeliveryResult result, Instant now) {
+        public synchronized int completeItem(String integrationId, String claimToken, String sourceId, String itemKey, DeliveryResult result,
+                                             Instant now) {
             if (crashOnComplete) {
                 crashOnComplete = false;
                 throw new IllegalStateException("crash before the result is recorded");
             }
-            return super.complete(integrationId, claimToken, result, now);
+            return super.completeItem(integrationId, claimToken, sourceId, itemKey, result, now);
         }
     }
 
@@ -245,11 +246,13 @@ class WatchBacklogDeliveryTest {
 
         assertThrows(IllegalStateException.class, this::deliver);
         assertEquals(1, team.workspace().getHandoffs().inboxSize());
+        assertEquals(1, deliveriesUsed(), "the filed task keeps its slot");
 
         clock.now = clock.now.plus(WatchDelivery.CLAIM_LEASE).plusSeconds(1);
         deliver();
 
         assertEquals(1, team.workspace().getHandoffs().inboxSize());
+        assertEquals(1, deliveriesUsed(), "the repeat is a duplicate and counts nothing");
         assertEquals(State.DELIVERED, row("a").state());
         assertEquals(team.workspace().getHandoffs().getInbox().getFirst().handoffId(), row("a").taskId());
     }
@@ -428,6 +431,68 @@ class WatchBacklogDeliveryTest {
         assertEquals(WatchBacklogTask.dedupeKey(ID, item), captor.getValue().dedupeKey());
         assertNotEquals(WatchBacklogTask.dedupeKey(ID, item), WatchBacklogTask.dedupeKey(ID, changed));
         assertNotEquals(WatchBacklogTask.dedupeKey(ID, item), WatchBacklogTask.dedupeKey("other", item));
+    }
+
+    /** A delivery claimed before the watch had its backlog target. */
+    private void claimedAsOneGroup(String... keys) {
+        for (String key : keys) {
+            pending(key, "Title " + key);
+        }
+        var grouped = ledger.claim(ID, 10, clock.instant(), clock.instant().plusSeconds(60)).orElseThrow();
+        ledger.reschedule(ID, grouped.claimToken(), clock.instant(), "boom");
+    }
+
+    private static HandoffResult filed(String reference) {
+        return new HandoffResult(Outcome.FILED, null, null, "ok", reference);
+    }
+
+    @Test
+    @DisplayName("each task of a group is recorded on its item and counted against the daily limit")
+    void groupedItemsCountOneByOne() {
+        var handoffs = mock(TeamHandoffService.class);
+        when(handoffs.file(any())).thenReturn(filed("task-a"), filed("task-b"), filed("task-c"));
+        claimedAsOneGroup("a", "b", "c");
+
+        deliver(handoffs, null);
+
+        assertEquals("task-a", row("a").taskId());
+        assertEquals("task-b", row("b").taskId());
+        assertEquals("task-c", row("c").taskId());
+        assertEquals(3, deliveriesUsed());
+    }
+
+    @Test
+    @DisplayName("a group stops at the daily limit; the rest waits and no attempt is counted")
+    void groupStopsAtTheDailyLimit() {
+        var handoffs = mock(TeamHandoffService.class);
+        when(handoffs.file(any())).thenReturn(filed("task-a"), filed("task-b"), filed("task-c"));
+        claimedAsOneGroup("a", "b", "c");
+        int attempts = row("c").attempts();
+
+        deliver(handoffs, new WatchSettings.Limits(null, 2, null));
+
+        verify(handoffs, times(2)).file(any());
+        assertEquals(State.DELIVERED, row("a").state());
+        assertEquals(State.DELIVERED, row("b").state());
+        assertEquals(State.PENDING, row("c").state());
+        assertEquals(attempts, row("c").attempts());
+        assertEquals(2, deliveriesUsed());
+    }
+
+    @Test
+    @DisplayName("a duplicate or a refusal in a group leaves its slot to the next item")
+    void groupGivesTheSlotBack() {
+        var handoffs = mock(TeamHandoffService.class);
+        when(handoffs.file(any())).thenReturn(new HandoffResult(Outcome.DUPLICATE, null, null, "dup", "task-a"),
+                HandoffResult.of(Outcome.REFUSED_ADMISSION, "screened"), filed("task-c"));
+        claimedAsOneGroup("a", "b", "c");
+
+        deliver(handoffs, new WatchSettings.Limits(null, 1, null));
+
+        assertEquals(State.DELIVERED, row("a").state());
+        assertEquals(State.PENDING, row("b").state());
+        assertEquals("task-c", row("c").taskId());
+        assertEquals(1, deliveriesUsed());
     }
 
     @Test

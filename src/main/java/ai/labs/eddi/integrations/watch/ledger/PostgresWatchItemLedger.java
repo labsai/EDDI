@@ -68,6 +68,7 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
                 conversation_id VARCHAR(255),
                 group_conversation_id VARCHAR(255),
                 task_id VARCHAR(255),
+                group_id VARCHAR(255),
                 attempts INTEGER NOT NULL DEFAULT 0,
                 next_attempt_at TIMESTAMPTZ,
                 last_error VARCHAR(512),
@@ -85,7 +86,7 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
 
     private static final String COLUMNS = "integration_id, source_id, item_key, content_hash, change_kind, title, url, summary, published_at, "
             + "updated_at, categories, language, state, delivery_id, claim_token, claim_deadline, conversation_id, group_conversation_id, "
-            + "task_id, attempts, next_attempt_at, last_error, first_seen_at, last_seen_at";
+            + "task_id, group_id, attempts, next_attempt_at, last_error, first_seen_at, last_seen_at";
 
     private static final String SET_PAYLOAD = "title = ?, url = ?, summary = ?, published_at = ?, updated_at = ?, categories = ?, language = ?";
 
@@ -131,7 +132,7 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
             return List.of();
         }
         String sql = "INSERT INTO " + TABLE + " (" + COLUMNS
-                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
+                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
         List<WatchItem> written = new ArrayList<>();
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             for (WatchItem item : items) {
@@ -148,11 +149,12 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
                 statement.setString(17, item.conversationId());
                 statement.setString(18, item.groupConversationId());
                 statement.setString(19, item.taskId());
-                statement.setInt(20, item.attempts());
-                statement.setTimestamp(21, timestamp(item.nextAttemptAt()));
-                statement.setString(22, item.lastError());
-                statement.setTimestamp(23, timestamp(item.firstSeenAt()));
-                statement.setTimestamp(24, timestamp(item.lastSeenAt()));
+                statement.setString(20, item.groupId());
+                statement.setInt(21, item.attempts());
+                statement.setTimestamp(22, timestamp(item.nextAttemptAt()));
+                statement.setString(23, item.lastError());
+                statement.setTimestamp(24, timestamp(item.firstSeenAt()));
+                statement.setTimestamp(25, timestamp(item.lastSeenAt()));
                 if (statement.executeUpdate() == 1) {
                     written.add(item);
                 }
@@ -423,17 +425,29 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
 
     @Override
     public int complete(String integrationId, String claimToken, DeliveryResult result, Instant now) {
-        // One statement: each row decides by its own requeue mark, as it is when the
-        // row is locked.
-        String sql = "UPDATE " + TABLE + " SET conversation_id = ?, group_conversation_id = ?, task_id = ?, "
+        return update(completeSql(""), result.conversationId(), result.groupConversationId(), result.taskId(), result.groupId(), timestamp(now),
+                integrationId, claimToken);
+    }
+
+    @Override
+    public int completeItem(String integrationId, String claimToken, String sourceId, String itemKey, DeliveryResult result, Instant now) {
+        return update(completeSql(" AND source_id = ? AND item_key = ?"), result.conversationId(), result.groupConversationId(),
+                result.taskId(), result.groupId(), timestamp(now), integrationId, claimToken, sourceId, IWatchItemLedger.itemKey(itemKey));
+    }
+
+    /**
+     * One statement: each row decides by its own requeue mark, as it is when the
+     * row is locked.
+     */
+    private static String completeSql(String narrowedTo) {
+        return "UPDATE " + TABLE + " SET conversation_id = ?, group_conversation_id = ?, task_id = ?, group_id = ?, "
                 + "state = CASE WHEN requeue THEN 'PENDING' ELSE 'DELIVERED' END, "
                 + "change_kind = CASE WHEN requeue THEN 'CHANGED' ELSE change_kind END, "
                 + "attempts = CASE WHEN requeue THEN 0 ELSE attempts END, "
                 + "next_attempt_at = CASE WHEN requeue THEN ? ELSE next_attempt_at END, "
                 + "delivery_id = CASE WHEN requeue THEN NULL ELSE delivery_id END, "
                 + "claim_token = NULL, claim_deadline = NULL, requeue = FALSE, last_error = NULL "
-                + "WHERE integration_id = ? AND claim_token = ? AND state = 'CLAIMED'";
-        return update(sql, result.conversationId(), result.groupConversationId(), result.taskId(), timestamp(now), integrationId, claimToken);
+                + "WHERE integration_id = ? AND claim_token = ? AND state = 'CLAIMED'" + narrowedTo;
     }
 
     @Override
@@ -625,7 +639,7 @@ public class PostgresWatchItemLedger implements IWatchItemLedger {
                         rows.getString("content_hash"), Change.valueOf(rows.getString("change_kind")), payload,
                         State.valueOf(rows.getString("state")), rows.getString("delivery_id"), rows.getString("claim_token"),
                         instant(rows.getTimestamp("claim_deadline")), rows.getString("conversation_id"),
-                        rows.getString("group_conversation_id"), rows.getString("task_id"), rows.getInt("attempts"),
+                        rows.getString("group_conversation_id"), rows.getString("task_id"), rows.getString("group_id"), rows.getInt("attempts"),
                         instant(rows.getTimestamp("next_attempt_at")), rows.getString("last_error"), instant(rows.getTimestamp("first_seen_at")),
                         instant(rows.getTimestamp("last_seen_at"))));
             }

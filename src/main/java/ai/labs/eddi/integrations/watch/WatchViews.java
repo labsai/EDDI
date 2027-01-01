@@ -42,7 +42,7 @@ public final class WatchViews {
      */
     public record Item(String sourceId, String itemKey, String change, String state, String title, String url, Instant publishedAt,
             Instant firstSeenAt, Instant lastSeenAt, String deliveryId, String conversationId, String groupConversationId, String taskId,
-            int attempts, Instant nextAttemptAt, String lastError) {
+            String groupId, int attempts, Instant nextAttemptAt, String lastError) {
     }
 
     /** {@code nextCursor} is null on the last page. */
