@@ -205,11 +205,12 @@ public class AlertMaintenanceService {
     }
 
     private static boolean reports(AlertRule rule, AlertEvent event) {
-        if (event.source() != AlertSource.WATCH) {
-            return true;
+        // The rule was given another source after it held this one.
+        if (event.source() != null && event.source() != rule.source()) {
+            return false;
         }
         if (rule.source() != AlertSource.WATCH) {
-            return false;
+            return true;
         }
         List<String> ids = rule.condition() == null ? null : rule.condition().watchIds();
         // No ids means every watch.

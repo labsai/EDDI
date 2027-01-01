@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -167,6 +168,36 @@ class AlertMaintenanceServiceTest {
         verify(events).updateDelivery(released.capture(), eq(stale.version()));
         assertEquals("h0", released.getValue().id());
         assertEquals(AlertEvent.State.INBOX_ONLY, released.getValue().state());
+    }
+
+    @Test
+    @DisplayName("an alert held while the rule had another source is released, whichever way the source changed")
+    void digestLeavesOutAnotherSource() {
+        AlertRule watches = withThrottle(
+                new AlertRule(RULE_ID, "Watches", true, new AlertScope(false, List.of()), AlertSource.WATCH,
+                        AlertCondition.watch(List.of(), List.of(WatchAlertEvent.SOURCE_FAILING)),
+                        List.of(DeliveryTarget.slack("C0123ABC")), null, null, "a", NOW, "a", NOW),
+                null, AlertRule.DigestMode.HOURLY);
+        AlertRule errors = withThrottle(errorRule(List.of(ErrorKind.TURN_ERROR)), null, AlertRule.DigestMode.HOURLY);
+        for (AlertRule rule : List.of(watches, errors)) {
+            AlertSource former = rule.source() == AlertSource.WATCH ? AlertSource.HEALTH : AlertSource.WATCH;
+            AlertEvent stale = new AlertEvent("h0", RULE_ID, rule.name(), former, AlertEvent.Kind.ALERT, null, null, null,
+                    NOW.minus(Duration.ofHours(2)), "stale", null, List.of(), AlertEvent.State.DIGEST_PENDING, null, "key-h0", 0, null, null,
+                    null, null, 4);
+            AlertEvent current = new AlertEvent("h1", RULE_ID, rule.name(), rule.source(), AlertEvent.Kind.ALERT, null, null, null,
+                    NOW.minus(Duration.ofHours(2)), "current", null, List.of(), AlertEvent.State.DIGEST_PENDING, null, "key-h1", 0, null, null,
+                    null, null, 4);
+            clearInvocations(events);
+            when(rules.findEnabled()).thenReturn(List.of(rule));
+            when(events.findDigestPending(RULE_ID, AlertMaintenanceService.DIGEST_BATCH)).thenReturn(List.of(stale, current));
+
+            service.run();
+
+            ArgumentCaptor<AlertEvent> released = ArgumentCaptor.forClass(AlertEvent.class);
+            verify(events).updateDelivery(released.capture(), eq(stale.version()));
+            assertEquals("h0", released.getValue().id(), "under a " + rule.source() + " rule");
+            verify(events).markDigested(List.of("h1"));
+        }
     }
 
     private static AlertEvent heldWatchEvent(String id, String watchId) {

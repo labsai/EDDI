@@ -192,7 +192,8 @@ rule and event lists of a non-administrator are per agent, so `WATCH` rules and 
 are not in them; they are readable by id, and delivered to their targets. A digest of
 held-back `WATCH` alerts names no watch and is an administrator's. When a rule stops
 listing a watch, the alerts it holds for its digest stay in the inbox and are not sent,
-including one another replica's cached rule holds afterwards. A Slack post of a digest is
+including one another replica's cached rule holds afterwards. The same goes for what a
+rule of any source holds from before it was given another one. A Slack post of a digest is
 checked against every watch of the alerts it covers. A rule that lists a watch since
 deleted can still be saved disabled. At most
 `eddi.alerts.max-rules-per-agent` `WATCH` rules exist.
