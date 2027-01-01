@@ -6,7 +6,10 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.any;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.CountDownLatch;
 import java.util.ArrayList;
 import ai.labs.eddi.configs.groups.model.EvidenceSheet;
@@ -25,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -123,20 +127,28 @@ class EvidenceToolsTest {
             return new Result<EvidenceSheet>(EvidenceService.Status.UNAVAILABLE, "slow", null, List.of());
         });
         var slow = new EvidenceTools(registry, service, new EvidenceTools.Context("group-1", "u", "agent-a", "gc-1"), meters);
-        var threads = new ArrayList<Thread>();
-        for (int i = 0; i < EvidenceTools.MAX_SHEETS_PER_TURN; i++) {
-            threads.add(Thread.ofVirtual().start(() -> slow.createEvidenceSheet("t")));
+        // Futures, so that whatever a worker throws fails this thread.
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var creates = new ArrayList<Future<String>>();
+            for (int i = 0; i < EvidenceTools.MAX_SHEETS_PER_TURN; i++) {
+                creates.add(executor.submit(() -> slow.createEvidenceSheet("t")));
+            }
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            var extra = executor.submit(() -> slow.createEvidenceSheet("one more"));
+            String refusal = null;
+            try {
+                refusal = extra.get(2, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                // let through: it waits with the others
+            } finally {
+                release.countDown();
+            }
+            for (var create : creates) {
+                create.get(20, TimeUnit.SECONDS);
+            }
+            assertNotNull(refusal, "the create was let through while three were still running");
+            assertTrue(refusal.contains("limit"), refusal);
         }
-        assertTrue(running.await(10, TimeUnit.SECONDS));
-        var extra = Thread.ofVirtual().start(() -> assertTrue(slow.createEvidenceSheet("one more").contains("limit")));
-        extra.join(2000);
-        boolean refusedAtOnce = !extra.isAlive();
-        release.countDown();
-        for (Thread thread : threads) {
-            thread.join();
-        }
-        extra.join();
-        assertTrue(refusedAtOnce, "the create was let through while three were still running");
     }
 
     @Test
