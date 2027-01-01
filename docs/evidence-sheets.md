@@ -128,7 +128,7 @@ sheets as `group.evidence` (5 sheets, 50 claims each).
   itself, so a refused or failed delete keeps them. If the sheets cannot be
   removed, the request answers `500` although the group is gone: repeat the same
   permanent delete, with the same version number, to remove them. A discussion
-  still running for a deleted group cannot create or change a sheet.
+  still running for a deleted group (permanently or not) cannot create or change a sheet.
 - Each sheet records the user whose discussion created it. A
   [GDPR erasure](gdpr-compliance.md) of that user deletes those sheets **whole**,
   including claims other people's discussions added, and a data export lists them.
