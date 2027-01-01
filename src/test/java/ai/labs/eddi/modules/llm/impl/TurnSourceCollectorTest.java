@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.modules.llm.guardrails.SourceText;
 import ai.labs.eddi.modules.llm.guardrails.TurnSources;
+import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.GuardrailConfig;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -65,8 +66,9 @@ class TurnSourceCollectorTest {
     @Test
     void aShortenedTraceResultIsCompletedFromTheTranscript() {
         String whole = "a".repeat(CAP) + " the end";
+        var shortened = ToolApprovalGateSupport.capTrace(List.of(traced("c1", whole)));
 
-        var sources = collect(List.of(traced("c1", "a".repeat(CAP))), turn(result("c1", whole)));
+        var sources = collect(shortened, turn(result("c1", whole)));
 
         assertEquals(List.of("a".repeat(CAP), whole), texts(sources));
         assertEquals(Set.of(), sources.cutKinds());
@@ -75,10 +77,11 @@ class TurnSourceCollectorTest {
     @Test
     void aShortenedTraceResultWithNothingWholerIsCut() {
         // capped at a character boundary, so a few bytes under the limit
-        String capped = "\u20AC".repeat(CAP / 3);
+        var shortened = ToolApprovalGateSupport.capTrace(List.of(traced("c1", "\u20AC".repeat(CAP))));
+        String capped = (String) shortened.getFirst().get("result");
 
         for (List<ChatMessage> transcript : List.of(turn(), turn(result("c1", TurnSourceCollectorTest.placeholder())))) {
-            var sources = collect(List.of(traced("c1", capped)), transcript);
+            var sources = collect(shortened, transcript);
 
             assertEquals(List.of(capped), texts(sources));
             assertEquals(Set.of(SourceText.KIND_TOOLS), sources.cutKinds());

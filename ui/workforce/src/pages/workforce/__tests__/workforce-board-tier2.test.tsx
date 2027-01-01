@@ -375,6 +375,7 @@ describe("WorkforceBoard — the team's evidence sheets", () => {
   it.each([
     ["there are none", () => HttpResponse.json([])],
     ["the caller may not read them", () => new HttpResponse(null, { status: 403 })],
+    ["the team is not found", () => new HttpResponse(null, { status: 404 })],
   ])("offers no button when %s", async (_name, answer) => {
     server.use(conversation(), http.get("*/groupstore/groups/:groupId/evidence", answer));
     const { client } = renderBoard("/workforce/grp1?conversation=gc-a");

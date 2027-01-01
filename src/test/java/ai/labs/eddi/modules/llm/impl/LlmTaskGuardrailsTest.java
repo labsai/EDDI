@@ -845,7 +845,7 @@ class LlmTaskGuardrailsTest {
     }
 
     @Test
-    @DisplayName("near-copy: a result only the transcript holds is a source, on the live and on the resumed path")
+    @DisplayName("near-copy: a result only the transcript holds is a source")
     void nearCopy_transcriptOnly() throws Exception {
         var call = ToolExecutionRequest.builder().id("call-1").name("webscraper").arguments("{}").build();
         List<ChatMessage> exchange = List.of(AiMessage.from(call), ToolExecutionResultMessage.from(call, PAGE));
@@ -858,10 +858,16 @@ class LlmTaskGuardrailsTest {
         run(task);
 
         assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
+    }
 
-        clearInvocations(currentStep);
+    @Test
+    @DisplayName("near-copy: on a resumed turn too, a result only the transcript holds is a source")
+    void nearCopy_transcriptOnlyOnResume() throws Exception {
+        var call = ToolExecutionRequest.builder().id("call-1").name("webscraper").arguments("{}").build();
         resumeWith("Report: " + PAGE, List.of(SystemMessage.from("sys"), UserMessage.from("question"), AiMessage.from(call),
                 ToolExecutionResultMessage.from(call, PAGE)));
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
 
         run(task);
 

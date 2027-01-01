@@ -471,7 +471,7 @@ function WorkforceBoard() {
   const evidence = useEvidenceSheets(boardId ?? "", canAuthor);
   const evidenceCount = canAuthor ? (evidence.data?.length ?? 0) : 0;
   const refused = (evidence.error as { status?: number } | null)?.status;
-  const evidenceShown = evidenceCount > 0 || (evidence.isError && refused !== 403 && refused !== 404);
+  const evidenceShown = canAuthor && (evidenceCount > 0 || (evidence.isError && refused !== 403 && refused !== 404));
   const evidenceStringsReady = useEvidenceStrings(evidenceShown);
   // A discussion polled to its end (no stream in this tab) may have written sheets.
   const { refetch: refetchEvidence } = evidence;
