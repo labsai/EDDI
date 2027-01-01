@@ -24,8 +24,9 @@ import type { PendingToolCallView } from "@eddi/app-kit/lib/api/hitl";
  *    `llmstore` document that carries a permissive `Task.toolApprovals`
  *    (by-id reads are granted, so it can find one) → workflow M+1.
  * 2. `PUT /agentstore/agents/{ownId}/updateResourceUri` → agent N+1, now
- *    running an LLM task whose `toolApprovals` FULLY REPLACES the agent-level
- *    gate.
+ *    running an LLM task whose `toolApprovals` replaces the agent-level gate
+ *    (under `eddi.hitl.tool.task-approvals.mode=replace`; by default the two are
+ *    combined strictly and this step gains nothing).
  * 3. `POST .../deploy/{ownId}?version=N+1` — already granted, and legitimately
  *    so — and every later write executes unapproved.
  *
@@ -56,9 +57,10 @@ import type { PendingToolCallView } from "@eddi/app-kit/lib/api/hitl";
  * it is a Manager-side control, so it governs the Manager's three approval
  * surfaces (operator chat, approvals inbox, conversation detail) and not the
  * Slack buttons or the MCP `resume_conversation` tool. Those decide the same
- * pause through different code. Closing that properly needs the backend to
- * refuse the write itself. Treat this as removing the easy path, not as a
- * boundary.
+ * pause through different code. The boundary is the backend's
+ * `SelfUngatingGuard`, which refuses an approved write to the acting agent, or to
+ * a resource it runs on, right before it would run, whichever surface approved
+ * it. This guard tells the approver beforehand.
  *
  * Matching is on the agent id appearing in the resolved request URI. The id is
  * a path segment, not a credential, so it survives

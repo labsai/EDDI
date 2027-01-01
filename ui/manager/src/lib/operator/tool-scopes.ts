@@ -46,12 +46,11 @@ const WORKFLOW_EXTENSION_STORES = [
  * separate control exists, and it must not be separated from that control.
  *
  * **Why it needed one.** An LLM document is not just a prompt and a model:
- * `LlmConfiguration.Task.toolApprovals` is a per-task approval-gate override
- * that, when present, **fully replaces the agent-level
- * `hitlConfig.toolApprovals`** for that task — `LlmTask.java` resolves
- * `task.getToolApprovals() != null ? task.getToolApprovals() : <agent default>`,
- * and the backend deliberately honours an explicit task-level policy as a
- * designer opt-in. So a bare `PUT` grant would let the operator propose a
+ * `LlmConfiguration.Task.toolApprovals` is a per-task approval gate. By default
+ * the backend combines it strictly with the agent-level
+ * `hitlConfig.toolApprovals`, so it can only add to that gate; under
+ * `eddi.hitl.tool.task-approvals.mode=replace` it **fully replaces** it for that
+ * task. On such a deployment a bare `PUT` grant would let the operator propose a
  * document in which one nested field among forty silently disables every future
  * approval — reviewed, technically, but not reviewably.
  *

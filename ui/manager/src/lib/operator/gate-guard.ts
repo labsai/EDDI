@@ -31,14 +31,14 @@ import { parseJsonPatch, type JsonPatchOp } from "./json-patch";
  * ## Why llmstore specifically
  *
  * `llmstore/llms` is the only store in `WRITABLE_EXTENSION_STORES` whose
- * document can carry a gate. `LlmConfiguration.Task.toolApprovals`, when
- * present, **fully replaces** the agent-level `hitlConfig.toolApprovals` for
- * that task — the backend resolves
- * `task.getToolApprovals() != null ? task.getToolApprovals() : <agent default>`
- * (`LlmTask.java`, `ToolLoopResumer.java`) and honours an explicit task-level
- * policy as a designer opt-in. So a document with `requireApproval: []` buried
- * among forty other fields is a complete, permanent bypass that reads as an
- * ordinary config edit.
+ * document can carry a gate. By default the backend combines
+ * `LlmConfiguration.Task.toolApprovals` with the agent-level
+ * `hitlConfig.toolApprovals` strictly, so a task can only add to its agent's
+ * gate (`TaskToolApprovalsResolver`). Under
+ * `eddi.hitl.tool.task-approvals.mode=replace` it **fully replaces** the agent's
+ * gate for that task. There a document with `requireApproval: []` buried among
+ * forty other fields is a complete, permanent bypass that reads as an ordinary
+ * config edit, and the Manager cannot see which mode a deployment runs in.
  *
  * With this guard the operator can change what an agent *says and runs* —
  * prompt, model, tool switches, budgets — and cannot change what *gates* it.
@@ -110,11 +110,10 @@ import { parseJsonPatch, type JsonPatchOp } from "./json-patch";
  * Manager-side, so it governs the Manager's three approval surfaces (operator
  * chat, approvals inbox, conversation detail) and not the Slack buttons or the
  * MCP `resume_conversation` tool, which decide the same pause through different
- * code. Closing that properly needs the backend to refuse a task-level
- * `toolApprovals` that WEAKENS the inherited agent-level gate — the same
- * defensive demotion it already applies to an inherited `AUTO_APPROVE` timeout
- * policy (`ConversationService.applyEffectiveToolTimeoutPolicy`). Treat this as
- * removing the easy path, not as a boundary.
+ * code. The boundary is the backend's `SelfUngatingGuard`: it refuses an approved
+ * LLM-configuration write that carries `toolApprovals` or `toolCallGuardrails`
+ * right before it would run, whichever surface approved it. This guard says so
+ * before an approver spends a decision on such a call.
  */
 
 /**
