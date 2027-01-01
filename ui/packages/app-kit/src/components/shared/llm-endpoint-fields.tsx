@@ -13,7 +13,12 @@ import { ProviderRegionSelect } from "./provider-select";
 interface LlmEndpointFieldsProps {
   provider: string;
   baseUrl: string;
-  onBaseUrlChange: (baseUrl: string) => void;
+  /**
+   * `moved` is true when another known endpoint was picked (a region, or the
+   * custom one removed): a key entered for the old host must then be dropped. A
+   * URL being typed beside the key is the user pairing the two, so it is not.
+   */
+  onBaseUrlChange: (baseUrl: string, moved: boolean) => void;
   /** Unique per instance: the ids and test ids are derived from it. */
   idPrefix: string;
   /** Set where a blank URL inherits this one from a team default on the same provider. */
@@ -122,7 +127,7 @@ function EndpointFields({
       // Closing removes the value: nothing is sent that is not on screen. A
       // region URL stays, as the region picker goes on showing it.
       setOpened(false);
-      if (!isRegionUrl) onBaseUrlChange("");
+      if (baseUrl && !isRegionUrl) onBaseUrlChange("", true);
     } else {
       focusWanted.current = true;
       setOpened(true);
@@ -137,7 +142,7 @@ function EndpointFields({
           baseUrl={baseUrl}
           onBaseUrlChange={(url) => {
             setOpened(false);
-            onBaseUrlChange(url);
+            onBaseUrlChange(url, url !== baseUrl);
           }}
           testId={`${idPrefix}-region`}
           inherit={inherited}
@@ -181,13 +186,13 @@ function EndpointFields({
               value={baseUrl}
               onChange={(e) => {
                 setOpened(true);
-                onBaseUrlChange(e.target.value);
+                onBaseUrlChange(e.target.value, false);
               }}
               placeholder={placeholder}
               aria-required={required || undefined}
               aria-invalid={flagged || undefined}
               aria-describedby={
-                error ? `${inputId}-error` : [`${inputId}-hint`, describedBy].filter(Boolean).join(" ")
+                error ? `${inputId}-error` : [`${inputId}-hint`, invalid && describedBy].filter(Boolean).join(" ")
               }
               className={cn(
                 "w-full rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring",

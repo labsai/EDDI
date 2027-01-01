@@ -295,12 +295,16 @@ export function isTeamBaseUrlRequired(providerId: string): boolean {
   return isBaseUrlRequired(providerId) && providerId !== "ollama";
 }
 
-/** Whether a value is an absolute http(s) URL. */
+/**
+ * Whether a value is an absolute http(s) URL the backend accepts. Its
+ * `java.net.URI` is stricter than `URL`: no unescaped blanks or `"<>\^{|}` and
+ * backticks, and no underscore in the host name.
+ */
 export function isHttpUrl(value: string): boolean {
-  if (!/^https?:\/\/[^/\s]/i.test(value.trim())) return false;
+  const url = value.trim();
+  if (!/^https?:\/\/[^/\s"<>\\^`{|}][^\s"<>\\^`{|}]*$/i.test(url)) return false;
   try {
-    new URL(value.trim());
-    return true;
+    return !new URL(url).hostname.includes("_");
   } catch {
     return false;
   }

@@ -115,8 +115,10 @@ function LlmFields({
             const prov = LLM_PROVIDERS.find((p) => p.id === providerId);
             // Switching provider resets the model to that provider's default;
             // a per-advisor "inherit" pick clears the model too so it inherits.
+            // So does picking the team's own provider by name (to choose a region).
+            const model = providerId === inherit?.provider ? "" : (prov?.defaultModel ?? "");
             // Key and URL go with the old provider: a key must not reach another vendor.
-            onChange({ provider: providerId, model: prov?.defaultModel ?? "", apiKey: "", baseUrl: "" });
+            onChange({ provider: providerId, model, apiKey: "", baseUrl: "" });
           }}
           className={cn(inputClass, "border-input")}
           // Setup cannot configure every provider (Vertex AI needs a project
@@ -141,7 +143,7 @@ function LlmFields({
         idPrefix={idPrefix}
         provider={effectiveProvider}
         baseUrl={value.baseUrl}
-        onBaseUrlChange={(baseUrl) => onChange({ baseUrl })}
+        onBaseUrlChange={(baseUrl, moved) => onChange(moved ? { baseUrl, apiKey: "" } : { baseUrl })}
         inherited={sameProvider ? { baseUrl: inherit!.baseUrl.trim() } : undefined}
         followsTeam={!!inherit && !value.provider}
         invalid={urlInvalid}

@@ -260,6 +260,15 @@ describe("TeamBuilder — endpoints and keys", () => {
   const open = (user: ReturnType<typeof userEvent.setup>) =>
     user.click(screen.getByTestId("member-toggle-m1"));
 
+  it("drops a block's own key when another region is picked", async () => {
+    const { user } = setup([slot({ provider: "qwen", apiKey: "sk-own" })], { provider: "qwen", apiKey: "sk-team" });
+    await open(user);
+    await user.selectOptions(screen.getByTestId("m1-region"), "cn");
+    expect(screen.getByTestId("apikey-m1-picker-input")).toHaveValue("");
+    await user.selectOptions(screen.getByTestId("defaults-region"), "cn");
+    expect(screen.getByTestId("apikey-defaults-picker-input")).toHaveValue("");
+  });
+
   it("shows no endpoint fields to a member following the team, only that it uses it", async () => {
     const { user } = setup([slot({})], { provider: "qwen", apiKey: "sk-team", baseUrl: CN });
     await open(user);
@@ -299,6 +308,11 @@ describe("TeamBuilder — endpoints and keys", () => {
     // Picking the team's provider explicitly offers its regions.
     await user.selectOptions(provider("m1"), "qwen");
     expect(within(card).getByTestId("m1-region")).toHaveValue("inherit");
+    // The team's model is still inherited, not replaced by the catalog default.
+    expect(screen.getByTestId("model-m1")).toHaveValue("");
+    await user.click(within(card).getByTestId("m1-custom"));
+    expect(screen.getByTestId("m1-baseurl")).toHaveAttribute("aria-describedby", "m1-baseurl-hint");
+    await user.click(within(card).getByTestId("m1-custom"));
     expect(within(card).getByPlaceholderText("Team default key")).toBeInTheDocument();
     // Another region is another host: the team key is no longer promised.
     await user.selectOptions(within(card).getByTestId("m1-region"), "intl");

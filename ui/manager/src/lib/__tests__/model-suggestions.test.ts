@@ -5,6 +5,7 @@ import {
   groupModelSuggestions,
   acceptsOptionalToken,
   isBaseUrlRequired,
+  isHttpUrl,
   isProvisionableBySetup,
   isTeamBaseUrlRequired,
   llmSetupProblem,
@@ -263,4 +264,17 @@ describe("catalog hygiene", () => {
       expect(new Set(list).size, `${provider} has a duplicate suggestion`).toBe(list.length);
     }
   });
+});
+
+describe("isHttpUrl", () => {
+  it.each(["http://vllm:8000/v1", " https://r.openai.azure.com ", "http://[::1]:8000/v1", "http://host/a%20b"])(
+    "accepts %s",
+    (url) => expect(isHttpUrl(url)).toBe(true),
+  );
+
+  // Each of these is refused by the backend's java.net.URI check.
+  it.each(["", "vllm:8000/v1", "ftp://host", "http://", "http://vllm:8000/my model/v1", "http://vllm_service:8000/v1", "http://host/{x}"])(
+    "refuses %j",
+    (url) => expect(isHttpUrl(url)).toBe(false),
+  );
 });

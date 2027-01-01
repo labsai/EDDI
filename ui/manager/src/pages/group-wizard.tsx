@@ -1889,7 +1889,10 @@ function BulkLlmDefaults({
       idPrefix="gw-bulk"
       provider={provider}
       baseUrl={baseUrl}
-      onBaseUrlChange={setBaseUrl}
+      onBaseUrlChange={(url, moved) => {
+        setBaseUrl(url);
+        if (moved) setApiKey("");
+      }}
       error={problem === "baseUrlInvalid" ? llmProblemMessage(problem, provider, t) : undefined}
       errorClassName={LLM_ERROR_CLASS}
       inputClassName="py-1.5 text-xs"
@@ -2020,7 +2023,7 @@ function MemberCard({
       idPrefix={`gw-member-${index}`}
       provider={provider}
       baseUrl={member.baseUrl}
-      onBaseUrlChange={(baseUrl) => onUpdate({ baseUrl })}
+      onBaseUrlChange={(baseUrl, moved) => onUpdate(moved ? { baseUrl, apiKey: "" } : { baseUrl })}
       error={problem && problem !== "model" ? llmProblemMessage(problem, provider, t) : undefined}
       errorClassName={LLM_ERROR_CLASS}
       inputClassName="py-1.5 text-xs"
@@ -2433,7 +2436,7 @@ function ModeratorCard({
       idPrefix="gw-moderator"
       provider={provider}
       baseUrl={moderator.baseUrl}
-      onBaseUrlChange={(baseUrl) => onChange({ baseUrl })}
+      onBaseUrlChange={(baseUrl, moved) => onChange(moved ? { baseUrl, apiKey: "" } : { baseUrl })}
       error={problem && problem !== "model" ? llmProblemMessage(problem, provider, t) : undefined}
       errorClassName={LLM_ERROR_CLASS}
       inputClassName="py-1.5 text-xs"

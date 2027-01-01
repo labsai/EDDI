@@ -258,6 +258,34 @@ describe("GroupWizardPage — endpoints", () => {
     expect(screen.getByTestId("gw-bulk-region")).toHaveValue("cn");
   });
 
+  it("drops the key when another known endpoint is picked, not while a URL is typed", async () => {
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    const key = () => screen.getByTestId("gw-bulk-apikey-input");
+    await user.selectOptions(screen.getByTestId("gw-bulk-provider"), "qwen");
+    await user.type(key(), "sk-intl");
+    await user.selectOptions(screen.getByTestId("gw-bulk-region"), "cn");
+    expect(key()).toHaveValue("");
+
+    await user.type(key(), "sk-proxy");
+    await user.click(screen.getByTestId("gw-bulk-custom"));
+    await user.clear(screen.getByTestId("gw-bulk-baseurl"));
+    await user.type(screen.getByTestId("gw-bulk-baseurl"), "https://proxy.example/v1");
+    expect(key()).toHaveValue("sk-proxy");
+    await user.click(screen.getByTestId("gw-bulk-custom"));
+    expect(key()).toHaveValue("");
+
+    await user.selectOptions(screen.getByTestId("gw-provider-0"), "qwen");
+    await user.type(screen.getByTestId("gw-apikey-0-input"), "sk-intl");
+    await user.selectOptions(screen.getByTestId("gw-member-0-region"), "cn");
+    expect(screen.getByTestId("gw-apikey-0-input")).toHaveValue("");
+
+    await user.selectOptions(screen.getByTestId("gw-moderator-provider"), "qwen");
+    await user.type(screen.getByTestId("gw-moderator-apikey-input"), "sk-intl");
+    await user.selectOptions(screen.getByTestId("gw-moderator-region"), "cn");
+    expect(screen.getByTestId("gw-moderator-apikey-input")).toHaveValue("");
+  });
+
   it("puts a required URL directly after the provider, before model and key", async () => {
     const user = userEvent.setup();
     await reachMembersWithTemplate(user);

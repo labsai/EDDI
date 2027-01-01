@@ -20,7 +20,9 @@ already accepted `baseUrl`.
 - Azure OpenAI now requires a base URL everywhere, so the agent wizard and the Platform Operator
   form ask for it too. Ollama's stays optional in the team wizards (the backend has a default).
 - A self-hosted server blocks on a blank model or URL; its API key is optional and is now sent.
-- A key never follows to another host: switching provider clears key and URL; a Workforce member
+- A key does not follow to another endpoint: switching provider clears key and URL; picking another
+  region or removing a custom endpoint clears the key. Typing a URL beside a key keeps it, since the
+  user pairs the two (a proxy usually takes the vendor's key). A Workforce member
   inherits the team's model and URL only on the team's provider, and the key only on the team's
   endpoint. A change of the team default drops the member keys (and, for members following the
   default provider, model and URL) that it would take elsewhere.
