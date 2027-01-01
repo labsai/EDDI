@@ -472,6 +472,15 @@ describe("Sidebar", () => {
     expect(version.getAttribute("aria-label")).toMatch(/Updates/);
   });
 
+  it("does not link the version to the Updates page for a role that may not open it", async () => {
+    renderSidebarWithAuth(false, { ...keycloakAuth, roles: ["eddi-approver"] });
+
+    const version = await screen.findByTestId("sidebar-version");
+    expect(version).not.toHaveAttribute("href");
+    // It still says which version this is, and opens the About dialog.
+    expect(version.tagName).toBe("BUTTON");
+  });
+
   it("hides version text when collapsed", () => {
     renderWithProviders(
       <Sidebar collapsed={true} onToggle={() => {}} />

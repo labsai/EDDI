@@ -8,6 +8,10 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.ScheduleOwnerScope;
@@ -435,6 +439,14 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
         var autonomy = createCronSchedule(HitlAutonomySchedules.SCHEDULE_NAME, "a", "t");
         autonomy.setMetadata(HitlAutonomySchedules.maintenanceMetadata());
         store.createSchedule(autonomy);
+        for (var system : Map.of(HealthSchedules.SCHEDULE_NAME, HealthSchedules.rollupMetadata(),
+                DocumentJobSchedules.SCHEDULE_NAME, DocumentJobSchedules.sweeperMetadata(),
+                DocumentLibrarySchedules.SCHEDULE_NAME, DocumentLibrarySchedules.reaperMetadata(),
+                AuditCheckpointSchedules.SCHEDULE_NAME, AuditCheckpointSchedules.checkpointMetadata()).entrySet()) {
+            var schedule = createCronSchedule(system.getKey(), "a", "t");
+            schedule.setMetadata(system.getValue());
+            store.createSchedule(schedule);
+        }
         var hitl = createCronSchedule("HITL timeout", "a", "t");
         hitl.setMetadata(Map.of("hitlType", "hitl_timeout"));
         store.createSchedule(hitl);
@@ -445,7 +457,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
                 var stmt = conn.createStatement();
                 var rs = stmt.executeQuery(PostgresScheduleStore.UNATTRIBUTABLE_SCHEDULES_QUERY)) {
             assertTrue(rs.next());
-            assertEquals(2, rs.getLong(1), "the ownerless HITL timeout and legacy rows count, the two maintenance schedules do not");
+            assertEquals(2, rs.getLong(1), "the ownerless HITL timeout and legacy rows count, the maintenance schedules do not");
         }
     }
 

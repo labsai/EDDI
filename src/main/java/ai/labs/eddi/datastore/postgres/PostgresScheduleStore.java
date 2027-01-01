@@ -7,6 +7,10 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
@@ -37,6 +41,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -278,16 +283,25 @@ public class PostgresScheduleStore implements IScheduleStore {
      * operator decide (attribute them, or delete them wholesale).
      */
     /**
+     * The metadata markers of the deployment's own maintenance schedules. They
+     * belong to no user by design, and only the server can set the markers (a
+     * client schedule claiming one is refused by {@code RestScheduleStore}). A new
+     * ownerless system schedule adds its marker here.
+     */
+    static final List<String> SYSTEM_SCHEDULE_MARKERS = List.of(AlertSchedules.METADATA_TYPE_KEY, HitlAutonomySchedules.METADATA_TYPE_KEY,
+            HealthSchedules.METADATA_TYPE_KEY, DocumentJobSchedules.METADATA_TYPE_KEY, DocumentLibrarySchedules.METADATA_TYPE_KEY,
+            AuditCheckpointSchedules.METADATA_TYPE_KEY);
+
+    /**
      * Schedules without an owner, less the deployment's own maintenance schedules
-     * ({@code alerts-maintenance}, {@code hitl-autonomy-maintenance}): they belong
-     * to no user by design, so counting them warned on every restart of every
-     * deployment about rows nobody has to attribute. Recognised by the metadata
-     * marker that only the server can set (a client schedule claiming it is
-     * refused).
+     * ({@link #SYSTEM_SCHEDULE_MARKERS}): counting them warned on every restart of
+     * every deployment about rows nobody has to attribute, and told the operator to
+     * delete them.
      */
     static final String UNATTRIBUTABLE_SCHEDULES_QUERY = "SELECT COUNT(*) FROM eddi_schedules WHERE user_id IS NULL"
-            + " AND (metadata IS NULL OR (metadata->>'" + AlertSchedules.METADATA_TYPE_KEY + "' IS NULL AND metadata->>'"
-            + HitlAutonomySchedules.METADATA_TYPE_KEY + "' IS NULL))";
+            + " AND (metadata IS NULL OR (" + SYSTEM_SCHEDULE_MARKERS.stream().map(marker -> "metadata->>'" + marker + "' IS NULL")
+                    .collect(Collectors.joining(" AND "))
+            + "))";
 
     private static void warnAboutUnattributableSchedules(Statement stmt) {
         // Purely diagnostic: schema initialisation must never fail because a count
