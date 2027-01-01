@@ -194,7 +194,7 @@ and diagrams: a code block marked `mermaid` is drawn as a diagram. Every reply h
 button. A picture an agent's designer configured is shown, and may load from another website. What
 the agent writes itself loads nothing until you click: a picture in its words is a link, and a
 diagram that may ask for content from another website (also one whose text only mentions `url(…)`)
-is shown as its source. A discussion you export as
+is shown as its source, and so is one longer than 20,000 characters. A discussion you export as
 Markdown follows the same rule: pictures become links, and HTML is kept as plain text.
 
 ### When the agent asks for something specific, or you type a secret

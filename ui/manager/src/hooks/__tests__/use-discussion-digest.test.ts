@@ -666,6 +666,16 @@ describe("buildDigest — stances", () => {
     expect(digest.members[0]?.stance).toBeNull();
   });
 
+  it("extracts a stance from a turn of nothing but punctuation in linear time", () => {
+    // Every mark used to read the whole turn before it again: 100,000 took seconds.
+    const stanceOf = (content: string) =>
+      buildDigest(conversation({ transcript: [entry(A, 0, "OPINION", content)] }), undefined, PHASES).members[0]?.stance;
+    const start = performance.now();
+    expect(stanceOf("!".repeat(99_000))).toMatch(/^!+…$/);
+    expect(stanceOf(`${"!".repeat(50)} Adopt it. Then wait.`)).toBe(`${"!".repeat(50)} Adopt it.`);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
   it("extracts a stance locally when none was supplied", () => {
     // Every conversation written before this feature carries no stances, and a
     // live one has none until its first phase boundary. Without the fallback

@@ -269,8 +269,10 @@ function leadSentence(content: string | null | undefined): string | null {
   if (!text) return null;
 
   let sentence = text;
+  let sawLetter = false;
   for (let i = 0; i < text.length; i++) {
-    const c = text[i];
+    const c = text[i]!;
+    sawLetter ||= /[A-Za-z]/.test(c);
     if (c !== "." && c !== "!" && c !== "?") continue;
     // "$1.50" — a decimal point, not a terminator.
     if (c === "." && /\d/.test(text[i + 1] ?? "") && /\d/.test(text[i - 1] ?? "")) continue;
@@ -291,7 +293,7 @@ function leadSentence(content: string | null | undefined): string | null {
     // A candidate with no letter in it is a list marker, not a sentence:
     // "1. We should adopt pgvector." rendered as a stance reading just "1.",
     // attributed as the member's own words. LLM replies open this way often.
-    if (!/[A-Za-z]/.test(text.slice(0, i))) continue;
+    if (!sawLetter) continue;
     const next = text.slice(i + 1).trimStart()[0];
     if (next === undefined || next !== next.toLowerCase() || !/[a-z]/i.test(next)) {
       sentence = text.slice(0, i + 1);

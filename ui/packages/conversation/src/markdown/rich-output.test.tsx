@@ -10,7 +10,7 @@ const renderMermaid = vi.hoisted(() => vi.fn<(source: string, dark: boolean) => 
 vi.mock("./rich-mermaid", () => ({ renderMermaid }));
 
 import { codeLanguage, MarkdownContent } from "./Markdown";
-import { DiagramRefusedError } from "./mermaid-guard";
+import { DiagramRefusedError, DiagramTooLongError } from "./mermaid-guard";
 
 afterEach(() => {
   renderMermaid.mockReset();
@@ -71,6 +71,13 @@ describe("mermaid", () => {
     await waitFor(() => expect(renderMermaid).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByTestId("mermaid-diagram-refused")).toBeNull();
+  });
+
+  it("says that a diagram is too long, not that it asks for outside content", async () => {
+    renderMermaid.mockRejectedValue(new DiagramTooLongError());
+    render(<MarkdownContent enableCodeHighlight={false}>{diagram}</MarkdownContent>);
+    expect(await screen.findByTestId("mermaid-diagram-refused")).toHaveTextContent(/too long to draw/);
+    expect(screen.getByText(/graph TD/)).toBeInTheDocument();
   });
 
   it("is never asked for an ordinary code block", async () => {

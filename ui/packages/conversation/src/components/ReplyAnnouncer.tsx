@@ -26,8 +26,14 @@ export interface AnnouncedMessage {
 const BULK = 3;
 /** A long reply is read up to here; the transcript holds the rest. */
 const MAX_CHARS = 600;
+/** Of a reply without its code, no more than this is looked at: far more markup than 600 characters of text come with. */
+const MAX_READ = 20_000;
 
-const TABLE_SEPARATOR = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$/;
+/* This runs on every reply, whatever it holds, so nothing below may take more than
+   linear time: a run of blanks is never matched by two neighbouring quantifiers,
+   and no search starts again over text an earlier one has read. */
+
+const TABLE_SEPARATOR = /^[ \t]*(?:\|[ \t]*)?:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)+(?:\|[ \t]*)?$/;
 
 /**
  * A table read as words: the separator row says nothing and the pipes of its
@@ -54,6 +60,30 @@ function unTable(text: string): string {
   return out.join("\n");
 }
 
+/** `[text](target)` and `![text](target)` as their text. */
+function unLink(text: string): string {
+  let out = "";
+  let done = 0;
+  let open = text.indexOf("[");
+  while (open !== -1) {
+    const close = text.indexOf("]", open + 1);
+    if (close === -1) break;
+    let next = close + 1;
+    if (text[next] === "(") {
+      const end = text.indexOf(")", next + 1);
+      if (end === -1) break;
+      const start = open > done && text[open - 1] === "!" ? open - 1 : open;
+      out += text.slice(done, start) + text.slice(open + 1, close);
+      done = next = end + 1;
+    }
+    open = text.indexOf("[", next);
+  }
+  return out + text.slice(done);
+}
+
+/** What ends a heading without being its text: a closing sequence of hashes ("Heading ##"), blanks. Tried once per run of blanks. */
+const HEADING_END = /(?<![ \t])(?:[ \t]+#+)?[ \t]*$/;
+
 /**
  * Markdown read aloud as words: no fences, emphasis marks or link targets.
  * The block markers are dropped only where markdown reads them as markup — `>`
@@ -61,20 +91,17 @@ function unTable(text: string): string {
  * and "issue #12" in running text are read as written.
  */
 export function speakable(markdown: string): string {
-  const text = unTable(
-    markdown
-      .replace(/```[\s\S]*?(```|$)/g, " ")
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1"),
-  )
+  const prose = markdown.replace(/```[\s\S]*?(```|$)/g, " ");
+  const text = unTable(unLink(prose.slice(0, MAX_READ)))
     // Blockquote markers, nested ones included.
     .replace(/^[ \t]*(>[ \t]?)+/gm, "")
     // ATX heading markers: the opening hashes and an optional closing sequence
     // ("## Heading ##"), but not a hash that belongs to the text ("## Issue #12").
-    .replace(/^[ \t]{0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/gm, (_m, heading?: string) => heading ?? "")
+    .replace(/^[ \t]{0,3}#{1,6}(?:[ \t]+(.*))?$/gm, (_m, heading?: string) => heading?.replace(HEADING_END, "") ?? "")
     .replace(/[*_~`]+/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS).trimEnd()}…` : text;
+  return text.length > MAX_CHARS || prose.length > MAX_READ ? `${text.slice(0, MAX_CHARS).trimEnd()}…` : text;
 }
 
 /** What a message says, for telling a rebuilt transcript's old messages from new ones. */

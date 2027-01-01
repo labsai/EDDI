@@ -11,7 +11,7 @@ const mermaid = vi.hoisted(() => ({
 vi.mock("mermaid", () => ({ default: mermaid }));
 
 import DOMPurify from "dompurify";
-import { DiagramRefusedError } from "./mermaid-guard";
+import { DiagramRefusedError, DiagramTooLongError, MAX_DIAGRAM_CHARS } from "./mermaid-guard";
 import { renderMermaid } from "./rich-mermaid";
 
 beforeEach(() => {
@@ -44,6 +44,14 @@ describe("renderMermaid", () => {
     mermaid.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ type: "flowchart-v2", text: "", db });
     await expect(renderMermaid("flowchart LR\nA", false)).rejects.toBeInstanceOf(DiagramRefusedError);
     expect(mermaid.render).not.toHaveBeenCalled();
+  });
+
+  it("refuses a source above the limit before any other check reads it", async () => {
+    // It names an address too: the length is what is reported, so it was judged first.
+    const source = "flowchart LR\nstyle A fill:url(//x.example/a)\n".padEnd(MAX_DIAGRAM_CHARS + 1);
+    await expect(renderMermaid(source, false)).rejects.toBeInstanceOf(DiagramTooLongError);
+    expect(mermaid.mermaidAPI.getDiagramFromText).not.toHaveBeenCalled();
+    await expect(renderMermaid("flowchart LR\nA-->B".padEnd(MAX_DIAGRAM_CHARS), false)).resolves.toBe("<svg></svg>");
   });
 
   it("reads the styles again as Mermaid does, once comments and configuration are taken out", async () => {
