@@ -470,6 +470,12 @@ function WorkforceBoard() {
   const evidence = useEvidenceSheets(boardId ?? "", canAuthor);
   const evidenceCount = canAuthor ? (evidence.data?.length ?? 0) : 0;
   const evidenceStringsReady = useEvidenceStrings(evidenceCount > 0);
+  // A discussion polled to its end (no stream in this tab) may have written sheets.
+  const { refetch: refetchEvidence } = evidence;
+  const selectedState = selectedConversation?.state;
+  useEffect(() => {
+    if (canAuthor && selectedState) void refetchEvidence({ cancelRefetch: false });
+  }, [selectedState, canAuthor, refetchEvidence]);
   // If the last sheet goes away, the panel closes rather than reopening by itself later.
   useEffect(() => {
     if (evidenceCount === 0) setShowEvidence(false);
@@ -1015,6 +1021,7 @@ function WorkforceBoard() {
                 size="sm"
                 onClick={() => {
                   resetStream();
+                  setShowEvidence(false);
                   setShowHistory(true);
                 }}
               >
@@ -1445,7 +1452,10 @@ function WorkforceBoard() {
                     size="sm"
                     className="mt-3 text-primary"
                     data-testid="board-view-past"
-                    onClick={() => setShowHistory(true)}
+                    onClick={() => {
+                      setShowEvidence(false);
+                      setShowHistory(true);
+                    }}
                   >
                     {/* Opens the Sessions panel — label it as such now that the
                         separate history page is no longer linked from here. */}

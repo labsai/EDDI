@@ -88,7 +88,12 @@ export function GroupEvidenceSection({
           type="checkbox"
           checked={enabled}
           onChange={(e) =>
-            onChange(e.target.checked ? { ...value, allowEvidenceTools: true, sharedWith: value?.sharedWith ?? [], readFrom: value?.readFrom ?? [] } : undefined)
+            // Sharing works without the tools, so switching them off keeps the lists.
+            onChange(
+              e.target.checked || value?.sharedWith?.length || value?.readFrom?.length
+                ? { ...value, allowEvidenceTools: e.target.checked, sharedWith: value?.sharedWith ?? [], readFrom: value?.readFrom ?? [] }
+                : undefined,
+            )
           }
           className="h-3.5 w-3.5 rounded border-input accent-primary"
           data-testid="adv-evidence-enable"
@@ -98,7 +103,7 @@ export function GroupEvidenceSection({
       <p className="text-[10px] text-muted-foreground">
         {t("groups.evidence.hint", "Members record claims with their sources; the sheets stay after the discussion. The agents also need built-in tools enabled.")}
       </p>
-      {enabled && value && (
+      {value && (
         <div className="space-y-2 ps-5">
           <GroupList
             testId="adv-evidence-shared"

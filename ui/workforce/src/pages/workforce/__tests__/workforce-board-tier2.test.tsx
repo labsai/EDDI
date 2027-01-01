@@ -357,6 +357,7 @@ describe("WorkforceBoard — the team's evidence sheets", () => {
     toggle.focus();
     fireEvent.click(toggle);
     await waitFor(() => expect(screen.getByTestId("evidence-drawer-close")).toHaveFocus());
+    fireEvent.click((await screen.findByTestId("evidence-sheet-s1")).querySelector("summary")!);
     const claim = await screen.findByTestId("evidence-claim-c1");
     expect(claim).toHaveTextContent("Disputed");
     expect(claim).toHaveTextContent("The minutes say 11 to 4.");
@@ -397,6 +398,36 @@ describe("WorkforceBoard — the team's evidence sheets", () => {
     await evidenceQuery(client)!.fetch();
     expect(await screen.findByTestId("evidence-toggle")).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("evidence-drawer")).toBeNull();
+  });
+
+  it("looks again when a discussion it polls finishes, also from an empty list", async () => {
+    let state = "IN_PROGRESS";
+    let sheets: unknown[] = [];
+    server.use(
+      http.get("*/groups/:groupId/conversations/:convId", ({ params }) => HttpResponse.json(conversationDoc(String(params.convId), { state }))),
+      http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json(sheets)),
+    );
+    const { client } = renderBoard("/workforce/grp1?conversation=gc-a");
+    await screen.findByText("Yes.");
+    await waitFor(() => expect(evidenceQuery(client)?.state.status).toBe("success"));
+
+    sheets = [sheet];
+    state = "COMPLETED";
+    await client.refetchQueries({ queryKey: ["groupConversations", "grp1", "gc-a"], exact: true });
+
+    expect(await screen.findByTestId("evidence-toggle")).toBeInTheDocument();
+  });
+
+  it("closes the panel when past discussions are opened from the empty board", async () => {
+    server.use(http.get("*/groupstore/groups/:groupId/evidence", () => HttpResponse.json([sheet])));
+    renderBoard("/workforce/grp1");
+    const viewPast = await screen.findByTestId("board-view-past");
+    fireEvent.click(await screen.findByTestId("evidence-toggle"));
+    expect(await screen.findByTestId("evidence-drawer")).toBeInTheDocument();
+
+    fireEvent.click(viewPast);
+
+    await waitFor(() => expect(screen.queryByTestId("evidence-drawer")).toBeNull());
   });
 
   it("does not ask for them as an end user, who is refused", async () => {

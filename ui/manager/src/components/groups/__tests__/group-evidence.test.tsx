@@ -45,6 +45,14 @@ describe("evidence settings in the advanced editor", () => {
     expect(saved()).toEqual({ allowEvidenceTools: true, sharedWith: ["g3"], readFrom: ["g4"] });
   });
 
+  it("keeps and shows the sharing lists when the tools are switched off", () => {
+    render({ evidenceConfig: { allowEvidenceTools: true, sharedWith: ["g2"], readFrom: ["g4"] } });
+    fireEvent.click(screen.getByTestId("adv-evidence-enable"));
+    expect(screen.getByTestId("adv-evidence-shared")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("adv-save"));
+    expect(saved()).toEqual({ allowEvidenceTools: false, sharedWith: ["g2"], readFrom: ["g4"] });
+  });
+
   it("blocks a save with an empty row", () => {
     render({ evidenceConfig: { allowEvidenceTools: true } });
     fireEvent.click(screen.getByTestId("adv-evidence-shared-add"));
@@ -82,7 +90,10 @@ describe("evidence sheets view", () => {
     renderWithProviders(<EvidenceSheetsCard groupId="g1" />);
     const sheet = await screen.findByTestId("evidence-sheet-s1");
     expect(within(sheet).getByTestId("evidence-claim-count")).toHaveAttribute("data-count", "1");
-    const claim = within(sheet).getByTestId("evidence-claim-c1");
+    // Claims are mounted only once the sheet is opened.
+    expect(within(sheet).queryByTestId("evidence-claim-c1")).toBeNull();
+    fireEvent.click(sheet.querySelector("summary")!);
+    const claim = await within(sheet).findByTestId("evidence-claim-c1");
     expect(within(claim).getByTestId("evidence-claim-status")).toHaveAttribute("data-status", "CONFIRMED");
     expect(claim).toHaveTextContent("<b>The vote was 12 to 3</b>");
     // One link only: the Council's. The javascript: source is plain text.
@@ -108,6 +119,7 @@ describe("evidence sheets view", () => {
     await i18n.changeLanguage("de");
     try {
       renderWithProviders(<EvidenceSheetsCard groupId="g1" />);
+      fireEvent.click((await screen.findByTestId("evidence-sheet-s1")).querySelector("summary")!);
       const status = await screen.findByTestId("evidence-claim-status");
       expect(i18n.exists("evidence.confirmed")).toBe(true);
       expect(status.textContent).toBe(i18n.t("evidence.confirmed"));
