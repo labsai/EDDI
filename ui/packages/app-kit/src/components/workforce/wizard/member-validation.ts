@@ -1,5 +1,12 @@
 import type { TFunction } from "i18next";
 import { LLM_PROVIDERS, getProviderConfig } from "../../../lib/api/agent-setup";
+import { getDefaultBaseUrl } from "../../../lib/llm-provider-catalog";
+import {
+  acceptsOptionalApiKey,
+  llmSetupProblem,
+  requestBaseUrl,
+  type LlmSetupProblem,
+} from "../../../lib/model-suggestions";
 
 export interface MemberSlot {
   id: string; // unique client-side ID (crypto.randomUUID())
@@ -22,6 +29,7 @@ export interface MemberSlot {
   provider: string;
   model: string;
   apiKey: string;
+  baseUrl: string;
 }
 
 /**
@@ -40,11 +48,12 @@ export interface MemberSlot {
  * only (react-refresh/only-export-components).
  */
 
-/** Provider/model/key shared by every new advisor that does not set its own. */
+/** Provider/model/key/endpoint shared by every new advisor that does not set its own. */
 export interface LlmDefaults {
   provider: string;
   model: string;
   apiKey: string;
+  baseUrl: string;
 }
 
 /** Mirrors `AgentSetupService.DEFAULT_PROVIDER`. */
@@ -54,10 +63,30 @@ export const INITIAL_LLM_DEFAULTS: LlmDefaults = {
   provider: BACKEND_DEFAULT_PROVIDER,
   model: getProviderConfig(BACKEND_DEFAULT_PROVIDER)?.defaultModel ?? "",
   apiKey: "",
+  baseUrl: "",
 };
 
 /**
- * The provider/model/key that will actually be sent for a `new` advisor.
+ * Whether a member's key may be the team's: same provider AND same endpoint as
+ * the defaults (its base URL blank, or naming the host the defaults' does). A
+ * key is never sent to a host it was not entered for.
+ */
+export function sharesDefaultEndpoint(
+  member: Pick<LlmDefaults, "provider" | "baseUrl">,
+  defaults: LlmDefaults,
+): boolean {
+  if (member.provider && member.provider !== defaults.provider) return false;
+  const own = member.baseUrl.trim();
+  if (!own) return true;
+  return own === (defaults.baseUrl.trim() || getDefaultBaseUrl(defaults.provider));
+}
+
+/**
+ * The provider/model/key/endpoint that will actually be sent for a `new` advisor.
+ *
+ * Model and base URL are inherited only from defaults on the same provider, and
+ * the key only when the endpoint is the same too (see
+ * {@link sharesDefaultEndpoint}).
  *
  * A key is dropped when the effective provider takes none. The shared defaults
  * are inherited by every advisor, so an advisor switched to Ollama would
@@ -68,11 +97,35 @@ export const INITIAL_LLM_DEFAULTS: LlmDefaults = {
  */
 export function effectiveLlm(member: MemberSlot, defaults: LlmDefaults): LlmDefaults {
   const provider = member.provider || defaults.provider;
+  const sameProvider = provider === defaults.provider;
+  const takesKey = providerNeedsKey(provider) || acceptsOptionalApiKey(provider);
+  const sharedKey = sharesDefaultEndpoint(member, defaults) ? defaults.apiKey : "";
   return {
     provider,
-    model: member.model || defaults.model,
-    apiKey: providerNeedsKey(provider) ? member.apiKey || defaults.apiKey : "",
+    model: member.model || (sameProvider ? defaults.model : (getProviderConfig(provider)?.defaultModel ?? "")),
+    apiKey: takesKey ? member.apiKey || sharedKey : "",
+    baseUrl: requestBaseUrl(provider, member.baseUrl.trim() || (sameProvider ? defaults.baseUrl : "")) ?? "",
   };
+}
+
+/** The message for an {@link LlmSetupProblem}, shared by both team wizards. */
+export function llmProblemMessage(problem: LlmSetupProblem, provider: string, t: TFunction): string {
+  if (problem === "model") {
+    return t("llmProviders.modelRequired", "{{provider}} has no default model. Enter the model id your server serves.", {
+      provider: providerLabel(provider),
+    });
+  }
+  if (problem === "baseUrl") {
+    if (provider === "azure-openai") {
+      return t("llmProviders.baseUrl.requiredAzure", "{{provider}}: enter your resource endpoint.", {
+        provider: providerLabel(provider),
+      });
+    }
+    return t("llmProviders.baseUrl.required", "{{provider}}: enter your server's base URL.", {
+      provider: providerLabel(provider),
+    });
+  }
+  return t("llmProviders.baseUrl.invalid", "Enter a valid http:// or https:// URL.");
 }
 
 /**
@@ -124,7 +177,15 @@ export function providerLabel(provider: string): string {
   return LLM_PROVIDERS.find((p) => p.id === id)?.name ?? id;
 }
 
-export type MemberIssue = "name" | "agent" | "prompt" | "apiKey" | "admin";
+export type MemberIssue =
+  | "name"
+  | "agent"
+  | "prompt"
+  | LlmSetupProblem
+  | "apiKey"
+  /** A key is needed and the team's may not be used: another provider or endpoint. */
+  | "ownApiKey"
+  | "admin";
 
 /**
  * The first required field a member slot is still missing, or null when it is
@@ -149,7 +210,11 @@ export function memberIssue(
   if (!mayCreateAgents) return "admin";
   if (!member.systemPrompt.trim()) return "prompt";
   const llm = effectiveLlm(member, defaults);
-  if (providerNeedsKey(llm.provider) && !llm.apiKey.trim()) return "apiKey";
+  const problem = llmSetupProblem(llm.provider, llm.model, llm.baseUrl);
+  if (problem) return problem;
+  if (providerNeedsKey(llm.provider) && !llm.apiKey.trim()) {
+    return sharesDefaultEndpoint(member, defaults) ? "apiKey" : "ownApiKey";
+  }
   return null;
 }
 

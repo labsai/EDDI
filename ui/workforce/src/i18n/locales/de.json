@@ -42,7 +42,6 @@
       "emptyDescription": "Stellen Sie eine Frage, und Ihr Agententeam diskutiert sie.",
       "emptyTitle": "Bereit zur Diskussion",
       "error": "Etwas ist schiefgelaufen",
-      "fileTooLarge": "Die Datei darf höchstens 10 MB groß sein",
       "fileTypeNotAllowed": "Dieser Dateityp wird nicht unterstützt",
       "hideConfig": "Detailbereich ausblenden",
       "live": "Live",
@@ -129,7 +128,6 @@
       "questionLabel": "Frage",
       "responseLabel": "Antwort",
       "send": "Senden",
-      "sendError": "Entschuldigung, es ist ein Fehler aufgetreten. Bitte versuchen Sie es erneut.",
       "startingConversation": "Konversation wird gestartet …",
       "toggleContext": "Kontext umschalten",
       "placeholderNamed": "Nachricht an {{name}} …",
@@ -150,7 +148,6 @@
       "auditLogs": "Audit-Protokolle",
       "openStudio": "Im Manager öffnen",
       "triggers": "Trigger anzeigen",
-      "starterSelected": "Prompt zum Chateingabefeld hinzugefügt",
       "title": "Chat",
       "hideAgentDetails": "Agentendetails ausblenden",
       "showAgentDetails": "Agentendetails anzeigen"
@@ -527,7 +524,6 @@
     "themeLight": "Hell",
     "themeSystem": "System",
     "toggleSidebar": "Seitenleiste umschalten",
-    "toggleTheme": "Design umschalten",
     "untitled": "Ohne Titel",
     "useTemplate": "Verwenden",
     "wizard": {
@@ -806,7 +802,6 @@
     "manageWorkforce": "Agenten verwalten"
   },
   "workforce": {
-    "addAgent": "Agent bereitstellen",
     "count": "{{count}} Agenten",
     "loadIncomplete": "Einige Agenten konnten nicht geladen werden.",
     "ready": "Bereit",

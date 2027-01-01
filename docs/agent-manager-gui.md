@@ -130,7 +130,7 @@ A full-screen workspace for one agent: the pipeline drawn as a sequence of stage
 Agents that work together on a question. The API and the configuration files call a team a *group*.
 
 - **Team list** — search, create and delete teams.
-- **New agent team** (`/manage/groups/wizard`) — start from a template or from scratch, pick a discussion style, and fill each seat with an existing agent, a newly created one, or a nested team.
+- **New agent team** (`/manage/groups/wizard`) — start from a template or from scratch, pick a discussion style, and fill each seat with an existing agent, a newly created one, or a nested team. A new agent takes any provider except Google Vertex AI (which needs a project and location: create the agent with another provider and switch it in the LLM editor), and the endpoint is asked for only where it matters. Azure OpenAI and self-hosted OpenAI-compatible servers require a URL (a self-hosted server also requires a model and takes an optional key), Ollama shows an optional one, providers with several endpoints show a region picker, and the other providers keep a custom URL behind **Use a custom endpoint**. Jlama, Bedrock, Oracle GenAI and HuggingFace have no endpoint setting here.
 - **Team templates** (`/manage/groups/templates`) — packaged, pre-tuned discussions such as an advisory board, a peer review panel, a risk assessment, independent estimates, a pro/con debate, a negotiation or a task force; you assign agents to the named roles.
 - **Team detail** (`/manage/groups/:id`) — the configuration, a live discussion view, and its history.
 - **Backlog & schedule** (`/manage/groups/:id/workspace`) — a team's persistent task backlog and recurring cadences (cron schedules with per-run task and cost limits), plus per-member reliability and cost statistics.
@@ -198,4 +198,4 @@ Channel integrations that connect agents (or a group) to Slack: bot token and si
 
 ## Workforce (`/workforce`)
 
-The Workforce shell is aimed at people who run agent teams rather than configure them: a home page with their agents and teams, a wizard to assemble a new team (`/workforce/new`), a board per team with each member's thread, the team's settings and history, a chat page, and an analytics view. Teams are groups underneath, so everything in [Group Conversations](group-conversations.md) applies.
+The Workforce shell is aimed at people who run agent teams rather than configure them: a home page with their agents and teams, a wizard to assemble a new team (`/workforce/new`; the same providers and base URL fields as the Manager's team wizard, where a member uses the team's key only on the team's provider and endpoint), a board per team with each member's thread, the team's settings and history, a chat page, and an analytics view. Teams are groups underneath, so everything in [Group Conversations](group-conversations.md) applies.
