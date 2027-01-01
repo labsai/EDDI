@@ -142,4 +142,27 @@ class ChapterSummaryCacheTest {
         assertEquals(Optional.empty(), failing.find(gc("conv-alice"), task, key));
         assertDoesNotThrow(() -> failing.store(gc("conv-alice"), task, key, "text"));
     }
+
+    @Test
+    @DisplayName("a result that equals an earlier one is found under its own key too")
+    void equalResults_eachFound() {
+        TaskItem first = task(ROOT_ALICE, "Summarize the risks");
+        TaskItem second = task(ROOT_ALICE, "Summarize the costs");
+        for (TaskItem task : List.of(first, second)) {
+            cache.store(gc("conv-alice"), task, key(MEMBER, task), "Nothing to report.");
+        }
+
+        assertEquals(Optional.of("Nothing to report."), cache.find(gc("conv-alice"), first, key(MEMBER, first)));
+        assertEquals(Optional.of("Nothing to report."), cache.find(gc("conv-alice"), second, key(MEMBER, second)));
+    }
+
+    @Test
+    @DisplayName("an entry of an older release, which does not name its key, is still a hit")
+    void entryOfAnOlderRelease_found() throws Exception {
+        TaskItem task = task(ROOT_ALICE, "Summarize");
+        store.storeDerived("Alice's summary".getBytes(StandardCharsets.UTF_8), "text/plain", "chapter-summary.txt",
+                Derivation.of(ROOT_ALICE, Derivation.Kind.SUMMARY, key(MEMBER, task).unitId()), "conv-alice");
+
+        assertEquals(Optional.of("Alice's summary"), cache.find(gc("conv-alice"), task, key(MEMBER, task)));
+    }
 }

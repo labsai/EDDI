@@ -128,12 +128,25 @@ public class ChapterSummaryCache {
                 return Optional.empty();
             }
             String text = new String(attachments.load(hit.get().storageRef(), gc.getId()), StandardCharsets.UTF_8);
+            // An entry of an older release has no first line; the store found it under
+            // this key, so it is the same result.
+            String header = header(key);
+            text = text.startsWith(header) ? text.substring(header.length()) : text;
             return text.isBlank() ? Optional.empty() : Optional.of(text);
         } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("Chapter summary lookup of group conversation '%s' failed (%s); treated as a miss", LogSanitizer.sanitize(gc.getId()),
                     e.getClass().getSimpleName());
             return Optional.empty();
         }
+    }
+
+    /**
+     * The first line of a stored result, naming its key. The stores keep identical
+     * bytes on one root once, under the unit written first, so without it a result
+     * that equals an earlier one would never be found under its own key.
+     */
+    private static String header(SummaryCacheKey key) {
+        return key.unitId() + "\n";
     }
 
     /**
@@ -146,7 +159,7 @@ public class ChapterSummaryCache {
             return;
         }
         try {
-            attachments.storeDerived(result.getBytes(StandardCharsets.UTF_8), MIME, FILE_NAME,
+            attachments.storeDerived((header(key) + result).getBytes(StandardCharsets.UTF_8), MIME, FILE_NAME,
                     Derivation.of(root, Derivation.Kind.SUMMARY, key.unitId()), gc.getId());
         } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.infof("Chapter summary of group conversation '%s' was not cached: %s", LogSanitizer.sanitize(gc.getId()),
