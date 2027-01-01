@@ -310,7 +310,29 @@ public class ChatModelRegistry {
      * a rendered credential looks like a literal.
      */
     void requireNotSteeredByTemplate(String type, Map<String, String> configured) throws RestrictedProviderPointing.SteerableException {
+        requireNotSteeredByTemplate(type, type, configured);
+    }
+
+    /**
+     * For a caller that already resolved the type.
+     *
+     * @param configuredType
+     *            the type as the configuration writes it, where a variable still
+     *            shows
+     */
+    void requireNotSteeredByTemplate(String type, String configuredType, Map<String, String> configured)
+            throws RestrictedProviderPointing.SteerableException {
         RestrictedProviderPointing.requireNoTemplatedVariable(type, configured, workspaceSettings != null && workspaceSettings.isEnforcing());
+        requireLiteralCredentialStays(configuredType, configured);
+    }
+
+    /**
+     * Refuses a literal credential whose destination an editor's variable decides,
+     * on the text the configuration writes. For a caller that passes its parameters
+     * to {@link #getOrCreate} without templating them: a model-backed guardrail, a
+     * knowledge base's companion-text model.
+     */
+    public void requireLiteralCredentialStays(String type, Map<String, String> configured) throws RestrictedProviderPointing.SteerableException {
         Optional<String> steered = literalCredentialGuard == null ? Optional.empty() : literalCredentialGuard.steeredDestination(type, configured);
         if (steered.isPresent()) {
             throw new RestrictedProviderPointing.SteerableException(LiteralCredentialGuard.refusal("LLM provider \"" + type + "\"", steered.get()));

@@ -35,7 +35,12 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.configs.rag.model.MediaModality;
+import ai.labs.eddi.configs.rag.model.MultimodalSettings;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.modules.ingestion.media.ChatCompanionTextGenerator;
+import ai.labs.eddi.modules.ingestion.media.CompanionTextGenerator.CompanionTextException;
+import ai.labs.eddi.modules.ingestion.media.MediaSegment;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
@@ -174,6 +179,43 @@ class RestrictedProviderPointingTest {
 
         assertDoesNotThrow(() -> registry.requireNotSteeredByTemplate("openai", Map.of("apiKey", "${vault:k}", "baseUrl", "${vars:llm}")));
         assertDoesNotThrow(() -> registry.requireNotSteeredByTemplate("openai", Map.of("apiKey", literal, "modelName", "${vars:model}")));
+    }
+
+    @Test
+    @DisplayName("a cascade step's and a judge's type is judged as configured, not as the variable resolves")
+    void literalCredentialUnderASteeredType() {
+        registry.literalCredentialGuard = new LiteralCredentialGuard(true, workspaces);
+        when(variables.resolveValue(any())).thenReturn("openai");
+        var step = new LlmConfiguration.CascadeStep();
+        step.setType("${vars:provider}");
+        step.setParameters(Map.of("apiKey", "LITERAL-PARTNER-KEY-0123456789"));
+        var task = new LlmConfiguration.Task();
+        task.setId("t");
+        task.setType("openai");
+        task.setParameters(Map.of());
+        var executor = new CascadingModelExecutor(registry, variables, mock(ITemplatingEngine.class), new LegacyChatExecutor(),
+                new StreamingLegacyChatExecutor(), null, new CallerIdentityContext(null, null));
+
+        var refusal = assertThrows(RestrictedProviderPointing.SteerableException.class,
+                () -> executor.resolveStepModel(step, task, Map.of(), Map.of(), mock(IConversationMemory.class), "Cascade step"));
+        assertTrue(refusal.getMessage().contains("type"), refusal.getMessage());
+        assertThrows(RestrictedProviderPointing.SteerableException.class,
+                () -> registry.requireNotSteeredByTemplate("openai", "${vars:provider}", step.getParameters()));
+    }
+
+    @Test
+    @DisplayName("a knowledge base's companion-text model is refused before it is built")
+    void companionText() {
+        registry.literalCredentialGuard = new LiteralCredentialGuard(true, workspaces);
+        var settings = new MultimodalSettings.CompanionText();
+        settings.setProvider("openai");
+        settings.setParameters(Map.of("apiKey", "LITERAL-PARTNER-KEY-0123456789", "modelName", "m", "baseUrl", "${vars:llm}"));
+        var segment = mock(MediaSegment.class);
+        when(segment.modality()).thenReturn(MediaModality.IMAGE);
+
+        var failure = assertThrows(CompanionTextException.class, () -> new ChatCompanionTextGenerator(registry).describe(segment, settings));
+        assertTrue(failure.getMessage().contains("baseUrl"), failure.getMessage());
+        assertEquals(0, builds.get());
     }
 
     @Test

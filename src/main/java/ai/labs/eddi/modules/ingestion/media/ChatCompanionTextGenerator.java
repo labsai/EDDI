@@ -63,6 +63,7 @@ public class ChatCompanionTextGenerator implements CompanionTextGenerator {
             Map<String, String> parameters = settings.getParameters() == null
                     ? new HashMap<>()
                     : new HashMap<>(settings.getParameters());
+            chatModelRegistry.requireLiteralCredentialStays(provider, parameters);
             model = chatModelRegistry.getOrCreate(provider, parameters,
                     // The access an ingestion run holds: no agent, so a secret the companion
                     // model's key names must be granted to knowledge-base ingestion.
