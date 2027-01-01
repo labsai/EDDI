@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
+import { renderAs, renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { UpdateBanner } from "@/components/layout/update-banner";
 import { UpdateCheckCard } from "@/components/shared/update-check-card";
@@ -20,6 +20,22 @@ function updateCheckSwitch(settings: { enabled: boolean; lockedByConfig?: boolea
 }
 
 describe("UpdateBanner", () => {
+  it.each([
+    ["eddi-approver", 0],
+    ["eddi-viewer", 1],
+  ])("asks for the switch only as a role the server answers: %s", async (role, calls) => {
+    let asked = 0;
+    server.use(
+      http.get(SWITCH_URL, () => {
+        asked += 1;
+        return HttpResponse.json({ enabled: false, lockedByConfig: false, uiEnabled: false });
+      }),
+    );
+    renderAs([role], "/manage", [["/manage", <UpdateBanner key="banner" />]]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(asked).toBe(calls);
+  });
+
   it("stays silent when the automatic check is off", async () => {
     updateCheckSwitch({ enabled: false });
     renderWithProviders(<UpdateBanner />);

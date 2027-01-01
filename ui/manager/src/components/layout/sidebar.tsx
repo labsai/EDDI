@@ -19,7 +19,7 @@ import {
   Info,
 } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
-import { useAuth, useIsAdminOrUnknown, useMayOpenScreen } from "@eddi/app-kit/hooks/use-auth";
+import { useAuth, useCan, useIsAdminOrUnknown, useMayOpenScreen } from "@eddi/app-kit/hooks/use-auth";
 import { userDisplayName, userInitials, userSecondaryEmail } from "@/lib/user-display";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -91,7 +91,10 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
 
   const { data: serverVersion, isLoading } = useEddiVersion();
   const brand = useBrand();
-  const updateUi = isUpdateUiVisible(brand);
+  // Not for a role that may not open the Updates page (an approver): the link
+  // would lead to "Not available for your role".
+  const mayOpenUpdates = useCan("updates.read");
+  const updateUi = isUpdateUiVisible(brand) && mayOpenUpdates;
   const [aboutOpen, setAboutOpen] = useState(false);
 
   const versionLabel = isLoading
@@ -459,8 +462,8 @@ export function Sidebar({ collapsed, onToggle, showLanguage = false }: SidebarPr
               {versionLabel}
             </Link>
           ) : (
-            // Branded without the update UI there is no Updates page to point at;
-            // the version opens the About dialog instead.
+            // Branded without the update UI, or for a role without the Updates page,
+            // there is nothing to point at; the version opens the About dialog instead.
             <button
               type="button"
               onClick={() => setAboutOpen(true)}
