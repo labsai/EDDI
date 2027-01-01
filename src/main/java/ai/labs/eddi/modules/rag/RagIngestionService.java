@@ -1304,6 +1304,7 @@ public class RagIngestionService {
             throw new IllegalArgumentException("Nothing to index; use deleteByDocumentId to remove a document");
         }
         List<Document> documents = new ArrayList<>(segments.size());
+        long ingestedAtMillis = Instant.now().toEpochMilli();
         for (PreparedSegment segment : segments) {
             if (segment == null) {
                 throw new IllegalArgumentException("A prepared segment is null");
@@ -1314,7 +1315,8 @@ public class RagIngestionService {
             metadata.put(METADATA_KB_ID, kbId)
                     .put(IngestionPipeline.METADATA_SOURCE_KEY, sourceKey)
                     .put(IngestionPipeline.METADATA_DOCUMENT_ID, documentId)
-                    .put(METADATA_INGESTION_ID, ingestionId);
+                    .put(METADATA_INGESTION_ID, ingestionId)
+                    .put(IngestionPipeline.METADATA_INGESTED_AT_MILLIS, ingestedAtMillis);
             documents.add(Document.from(segment.text(), metadata));
         }
         DocumentSplitter splitter = DocumentSplitters.recursive(ragConfig.chunkSizeOrDefault(), ragConfig.chunkOverlapOrDefault());

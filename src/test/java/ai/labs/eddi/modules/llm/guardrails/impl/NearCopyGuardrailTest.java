@@ -20,6 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -258,6 +259,28 @@ class NearCopyGuardrailTest {
         }
 
         @Test
+        @DisplayName("structured tool-call arguments are read value by value too, quotations inside a value exempt")
+        void toolCallArguments() {
+            var context = new GuardrailContext(GuardrailPhase.TOOL_CALL, "t", "c", "a", Map.of(), List.of())
+                    .withSources(sources(tool(SOURCE)));
+
+            assertTrue(guardrail.evaluate("{\"reply\":\"" + PASSAGE + "\"}", context).triggered());
+            assertTrue(guardrail.evaluate("[\"" + PASSAGE + "\"]", context).triggered());
+            assertFalse(guardrail.evaluate("{\"reply\":\"The mayor said \\\"" + PASSAGE + "\\\" today.\"}", context).triggered());
+        }
+
+        @Test
+        @DisplayName("the separators between values are not words")
+        void emptyValuesAreNoWords() {
+            String empty = "[" + String.join(",", Collections.nCopies(20, "\"\"")) + "]";
+
+            var verdict = guardrail.evaluate(empty, context(sources(), "failMode", "closed"));
+
+            assertFalse(verdict.triggered());
+            assertNull(verdict.reason());
+        }
+
+        @Test
         @DisplayName("a run does not continue from one value into the next")
         void separateValues() {
             String text = "{\"a\": \"the city council voted on Tuesday\", \"b\": \"evening to close the old harbour bridge\"}";
@@ -284,6 +307,14 @@ class NearCopyGuardrailTest {
             var verdict = check(text, source, "maxOverlapPercent", "15");
             assertTrue(verdict.triggered());
             assertTrue(verdict.reason().startsWith(NearCopyGuardrail.REASON_OVERLAP), verdict.reason());
+        }
+
+        @Test
+        @DisplayName("the limit is compared before the percentage is rounded down")
+        void fraction() {
+            // 7 of 44 five-word sequences: 15.9 %, and no run of 12 words.
+            assertEquals("near_copy:overlap:15", check(words("w", 48), words("w", 11), "maxOverlapPercent", "15").reason());
+            assertFalse(check(words("w", 48), words("w", 11), "maxOverlapPercent", "16").triggered());
         }
 
         @Test

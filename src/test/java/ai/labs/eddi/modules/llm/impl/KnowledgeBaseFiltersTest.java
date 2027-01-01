@@ -281,6 +281,12 @@ class KnowledgeBaseFiltersTest {
         }
 
         @Test
+        void aDatePastTheLastMillisecondRefusesInsteadOfWrapping() {
+            var reference = reference(since("+292278994-08-17T07:12:55.807000001Z"));
+            assertEquals("renderFailed", compile(reference, Map.of()).refusal());
+        }
+
+        @Test
         void aRenderFailureRefuses() {
             var reference = reference(equalTo("title", "{x}"));
             reference.setOnEmptyFilterValue("skipCondition");

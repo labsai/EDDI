@@ -106,7 +106,8 @@ public class NearCopyGuardrail implements ContentGuardrail {
             + "or put them in quotation marks as a short quotation and say who it is from. Reply with the corrected text only.";
 
     /** The parameters, read. */
-    private record Settings(int maxSharedWords, int maxOverlapPercent, boolean ignoreQuoted, int maxQuotedWords, List<String> allow,
+    private record Settings(int maxSharedWords, int maxOverlapPercent, boolean ignoreQuoted, int maxQuotedWords,
+            Map<String, List<String[]>> allow,
             Set<String> kinds, Set<String> excludedTools) {
     }
 
@@ -154,10 +155,11 @@ public class NearCopyGuardrail implements ContentGuardrail {
         NearCopyText.Words words = NearCopyText.read(textCut ? text.substring(0, MAX_TEXT_CHARS) : text);
         boolean overlapOn = settings.maxOverlapPercent() > 0;
         int shortest = overlapOn ? Math.min(settings.maxSharedWords(), MIN_OVERLAP_WORDS) : settings.maxSharedWords();
-        // A JSON answer is also read value by value: there the quotation marks that
-        // delimit a string are syntax, not a quotation, and escapes are decoded.
-        Rendering values = textCut || context.phase() != GuardrailPhase.OUTPUT ? null : jsonValues(text, settings);
-        if (!textCut && words.size() < shortest && (values == null || values.words().length < shortest)) {
+        // A JSON answer or tool argument is also read value by value: there the
+        // quotation marks that delimit a string are syntax, not a quotation, and
+        // escapes are decoded.
+        Rendering values = textCut ? null : jsonValues(text, settings);
+        if (!textCut && words.size() < shortest && (values == null || wordsIn(values) < shortest)) {
             // Too short ever to be a finding: nothing to compare, nothing to record.
             return GuardrailVerdict.allow();
         }
@@ -177,14 +179,15 @@ public class NearCopyGuardrail implements ContentGuardrail {
         Match match = values != null && isWholeJson(text) ? match(values, sources, settings) : match(rendering(words, settings), sources, settings);
         if (values != null && !isWholeJson(text)) {
             Match inValues = match(values, sources, settings);
-            match = new Match(Math.max(match.longest(), inValues.longest()), Math.max(match.percent(), inValues.percent()));
+            match = new Match(Math.max(match.longest(), inValues.longest()), Math.max(match.overlap(), inValues.overlap()));
         }
         int longest = match.longest();
-        int percent = match.percent();
+        int percent = (int) match.overlap();
         if (longest >= settings.maxSharedWords()) {
             return finding(REASON_RUN + longest, longest, percent);
         }
-        if (overlapOn && percent > settings.maxOverlapPercent()) {
+        // Compared before rounding down: 15.9 % is more than 15 %.
+        if (overlapOn && match.overlap() > settings.maxOverlapPercent()) {
             return finding(REASON_OVERLAP + percent, longest, percent);
         }
         if (textCut) {
@@ -200,7 +203,13 @@ public class NearCopyGuardrail implements ContentGuardrail {
     private record Rendering(String[] words, boolean[] quoted, boolean[] allowed) {
     }
 
-    private record Match(int longest, int percent) {
+    /** {@code overlap} in percent, not rounded. */
+    private record Match(int longest, double overlap) {
+    }
+
+    /** The words of a rendering, the separators between JSON values not counted. */
+    private static long wordsIn(Rendering rendering) {
+        return Arrays.stream(rendering.words()).filter(word -> !word.isEmpty()).count();
     }
 
     private static Rendering rendering(NearCopyText.Words words, Settings settings) {
@@ -230,8 +239,8 @@ public class NearCopyGuardrail implements ContentGuardrail {
     }
 
     /**
-     * The keys and string values of a JSON answer, each read on its own and
-     * separated by a word that matches nothing, so a run does not span two values;
+     * The keys and string values of a JSON text, each read on its own and separated
+     * by a word that matches nothing, so a run does not span two values;
      * {@code null} when the text holds no JSON object or array. The same reading
      * the task's {@code convertToObject} uses, code fences and surrounding prose
      * included.
@@ -314,15 +323,8 @@ public class NearCopyGuardrail implements ContentGuardrail {
     }
 
     /** The words of the text that are part of an allow-listed phrase. */
-    private static boolean[] allowed(NearCopyText.Words words, List<String> phrases) {
+    private static boolean[] allowed(NearCopyText.Words words, Map<String, List<String[]>> byFirst) {
         boolean[] result = new boolean[words.size()];
-        Map<String, List<String[]>> byFirst = new HashMap<>();
-        for (String phrase : phrases) {
-            String[] parts = NearCopyText.read(phrase).words();
-            if (parts.length > 0) {
-                byFirst.computeIfAbsent(parts[0], k -> new ArrayList<>()).add(parts);
-            }
-        }
         for (int i = 0; i < result.length; i++) {
             for (String[] parts : byFirst.getOrDefault(words.words()[i], List.of())) {
                 if (i + parts.length <= result.length
@@ -415,9 +417,9 @@ public class NearCopyGuardrail implements ContentGuardrail {
 
     /**
      * The largest share, over the sources, of the text's word 5-grams that occur in
-     * one source, in percent (rounded down); 0 for a text too short to measure.
+     * one source, in percent; 0 for a text too short to measure.
      */
-    private static int overlapPercent(int[] ids, boolean[] allowed, List<int[]> sources) {
+    private static double overlapPercent(int[] ids, boolean[] allowed, List<int[]> sources) {
         int[] counted = ids.clone();
         int words = 0;
         for (int i = 0; i < counted.length; i++) {
@@ -454,7 +456,7 @@ public class NearCopyGuardrail implements ContentGuardrail {
             }
             best = Math.max(best, shared);
         }
-        return (int) (100L * best / total);
+        return 100.0 * best / total;
     }
 
     /**
@@ -510,7 +512,15 @@ public class NearCopyGuardrail implements ContentGuardrail {
         }
         String excluded = value(p, PARAM_EXCLUDE_TOOLS);
         return new Settings(shared, overlap, ignore == null || Boolean.parseBoolean(ignore), quotedWords,
-                allow.lines().filter(l -> !l.isBlank()).toList(), kinds, excluded == null ? Set.of() : list(excluded));
+                phrasesByFirstWord(allow), kinds, excluded == null ? Set.of() : list(excluded));
+    }
+
+    /** The allow list's phrases as words, read once however often it is applied. */
+    private static Map<String, List<String[]>> phrasesByFirstWord(String allow) {
+        Map<String, List<String[]>> byFirst = new HashMap<>();
+        allow.lines().map(line -> NearCopyText.read(line).words()).filter(parts -> parts.length > 0)
+                .forEach(parts -> byFirst.computeIfAbsent(parts[0], k -> new ArrayList<>()).add(parts));
+        return byFirst;
     }
 
     private static Set<String> list(String value) {

@@ -954,6 +954,12 @@ value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.c
 *Affects scripts that call `PUT /administration/model-prices`.* A request with a field missing is refused with `400`.
 Read the catalog with `GET`, change it and send all of it back.
 
+### Date filters on knowledge bases need a re-ingest
+
+*Affects knowledge bases you want to filter on `ingestedAt`.* Chunks written before 6.8 carry no numeric ingestion
+time, so every date condition leaves them out. Purge and run the ingestion source, send the document again with
+`replace=true`, or index a library document again. See [Metadata filters](rag.md#metadata-filters).
+
 ### Deployment files, installer and Helm chart
 
 | If you run | Do this |

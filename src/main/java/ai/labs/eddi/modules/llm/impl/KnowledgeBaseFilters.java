@@ -317,7 +317,7 @@ final class KnowledgeBaseFilters {
     /** The first whole millisecond at or after {@code instant}. */
     private static long ceilMillis(Instant instant) {
         long floor = instant.toEpochMilli();
-        return instant.getNano() % 1_000_000 != 0 ? floor + 1 : floor;
+        return instant.getNano() % 1_000_000 != 0 ? Math.addExact(floor, 1) : floor;
     }
 
     private static String firstNonNull(String... values) {
