@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -143,16 +144,82 @@ class NearCopyGuardrailTest {
         }
 
         @Test
-        @DisplayName("a text whose allow-listed words would take too much work is not decided")
-        void tooManyWindowLengths() {
+        @DisplayName("allow-listed words inside a run, however unevenly, do not hide it")
+        void unevenAllowedWords() {
             StringBuilder text = new StringBuilder();
             for (int i = 1; i <= 200; i++) {
-                text.append("w").append(i).append(" very".repeat(i)).append(' ');
+                text.append("w").append(i).append(" very".repeat(i % 150)).append(' ');
             }
 
-            var thrown = assertThrows(GuardrailUndecidedException.class,
-                    () -> check(text.toString(), SOURCE, "maxSharedWords", "3", "allow", "very"));
-            assertEquals(NearCopyGuardrail.REASON_TEXT_TOO_LARGE, thrown.reason());
+            assertEquals("near_copy:run:200", check(text.toString(), text.toString(), "maxSharedWords", "3", "allow", "very").reason());
+            assertFalse(check(text.toString(), SOURCE, "maxSharedWords", "3", "allow", "very").triggered());
+        }
+
+        @Test
+        @DisplayName("passages copied from different places of a source do not make a longer run")
+        void runsNeedContiguousSourcePositions() {
+            String[] w = words("w", 20).split(" ");
+            String source = passage(w, 0) + " one " + passage(w, 1) + " two " + passage(w, 2);
+            String text = String.join(" ", List.of(w).subList(0, 14));
+
+            assertEquals("near_copy:run:12", check(text, source).reason());
+            assertFalse(check(text, source, "maxSharedWords", "13").triggered());
+        }
+
+        private static String passage(String[] words, int from) {
+            return String.join(" ", List.of(words).subList(from, from + 12));
+        }
+
+        @Test
+        @DisplayName("a run in a later stretch of a source, after words the text does not have, is found")
+        void laterStretch() {
+            String source = "a b c unheard d e f g";
+
+            assertEquals("near_copy:run:4", check("d e f g", source, "maxSharedWords", "3").reason());
+        }
+
+        @Test
+        @DisplayName("the run found is the longest stretch the text shares with a source, whatever repeats in either")
+        void agreesWithBruteForce() {
+            var random = new Random(7);
+            String[] alphabet = {"a", "b", "c", "x"};
+            for (int round = 0; round < 3000; round++) {
+                String[] text = random.ints(3 + random.nextInt(30), 0, 1 + random.nextInt(4)).mapToObj(i -> alphabet[i])
+                        .toArray(String[]::new);
+                String[] source = random.ints(3 + random.nextInt(40), 0, 1 + random.nextInt(4)).mapToObj(i -> alphabet[i])
+                        .toArray(String[]::new);
+                int expected = 0;
+                for (int i = 0; i < text.length; i++) {
+                    for (int j = 0; j < source.length; j++) {
+                        int counted = 0;
+                        for (int n = 0; i + n < text.length && j + n < source.length && text[i + n].equals(source[j + n]); n++) {
+                            counted += "x".equals(text[i + n]) ? 0 : 1;
+                            expected = Math.max(expected, counted);
+                        }
+                    }
+                }
+
+                var verdict = check(String.join(" ", text), String.join(" ", source), "maxSharedWords", "3", "allow", "x",
+                        "ignoreQuoted", "false");
+
+                String context = String.join(" ", text) + " | " + String.join(" ", source);
+                assertEquals(expected >= 3 ? "near_copy:run:" + expected : null, verdict.reason(), context);
+            }
+        }
+
+        @Test
+        @DisplayName("a JSON source is also read value by value, escapes decoded, values kept apart")
+        void jsonSource() {
+            String words = words("w", 24);
+            String escaped = words.replaceAll("(w\\d*[05] )", "$1\\\\n").replace("w7 ", "\\u00777 ");
+            String source = "{\"text\": \"" + escaped + "\"}";
+
+            assertEquals("near_copy:run:24", check(words, source).reason());
+            // quoted as it is written
+            assertTrue(check("{\"text\": \"" + escaped + "\"}", source, "ignoreQuoted", "false").triggered());
+            // two values are not one passage, in either reading
+            String two = "{\"a\": \"" + words("a", 8) + "\", \"b\": \"" + words("b", 8) + "\"}";
+            assertFalse(check(words("a", 8) + " " + words("b", 8), two).triggered());
         }
 
         @Test

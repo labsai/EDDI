@@ -52,8 +52,6 @@ public class PostgresHitlToolJournalStore implements IHitlToolJournalStore {
 
     private static final Logger LOGGER = Logger.getLogger(PostgresHitlToolJournalStore.class);
 
-    private static final int RESULT_CAPPED_MAX_BYTES = 32 * 1024;
-
     /** {@code claimed_at} of an entry whose pause can still be open. */
     static final long RETENTION_NOT_STARTED = Long.MAX_VALUE;
 

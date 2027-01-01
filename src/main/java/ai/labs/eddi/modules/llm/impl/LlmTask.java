@@ -1460,7 +1460,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     var changedBy = new AtomicReference<String>();
                     var screened = guardrailService.runOutput(task.getOutputGuardrails(), responseContent, outputReprompter,
                             guardrailContext(memory, task, requestMessages, retrievedContextText).withSpend(outputSpend)
-                                    .withSources(turnSourceCollector.collect(memory, task, toolTrace, null)),
+                                    .withSources(turnSourceCollector.collect(memory, task, toolTrace, revisionBase)),
                             outcome -> recordGuardrailOutcome(memory, currentStep, task, noteTextChange(outcome, changedBy)));
                     responseMetadata = foldRepromptUsage(responseMetadata, screened.reprompts());
                     accumulateCost(currentStep, screened.costUsd());
@@ -2988,7 +2988,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     var changedBy = new AtomicReference<String>();
                     var screened = guardrailService.runOutput(task.getOutputGuardrails(), responseContent, reprompter,
                             guardrailContext(memory, task, result != null ? result.resumeTranscript() : List.of()).withSpend(outputSpend)
-                                    .withSources(turnSourceCollector.collect(memory, task, toolTrace, null)),
+                                    .withSources(turnSourceCollector.collect(memory, task, toolTrace,
+                                            result != null ? result.resumeTranscript() : null)),
                             outcome -> recordGuardrailOutcome(memory, currentStep, task, noteTextChange(outcome, changedBy)));
                     responseMetadata = foldRepromptUsage(responseMetadata, screened.reprompts());
                     accumulateCost(currentStep, screened.costUsd());

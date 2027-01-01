@@ -23,15 +23,16 @@ import jakarta.enterprise.context.ApplicationScoped;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * {@code near-copy} — output and tool-call arguments. Deterministic: flags text
@@ -91,8 +92,6 @@ public class NearCopyGuardrail implements ContentGuardrail {
     static final int OVERLAP_GRAM = 5;
     static final int MAX_TEXT_CHARS = 200_000;
     static final int MAX_ALLOW_CHARS = 20_000;
-    /** Distinct window lengths a run check works through before it gives up. */
-    static final int MAX_WINDOW_LENGTHS = 128;
 
     private static final Set<String> KINDS = Set.of(SourceText.KIND_RETRIEVED, SourceText.KIND_TOOLS, SourceText.KIND_CONTRIBUTED);
     private static final long HASH_BASE = 1_000_003L;
@@ -253,8 +252,31 @@ public class NearCopyGuardrail implements ContentGuardrail {
         List<String> words = new ArrayList<>();
         List<Boolean> quoted = new ArrayList<>();
         List<Boolean> allowed = new ArrayList<>();
+        for (String string : strings(outcome.value())) {
+            Rendering part = rendering(NearCopyText.read(string), settings);
+            for (int i = 0; i < part.words().length; i++) {
+                words.add(part.words()[i]);
+                quoted.add(part.quoted()[i]);
+                allowed.add(part.allowed()[i]);
+            }
+            words.add("");
+            quoted.add(true);
+            allowed.add(false);
+        }
+        boolean[] quotedWords = new boolean[words.size()];
+        boolean[] allowedWords = new boolean[words.size()];
+        for (int i = 0; i < quotedWords.length; i++) {
+            quotedWords[i] = quoted.get(i);
+            allowedWords[i] = allowed.get(i);
+        }
+        return new Rendering(words.toArray(String[]::new), quotedWords, allowedWords);
+    }
+
+    /** The keys and string values of a parsed JSON document, in order. */
+    private static List<String> strings(Object document) {
+        List<String> result = new ArrayList<>();
         Deque<Object> pending = new ArrayDeque<>();
-        pending.push(outcome.value());
+        pending.push(document);
         while (!pending.isEmpty()) {
             Object value = pending.pop();
             if (value instanceof Map<?, ?> map) {
@@ -269,24 +291,10 @@ public class NearCopyGuardrail implements ContentGuardrail {
             } else if (value instanceof List<?> list) {
                 list.stream().filter(Objects::nonNull).toList().reversed().forEach(pending::push);
             } else if (value instanceof String string) {
-                Rendering part = rendering(NearCopyText.read(string), settings);
-                for (int i = 0; i < part.words().length; i++) {
-                    words.add(part.words()[i]);
-                    quoted.add(part.quoted()[i]);
-                    allowed.add(part.allowed()[i]);
-                }
-                words.add("");
-                quoted.add(true);
-                allowed.add(false);
+                result.add(string);
             }
         }
-        boolean[] quotedWords = new boolean[words.size()];
-        boolean[] allowedWords = new boolean[words.size()];
-        for (int i = 0; i < quotedWords.length; i++) {
-            quotedWords[i] = quoted.get(i);
-            allowedWords[i] = allowed.get(i);
-        }
-        return new Rendering(words.toArray(String[]::new), quotedWords, allowedWords);
+        return result;
     }
 
     private static Match match(Rendering text, List<String[]> sources, Settings settings) {
@@ -312,14 +320,36 @@ public class NearCopyGuardrail implements ContentGuardrail {
         return GuardrailVerdict.rated(reason, HINT, longest * 101 + percent);
     }
 
-    /** The words of the selected sources, computed once per turn's sources. */
-    private static List<String[]> sourceWords(TurnSources turn, Settings settings) {
+    /**
+     * The words of the selected sources, computed once per turn's sources. A source
+     * that holds JSON is there twice: as it is, for an answer that quotes it raw,
+     * and with its strings decoded and separated, as an answer's are. The two
+     * readings are sources of their own, so nothing is added up across them.
+     */
+    private List<String[]> sourceWords(TurnSources turn, Settings settings) {
         return turn.derived(List.of(settings.kinds(), settings.excludedTools()), () -> turn.texts().stream()
                 .filter(s -> settings.kinds().contains(s.kind()))
                 .filter(s -> !SourceText.KIND_TOOLS.equals(s.kind()) || !settings.excludedTools().contains(s.name()))
-                .map(s -> NearCopyText.read(s.text()).words())
+                .flatMap(s -> Stream.of(NearCopyText.read(s.text()).words(), decodedWords(s.text())))
                 .filter(w -> w.length > 0)
                 .toList());
+    }
+
+    /**
+     * The words of a JSON source's keys and string values, an empty word (which
+     * matches nothing) after each; no words when the source holds no JSON.
+     */
+    private String[] decodedWords(String source) {
+        ModelOutputParser.JsonOutcome outcome = jsonParser.parse(source, true);
+        if (outcome.kind() != ModelOutputParser.Kind.VALID || !(outcome.value() instanceof Map || outcome.value() instanceof List)) {
+            return new String[0];
+        }
+        List<String> words = new ArrayList<>();
+        for (String string : strings(outcome.value())) {
+            Collections.addAll(words, NearCopyText.read(string).words());
+            words.add("");
+        }
+        return words.toArray(String[]::new);
     }
 
     /** The words of the text that are part of an allow-listed phrase. */
@@ -338,81 +368,227 @@ public class NearCopyGuardrail implements ContentGuardrail {
 
     /**
      * The longest stretch of the text, counted without allow-listed words, that
-     * stands in one source; 0 when nothing reaches {@code k} counted words.
+     * stands word for word in one source; 0 when none reaches {@code k} counted
+     * words.
      * <p>
-     * A finding needs a <em>window</em> of exactly {@code k} counted words (longer
-     * than {@code k} where allow-listed words stand inside it) that occurs in one
-     * source as it is: pieces from two sources, or from two places of one, are not
-     * added up. Where several such windows of one source overlap, the length
-     * reported is that of the whole stretch.
+     * Exact: the stretch is contiguous in the text and in that source, so pieces
+     * from two sources, or from two places of one, are never added up. Linear in
+     * the text and the source, however often a source repeats itself.
      */
     private static int longestRun(int[] ids, boolean[] allowed, List<int[]> sources, int k) {
+        if (ids.length < k) {
+            return 0;
+        }
         int[] exempt = new int[ids.length + 1];
         for (int i = 0; i < ids.length; i++) {
             exempt[i + 1] = exempt[i] + (allowed[i] ? 1 : 0);
         }
-        // The shortest window from each start with k counted words, grouped by length.
-        Map<Integer, List<Integer>> windows = new HashMap<>();
-        int to = 0;
-        int lastZero = -1;
-        for (int from = 0; from < ids.length; from++) {
-            while (to < ids.length && to - from - (exempt[to] - exempt[from]) < k) {
-                if (ids[to] == 0) {
-                    lastZero = to;
-                }
-                to++;
-            }
-            if (to - from - (exempt[to] - exempt[from]) < k) {
-                break;
-            }
-            if (!allowed[from] && lastZero < from) {
-                windows.computeIfAbsent(to - from, length -> new ArrayList<>()).add(from);
-            }
-        }
-        if (windows.isEmpty()) {
-            return 0;
-        }
-        // Each length reads every source once. Allow-listed words make windows longer
-        // by differing amounts, and a text built from them would make the work
-        // quadratic.
-        if (windows.size() > MAX_WINDOW_LENGTHS) {
-            throw new GuardrailUndecidedException(REASON_TEXT_TOO_LARGE, 0.0);
-        }
-        Map<Integer, long[]> textGrams = new HashMap<>();
-        windows.keySet().forEach(length -> textGrams.put(length, grams(ids, length)));
         int longest = 0;
         for (int[] source : sources) {
-            // Where a window found in this source starts, to where it ends.
-            int[] reach = new int[ids.length];
-            for (var group : windows.entrySet()) {
-                int length = group.getKey();
-                long[] hashes = textGrams.get(length);
-                Set<Long> inSource = new HashSet<>();
-                for (long gram : grams(source, length)) {
-                    if (gram != 0) {
-                        inSource.add(gram);
-                    }
-                }
-                for (int from : group.getValue()) {
-                    if (hashes[from] != 0 && inSource.contains(hashes[from])) {
-                        reach[from] = Math.max(reach[from], from + length);
-                    }
-                }
+            SuffixAutomaton automaton = SuffixAutomaton.of(source, k);
+            if (automaton == null) {
+                continue;
             }
-            int start = -1;
-            int end = -1;
-            for (int from = 0; from < reach.length; from++) {
-                if (reach[from] == 0) {
+            int state = 0;
+            int length = 0;
+            for (int i = 0; i < ids.length; i++) {
+                if (ids[i] == 0) {
+                    state = 0;
+                    length = 0;
                     continue;
                 }
-                if (start < 0 || from >= end) {
-                    start = from;
+                // Shorten the stretch that ends here until the source continues it.
+                int next = automaton.next(state, ids[i]);
+                while (next < 0 && state != 0) {
+                    state = automaton.link[state];
+                    length = automaton.length[state];
+                    next = automaton.next(state, ids[i]);
                 }
-                end = Math.max(end, reach[from]);
-                longest = Math.max(longest, end - start - (exempt[end] - exempt[start]));
+                if (next < 0) {
+                    length = 0;
+                    continue;
+                }
+                state = next;
+                length++;
+                longest = Math.max(longest, length - (exempt[i + 1] - exempt[i + 1 - length]));
             }
         }
-        return longest;
+        return longest >= k ? longest : 0;
+    }
+
+    /**
+     * Transition table of a {@link SuffixAutomaton}. Primitive arrays: a large
+     * source has millions of transitions, and boxed entries would take several
+     * times the memory.
+     */
+    private static final class Transitions {
+        private long[] keys = new long[64];
+        private int[] values = new int[64];
+        private int size;
+
+        /** The target stored for the key, or -1. */
+        int get(long key) {
+            int slot = slot(keys, key);
+            return keys[slot] == key ? values[slot] : -1;
+        }
+
+        void put(long key, int value) {
+            int slot = slot(keys, key);
+            if (keys[slot] != key) {
+                if (2 * (size + 1) > keys.length) {
+                    grow();
+                    slot = slot(keys, key);
+                }
+                keys[slot] = key;
+                size++;
+            }
+            values[slot] = value;
+        }
+
+        /** The slot that holds the key, or the free one it belongs in. */
+        private static int slot(long[] table, long key) {
+            int mask = table.length - 1;
+            int slot = (int) ((key * 0x9E3779B97F4A7C15L) >>> 32) & mask;
+            while (table[slot] != 0 && table[slot] != key) {
+                slot = (slot + 1) & mask;
+            }
+            return slot;
+        }
+
+        private void grow() {
+            long[] oldKeys = keys;
+            int[] oldValues = values;
+            keys = new long[2 * oldKeys.length];
+            values = new int[keys.length];
+            for (int i = 0; i < oldKeys.length; i++) {
+                if (oldKeys[i] != 0) {
+                    int slot = slot(keys, oldKeys[i]);
+                    keys[slot] = oldKeys[i];
+                    values[slot] = oldValues[i];
+                }
+            }
+        }
+    }
+
+    /**
+     * The suffix automaton of a source's word ids: it follows exactly the
+     * contiguous stretches of the source. State 0 is the empty stretch.
+     */
+    private static final class SuffixAutomaton {
+        private final int[] length;
+        private final int[] link;
+        /** Each state's transitions as a linked list, for copying them. */
+        private final int[] first;
+        private final int[] symbol;
+        private final int[] target;
+        private final int[] following;
+        private final Transitions transitions = new Transitions();
+        private int states = 1;
+        private int edges;
+        private int last;
+
+        private SuffixAutomaton(int words) {
+            int maxStates = 2 * words + 1;
+            this.length = new int[maxStates];
+            this.link = new int[maxStates];
+            this.first = new int[maxStates];
+            Arrays.fill(first, -1);
+            link[0] = -1;
+            this.symbol = new int[3 * words + 1];
+            this.target = new int[3 * words + 1];
+            this.following = new int[3 * words + 1];
+        }
+
+        /**
+         * Built over the stretches of at least {@code k} words the text knows (ids
+         * other than 0), a 0 between them; {@code null} when there is none, which is
+         * the usual case and costs one pass.
+         */
+        static SuffixAutomaton of(int[] source, int k) {
+            int[] kept = new int[source.length + 1];
+            int size = 0;
+            int from = 0;
+            for (int i = 0; i <= source.length; i++) {
+                if (i < source.length && source[i] != 0) {
+                    continue;
+                }
+                if (i - from >= k) {
+                    if (size > 0) {
+                        kept[size++] = 0;
+                    }
+                    System.arraycopy(source, from, kept, size, i - from);
+                    size += i - from;
+                }
+                from = i + 1;
+            }
+            if (size == 0) {
+                return null;
+            }
+            SuffixAutomaton automaton = new SuffixAutomaton(size);
+            for (int i = 0; i < size; i++) {
+                automaton.add(kept[i]);
+            }
+            return automaton;
+        }
+
+        int next(int state, int word) {
+            return transitions.get(key(state, word));
+        }
+
+        /**
+         * Never 0, which marks a free slot: the separator is word 0, the start state 0.
+         */
+        private static long key(int state, int word) {
+            return ((long) state << 32 | word) + 1;
+        }
+
+        private void connect(int from, int word, int to) {
+            transitions.put(key(from, word), to);
+            symbol[edges] = word;
+            target[edges] = to;
+            following[edges] = first[from];
+            first[from] = edges++;
+        }
+
+        private void redirect(int from, int word, int to) {
+            transitions.put(key(from, word), to);
+            for (int e = first[from]; e >= 0; e = following[e]) {
+                if (symbol[e] == word) {
+                    target[e] = to;
+                    return;
+                }
+            }
+        }
+
+        private void add(int word) {
+            int current = states++;
+            length[current] = length[last] + 1;
+            int state = last;
+            while (state >= 0 && next(state, word) < 0) {
+                connect(state, word, current);
+                state = link[state];
+            }
+            if (state >= 0) {
+                int other = next(state, word);
+                if (length[other] == length[state] + 1) {
+                    link[current] = other;
+                } else {
+                    int copy = states++;
+                    length[copy] = length[state] + 1;
+                    link[copy] = link[other];
+                    for (int e = first[other]; e >= 0; e = following[e]) {
+                        connect(copy, symbol[e], target[e]);
+                    }
+                    while (state >= 0 && next(state, word) == other) {
+                        redirect(state, word, copy);
+                        state = link[state];
+                    }
+                    link[other] = copy;
+                    link[current] = copy;
+                }
+            }
+            last = current;
+        }
     }
 
     /**

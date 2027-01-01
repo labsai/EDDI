@@ -845,6 +845,30 @@ class LlmTaskGuardrailsTest {
     }
 
     @Test
+    @DisplayName("near-copy: a result only the transcript holds is a source, on the live and on the resumed path")
+    void nearCopy_transcriptOnly() throws Exception {
+        var call = ToolExecutionRequest.builder().id("call-1").name("webscraper").arguments("{}").build();
+        List<ChatMessage> exchange = List.of(AiMessage.from(call), ToolExecutionResultMessage.from(call, PAGE));
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+        when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any()))
+                .thenReturn(new AgentOrchestrator.ExecutionResult("Report: " + PAGE, new ArrayList<>(), new HashMap<>(), exchange));
+        var task = task();
+        task.setOutputGuardrails(List.of(guardrail("near-copy", "block")));
+
+        run(task);
+
+        assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
+
+        clearInvocations(currentStep);
+        resumeWith("Report: " + PAGE, List.of(SystemMessage.from("sys"), UserMessage.from("question"), AiMessage.from(call),
+                ToolExecutionResultMessage.from(call, PAGE)));
+
+        run(task);
+
+        assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
+    }
+
+    @Test
     @DisplayName("near-copy: a contributed source counts; without the guardrail nothing is asked or stored")
     void nearCopy_contributorAndNotConfigured() throws Exception {
         var asked = new ArrayList<String>();

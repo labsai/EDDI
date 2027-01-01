@@ -6,7 +6,9 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.modules.llm.guardrails.SourceText;
 import ai.labs.eddi.modules.llm.guardrails.TurnSourceContributor;
 import ai.labs.eddi.modules.llm.guardrails.TurnSources;
@@ -23,6 +25,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -55,6 +58,17 @@ public class TurnSourceCollector {
      * length counts as cut.
      */
     static final int MAX_RETRIEVED_CHARS = 200_000;
+
+    /** A shorter traced result may stand inside another call's text by chance. */
+    private static final int MIN_ENVELOPED_CHARS = 100;
+
+    /**
+     * Trace entries of a call whose transcript result is not what a tool returned.
+     */
+    private static final Set<Object> NO_RESULT_ENTRIES = Set.of("tool_error", "hitl_rejected", "hitl_not_executed", "hitl_outcome_unknown",
+            "hitl_mandatory_unapproved", "hitl_plan_changed", "hitl_request_changed", "hitl_self_conversation", "hitl_self_ungating");
+    /** Trace entries of a call whose result came from the approval journal. */
+    private static final Set<Object> REPLAYED_ENTRIES = Set.of("hitl_replayed", "hitl_rejected_after_execution");
 
     private final List<TurnSourceContributor> contributors;
 
@@ -90,9 +104,9 @@ public class TurnSourceCollector {
      * @param trace
      *            the turn's tool trace, or null
      * @param transcript
-     *            messages of the running tool loop, or null: the tool results after
-     *            the last user message that the trace does not hold (an escalated
-     *            cascade step carries the earlier step's)
+     *            messages the model was sent, or null: the tool results after the
+     *            last user message that the trace does not hold (an escalated
+     *            cascade step carries the earlier step's) or holds only shortened
      */
     TurnSources collect(IConversationMemory memory, LlmConfiguration.Task task, List<Map<String, Object>> trace, List<ChatMessage> transcript) {
         if (!configured(task)) {
@@ -121,38 +135,108 @@ public class TurnSourceCollector {
                 out.cut.add(SourceText.KIND_RETRIEVED);
             }
         }
-        Set<String> callIds = new HashSet<>();
+        List<ToolExecutionResultMessage> received = resultsOfThisTurn(transcript);
+        Set<String> traced = new HashSet<>();
+        Set<String> withheld = new HashSet<>();
+        Set<String> replayed = new HashSet<>();
+        List<String> tracedTexts = new ArrayList<>();
         if (trace != null) {
             for (Map<String, Object> entry : trace) {
-                if (entry == null || !"tool_result".equals(entry.get("type")) || !(entry.get("result") instanceof String result)) {
+                if (entry == null) {
                     continue;
                 }
-                if (entry.get("callId") instanceof String id) {
-                    callIds.add(id);
+                String callId = entry.get("callId") instanceof String id ? id : null;
+                Object type = entry.get("type");
+                if (!"tool_result".equals(type) || !(entry.get("result") instanceof String result)) {
+                    if (callId == null || type == null) {
+                        continue;
+                    }
+                    // Rejected after an attempt of unknown outcome: the transcript holds the
+                    // engine's words, not a result.
+                    if (NO_RESULT_ENTRIES.contains(type) || "hitl_rejected_after_execution".equals(type)
+                            && !IHitlToolJournalStore.Status.EXECUTED.name().equals(entry.get("journal"))) {
+                        withheld.add(callId);
+                    } else if (REPLAYED_ENTRIES.contains(type)) {
+                        replayed.add(callId);
+                    }
+                    continue;
+                }
+                if (callId != null) {
+                    traced.add(callId);
                 }
                 String tool = entry.get("tool") instanceof String t ? t : "";
                 if (Boolean.TRUE.equals(entry.get(ToolLoopRunner.TRACE_FAILED))
                         || Boolean.TRUE.equals(entry.get(ToolLoopRunner.TRACE_NOT_EXECUTED)) || DiscoverToolsTool.NAME.equals(tool)) {
                     continue;
                 }
-                out.add(SourceText.KIND_TOOLS, tool, unquoted(result));
+                tracedTexts.add(unquoted(result));
+                out.add(SourceText.KIND_TOOLS, tool, tracedTexts.getLast());
+                // A pause shortens the trace's results; the transcript may hold them whole.
+                if (isCapped(result, PendingToolCallBatch.TRACE_ENTRY_MAX_BYTES)) {
+                    int kept = result.length();
+                    List<String> whole = received.stream().filter(m -> callId != null && callId.equals(m.id()))
+                            .map(m -> unquoted(m.text())).filter(text -> text.length() >= kept).toList();
+                    if (whole.isEmpty()) {
+                        out.cut.add(SourceText.KIND_TOOLS);
+                    } else {
+                        whole.forEach(text -> out.add(SourceText.KIND_TOOLS, tool, text));
+                    }
+                }
             }
         }
-        if (transcript != null) {
-            int from = 0;
-            for (int i = 0; i < transcript.size(); i++) {
-                if (transcript.get(i) instanceof UserMessage) {
-                    from = i + 1;
-                }
+        // What only the transcript holds: a step carried to the next model, a call
+        // replayed from the approval journal.
+        for (ToolExecutionResultMessage message : received) {
+            String callId = message.id();
+            String text = unquoted(message.text());
+            if (traced.contains(callId) || withheld.contains(callId) || DiscoverToolsTool.NAME.equals(message.toolName())
+                    || ToolLoopResumer.HANDLED_BEFORE_PAUSE_RESULT.equals(message.text())
+                    || ToolOutcomeClassifier.classify(message.text()) != ToolOutcomeClassifier.Outcome.SUCCESS) {
+                continue;
             }
-            for (ChatMessage message : transcript.subList(from, transcript.size())) {
-                if (message instanceof ToolExecutionResultMessage result && !callIds.contains(result.id())
-                        && !DiscoverToolsTool.NAME.equals(result.toolName())) {
-                    out.add(SourceText.KIND_TOOLS, result.toolName(), unquoted(result.text()));
-                }
+            // A call without a provider id is traced without one and gets a stand-in id
+            // in the transcript: the same result must not count twice against the caps.
+            if ((callId == null || callId.startsWith("gen-"))
+                    && tracedTexts.stream().anyMatch(t -> t.equals(text) || t.length() >= MIN_ENVELOPED_CHARS && text.contains(t))) {
+                continue;
             }
+            // The journal keeps only the start of a large result.
+            if (replayed.contains(callId) && text.getBytes(StandardCharsets.UTF_8).length >= IHitlToolJournalStore.RESULT_CAPPED_MAX_BYTES - 3) {
+                out.cut.add(SourceText.KIND_TOOLS);
+            }
+            out.add(SourceText.KIND_TOOLS, message.toolName(), text);
         }
         return new TurnSources(out.texts, out.cut);
+    }
+
+    /** The tool results after the last user message, in order. */
+    private static List<ToolExecutionResultMessage> resultsOfThisTurn(List<ChatMessage> transcript) {
+        List<ToolExecutionResultMessage> results = new ArrayList<>();
+        if (transcript == null) {
+            return results;
+        }
+        int from = 0;
+        for (int i = 0; i < transcript.size(); i++) {
+            if (transcript.get(i) instanceof UserMessage) {
+                from = i + 1;
+            }
+        }
+        for (ChatMessage message : transcript.subList(from, transcript.size())) {
+            if (message instanceof ToolExecutionResultMessage result) {
+                results.add(result);
+            }
+        }
+        return results;
+    }
+
+    /** Whether a text is as long as cutting it at {@code maxBytes} leaves it. */
+    private static boolean isCapped(String text, int maxBytes) {
+        // A char is at most 3 bytes in UTF-8, so a short text needs no encoding.
+        if (text.length() < (maxBytes - 3) / 3 || text.length() > maxBytes) {
+            return false;
+        }
+        int bytes = text.getBytes(StandardCharsets.UTF_8).length;
+        return bytes >= maxBytes - 3 && bytes <= maxBytes;
     }
 
     private static String retrieved(IConversationStep step, LlmConfiguration.Task task) {
