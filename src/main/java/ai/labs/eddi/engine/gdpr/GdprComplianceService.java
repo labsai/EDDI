@@ -1630,6 +1630,8 @@ public class GdprComplianceService {
                 var snapshot = conversationMemoryStore
                         .loadConversationMemorySnapshot(convId);
                 if (snapshot != null) {
+                    // The agent's credentials are not the person's data.
+                    ConversationMemoryUtilities.redactRecordedRequests(snapshot);
                     // The title is derived conversation content, so it travels with the
                     // conversation it names (and is erased with its descriptor).
                     ConversationDescriptor descriptor = exportableDescriptor(convId);

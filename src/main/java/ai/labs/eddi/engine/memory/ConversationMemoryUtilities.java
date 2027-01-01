@@ -1096,9 +1096,13 @@ public class ConversationMemoryUtilities {
     /**
      * The request records of every httpcall, as the executor would record them
      * today: one stored by an earlier release can hold a configured literal the
-     * configuration read hides, and the raw read returns the document as stored.
+     * configuration read hides. For every reader that hands out (or renders) the
+     * document as stored. Changes {@code snapshot}, which must be the caller's own.
      */
-    private static void redactRecordedRequests(ConversationMemorySnapshot snapshot) {
+    public static void redactRecordedRequests(ConversationMemorySnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
         if (snapshot.getConversationOutputs() != null) {
             for (var output : snapshot.getConversationOutputs()) {
                 if (output != null && output.get(HTTP_CALLS) instanceof Map<?, ?> calls) {

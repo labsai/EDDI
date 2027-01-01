@@ -1993,7 +1993,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // recorded, and from a response that echoes it, like a resolved secret.
         var configuredLiterals = configuredLiterals(targetServerUrl, requestConfig);
         resolvedSecrets.addAll(configuredLiterals.values());
-        if (literalCredentialGuard != null && !configuredLiterals.values().isEmpty()) {
+        if (literalCredentialGuard != null && configuredLiterals.holdsCredential()) {
             literalCredentialGuard.requireFixedTarget(targetDestination, "API call '" + call.getName() + "'");
         }
         // The only host a ${context:…} header may go to: the configuration's own

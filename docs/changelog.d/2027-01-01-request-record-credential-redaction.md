@@ -11,8 +11,8 @@ but an administrator on `GET`, came back another way.
   configuration read. A query parameter named `key`, a `pwd` body field and any body credential
   shorter than 8 characters were readable by every user who chatted with the agent. The record, the
   approval preview and the log line now apply the read's own rules, and the configured literals join
-  the set of values removed from a response that echoes them. Both conversation reads also redact
-  records stored before this fix.
+  the set of values removed from a response that echoes them. Both conversation reads, the GDPR
+  export and the template preview also redact records stored before this fix.
 - **JSON Patch (M1, L7).** A non-administrator's patch could copy a hidden header into
   `queryParams/key`, or a multi-cookie header into one the read redacts only in part. A hidden
   credential may now change its path only through an array shift.

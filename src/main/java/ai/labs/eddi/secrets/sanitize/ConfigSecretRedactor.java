@@ -4,10 +4,12 @@
  */
 package ai.labs.eddi.secrets.sanitize;
 
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -390,7 +392,10 @@ public final class ConfigSecretRedactor {
         }
         try {
             // One document only: a re-serialized prefix would drop whatever follows it.
-            return MAPPER.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(trimmed);
+            // Decimals as written: an approver must see the 1250.00 that is sent.
+            return MAPPER.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+                    .readTree(trimmed);
         } catch (JsonProcessingException notOneDocument) {
             return null;
         }
@@ -398,7 +403,7 @@ public final class ConfigSecretRedactor {
 
     private static String written(JsonNode tree) {
         try {
-            return MAPPER.writeValueAsString(tree);
+            return MAPPER.writer().with(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN).writeValueAsString(tree);
         } catch (JsonProcessingException e) {
             // Cannot happen for a tree just parsed; never hand the original back.
             return REDACTED;
@@ -739,8 +744,16 @@ public final class ConfigSecretRedactor {
      *            is hidden; their value is hidden by position, whatever its length
      * @param bodyFields
      *            the same for the fields of a JSON request body
+     * @param credentials
+     *            where a literal sits that may be a credential, however short:
+     *            every hidden one but a plain word under a name such as {@code key}
      */
-    public record RequestLiterals(Set<String> values, Set<String> queryNames, Set<String> bodyFields) {
+    public record RequestLiterals(Set<String> values, Set<String> queryNames, Set<String> bodyFields, Set<String> credentials) {
+
+        /** Whether the request carries a literal that must stay with its host. */
+        public boolean holdsCredential() {
+            return !credentials.isEmpty();
+        }
     }
 
     /** A shorter literal is hidden by its position only. */
@@ -749,8 +762,11 @@ public final class ConfigSecretRedactor {
     /** From this length on a literal is searched for whatever it consists of. */
     private static final int MIN_DISTINCTIVE_LITERAL = 8;
 
+    /** {@code customer}, {@code Vienna}, {@code customerId}; not {@code AbCdEf}. */
+    private static final String WORD = "[A-Za-z]?[a-z]{2,}+(?:[A-Z][a-z]{2,}+)*+(?:Id)?+";
+
     /** A value such as {@code customer_id}: words, not key material. */
-    private static final Pattern PLAIN_WORDS = Pattern.compile("[A-Za-z]++(?:[ ._-][A-Za-z]++)*+");
+    private static final Pattern PLAIN_WORDS = Pattern.compile(WORD + "(?:[ ._-]" + WORD + ")*+");
 
     private static final int MAX_PLAIN_WORDS = 24;
 
@@ -764,7 +780,7 @@ public final class ConfigSecretRedactor {
      *            the configured target, before templating
      */
     public static RequestLiterals requestLiterals(String url, Map<String, String> headers, Map<String, String> queryParams, String body) {
-        RequestLiterals found = new RequestLiterals(new HashSet<>(), new HashSet<>(), new HashSet<>());
+        RequestLiterals found = new RequestLiterals(new HashSet<>(), new HashSet<>(), new HashSet<>(), new HashSet<>());
         if (url != null) {
             collectUrlLiterals(url, found);
         }
@@ -774,9 +790,9 @@ public final class ConfigSecretRedactor {
                     return;
                 }
                 if (isRuntimeCredentialHeaderName(name)) {
-                    addLiteral(name, value, found.values());
+                    addLiteral(name, value, found);
                 } else if (!isCredentialHeaderName(name)) {
-                    addReplacedParts(value, scanText(value), found.values());
+                    addReplacedParts(value, scanText(value), found);
                 }
             });
         }
@@ -786,15 +802,15 @@ public final class ConfigSecretRedactor {
                     return;
                 }
                 if (!isCredentialQueryName(name)) {
-                    addReplacedParts(value, scanText(value), found.values());
+                    addReplacedParts(value, scanText(value), found);
                 } else if (isLiteral(value)) {
                     found.queryNames().add(name);
-                    addLiteral(name, value, found.values());
+                    addLiteral(name, value, found);
                 }
             });
         }
         if (body != null && !body.isBlank()) {
-            addReplacedParts(body, scanText(body), found.values());
+            addReplacedParts(body, scanText(body), found);
             JsonNode tree = jsonBody(body);
             if (tree != null) {
                 collectBodyLiterals(tree, null, found);
@@ -812,7 +828,7 @@ public final class ConfigSecretRedactor {
         }
         int question = text.indexOf('?');
         String beforeQuery = question < 0 ? text : text.substring(0, question);
-        addReplacedParts(beforeQuery, redactBeforeQuery(beforeQuery), found.values());
+        addReplacedParts(beforeQuery, redactBeforeQuery(beforeQuery), found);
         if (question < 0) {
             return;
         }
@@ -822,15 +838,15 @@ public final class ConfigSecretRedactor {
             }
             int eq = pair.indexOf('=');
             if (eq < 0) {
-                addReplacedParts(pair, redactQueryPair(pair), found.values());
+                addReplacedParts(pair, redactQueryPair(pair), found);
                 continue;
             }
             String name = UriRedactor.decodeQueryComponent(masked.unmask(pair.substring(0, eq)));
             String raw = masked.unmask(pair.substring(eq + 1));
             found.queryNames().add(name);
             // The URI carries it as written, the query map and an echo decoded.
-            addLiteral(name, raw, found.values());
-            addLiteral(name, UriRedactor.decodeQueryComponent(raw), found.values());
+            addLiteral(name, raw, found);
+            addLiteral(name, UriRedactor.decodeQueryComponent(raw), found);
         }
     }
 
@@ -841,7 +857,7 @@ public final class ConfigSecretRedactor {
             array.forEach(element -> collectBodyLiterals(element, name, found));
         } else if (isScalar(node) && isMaskableCredential(name, node.asText())) {
             found.bodyFields().add(name);
-            addLiteral(name, node.asText(), found.values());
+            addLiteral(name, node.asText(), found);
         }
     }
 
@@ -849,9 +865,11 @@ public final class ConfigSecretRedactor {
      * Adds a hidden literal to the values that are searched for. One that holds a
      * reference or template is sent rendered, so only its literal parts are known.
      */
-    private static void addLiteral(String name, String value, Set<String> values) {
+    private static void addLiteral(String name, String value, RequestLiterals found) {
+        Set<String> values = found.values();
         if (REFERENCE_OR_TEMPLATE.matcher(value).find()) {
             if (isLiteral(value)) {
+                found.credentials().add(name);
                 for (String part : REFERENCE_OR_TEMPLATE.split(value)) {
                     addSearched(part.strip(), values);
                 }
@@ -865,6 +883,7 @@ public final class ConfigSecretRedactor {
         if (!isCredentialName(name) && literal.length() <= MAX_PLAIN_WORDS && PLAIN_WORDS.matcher(literal).matches()) {
             return;
         }
+        found.credentials().add(name);
         if (isDistinctive(literal)) {
             values.add(literal);
         }
@@ -898,10 +917,12 @@ public final class ConfigSecretRedactor {
      * Adds the stretches of {@code original} that {@code redacted} shows as the
      * marker, found between the texts around them.
      */
-    private static void addReplacedParts(String original, String redacted, Set<String> values) {
+    private static void addReplacedParts(String original, String redacted, RequestLiterals found) {
         if (redacted.equals(original)) {
             return;
         }
+        Set<String> values = found.values();
+        found.credentials().add("(text)");
         String[] kept = redacted.split(Pattern.quote(IN_STRING_REDACTED), -1);
         if (!original.startsWith(kept[0])) {
             return; // a rule restated the text in front too; its shape is found again in an echo

@@ -210,15 +210,14 @@ class ConfiguredCredentialRecordTest {
         var configuration = configuration("""
                 {"targetServerUrl":"https://api.example.com","httpCalls":[{"name":"t","request":{"method":"POST",
                   "path":"/admin/transfer?key={properties.project}","queryParams":{"sig":"77"},
-                  "body":"{\\"sourceToken\\":\\"{properties.project}\\",\\"password\\":\\"admin\\",\\"pwd\\":4711}"}}]}""");
+                  "body":"{\\"amount\\":1250.00,\\"sourceToken\\":\\"{properties.project}\\",\\"password\\":\\"admin\\",\\"pwd\\":4711}"}}]}""");
 
         ResolvedRequest preview = executor.resolve(configuration.getHttpCalls().getFirst(), memory, new HashMap<>(),
                 configuration.getTargetServerUrl());
 
         assertEquals("https://api.example.com/admin/transfer?key=ACME-17", preview.uri(), "a word is hidden in its place only");
         assertEquals(RequestRedactor.REDACTED, preview.queryParams().get("sig"));
-        assertEquals(mapper.readTree("{\"sourceToken\":\"ACME-17\",\"password\":\"<REDACTED>\",\"pwd\":\"<REDACTED>\"}"),
-                mapper.readTree(preview.body()));
+        assertEquals("{\"amount\":1250.00,\"sourceToken\":\"ACME-17\",\"password\":\"<REDACTED>\",\"pwd\":\"<REDACTED>\"}", preview.body());
     }
 
     @Test
@@ -299,6 +298,24 @@ class ConfiguredCredentialRecordTest {
         assertTrue(refused.getMessage().contains("targetServerUrl"), refused.getMessage());
         assertFalse(refused.getMessage().contains("LITERAL") || refused.getMessage().contains("partner-base"), refused.getMessage());
         verify(request, never()).send();
+    }
+
+    @Test
+    @DisplayName("L6: nor one too short or too plain to be searched for; a plain word under ?key= is not a credential")
+    void anyHiddenLiteralBesideAVariableHost() throws Exception {
+        guarded(true, false);
+        for (String parts : List.of("\"path\":\"/x?key=AbCdEfGhIjKlMnOp\"", "\"path\":\"/x?key=4711\"",
+                "\"path\":\"/x\",\"body\":\"{\\\"password\\\":\\\"admin\\\"}\"", "\"path\":\"/x\",\"body\":\"{\\\"pwd\\\":4711}\"")) {
+            var configuration = configuration("{\"targetServerUrl\":\"${vars:partner-base}\",\"httpCalls\":[{\"name\":\"x\",\"request\":{"
+                    + "\"method\":\"POST\"," + parts + "}}]}");
+            assertThrows(LifecycleException.class, () -> executor.execute(configuration.getHttpCalls().getFirst(), memory, new HashMap<>(),
+                    configuration.getTargetServerUrl()), parts);
+        }
+        verify(request, never()).send();
+
+        recordOf(configuration("""
+                {"targetServerUrl":"${vars:partner-base}","httpCalls":[{"name":"sorted","request":{"method":"GET","path":"/x?key=customerId"}}]}"""));
+        verify(request).send();
     }
 
     @Test
