@@ -1111,10 +1111,11 @@ public class DocumentTools {
     }
 
     /**
-     * What stands in the way of a document whose pages are not counted, as
-     * {@code describeDocument} would say it: how its reading job ended, or that it
-     * still waits or runs. {@code null} when describing the document may bring the
-     * number: it is read in the turn, no job reads it yet, or the job is done.
+     * What stands in the way of a document whose pages are not counted, much as
+     * {@code describeDocument} says it: how its reading job ended, or that it still
+     * waits or runs, or that its state cannot be read now. {@code null} when
+     * describing the document may bring the number: it is read in the turn, no job
+     * reads it yet, or the job is done.
      */
     String pagesNotReadYet(ConversationListing.Entry root) {
         if (!largeDocument(root)) {
@@ -1129,6 +1130,11 @@ public class DocumentTools {
         return switch (status.phase()) {
             case QUEUED, RUNNING -> "Processing: " + StringUtilities.endSentence(status.sentence()) + " Ask again in a later turn.";
             case FAILED, CANCELLED -> "Processing: " + StringUtilities.endSentence(status.sentence());
+            // The state could not be read. A file that fits into memory is described in
+            // the turn all the same; a larger one is not.
+            case UNAVAILABLE -> tooLargeToLoad(root)
+                    ? "Processing: " + StringUtilities.endSentence(status.sentence()) + " Ask again in a later turn."
+                    : null;
             default -> null;
         };
     }
