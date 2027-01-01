@@ -19,6 +19,9 @@ import java.util.Optional;
  * different pauses in one conversation.
  */
 public interface IHitlToolJournalStore {
+    /** What both stores keep of a tool result, in UTF-8 bytes. */
+    int RESULT_CAPPED_MAX_BYTES = 32 * 1024;
+
     enum Status {
         EXECUTING, EXECUTED
     }

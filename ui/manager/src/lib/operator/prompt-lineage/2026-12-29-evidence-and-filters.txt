@@ -1,0 +1,10 @@
+# Lines of the default operator instructions that revision note 2026-12-29-evidence-and-filters added. Generated; see history.txt.
+19034c56
+1bdec575
+37e987e1
+6769db71
+8eab7924
+da63352e
+de5c756b
+e25d39cf
+f768840c

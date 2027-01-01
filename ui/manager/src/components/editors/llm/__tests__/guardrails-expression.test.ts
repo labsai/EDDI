@@ -73,3 +73,11 @@ describe("expression guardrail helpers", () => {
     expect(next).toEqual({ type: "json-object", parameters: { failMode: "open" } });
   });
 });
+
+describe("switching a redacting guardrail to near-copy", () => {
+  it("drops the action near-copy cannot take", () => {
+    const next = withType({ type: "pii-redaction", action: "redact" }, "near-copy");
+    expect(next).toEqual({ type: "near-copy" });
+    expect(withType({ type: "pii-redaction", action: "warn" }, "near-copy")).toEqual({ type: "near-copy", action: "warn" });
+  });
+});

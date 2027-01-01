@@ -924,6 +924,56 @@ public class AgentGroupConfiguration {
     }
 
     /**
+     * Whether members may keep evidence sheets, and which other teams may read
+     * them. {@code null} is <em>absence is off</em>: the evidence tools are never
+     * assembled (no prompt tokens, nothing to argue with), and no other team can
+     * read this team's sheets or be told of this team's corrections through them.
+     */
+    private EvidenceConfig evidenceConfig;
+
+    public EvidenceConfig getEvidenceConfig() {
+        return evidenceConfig;
+    }
+
+    public void setEvidenceConfig(EvidenceConfig evidenceConfig) {
+        this.evidenceConfig = evidenceConfig;
+    }
+
+    /**
+     * Governs evidence sheets. Like {@link ArtifactConfig}, a null config or
+     * {@code allowEvidenceTools: false} means the tools are never assembled.
+     * <p>
+     * Reading another team's sheet needs <em>both</em> sides, like a handoff: the
+     * owning team lists the reading team in {@code sharedWith}, and the reading
+     * team lists the owning team in {@code readFrom}. Only the owner writes.
+     * Entries are exact group ids; wildcards, blanks and duplicates are refused at
+     * save time by {@code EvidenceConfigValidator}.
+     *
+     * @param allowEvidenceTools
+     *            master switch for this team's tools, default off
+     * @param sharedWith
+     *            group ids allowed to read this team's sheets
+     * @param readFrom
+     *            group ids whose sheets this team wants to read
+     */
+    public record EvidenceConfig(boolean allowEvidenceTools, List<String> sharedWith, List<String> readFrom) {
+
+        public static final int MAX_GROUPS = 20;
+
+        public EvidenceConfig {
+            // Not List.copyOf: it NPEs on a null element, preempting the validator's
+            // actionable message.
+            sharedWith = sharedWith == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(sharedWith));
+            readFrom = readFrom == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(readFrom));
+        }
+
+        /** Disabled, nothing shared, nothing read. */
+        public EvidenceConfig() {
+            this(false, null, null);
+        }
+    }
+
+    /**
      * Governs shared artifacts (I17, blackboard-lite): typed documents members
      * co-edit through tools instead of re-parsing each other's prose. Same
      * opt-in-by-absence discipline as {@link GroupTaskConfig}: off means the tools

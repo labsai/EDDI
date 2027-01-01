@@ -97,6 +97,7 @@ JSON (empty when it is not JSON). The raw arguments are never exposed.
 | `lastByRole.<ROLE>`, `lastByType.<TYPE>`, `lastBySpeaker.<agentId>` | The latest entry of that role, entry type or speaker, as `{content, displayName, phaseName}`. Errors and skips never count. |
 | `tasksAwaitingApproval[]` | `{id, subject, description, assignee, result}` of the tasks gated at `TASK` granularity. |
 | `artifacts.<name>` | `{type, version, status, content, json}` of each [shared artifact](group-conversations.md) (at most 20). `json` is the parsed content of a `JSON` artifact and `null` when it does not parse. |
+| `evidence` | The group's own newest [evidence sheets](evidence-sheets.md) (5 sheets, 50 claims each): `{id, title, status, version, claims[{id, text, status, note, sources[]}]}`. Empty unless the group has `evidenceConfig`. |
 
 Every string a template receives from these is capped at 4,000 characters. An artifact whose name contains a dash is
 reached with `group.artifacts.get('post-draft').content`. `{s_count}` in a loop follows

@@ -10,11 +10,13 @@ import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.configs.groups.IEvidenceSheetStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.EvidenceSheet;
 import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
 import ai.labs.eddi.datastore.IResourceStorage;
@@ -102,6 +104,16 @@ public class GdprComplianceService {
     private final IConversationCheckpointStore checkpointStore;
     private final Instance<GroupConversationStore> groupConversationStoreInstance;
     private final Instance<ISharedArtifactStore> sharedArtifactStoreInstance;
+    /**
+     * Set by CDI; {@code null} in tests that build the service by hand, which skips
+     * evidence sheets.
+     */
+    private Instance<IEvidenceSheetStore> evidenceSheetStoreInstance;
+
+    @Inject
+    void setEvidenceSheetStore(Instance<IEvidenceSheetStore> evidenceSheetStore) {
+        this.evidenceSheetStoreInstance = evidenceSheetStore;
+    }
     private final IScheduleStore scheduleStore;
     private final Instance<AutoVaultedSecrets> autoVaultedSecretsInstance;
     private final ICache<String, UserConversation> userConversationCache;
@@ -1048,6 +1060,20 @@ public class GdprComplianceService {
             recordFailure(failedSteps, "sharedArtifacts", e, pseudonym);
         }
 
+        // 5c3. Delete evidence sheets created by the user's discussions. A sheet is
+        // owned by a group, not by the discussion, so only this sweep reaches it.
+        long evidenceSheetsDeleted = 0;
+        try {
+            if (evidenceSheetStoreInstance != null && evidenceSheetStoreInstance.isResolvable()) {
+                evidenceSheetsDeleted = evidenceSheetStoreInstance.get().deleteAllForUser(userId);
+                if (evidenceSheetsDeleted > 0) {
+                    LOGGER.infof("[GDPR] Deleted %d evidence sheets [%s]", evidenceSheetsDeleted, pseudonym);
+                }
+            }
+        } catch (Exception e) {
+            recordFailure(failedSteps, "evidenceSheets", e, pseudonym);
+        }
+
         // 5d. Delete schedules owned by the user. Left behind, they keep firing new
         // conversations under the erased identity — recreating the data forever.
         long schedulesDeleted = 0;
@@ -1260,6 +1286,12 @@ public class GdprComplianceService {
             verifyNoPendingRemovals(userId, failedSteps, pseudonym);
         }
 
+        // Reported beside the participants' counts; the record has no component of its
+        // own.
+        if (evidenceSheetStoreInstance != null && evidenceSheetStoreInstance.isResolvable()) {
+            additionalDeleted.put("evidenceSheets", evidenceSheetsDeleted);
+        }
+
         var result = new GdprDeletionResult(userId, memoriesDeleted,
                 conversationsDeleted, mappingsDeleted, logsPseudonymized,
                 auditPseudonymized, attachmentsDeleted, journalEntriesDeleted,
@@ -1293,6 +1325,7 @@ public class GdprComplianceService {
         auditDetails.put("mappingsDeleted", mappingsDeleted);
         auditDetails.put("groupConversationsDeleted", groupConversationsDeleted);
         auditDetails.put("sharedArtifactsDeleted", sharedArtifactsDeleted);
+        auditDetails.put("evidenceSheetsDeleted", evidenceSheetsDeleted);
         auditDetails.put("schedulesDeleted", schedulesDeleted);
         auditDetails.put("connectionGrantsDeleted", connectionGrantsDeleted);
         auditDetails.put("autoVaultedSecretsDeleted", autoVaultedSecretsDeleted);
@@ -1737,6 +1770,25 @@ public class GdprComplianceService {
             LOGGER.errorf(e, "[GDPR] Failed to export shared artifacts [%s]", pseudonym);
         }
 
+        // 4d. Evidence sheets the user's discussions created.
+        var evidenceSheetEntries = new ArrayList<UserDataExport.EvidenceSheetExportEntry>();
+        boolean evidenceSheetsTruncated = false;
+        try {
+            if (evidenceSheetStoreInstance != null && evidenceSheetStoreInstance.isResolvable()) {
+                List<EvidenceSheet> sheets = evidenceSheetStoreInstance.get().listAllForUser(userId, SHARED_ARTIFACT_EXPORT_LIMIT + 1);
+                if (sheets != null) {
+                    evidenceSheetsTruncated = sheets.size() > SHARED_ARTIFACT_EXPORT_LIMIT;
+                    for (EvidenceSheet s : sheets.subList(0, Math.min(sheets.size(), SHARED_ARTIFACT_EXPORT_LIMIT))) {
+                        evidenceSheetEntries.add(new UserDataExport.EvidenceSheetExportEntry(s.getId(), s.getOwnerGroupId(), s.getTitle(),
+                                s.getStatus().name(), s.getVersion(), s.getClaims(), s.getCreatedAt(), s.getUpdatedAt()));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            failedCategories.add("evidenceSheets");
+            LOGGER.errorf(e, "[GDPR] Failed to export evidence sheets [%s]", pseudonym);
+        }
+
         // 5. Attachment metadata (no bytes — the payload is fetched via the
         // download API; portability requires the metadata, not the blobs). The
         // inventory covers the blobs of the user's group discussions and of the
@@ -1808,6 +1860,8 @@ public class GdprComplianceService {
         exportDetails.put("groupConversationsTruncated", groupConversationsTruncated);
         exportDetails.put("sharedArtifactsExported", sharedArtifactEntries.size());
         exportDetails.put("sharedArtifactsTruncated", sharedArtifactsTruncated);
+        exportDetails.put("evidenceSheetsExported", evidenceSheetEntries.size());
+        exportDetails.put("evidenceSheetsTruncated", evidenceSheetsTruncated);
         exportDetails.put("failedCategories", List.copyOf(failedCategories));
 
         Map<String, Object> additionalData = new LinkedHashMap<>();
@@ -1839,7 +1893,7 @@ public class GdprComplianceService {
                 conversations, managedConversations, auditExportEntries, attachmentEntries,
                 totalConversations, conversationsTruncated, failedConversationIds, connectionGrants, additionalData,
                 groupConversationEntries, groupConversationsTruncated, sharedArtifactEntries, sharedArtifactsTruncated,
-                List.copyOf(failedCategories), notices, auditEntriesTruncated);
+                List.copyOf(failedCategories), notices, auditEntriesTruncated, evidenceSheetEntries, evidenceSheetsTruncated);
     }
 
     // === Right to Restriction of Processing (GDPR Art. 18) ===
