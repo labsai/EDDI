@@ -1,0 +1,2 @@
+Knows that the warning email.smime-no-certificate comes only when S/MIME signing was
+switched on explicitly, not for the default.

@@ -1,3 +1,4 @@
+import type { ChangeInfo } from "@eddi/app-kit/lib/api/change-note";
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import {
   getWorkflowDescriptors,
@@ -130,11 +131,13 @@ export function useUpdateWorkflow() {
       id,
       version,
       config,
+      change,
     }: {
       id: string;
       version: number;
       config: WorkflowConfiguration;
-    }) => updateWorkflow(id, version, config),
+      change?: ChangeInfo;
+    }) => updateWorkflow(id, version, config, change),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: WORKFLOWS_KEY });
     },

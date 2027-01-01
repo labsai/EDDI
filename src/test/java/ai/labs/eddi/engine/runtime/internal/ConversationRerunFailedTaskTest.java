@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import java.util.Map;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.lifecycle.IComponentCache;
 import ai.labs.eddi.engine.lifecycle.IConversation;
@@ -177,5 +183,35 @@ class ConversationRerunFailedTaskTest {
         assertEquals(1, earlyCallRuns.get(), "the earlier httpcalls task already ran and must not run again");
         assertEquals(2, lateCallRuns.get(), "the failed task must run again");
         assertEquals(ConversationState.READY, ownMemory.getConversationState());
+    }
+
+    @Test
+    @DisplayName("a rerun that keeps a task error keeps the full text that belongs to it")
+    void rerunKeepsTheDetailOfARetainedTaskError() throws Exception {
+        conversation.init(new HashMap<>());
+        conversation.say("book it", new HashMap<>());
+        var step = memory.getCurrentStep();
+        step.addConversationOutputList(MemoryKeys.TASK_ERRORS, List.of(Map.of("text", "generic")));
+        step.set(MemoryKeys.RESTRICTED_TASK_ERRORS, List.of(RestrictedTaskErrors.stored(0, "full", "full")));
+
+        conversation.rerun(new HashMap<>());
+
+        assertNotNull(memory.getCurrentStep().getConversationOutput().get(MemoryKeys.TASK_ERRORS));
+        assertNotNull(memory.getCurrentStep().getLatestData(MemoryKeys.RESTRICTED_TASK_ERRORS));
+    }
+
+    @Test
+    @DisplayName("a rerun that removes the failure removes its full text with it")
+    void rerunOfTheFailedTaskRemovesBoth() throws Exception {
+        conversation.init(new HashMap<>());
+        failSecondCall.set(true);
+        assertThrows(LifecycleException.class, () -> conversation.say("book it", new HashMap<>()));
+        assertNotNull(memory.getCurrentStep().getLatestData(MemoryKeys.RESTRICTED_TASK_ERRORS));
+
+        conversation.rerun(new HashMap<>());
+
+        assertNull(memory.getCurrentStep().getConversationOutput().get(MemoryKeys.TASK_ERRORS));
+        var kept = memory.getCurrentStep().getLatestData(MemoryKeys.RESTRICTED_TASK_ERRORS);
+        assertTrue(kept == null || kept.getResult().isEmpty());
     }
 }

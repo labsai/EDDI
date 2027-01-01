@@ -273,6 +273,24 @@ public final class MemoryKeys {
     public static final String AUDIT_DELEGATED_COST = "audit:delegated_cost";
 
     /**
+     * What of this step's {@link #AUDIT_DELEGATED_COST} was charged for which
+     * stored delegation: allowance id to dollars ({@code DelegationCharges}). The
+     * delegation's record is kept until a stored conversation carries its entry.
+     *
+     * @since 6.8.0
+     */
+    public static final String AUDIT_DELEGATION_CHARGES = "audit:delegation_charges";
+
+    /**
+     * On a callee's step, after undo and a new message discarded delegated turns:
+     * what those turns spent, allowance id to dollars. Already part of the step's
+     * {@link #AUDIT_DISCARDED_COST}; this only says whose it was.
+     *
+     * @since 6.8.0
+     */
+    public static final String AUDIT_DISCARDED_DELEGATION_SPEND = "audit:discarded_delegation_spend";
+
+    /**
      * The {@code Idempotency-Key} a settled turn recorded on its step
      * ({@code TurnIdempotencyService.STEP_KEY}).
      */
@@ -385,7 +403,8 @@ public final class MemoryKeys {
      * recorded when the LLM task skipped its model call because a spend limit was
      * already reached ({@code LlmSpendGate}) and served its fallback answer
      * instead. {@code reason} is {@code tenant_budget},
-     * {@code tenant_accounting_unavailable} or {@code conversation_ceiling}.
+     * {@code tenant_accounting_unavailable}, {@code conversation_ceiling} or
+     * {@code delegation_accounting_unavailable}.
      *
      * @since 6.6.0
      */
@@ -415,6 +434,15 @@ public final class MemoryKeys {
     public static final String OUTPUT_PREFIX = "output";
 
     /**
+     * Conversation-output key: the positions in the step's {@code output} list that
+     * hold what the model said ahead of a gated tool call. It can name the tool and
+     * its arguments, so a channel that writes to outsiders leaves it out
+     * ({@code EmailReplyThread#textOf}), and so does a group discussion a mail
+     * started, whose answer can be mailed; chat clients show it.
+     */
+    public static final String HITL_NARRATION_OUTPUT_KEY = "hitl:narration";
+
+    /**
      * Quick replies prefix key. Used for dynamic keys like "quickReplies:action".
      */
     public static final String QUICK_REPLIES_PREFIX = "quickReplies";
@@ -435,6 +463,19 @@ public final class MemoryKeys {
      * Internal retry metadata: never part of a response's output.
      */
     public static final MemoryKey<List<Map<String, Object>>> RERUN_FAILED_TASKS = MemoryKey.of("rerun:failedTasks");
+
+    /**
+     * Step data with the full text of the {@link #TASK_ERRORS} entries whose
+     * caller-facing text is a generic sentence, because the agent's configuration
+     * was refused: {@code [{entry, text, message}]}. An entry whose text every
+     * caller may read is only marked as judged: {@code [{entry, taskId}]}. Never
+     * part of a response; see {@link RestrictedTaskErrors}.
+     * <p>
+     * Named {@code audit:*} on purpose: a node on an older release, which does not
+     * know this key, already withholds that prefix from its detailed view and, for
+     * a caller without VIEW on the agent, from its raw read.
+     */
+    public static final MemoryKey<List<Map<String, Object>>> RESTRICTED_TASK_ERRORS = MemoryKey.of("audit:restricted_task_errors");
 
     /**
      * Output key saying why a turn's model answer is not a plain complete answer:
@@ -536,6 +577,32 @@ public final class MemoryKeys {
      * @since 6.7.0
      */
     public static final MemoryKey<List<Map<String, String>>> ATTACHMENTS_SHARED = MemoryKey.of("attachments:shared");
+
+    /**
+     * What the numbers of the conversation's attachment list stand for, in order
+     * ({@code ConversationListing.Entry#key}), as {@link AttachmentListings} keeps
+     * it: on every step that added a number; blank for a number two files got.
+     * Internal bookkeeping: non-public, never sent to a model, and left out of
+     * every conversation read.
+     *
+     * @since 6.8.0
+     */
+    public static final MemoryKey<List<String>> ATTACHMENTS_NUMBERING = MemoryKey.of("attachments:numbering");
+
+    /**
+     * Documents too large to send whole that this turn sent as a card, or whose
+     * background processing changed state since the last turn: one row per
+     * document, with {@code storageRef} (the root, which the conversation's
+     * {@link #ATTACHMENTS} already names), {@code fileName}, {@code state}
+     * ({@code not_started}, {@code queued}, {@code running}, {@code ready},
+     * {@code partial}, {@code failed}, {@code cancelled} or {@code unavailable}),
+     * {@code pagesDone} and {@code pagesTotal} (absent while unknown). Written by
+     * {@code AttachmentForwarder}; a later turn reads the newest row per document
+     * to tell when processing finished ({@code large.onReady: NOTE}). Non-public.
+     *
+     * @since 6.8.0
+     */
+    public static final MemoryKey<List<Map<String, Object>>> ATTACHMENTS_PROCESSING = MemoryKey.of("attachments:processing");
 
     /**
      * Conversations {@code converseWithAgent} started from this conversation on

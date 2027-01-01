@@ -18,7 +18,7 @@ export type ConversationState =
 
 /**
  * SSE event types emitted by POST /agents/{conversationId}/stream.
- * Mirrors RestAgentEngineStreaming — all fifteen; stream-events.review.test.ts
+ * Mirrors RestAgentEngineStreaming — all sixteen; stream-events.review.test.ts
  * reads the Java and fails when the two disagree. `tool_result` (B6) is
  * parsed by `@eddi/core/tool-events`; `llm_retry` and `cascade_escalation` also feed
  * the signed-in apps' turn notes (`@eddi/conversation/tool-activity`, T2.7);
@@ -55,6 +55,11 @@ export type SSEEventType =
   | "stream_retracted"
   | "hitl_resume"
   | "approval_required"
+  /**
+   * EDDI 6.8: `{fileName, state, pagesDone, pagesTotal}` — where the background
+   * reading of a large attached document stands. Informational: clients may ignore it.
+   */
+  | "attachment_progress"
   | "done"
   | "error";
 
@@ -120,7 +125,8 @@ export interface ConversationStepData {
  */
 export interface ConversationStep {
   conversationStep?: ConversationStepData[];
-  timestamp?: string;
+  /** When the step happened: epoch milliseconds as the backend sends it (see `stepTimestamp`). */
+  timestamp?: string | number;
 }
 
 /** A single output item from the backend output array. */

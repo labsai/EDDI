@@ -104,12 +104,24 @@ public class PostgresConfigChangeStore implements IConfigChangeStore {
 
     @Override
     public ConfigChange append(ConfigChange change) {
+        ConfigChange stored = insert(change.withId(new ObjectId().toHexString()), "");
+        if (stored == null) {
+            throw new IllegalStateException("No row written for a config change of " + change.resourceId());
+        }
+        return stored;
+    }
+
+    @Override
+    public ConfigChange appendIfAbsent(String id, ConfigChange change) {
+        return insert(change.withId(id), " ON CONFLICT (id) DO NOTHING");
+    }
+
+    private ConfigChange insert(ConfigChange stored, String onConflict) {
         // The sanitising data source would store such an actor with U+FFFD in place of
         // the offending characters, the same value another principal may carry.
-        IConfigChangeStore.requireStorableActor(change.actor());
+        IConfigChangeStore.requireStorableActor(stored.actor());
         ensureSchema();
-        ConfigChange stored = change.withId(new ObjectId().toHexString());
-        String sql = "INSERT INTO config_changes (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO config_changes (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" + onConflict;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, stored.id());
             ps.setString(2, stored.resourceType());
@@ -130,10 +142,9 @@ public class PostgresConfigChangeStore implements IConfigChangeStore {
             } else {
                 ps.setBoolean(15, stored.compatible());
             }
-            ps.executeUpdate();
-            return stored;
+            return ps.executeUpdate() == 0 ? null : stored;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to append config change for " + change.resourceId(), e);
+            throw new RuntimeException("Failed to append config change for " + stored.resourceId(), e);
         }
     }
 

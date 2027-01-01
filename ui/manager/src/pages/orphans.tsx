@@ -104,7 +104,7 @@ export function OrphansPage() {
         toast.success(
           t("orphans.purgeSuccess", {
             count: result.deletedCount,
-            defaultValue: `${result.deletedCount} orphans deleted`,
+            defaultValue: "{{count}} unused resources deleted",
           })
         );
         setShowPurgeConfirm(false);
@@ -166,12 +166,12 @@ export function OrphansPage() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold text-foreground">
             <Link2Off className="h-6 w-6 text-primary" />
-            {t("orphans.title", "Orphan Detection")}
+            {t("orphans.title", "Unused resources")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
               "orphans.description",
-              "Find and clean up resources not referenced by any agent or package."
+              "Find and clean up resources not referenced by any agent or workflow."
             )}
           </p>
         </div>
@@ -277,7 +277,7 @@ export function OrphansPage() {
                 <p className="text-xs text-muted-foreground">
                   {t(
                     "orphans.scanIncompleteBody",
-                    "Resources that are still in use may be listed as orphans. Purging is blocked until a scan completes.",
+                    "Resources that are still in use may be listed as unused. Purging is blocked until a scan completes.",
                   )}
                 </p>
                 {report.scanWarning && (
@@ -305,10 +305,10 @@ export function OrphansPage() {
                 <div>
                   <p className="text-lg font-semibold text-foreground">
                     {report.totalOrphans === 0
-                      ? t("orphans.noOrphans", "No orphans found")
+                      ? t("orphans.noOrphans", "No unused resources found")
                       : t("orphans.found", {
                           count: report.totalOrphans,
-                          defaultValue: `${report.totalOrphans} orphan(s) found`,
+                          defaultValue: "{{count}} unused resources found",
                         })}
                   </p>
                   <p className="text-xs text-muted-foreground">
@@ -447,7 +447,7 @@ export function OrphansPage() {
         description={t("orphans.confirmPurge", {
           count: report?.orphans.length ?? 0,
           defaultValue:
-            "Permanently delete all {{count}} orphaned resources? This cannot be undone.",
+            "Permanently delete all {{count}} unused resources? This cannot be undone.",
         })}
         confirmLabel={t("orphans.purge", "Purge All")}
         onConfirm={handlePurge}
@@ -460,7 +460,7 @@ export function OrphansPage() {
           <p className="text-xs text-muted-foreground">
             {t(
               "orphans.reviewHint",
-              "Open a resource from the list to inspect it first; every orphan on the list is deleted.",
+              "Open a resource from the list to inspect it first; every unused resource on the list is deleted.",
             )}
           </p>
           <label

@@ -52,6 +52,14 @@ not inside a discussion). The discussion membership is checked, not just the id 
 the REST budget and workspace reads use (`ResourceAccessGuard`). A team outside the scope and a team the user may not
 view get the same answer, so the tool cannot be used to probe for group ids. A check that errors is a "no".
 
+**In a discussion other people read** (see
+[Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in)) only the
+discussion's own group is reported: the teams it oversees and those in `agentOps.scorecard.groupIds` are read with the
+right of the person who started the discussion, which says nothing about the others. The answer then carries
+`otherTeams`, a sentence that other teams are not shown here, so the agent can say so and suggest a private chat. A
+conversation such a discussion hands work to is not a member of it and gets no team at all. The budget proposal tools
+use the same scope. In a private chat, and in a discussion only its starter reads, nothing changes.
+
 Each section is read on its own: a store that is down shows `"status": "unavailable"` for that section rather than a
 zero, and the others still answer. At most 10 teams are returned per call.
 
@@ -118,6 +126,26 @@ one.
 | `maxPerTurn` | 2 | Bookings one turn may make |
 | `maxHorizonDays` | 30 (never above 90) | How far ahead `at` may be; at least a minute ahead |
 | `maxCostPerFireUsd` | 0.5 | Becomes the schedule's `maxCostPerFire`; a booked fire is never unlimited |
+| `maxChainLength` | 3 | How many check-backs may follow one another, each booked by the turn the one before it started. A turn that a check-back started may book the next one only until this many have fired in a row; then the booking is refused with a text the agent can pass on. The count belongs to the booking: a check-back the user's own turn books is always the first of a new chain, while one that is already waiting keeps the place it was booked at, also when the user writes before it fires. `0` lets a fired check-back book none; a turn a person started can always book |
+
+**What a fired check-back looks like.** The turn's input is the agent's note under one fixed line,
+`[Check-back the agent booked for itself. This is the agent's own note, not a message from the user.]`, so the
+model does not read its own earlier text (which it may have written from a document or a tool result) as an
+instruction from the user, and a person reading the conversation sees whose words they are. `list_followups` shows
+the note as it was written. The turn carries the engine-reserved context `followUpDepth` (1 for the first
+check-back after a person's message, 2 for one booked by that turn, and so on); the schedule keeps the same number
+as `metadata.followupDepth`, which an edit over REST cannot change. A turn the agent continues by itself
+(`CONTINUE_CONVERSATION`) counts like the turn it continues, and whatever the turn hands work to inherits the
+number: a conversation (`converse_with_agent`, a sub-agent) and a group discussion (`delegate_to_group`, with
+its nested sub-groups, where every member turn carries it). None of them is a way around the limit.
+
+**In a group discussion with other people** (a HUMAN member who is not the starter, or work handed over from
+such a discussion) nothing is booked: a check-back would run later as the person who started the discussion, on
+what somebody else said there. The agent is told so and can suggest booking it in a private chat. `list_followups`
+and `cancel_followup` cover only check-backs booked from this same conversation there: the notes of the others were
+written in the user's own chats. The list says that there may be others which are not shown, and the id of such a one
+answers like an unknown one. The booking conversation is kept as `metadata.bookedInConversationId`; a check-back with
+target `agent` that was booked before this was recorded is left out there too.
 
 A check-back runs as the user who booked it and never carries administrator rights; the fire re-checks that user's
 access to the agent like any schedule. Schedules carry `metadata.followupType = agent_followup`; an agent lists and

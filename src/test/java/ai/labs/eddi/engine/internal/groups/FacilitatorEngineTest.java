@@ -664,6 +664,33 @@ class FacilitatorEngineTest {
             assertTrue(facilitationEntries().get(0).content().contains("escalateTo"));
         }
 
+        /** A GROUP member's turn cannot pause, so the person is never asked. */
+        @Test
+        void escalate_inANestedDiscussion_isNotOfferedAndRefused() {
+            gc.setDepth(1);
+            stubReply("{\"move\": \"ESCALATE_HUMAN\", \"args\": {\"question\": \"Q?\"}}");
+
+            assertEquals(FacilitatorAction.Kind.NONE, checkpoint(boundaryCtx()).kind());
+
+            String note = facilitationEntries().get(0).content();
+            assertTrue(note.contains("cannot pause for a person"), note);
+            assertTrue(note.contains("go on with another move"), note);
+            assertEquals(0, gc.getFacilitatorMoveCount(), "a refused move costs nothing");
+            String briefing = engine.buildBriefing(gc, config, config.getFacilitator(), phase, boundaryCtx(), protocol, "Q?");
+            assertFalse(briefing.contains("ESCALATE_HUMAN"), briefing);
+        }
+
+        /** A delegated discussion keeps its pause: the caller is told of it. */
+        @Test
+        void escalate_inADelegatedDiscussion_stillAsks() {
+            gc.setDepth(1);
+            gc.setDelegated(true);
+            stubReply("{\"move\": \"ESCALATE_HUMAN\", \"args\": {\"question\": \"Q?\"}}");
+
+            assertEquals(FacilitatorAction.Kind.ESCALATE, checkpoint(boundaryCtx()).kind());
+            assertTrue(engine.buildBriefing(gc, config, config.getFacilitator(), phase, boundaryCtx(), protocol, "Q?").contains("ESCALATE_HUMAN"));
+        }
+
         @Test
         void escalate_withNoResumeTarget_isRejected() {
             stubReply("{\"move\": \"ESCALATE_HUMAN\", \"args\": {\"question\": \"Q?\"}}");

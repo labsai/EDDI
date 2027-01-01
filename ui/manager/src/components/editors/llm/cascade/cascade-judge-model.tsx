@@ -80,7 +80,7 @@ export function CascadeJudgeModelEditor({
           value={model.value}
           onChange={(e) => onChange({ ...judge, parameters: withModel(params, model.key, e.target.value, model.legacy) })}
           readOnly={readOnly}
-          placeholder={t("llmEditor.cascadeModelName", "e.g. gpt-4o-mini")}
+          placeholder={t("llmEditor.cascadeModelName", "e.g. gpt-6-luna")}
           className="h-7 flex-1 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           data-testid="cascade-judge-model-name"
           data-model-key={model.key}

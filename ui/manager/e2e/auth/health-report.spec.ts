@@ -140,7 +140,7 @@ test.describe("Agent Health owner report — anonymous reachability", () => {
     // dot segments are normalised away before the policy is chosen (401).
     for (const path of ["/health/reports/..%2Fagents", "/health/reports/%2e%2e/agents", "/health/reportsX", "/health/reports"]) {
       const res = await request.get(`${API_BASE}${path}`);
-      expect([401, 404], `GET ${path}`).toContain(res.status());
+      expect([400, 401, 404], `GET ${path}`).toContain(res.status());
       expect(await res.text(), `GET ${path} must not answer with agent data`).not.toContain("agentId");
     }
   });

@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
@@ -52,6 +53,7 @@ import ai.labs.eddi.configs.agents.AgentCascadeService;
 import java.util.Collections;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import java.util.List;
+import java.util.Map;
 
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.rest.StrictConfigurationParser;
@@ -113,6 +115,22 @@ class McpAdminToolsTest {
 
         assertNotNull(result);
         verify(agentAdmin).deployAgent(Environment.production, AGENT_ID, 1, true, true);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deployAgent_showsWhatIsWrongBesideReady() throws IOException {
+        when(agentAdmin.deployAgent(any(), any(), anyInt(), anyBoolean(), anyBoolean()))
+                .thenReturn(Response.ok(Map.of("status", "READY", "error", "not recorded")).build());
+
+        tools.deployAgent(AGENT_ID, 1, "production");
+        tools.updateAgent(AGENT_ID, 1, null, null, true, "production");
+
+        var results = ArgumentCaptor.forClass(Object.class);
+        verify(jsonSerialization, atLeast(2)).serialize(results.capture());
+        var texts = results.getAllValues().stream().map(String::valueOf).filter(text -> text.contains("deployError=not recorded")).toList();
+        assertEquals(2, texts.size(), results.getAllValues().toString());
+        assertTrue(texts.getFirst().contains("deployed=true"), texts.getFirst());
     }
 
     @Test
@@ -310,6 +328,16 @@ class McpAdminToolsTest {
 
         assertNotNull(result);
         verify(AgentStore).deleteAgent(AGENT_ID, 1, false, false);
+    }
+
+    @Test
+    void deleteAgent_reportsConversationsLeftOpen() throws IOException {
+        when(jsonSerialization.serialize(any())).thenAnswer(call -> String.valueOf((Object) call.getArgument(0)));
+        when(AgentStore.deleteAgent(AGENT_ID, 1, false, false, true)).thenReturn(Response.ok().build(),
+                Response.ok().header(RestAgentStore.CONVERSATIONS_LEFT_OPEN_HEADER, "true").build());
+
+        assertFalse(tools.deleteAgent(AGENT_ID, 1, false, false, true).contains("conversationsLeftOpen"));
+        assertTrue(tools.deleteAgent(AGENT_ID, 1, false, false, true).contains("conversationsLeftOpen=true"));
     }
 
     @Test

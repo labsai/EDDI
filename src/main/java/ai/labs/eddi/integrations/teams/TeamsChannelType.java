@@ -38,7 +38,7 @@ import java.util.regex.Pattern;
  * integration serves the app's personal chats and every conversation no other
  * integration claims, and is routed by its application key.</li>
  * <li>{@code hitlApprovalConversationId}, {@code hitlApproverAadObjectIds}:
- * reserved for approval cards, validated but not used yet.</li>
+ * where approval cards are posted, and who may decide on them.</li>
  * </ul>
  * <p>
  * Who may declare an {@code appId}: the connection's {@code oauth.clientId}
@@ -46,7 +46,7 @@ import java.util.regex.Pattern;
  * and at save time it must obtain a token there. Only someone holding the app's
  * secret or certificate can therefore claim the app's traffic.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsChannelType implements ChannelTypeDescriptor {

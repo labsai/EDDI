@@ -27,6 +27,22 @@ function confirmInDialog(name: string | RegExp) {
 }
 
 describe("ApprovalBanner", () => {
+  it("shows why a rule demands the approval, and offers no amendment on that call only", () => {
+    const pause = toolPause();
+    pause.calls[0] = {
+      ...pause.calls[0]!,
+      gateReason: "mandatory:tool-call-guardrail",
+      mandatoryReasonCode: "tool-call-guardrail",
+      mandatorySummary: "Refunds above 100 need a person.",
+    };
+    renderWithProviders(<ApprovalBanner surface="regular" pauseDetails={pause} onDecide={vi.fn()} />);
+
+    expect(screen.getByTestId("tool-mandatory-c1")).toHaveTextContent("Refunds above 100 need a person.");
+    expect(screen.queryByTestId("tool-amend-toggle-c1")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("tool-mandatory-c2")).not.toBeInTheDocument();
+    expect(screen.getByTestId("tool-amend-toggle-c2")).toBeInTheDocument();
+  });
+
   it("submits an APPROVED decision (no note, no task approvals) on the regular surface", () => {
     const onDecide = vi.fn();
     renderWithProviders(<ApprovalBanner surface="regular" onDecide={onDecide} />);
@@ -389,7 +405,22 @@ describe("ApprovalBanner", () => {
         <ApprovalBanner surface="regular" pauseDetails={details} onDecide={vi.fn()} />,
       );
       expect(screen.queryByTestId("tool-amend-toggle-c1")).not.toBeInTheDocument();
-      expect(screen.getByText("arguments truncated")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-args-badge-c1")).toHaveTextContent("arguments truncated");
+      expect(screen.getByTestId("tool-args-not-shown-c1")).toHaveTextContent(/too large to show in full/);
+    });
+
+    it("says why a call whose arguments are not one JSON object will not run", () => {
+      const details = toolPause({
+        calls: [
+          { callId: "c1", toolName: "pay", source: "mcp", arguments: '{"a":1} x', argsTruncated: true, argsNotShownReason: "NOT_ONE_JSON_OBJECT", gateReason: "mcp:*", requestPinned: false },
+        ],
+      });
+      renderWithProviders(
+        <ApprovalBanner surface="regular" pauseDetails={details} onDecide={vi.fn()} />,
+      );
+      expect(screen.getByTestId("tool-args-badge-c1")).toHaveTextContent("not shown reliably");
+      expect(screen.getByTestId("tool-args-not-shown-c1")).toHaveTextContent(/not one clean JSON object/);
+      expect(screen.queryByTestId("tool-amend-toggle-c1")).not.toBeInTheDocument();
     });
 
     it("surfaces executedUngatedCalls and the outcome-unknown warning", () => {
@@ -442,6 +473,31 @@ describe("ApprovalBanner", () => {
       );
       expect(screen.getByTestId("extra-c1")).toBeInTheDocument();
       expect(screen.getByTestId("extra-c2")).toBeInTheDocument();
+    });
+  });
+
+  describe("a send-out whose preview was cut", () => {
+    const sendMail = (bodyTruncated: boolean) =>
+      toolPause({
+        calls: [
+          {
+            callId: "s1", toolName: "sendMail", source: "email", arguments: "{}", argsTruncated: false, gateReason: "email-sendout:approval",
+            requestPinned: true,
+            requestPreview: { method: "SENDMAIL", uri: "mailto:jane@customer.com", queryParams: {}, headers: {}, body: "…", bodyTruncated },
+          },
+        ],
+      });
+
+    it("cannot be approved: part of the mail was never seen", () => {
+      renderWithProviders(<ApprovalBanner surface="regular" pauseDetails={sendMail(true)} onDecide={vi.fn()} />);
+      expect(screen.getByTestId("approve-button")).toBeDisabled();
+      expect(screen.getByTestId("approval-blocked")).toHaveTextContent("cannot be approved unseen");
+      expect(screen.getByTestId("reject-button")).not.toBeDisabled();
+    });
+
+    it("is approvable when the whole mail is shown", () => {
+      renderWithProviders(<ApprovalBanner surface="regular" pauseDetails={sendMail(false)} onDecide={vi.fn()} />);
+      expect(screen.queryByTestId("approval-blocked")).not.toBeInTheDocument();
     });
   });
 

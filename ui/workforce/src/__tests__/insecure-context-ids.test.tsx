@@ -24,7 +24,7 @@ let original: PropertyDescriptor | undefined;
 beforeEach(() => {
   original = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
   Object.defineProperty(globalThis.crypto, "randomUUID", { value: undefined, configurable: true, writable: true });
-  localStorage.removeItem("workforce-templates");
+  localStorage.removeItem("workforce-templates:anonymous");
 });
 
 afterEach(() => {

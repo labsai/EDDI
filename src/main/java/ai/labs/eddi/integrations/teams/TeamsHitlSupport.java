@@ -14,12 +14,15 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -28,8 +31,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -54,10 +60,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@code hitlApproverAadObjectIds} (no list, no decisions);</li>
  * <li>{@link ChatHitlNotices#checkCard}: the card, the current pause.</li>
  * </ol>
- * The decision is recorded as {@code teams:<tenant>:<objectId>}. The resumed
- * turn's outcome is posted by {@link TeamsHitlResumeObserver}.
+ * The decision is recorded as {@code teams:<appId>:<tenant>:<objectId>}. The
+ * resumed turn's outcome is posted by {@link TeamsHitlResumeObserver}.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsHitlSupport {
@@ -72,6 +78,10 @@ public class TeamsHitlSupport {
             + "Review the request in the Manager.";
     public static final String RETRY = "The approval could not be checked right now. Please try again.";
 
+    /** {@code %s} is the conversation id, as shown on the card. */
+    static final String DROPPED = "⚠️ Not applied: EDDI could not carry out the decision for conversation %s, so the request still waits. "
+            + "Decide it in the Manager, or have its user write in the thread again to get a new card.";
+
     static final int BOOKMARK_READ_ATTEMPTS = 5;
     static final long BOOKMARK_READ_DELAY_MS = 100;
 
@@ -83,6 +93,7 @@ public class TeamsHitlSupport {
     private final ITeamsConversationReferenceStore references;
     private final ISlackApprovalRecordStore approvalRecords;
     private final TeamsMetrics metrics;
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     @Inject
     public TeamsHitlSupport(ChannelTargetRouter router, TeamsChannelType channelType, ChannelConnectionCredentials credentials,
@@ -96,6 +107,11 @@ public class TeamsHitlSupport {
         this.references = references;
         this.approvalRecords = approvalRecords;
         this.metrics = metrics != null ? metrics : TeamsMetrics.none();
+    }
+
+    @PreDestroy
+    void shutdown() {
+        executor.shutdown();
     }
 
     /** The approval-record key of an integration. */
@@ -163,12 +179,24 @@ public class TeamsHitlSupport {
             LOGGER.errorf("[TEAMS] Could not record the approval card for %s — posting it without buttons: %s", sanitize(conversationId),
                     recordFailure[0]);
         }
+        try {
+            postCard(integration, appId, conversationId, agentId, bookmark, target, plan);
+        } catch (RuntimeException e) {
+            // Whatever failed, no card is known to be there: without its record, the
+            // user's next message posts one.
+            forget(plan, key, conversationId);
+            LOGGER.warnf("[TEAMS] Could not post the approval card for %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
+        }
+    }
+
+    private void postCard(ChannelIntegrationConfiguration integration, String appId, String conversationId, String agentId,
+                          ConversationMemorySnapshot bookmark, String target, ChatHitlNotices.CardPlan plan) {
         Optional<ITeamsConversationReferenceStore.TeamsConversationReference> reference = references.find(appId, target);
         if (reference.isEmpty()) {
             LOGGER.warnf("[TEAMS] Integration '%s' has never seen its approval conversation %s — add the app to that conversation "
                     + "so the bot can reach it; approval card for %s not posted", sanitize(integration.getName()), sanitize(target),
                     sanitize(conversationId));
-            forget(plan, key, conversationId);
+            forget(plan, recordKey(integration), conversationId);
             return;
         }
         String pauseType = bookmark != null ? bookmark.getHitlPauseType() : null;
@@ -181,13 +209,8 @@ public class TeamsHitlSupport {
         activity.put("type", "message");
         activity.put("summary", "A conversation is awaiting approval");
         activity.put("attachments", List.of(TeamsHitlCards.attachment(card)));
-        try {
-            connector.send(integration, reference.get().serviceUrl(), target, null, activity);
-            metrics.activity(TeamsMetrics.APPROVAL_CARD_POSTED);
-        } catch (TeamsDeliveryException e) {
-            forget(plan, key, conversationId);
-            LOGGER.warnf("[TEAMS] Could not post the approval card for %s: %s", sanitize(conversationId), e.getMessage());
-        }
+        connector.send(integration, reference.get().serviceUrl(), target, null, activity);
+        metrics.activity(TeamsMetrics.APPROVAL_CARD_POSTED);
     }
 
     private static boolean answerEditable(ConversationMemorySnapshot bookmark) {
@@ -204,7 +227,9 @@ public class TeamsHitlSupport {
             return;
         }
         try {
-            approvalRecords.delete(key, conversationId, plan.pauseEpoch());
+            // Bound to this card: a card posted for the same pause meanwhile keeps its
+            // record.
+            approvalRecords.deleteCard(key, conversationId, plan.pauseEpoch(), plan.cardId());
         } catch (RuntimeException e) {
             LOGGER.warnf("[TEAMS] Could not delete the record of an undelivered approval card for %s: %s", sanitize(conversationId),
                     e.getMessage());
@@ -282,7 +307,7 @@ public class TeamsHitlSupport {
         decision.setVerdict(verdict);
         decision.setPauseId(check.pauseId());
         decision.setPlanHash(text(data, TeamsHitlCards.DATA_PLAN));
-        decision.setDecidedBy(TeamsUserIdentity.eddiUserId(tenantId, objectId));
+        decision.setDecidedBy(TeamsUserIdentity.eddiUserId(appId, tenantId, objectId));
         String reason = capped(text(data, TeamsHitlCards.INPUT_REASON));
         if (reason != null) {
             decision.setNote(reason);
@@ -293,13 +318,17 @@ public class TeamsHitlSupport {
                 decision.setEditedAnswer(answer);
                 conversationService.validateHitlDecision(subject, decision);
             }
-            conversationService.resumeConversation(subject, decision, null);
+            conversationService.resumeConversation(subject, decision,
+                    droppedHandler(integration, activity, key, subject, text(data, TeamsHitlCards.DATA_CARD), decision.getPauseId()));
         } catch (IConversationService.PlanMismatchException e) {
             // Nothing ran and the pause still waits. No new card follows: the
             // current request is decided in the Manager.
             metrics.activity(TeamsMetrics.DECISION_REFUSED);
             LOGGER.warnf("[TEAMS] HITL decision for %s refused: the card's plan is not the pending one", sanitize(subject));
             return cardResponse(TeamsHitlCards.resolvedCard(PLAN_CHANGED, PLAN_CHANGED_DETAIL));
+        } catch (IConversationService.PauseMismatchException e) {
+            // The pause changed after the check above: this card's pause is over.
+            return cardResponse(TeamsHitlCards.resolvedCard("✔️ This approval was already resolved.", null));
         } catch (IllegalStateException | IResourceStore.ResourceNotFoundException e) {
             // Usually the pause was decided elsewhere. If the conversation still
             // waits (its agent is not deployed, for one), the card stays usable.
@@ -321,6 +350,80 @@ public class TeamsHitlSupport {
                 ? "✅ Approved by " + who + (answer != null ? " (edited answer)" : "")
                 : "⛔ Rejected by " + who;
         return cardResponse(TeamsHitlCards.resolvedCard(headline, reason != null ? "Reason: " + TeamsMarkdown.escape(reason) : null));
+    }
+
+    /**
+     * What happens when the engine accepted a decision and then dropped its resume
+     * (in a cluster the resume cannot always raise its fence): the pause is put
+     * back, and only this handler hears of it, when the card already says "Approved
+     * by". The approval conversation is told, and the card's record is dropped so
+     * the user's next message in the thread posts a new card. A resume that ran is
+     * answered by {@link TeamsHitlResumeObserver}.
+     */
+    private IConversationService.ConversationResponseHandler droppedHandler(ChannelIntegrationConfiguration integration,
+                                                                            TeamsActivityHandler.Activity activity, String key, String subject,
+                                                                            String cardId, String pauseId) {
+        return new IConversationService.ConversationResponseHandler() {
+            @Override
+            public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                // delivered by the resume observer
+            }
+
+            @Override
+            public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                // Not on the engine's thread: it calls this while it settles the resume.
+                try {
+                    executor.submit(OrgPropagation.wrap(() -> reportDropped(integration, activity, key, subject, cardId, pauseId)));
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("[TEAMS] Could not schedule the notice of a dropped decision for %s: %s", sanitize(subject), e.getMessage());
+                }
+            }
+        };
+    }
+
+    void reportDropped(ChannelIntegrationConfiguration integration, TeamsActivityHandler.Activity activity, String key, String subject,
+                       String cardId, String pauseId) {
+        if (pauseIsOver(subject, pauseId)) {
+            // Decided elsewhere or ended: that outcome is posted by the observer.
+            return;
+        }
+        metrics.activity(TeamsMetrics.DECISION_REFUSED);
+        LOGGER.warnf("[TEAMS] The resume of %s decided in Teams was dropped before it ran; the request still waits", sanitize(subject));
+        try {
+            approvalRecords.deleteCard(key, subject, pauseId, cardId);
+        } catch (RuntimeException e) {
+            // a stale record only suppresses the next card for this pause
+            LOGGER.warnf("[TEAMS] Could not drop the record of the approval card for %s: %s", sanitize(subject), e.getMessage());
+        }
+        try {
+            connector.sendText(integration, activity.serviceUrl(), activity.conversationId(), null, DROPPED.formatted(TeamsMarkdown.escape(subject)));
+        } catch (TeamsDeliveryException e) {
+            LOGGER.warnf("[TEAMS] Could not say that a decision for %s was not applied: %s", sanitize(subject), e.getMessage());
+        }
+    }
+
+    /**
+     * Whether the pause a dropped decision was made for is over. {@code
+     * IN_PROGRESS} does not say so: a resume that lost its cluster lease is
+     * reported before its pause is put back.
+     */
+    private boolean pauseIsOver(String conversationId, String pauseId) {
+        try {
+            ConversationMemorySnapshot snapshot = conversationService.getConversationMemorySnapshot(conversationId);
+            if (snapshot == null) {
+                return true;
+            }
+            if (snapshot.getConversationState() == ConversationState.IN_PROGRESS) {
+                return false;
+            }
+            return snapshot.getConversationState() != ConversationState.AWAITING_HUMAN
+                    || !Objects.equals(pauseId, HitlDecision.pauseIdOf(snapshot.getHitlPausedAt()));
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return true;
+        } catch (Exception e) {
+            LOGGER.warnf("[TEAMS] Could not read conversation %s after its resume was dropped: %s", sanitize(conversationId), e.getMessage());
+            return false;
+        }
     }
 
     /** What the clicking approver is told when the card check refuses. */

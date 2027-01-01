@@ -40,7 +40,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * mail instead of sending it.</li>
  * </ul>
  * The certificate is checked on every message, not only at save time: it can
- * expire, and the connection can be changed, between the two.
+ * expire, and the connection can be changed, between the two. Under
+ * {@code minimumKey: "strong"} a key below RSA 3072 or P-384 fails that check
+ * like an expired certificate.
  */
 @ApplicationScoped
 public class EmailSmimeSigning {
@@ -121,17 +123,23 @@ public class EmailSmimeSigning {
      *             connection cannot be resolved, or its material cannot be read)
      */
     public SmimeCertificateCheck.Result check(EmailChannelSettings settings) throws Unavailable {
-        return SmimeCertificateCheck.check(identity(settings), settings.address(), Instant.now(clock));
+        return SmimeCertificateCheck.check(identity(settings), settings.address(), Instant.now(clock), requiresStrongKey(settings));
     }
 
     /** The identity, if its certificate may sign for the mailbox now. */
     SmimeIdentity usableIdentity(EmailChannelSettings settings) throws Unavailable {
         SmimeIdentity identity = identity(settings);
-        SmimeCertificateCheck.Result result = SmimeCertificateCheck.check(identity, settings.address(), Instant.now(clock));
+        SmimeCertificateCheck.Result result = SmimeCertificateCheck.check(identity, settings.address(), Instant.now(clock),
+                requiresStrongKey(settings));
         if (!result.usable()) {
             throw new Unavailable(result.describe());
         }
         return identity;
+    }
+
+    /** {@code emailControl.smime.minimumKey: "strong"}. */
+    private static boolean requiresStrongKey(EmailChannelSettings settings) {
+        return settings.smimeMinimumKey() == EmailControl.MinimumKey.STRONG;
     }
 
     /** The signing identity of {@code settings}' connection. */

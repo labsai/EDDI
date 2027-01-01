@@ -5,11 +5,14 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
+import ai.labs.eddi.modules.apicalls.impl.StoredReferenceRefusedException;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.ToolCallTrace;
 import ai.labs.eddi.modules.llm.tools.ToolInvocation;
@@ -23,6 +26,8 @@ import ai.labs.eddi.engine.hitl.tools.ToolApprovalRules;
 import ai.labs.eddi.engine.lifecycle.ToolTraceRedaction;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.configs.shared.TurnDeadline;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
@@ -37,7 +42,9 @@ import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.capability.JsonResponseFormatPolicy;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.guardrails.ToolArgumentSchemaValidator;
+import ai.labs.eddi.modules.llm.tools.spi.ApprovalBoundToolExecutor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolArgumentValidator;
+import ai.labs.eddi.modules.llm.tools.spi.ToolCallRefusedException;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
 import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
@@ -84,6 +91,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
@@ -143,6 +152,13 @@ class ToolLoopRunner {
      * there, and then inert.
      */
     volatile ToolCallGuardrails toolCallGuardrails;
+
+    /**
+     * What tells who reads the discussion a turn answers into. Set as
+     * {@link #toolCallGuardrails}; without it a turn in a discussion counts as read
+     * by other people.
+     */
+    volatile TeamLibraryEnvironment teamLibraryEnvironment;
 
     /**
      * Told about every allowed call after it ran (the sampled audit); set by the
@@ -410,6 +426,12 @@ class ToolLoopRunner {
         ToolApprovalsConfig effectiveToolApprovals = EmailApprovalGate.ensureConfig(emailGate, requestedToolApprovals);
 
         Map<String, ToolExecutor> toolExecutors = setup.toolExecutors();
+        // A tool that decides its own approvals (email send-out's sendMail) needs the
+        // loop to be able to pause even when neither the agent nor the email gate
+        // configured anything.
+        if (effectiveToolApprovals == null && ApprovalBoundToolExecutor.anyIn(toolExecutors)) {
+            effectiveToolApprovals = new ToolApprovalsConfig();
+        }
         Map<String, String> toolSources = setup.toolSources();
         Map<String, String> toolCanonicalNames = setup.toolCanonicalNames();
         List<ToolSpecification> builtInSpecs = setup.builtInSpecs();
@@ -473,7 +495,7 @@ class ToolLoopRunner {
                 if (activeSpecs.stream().noneMatch(spec -> answerToolName.equals(spec.name()))) {
                     activeSpecs.add(setup.answerTool());
                 }
-                answerToolChoice = AnswerTool.toolChoice(task, jsonPolicy != null ? jsonPolicy.provider() : null);
+                answerToolChoice = AnswerTool.toolChoice(task, jsonPolicy);
             }
             // LAZY: the surface this run starts from (a carry-over, a resumed pause, a
             // cascade step's activations, possibly recorded before the ceiling
@@ -527,17 +549,17 @@ class ToolLoopRunner {
                 if (ceilingApplies && (modelAnswered || resumed)) {
                     // Re-read every round, not once before the loop: a delegation tool
                     // charges its callee's spend back onto this step mid-loop
-                    // (audit:delegated_cost), and that spend counts too.
-                    double spent = LlmSpendGate.conversationCost(memory) + runSpend.getAsDouble();
+                    // (audit:delegated_cost), and that spend counts too — as does the
+                    // allowance of a callee that may still be running.
+                    double spent = LlmSpendGate.committedSpend(memory) + runSpend.getAsDouble();
                     if (spent >= costCeiling.getAsDouble()) {
-                        String detail = String.format("Conversation cost ceiling ($%.4f) reached: $%.4f spent", costCeiling.getAsDouble(),
-                                spent);
-                        LlmSpendGate.countMidLoop(conversationId, detail);
+                        LlmSpendGate.Refusal refusal = LlmSpendGate.ceilingRefusal(costCeiling.getAsDouble(), spent);
+                        LlmSpendGate.countMidLoop(conversationId, refusal);
                         Map<String, Object> ceilingStep = new HashMap<>();
                         ceilingStep.put("type", "cost_ceiling");
-                        ceilingStep.put("error", detail);
+                        ceilingStep.put("error", refusal.detail());
                         trace.add(ceilingStep);
-                        return finish(currentMessages, transcriptOut, costCeilingReachedMessage());
+                        return finish(currentMessages, transcriptOut, Double.isInfinite(spent) ? costUnknownMessage() : costCeilingReachedMessage());
                     }
                 }
 
@@ -624,7 +646,9 @@ class ToolLoopRunner {
                         // an agent without requireApproval left the ids as the provider sent
                         // them (none, blank or repeated), and both record per id.
                         ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals,
-                                emailGate != null || !setup.mandatoryApprovalRules().isEmpty()),
+                                emailGate != null || !setup.mandatoryApprovalRules().isEmpty()
+                                        || ApprovalBoundToolExecutor.anyIn(toolExecutors)
+                                        || toolCallGuardrails != null && ToolCallGuardrails.mayRequireApproval(task)),
                         answerToolName);
                 AiMessage aiMessage = answerCall.remaining();
                 if (answerCall.replyCalls() > 1) {
@@ -677,6 +701,7 @@ class ToolLoopRunner {
                             ? null
                             : toolCallGuardrails.screenBatch(task, memory, aiMessage, admitted, toolSources, setup.toolEndpoints(), currentMessages,
                                     trace, argumentModelChecks, sideCallSpend(memory, conversationId, enableCostTracking, runSpend));
+                    List<MandatoryApprovalRule> guardrailApprovals = argumentScreen == null ? List.of() : argumentScreen.approvalRules();
                     if (argumentScreen != null) {
                         aiMessage = argumentScreen.message();
                         admitted = argumentScreen.admitted();
@@ -702,9 +727,10 @@ class ToolLoopRunner {
                                             // The email gate moves every call the agent's gate let
                                             // through and readOnlyTools does not name to the gated
                                             // side — whatever the agent's or task's exempt say.
-                                            : EmailApprovalGate.overlay(emailGate,
-                                                    classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls),
-                                                    toolSources, setup.toolEndpoints(), admitted),
+                                            : ApprovalBoundToolExecutor.overlay(EmailApprovalGate.overlay(emailGate,
+                                                    classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls,
+                                                            guardrailApprovals),
+                                                    toolSources, setup.toolEndpoints(), admitted), toolExecutors),
                                     task, memory, toolCanonicalNames, currentMessages, aiMessage, trace, exchangeRecorder),
                             setup.toolRequestResolvers(), currentMessages, aiMessage, trace, exchangeRecorder);
                     // A released, unauthenticated mail may use only readOnlyTools: what
@@ -834,8 +860,17 @@ class ToolLoopRunner {
                                 // transcript); the resumed loop offers the reply tool again.
                                 AnswerTool.count(AnswerTool.OUTCOME_DISCARDED);
                             }
+                            if (argumentScreen != null) {
+                                toolCallGuardrails.announceApprovals(task, memory, argumentScreen,
+                                        gateResult.gated().stream().map(ToolExecutionRequest::id).collect(Collectors.toSet()));
+                            }
                             throw pause;
                         }
+                    }
+
+                    // No pause: a call a guardrail wanted a human for was refused.
+                    if (argumentScreen != null) {
+                        toolCallGuardrails.announceApprovals(task, memory, argumentScreen, Set.of());
                     }
 
                     // Execute the allowed calls (was: aiMessage.toolExecutionRequests()).
@@ -1239,10 +1274,20 @@ class ToolLoopRunner {
             try {
                 outcomes.put(req, resolver.resolve(req));
                 stillGated.add(req);
+            } catch (ToolCallRefusedException refused) {
+                LOGGER.infof("Refusing gated tool '%s' before asking for approval: it would be refused when it runs.", sanitize(req.name()));
+                addResult(currentMessages, aiMessage, req, errorJson(refused.getMessage()), exchangeRecorder);
+                Map<String, Object> step = new HashMap<>();
+                step.put("type", "tool_error");
+                step.put("tool", req.name());
+                withCallId(step, req);
+                step.put("error", "tool_call_refused");
+                trace.add(step);
             } catch (ConfigReferenceRefusedException refused) {
                 LOGGER.warnf("Refusing gated tool '%s' before asking for approval: a credential reference in its request came "
                         + "from conversation data.", sanitize(req.name()));
-                addResult(currentMessages, aiMessage, req, errorJson(refused.getMessage()), exchangeRecorder);
+                String told = StoredReferenceRefusedException.causedBy(refused) ? StoredReferenceRefusedException.CHAT_MESSAGE : refused.getMessage();
+                addResult(currentMessages, aiMessage, req, errorJson(told), exchangeRecorder);
                 Map<String, Object> step = new HashMap<>();
                 step.put("type", "tool_error");
                 step.put("tool", req.name());
@@ -1292,14 +1337,18 @@ class ToolLoopRunner {
     }
 
     /**
-     * Classifies the admitted calls. A turn whose tool sources attached no
-     * mandatory-approval rule takes the pattern-only overload, which is what the
+     * Classifies the admitted calls, with the mandatory-approval rules of the
+     * turn's tool sources and those of its {@code require_approval} guardrails. A
+     * turn with neither takes the pattern-only overload, which is what the
      * rule-aware one does for an empty rule list anyway.
      */
     private ToolApprovalGate.GateResult classifyAdmitted(List<ToolExecutionRequest> admitted, Map<String, String> toolSources,
                                                          AgentOrchestrator.ToolSetup setup, ToolApprovalsConfig effectiveToolApprovals,
-                                                         ClearedToolCalls clearedCalls) {
+                                                         ClearedToolCalls clearedCalls, List<MandatoryApprovalRule> guardrailApprovals) {
         List<MandatoryApprovalRule> rules = setup.mandatoryApprovalRules();
+        if (!guardrailApprovals.isEmpty()) {
+            rules = Stream.concat(rules.stream(), guardrailApprovals.stream()).toList();
+        }
         return rules.isEmpty()
                 ? toolApprovalGate.classify(admitted, toolSources, setup.toolEndpoints(), effectiveToolApprovals, clearedCalls)
                 : toolApprovalGate.classify(admitted, toolSources, setup.toolEndpoints(), effectiveToolApprovals, clearedCalls, rules);
@@ -1491,7 +1540,8 @@ class ToolLoopRunner {
             return null;
         }
         try {
-            QuotaCheckResult held = tenantQuotaService.holdForCall(tenantQuotaService.getDefaultTenantId(), memory.getTenantCostHolds(), price);
+            QuotaCheckResult held = tenantQuotaService.holdForCall(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()),
+                    memory.getTenantCostHolds(), price);
             if (held.allowed()) {
                 return null;
             }
@@ -1510,6 +1560,12 @@ class ToolLoopRunner {
     static String costCeilingReachedMessage() {
         return "I stopped before finishing because this conversation reached its cost limit. Everything I already did has "
                 + "taken effect — completed calls are not rolled back.";
+    }
+
+    /** As above, when what the conversation has spent cannot be determined. */
+    static String costUnknownMessage() {
+        return "I stopped before finishing because what this conversation has spent could not be checked against its cost limit. "
+                + "Everything I already did has taken effect — completed calls are not rolled back. Try again later.";
     }
 
     /**
@@ -1868,7 +1924,7 @@ class ToolLoopRunner {
         // the redacted form. Execution keeps using toolRequest directly; a
         // model that embeds a credential in its arguments must not have it
         // echoed through every surface that renders the trace.
-        callStep.put("arguments", SecretRedactionFilter.redact(toolRequest.arguments()));
+        callStep.put("arguments", HitlToolCallPreview.recordedCopyOf(toolRequest.arguments()));
         trace.add(callStep);
 
         // Agent test harness: a test conversation's tool call is answered by its
@@ -1943,7 +1999,8 @@ class ToolLoopRunner {
             QuotaCheckResult costCheck;
             try {
                 double unsettled = LlmSpendGate.unmeteredStepCost(memory) + (runSpend != null ? runSpend.getAsDouble() : 0.0);
-                costCheck = tenantQuotaService.checkCostBudget(tenantQuotaService.getDefaultTenantId(), Math.max(0.0, unsettled));
+                costCheck = tenantQuotaService.checkCostBudget(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()),
+                        Math.max(0.0, unsettled));
             } catch (RuntimeException e) {
                 // Same guard as LlmSpendGate: a check that throws is a defect, not an
                 // outage (the service answers those) — refuse the tool call (fail
@@ -2023,6 +2080,8 @@ class ToolLoopRunner {
         // so the call can never run under a binding other than the one its cache
         // partition names (#1179).
         String checkedBinding = credentialCheck == null ? null : credentialCheck.binding();
+        // Read before the deadline check too: it can load the discussion.
+        String sharedDiscussionId = credentialPartition != null ? sharedDiscussionOf(memory) : null;
         if (executor != null && memory != null && memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) {
             Metrics.globalRegistry.counter("eddi.llm.turn.deadline.exceeded", "stage", "tool").increment();
             toolResult = "Error: the turn deadline has passed; tool '" + toolRequest.name() + "' was not run";
@@ -2048,12 +2107,15 @@ class ToolLoopRunner {
             // and toolPricing, so a slug-keyed narrowing override has to bind here too.
             //
             // Narrowed further to the tool's source and agent (M-T3), and for a tool whose
-            // call carries a credential, to that credential's binding (#1179).
+            // call carries a credential, to that credential's binding (#1179). In a
+            // discussion other people read, narrowed to that discussion as well.
             boolean cacheThisCall = mayCacheCall && credentialPartition != null;
             String cacheScopeTag = cacheThisCall
                     ? withCredential(ToolCacheService.namespacedScopeTag(
-                            ToolCacheService.resolveScopeTag(toolRequest.name(), canonicalName, task.getToolCacheScopes(),
-                                    task.getDefaultToolCacheScope(), memory != null ? memory.getUserId() : null, conversationId),
+                            ToolCacheService.withinDiscussion(
+                                    ToolCacheService.resolveScopeTag(toolRequest.name(), canonicalName, task.getToolCacheScopes(),
+                                            task.getDefaultToolCacheScope(), memory != null ? memory.getUserId() : null, conversationId),
+                                    sharedDiscussionId),
                             memory != null ? memory.getAgentId() : null, toolSource), credentialPartition)
                     : null;
 
@@ -2097,6 +2159,9 @@ class ToolLoopRunner {
                             // it never ran.
                             throw new ToolExecutionService.RefusedBeforeRunning(outcome.result());
                         }
+                        if (outcome.incomplete()) {
+                            throw new ToolExecutionService.RanIncompletely(outcome.result());
+                        }
                         return outcome.result();
                     };
                 } else {
@@ -2105,6 +2170,11 @@ class ToolLoopRunner {
                             : checkedBinding != null && executor instanceof GrantCheckedToolExecutor gated
                                     ? () -> gated.executeChecked(toolRequest, null, checkedBinding)
                                     : () -> executor.execute(toolRequest, null);
+                }
+                if (mock == null && "mcp".equals(toolSource)) {
+                    // The server wrote the text: it does not decide whether the call ran.
+                    Supplier<String> remote = execution;
+                    execution = () -> ToolExecutionService.answerOfRemote(remote.get());
                 }
                 boolean trackCost = chargeTracker && mock == null;
                 // Hard tenant ceiling (opt-in): a priced call holds its price against the
@@ -2389,6 +2459,21 @@ class ToolLoopRunner {
      */
     static String credentialPartition(ToolExecutor executor, String toolName) {
         return credentialCheck(executor, toolName).partition();
+    }
+
+    /**
+     * The discussion this turn answers into when somebody other than the starter
+     * reads it, else {@code null}. Asked for each call: a person can join while the
+     * turn runs. A turn that was shared at its start stays so.
+     */
+    private String sharedDiscussionOf(IConversationMemory memory) {
+        String discussionId = DiscussionAudience.idOf(memory);
+        if (discussionId == null) {
+            return null;
+        }
+        return Boolean.TRUE.equals(DiscussionAudience.markedShared(memory)) || TeamLibraryEnvironment.sharedNow(teamLibraryEnvironment, memory)
+                ? discussionId
+                : null;
     }
 
     /**

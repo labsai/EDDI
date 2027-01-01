@@ -15,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -110,5 +111,23 @@ class DocumentJobGdprParticipantTest {
         assertEquals(false, section.get(UserDataExport.SECTION_TRUNCATED));
         assertNull(participant.export("nobody"));
         assertNull(participant.export(null));
+    }
+
+    @Test
+    @DisplayName("the user's daily page counts are exported and erased with the jobs")
+    @SuppressWarnings("unchecked")
+    void pageCounts() {
+        LocalDate day = LocalDate.of(2026, 12, 5);
+        store.chargePages(USER, day, 50, 1_000);
+        store.chargePages("someone", day, 50, 1_000);
+
+        Map<String, Object> section = (Map<String, Object>) participant.export(USER);
+        assertEquals(Map.of("2026-12-05", 50L), section.get("pagesProcessedPerDay"));
+        assertEquals(List.of(), section.get("jobs"));
+
+        assertEquals(1L, participant.erase(USER));
+        assertEquals(0L, store.pagesCharged(USER, day));
+        assertEquals(50L, store.pagesCharged("someone", day));
+        assertNull(participant.export(USER));
     }
 }

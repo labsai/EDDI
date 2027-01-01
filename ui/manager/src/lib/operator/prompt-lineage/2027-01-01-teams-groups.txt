@@ -1,0 +1,6 @@
+# Lines of the default operator instructions that revision note 2027-01-01-teams-groups added. Generated; see history.txt.
+12bc6bb0
+4a4d075e
+713ec03e
+b4cb1928
+c344531d

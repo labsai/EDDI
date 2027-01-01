@@ -10,7 +10,9 @@ import ai.labs.eddi.backup.IResourceSource.ExtensionSourceData;
 import ai.labs.eddi.backup.IResourceSource.SnippetSourceData;
 import ai.labs.eddi.backup.IResourceSource.WorkflowSourceData;
 import ai.labs.eddi.backup.model.ImportPreview;
+import ai.labs.eddi.backup.model.ImportPreview.DiffAction;
 import ai.labs.eddi.backup.model.ImportPreview.ResourceDiff;
+import ai.labs.eddi.backup.model.UpgradeResult;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -20,8 +22,8 @@ import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.llm.rest.RestLlmStore;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
-import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
@@ -31,6 +33,7 @@ import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -50,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -58,6 +62,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -83,7 +88,7 @@ class EditorUpgradeKeepsTargetCredentialTest {
 
     private IRestAgentStore agentStore;
     private IDocumentDescriptorStore descriptorStore;
-    private IRestWorkflowStore workflowStore;
+    private RestWorkflowStore workflowStore;
     private IRestPromptSnippetStore snippetStore;
     private ILlmStore llmStore;
     private RestLlmStore restLlmStore;
@@ -94,7 +99,7 @@ class EditorUpgradeKeepsTargetCredentialTest {
     void setUp() throws Exception {
         agentStore = mock(IRestAgentStore.class);
         descriptorStore = mock(IDocumentDescriptorStore.class);
-        workflowStore = mock(IRestWorkflowStore.class);
+        workflowStore = mock(RestWorkflowStore.class);
         snippetStore = mock(IRestPromptSnippetStore.class);
         json = new JacksonJsonSerialization();
 
@@ -127,7 +132,9 @@ class EditorUpgradeKeepsTargetCredentialTest {
         doReturn(agent).when(agentStore).readAgent(TARGET_AGENT_ID, 1);
         doReturn(descriptor(TARGET_AGENT_ID, 1)).when(descriptorStore).readDescriptor(eq(TARGET_AGENT_ID), isNull());
         doReturn(descriptor(TARGET_WF_ID, 1)).when(descriptorStore).readDescriptor(eq(TARGET_WF_ID), isNull());
-        doReturn(workflow()).when(workflowStore).readWorkflow(TARGET_WF_ID, 1);
+        // The target workflow holds a literal of its own; an editor reads it redacted.
+        doReturn(targetWorkflow()).when(workflowStore).readUnredacted(TARGET_WF_ID, 1);
+        doReturn(ConfigSecretRedactor.redact(targetWorkflow(), WorkflowConfiguration.class)).when(workflowStore).readWorkflow(TARGET_WF_ID, 1);
     }
 
     @Test
@@ -162,9 +169,109 @@ class EditorUpgradeKeepsTargetCredentialTest {
         Map<String, String> parameters = written.getValue().tasks().get(0).getParameters();
         assertEquals(PLAINTEXT, parameters.get("apiKey"), "the target's own key is kept");
         assertEquals("gpt-5", parameters.get("modelName"), "the source's change is applied");
+
+        var repointed = ArgumentCaptor.forClass(WorkflowConfiguration.class);
+        verify(workflowStore).updateWorkflow(eq(TARGET_WF_ID), eq(1), repointed.capture());
+        assertEquals(PLAINTEXT, repointed.getValue().getWorkflowSteps().getFirst().getConfig().get("apiKey"),
+                "the workflow is written back with its own literal");
+        // The source holds the same literal, so the value alone does not tell which
+        // copy was read.
+        verify(workflowStore, never()).readWorkflow(anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a source that brings a plaintext credential previews and upgrades the same way whatever is stored")
+    void plaintextCredentialInTheSource() throws Exception {
+        List<String> outcomes = new ArrayList<>();
+        for (String stored : List.of("typed-credential", "another-credential")) {
+            setUp();
+            when(llmStore.read(TARGET_LLM_ID, 1)).thenReturn(llm(stored, "gpt-4"));
+            doReturn(withApiKey(workflow(), stored)).when(workflowStore).readUnredacted(TARGET_WF_ID, 1);
+            doReturn(agent(stored)).when(agentStore).readAgent(TARGET_AGENT_ID, 1);
+            doReturn(Response.ok().build()).when(agentStore).updateAgent(anyString(), anyInt(), any(), anyBoolean());
+            doReturn(Response.ok().build()).when(workflowStore).updateWorkflow(anyString(), anyInt(), any());
+            var source = source("typed-credential", llm("typed-credential", "gpt-4"));
+
+            ImportPreview preview = PreviewRedaction.forNonAdmin(matcher.buildPreview(source, TARGET_AGENT_ID, true));
+            assertTrue(preview.resources().stream().allMatch(diff -> diff.action() == DiffAction.UPDATE), preview.toString());
+            var result = upgrade(source);
+
+            verify(llmStore).update(eq(TARGET_LLM_ID), eq(1), any());
+            verify(workflowStore).updateWorkflow(eq(TARGET_WF_ID), eq(1), any());
+            verify(agentStore).updateAgent(eq(TARGET_AGENT_ID), eq(1), any(), anyBoolean());
+            outcomes.add(preview + "\n" + result);
+        }
+        assertEquals(outcomes.get(0), outcomes.get(1));
+    }
+
+    @Test
+    @DisplayName("workflow and agent alone: the write does not depend on the stored credential either")
+    void plaintextCredentialInWorkflowAndAgentOnly() throws Exception {
+        for (String stored : List.of("typed-credential", "another-credential")) {
+            setUp();
+            when(llmStore.read(TARGET_LLM_ID, 1)).thenReturn(llm(stored, "gpt-4"));
+            doReturn(withApiKey(workflow(), stored)).when(workflowStore).readUnredacted(TARGET_WF_ID, 1);
+            doReturn(agent(stored)).when(agentStore).readAgent(TARGET_AGENT_ID, 1);
+            doReturn(Response.ok().build()).when(agentStore).updateAgent(anyString(), anyInt(), any(), anyBoolean());
+            doReturn(Response.ok().build()).when(workflowStore).updateWorkflow(anyString(), anyInt(), any());
+
+            upgrade(source("typed-credential", llm("${vault:REDACTED}", "gpt-4")));
+
+            verify(llmStore, never()).update(anyString(), anyInt(), any());
+            verify(workflowStore).updateWorkflow(eq(TARGET_WF_ID), eq(1), any());
+            verify(agentStore).updateAgent(eq(TARGET_AGENT_ID), eq(1), any(), anyBoolean());
+        }
+    }
+
+    @Test
+    @DisplayName("an unchanged export is still recognised")
+    void unchangedExportIsSkipped() throws Exception {
+        doReturn(agent(PLAINTEXT)).when(agentStore).readAgent(TARGET_AGENT_ID, 1);
+
+        ImportPreview preview = matcher.buildPreview(source("${vault:REDACTED}", llm("${vault:REDACTED}", "gpt-4")), TARGET_AGENT_ID, true);
+
+        assertTrue(preview.resources().stream().allMatch(diff -> diff.action() == DiffAction.SKIP), preview.toString());
     }
 
     // ==================== Fixtures ====================
+
+    @SuppressWarnings("unchecked")
+    private UpgradeResult upgrade(IResourceSource source) {
+        var executor = new UpgradeExecutor(agentStore, workflowStore, snippetStore, json, matcher, descriptorStore, mock(BackupMetrics.class),
+                mock(ResourceAccessGuard.class));
+        try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+            CDI<Object> cdi = mock(CDI.class);
+            cdiMock.when(CDI::current).thenReturn(cdi);
+            Instance<IRestLlmStore> instance = mock(Instance.class);
+            when(cdi.select(IRestLlmStore.class)).thenReturn(instance);
+            when(instance.get()).thenReturn(restLlmStore);
+            return executor.executeUpgrade(source, TARGET_AGENT_ID, null, null);
+        }
+    }
+
+    private static AgentConfiguration agent(String apiKey) {
+        var agent = new AgentConfiguration();
+        agent.setWorkflows(new ArrayList<>(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + TARGET_WF_ID + "?version=1"))));
+        var dream = new AgentConfiguration.DreamConfig();
+        dream.setParameters(new HashMap<>(Map.of("apiKey", apiKey)));
+        var memory = new AgentConfiguration.UserMemoryConfig();
+        memory.setDream(dream);
+        agent.setUserMemoryConfig(memory);
+        return agent;
+    }
+
+    private static WorkflowConfiguration withApiKey(WorkflowConfiguration config, String apiKey) {
+        config.getWorkflowSteps().getFirst().getConfig().put("apiKey", apiKey);
+        return config;
+    }
+
+    /** One credential in the agent and the workflow, another in the LLM config. */
+    private static IResourceSource source(String apiKey, LlmConfiguration llm) throws Exception {
+        var sourceWorkflow = withApiKey(workflow(), apiKey);
+        String key = WorkflowExtensions.scan(sourceWorkflow).getFirst().key();
+        return source(agent(apiKey), sourceWorkflow,
+                Map.of(key, new ExtensionSourceData("src-llm", "GPT Config", "langchain", "eddi://ai.labs.llm", MAPPER.writeValueAsString(llm))));
+    }
 
     private static LlmConfiguration llm(String apiKey, String model) {
         var task = new LlmConfiguration.Task();
@@ -184,15 +291,27 @@ class EditorUpgradeKeepsTargetCredentialTest {
         return config;
     }
 
+    private static WorkflowConfiguration targetWorkflow() {
+        WorkflowConfiguration config = workflow();
+        config.getWorkflowSteps().getFirst().getConfig().put("apiKey", PLAINTEXT);
+        return config;
+    }
+
     /** What an export carries: the scrubbed placeholder, and a changed model. */
     private static IResourceSource exportedSource() throws Exception {
-        var sourceWorkflow = workflow();
+        // The same steps, so only the extension's new version changes the workflow.
+        var sourceWorkflow = targetWorkflow();
         String key = WorkflowExtensions.scan(sourceWorkflow).getFirst().key();
         var extension = new ExtensionSourceData("src-llm", "GPT Config", "langchain", "eddi://ai.labs.llm",
                 MAPPER.writeValueAsString(llm("${vault:REDACTED}", "gpt-5")));
-        var wf = new WorkflowSourceData("src-wf", "Workflow", 0, sourceWorkflow, Map.of(key, extension));
         var agent = new AgentConfiguration();
         agent.setWorkflows(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + TARGET_WF_ID + "?version=1")));
+        return source(agent, sourceWorkflow, Map.of(key, extension));
+    }
+
+    private static IResourceSource source(AgentConfiguration agent, WorkflowConfiguration sourceWorkflow,
+                                          Map<String, ExtensionSourceData> extensions) {
+        var wf = new WorkflowSourceData("src-wf", "Workflow", 0, sourceWorkflow, extensions);
         return new IResourceSource() {
             @Override
             public AgentSourceData readAgent() {

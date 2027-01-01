@@ -19,7 +19,7 @@ describe("WorkforceBottomTabs", () => {
     expect(screen.getByRole("navigation", { name: /bottom/i })).toBeInTheDocument();
   });
 
-  it("renders three tab buttons", () => {
+  it("renders Home, Documents and Insights on Home", () => {
     renderWithProviders(<WorkforceBottomTabs />);
     const buttons = screen.getAllByRole("button");
     expect(buttons).toHaveLength(3);

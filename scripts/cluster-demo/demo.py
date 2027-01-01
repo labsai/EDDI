@@ -182,6 +182,8 @@ class Infra:
         env = {
             "EDDI_VAULT_MASTER_KEY": VAULT_KEY,
             "EDDI_SECURITY_ALLOW_UNAUTHENTICATED": "true",
+            # The mock LLM is plain http on host.docker.internal, and its key is made up.
+            "EDDI_VAULT_ALLOW_PLAINTEXT_REMOTE_HOSTS": "true",
             "EDDI_MCP_ALLOW_UNAUTHENTICATED": "true",
             "EDDI_SECRETSTORE_ALLOW_UNAUTHENTICATED": "true",
             "QUARKUS_OIDC_TENANT_ENABLED": "false",
@@ -233,7 +235,16 @@ class Infra:
         conf = os.path.join(HERE, "nginx-demo.conf")
         sh("docker", "rm", "-f", f"{P}-lb")
         sh("docker", "run", "-d", "--name", f"{P}-lb", "--network", NET, "--memory", "64m",
-           "-p", f"127.0.0.1:{LB_PORT}:7230", "-v", f"{conf}:/etc/nginx/nginx.conf:ro", "nginx:1.27.3-alpine", check=True)
+           "-p", f"127.0.0.1:{LB_PORT}:7230", "-v", f"{conf}:/etc/nginx/demo.conf:ro", "nginx:1.27.3-alpine",
+           # nginx runs on a copy, so lb_without can change it
+           "sh", "-c", "cp /etc/nginx/demo.conf /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'", check=True)
+
+    def lb_without(self, i=None):
+        """Routes no new turn to node i; without an argument, to all three nodes again. /mcp is left
+        alone: moving a client to another node would lose its MCP session."""
+        script = "" if i is None else f"/upstream eddi {{/,/}}/s/^\\( *server {self.node(i)}:[^;]*\\);/\\1 down;/"
+        sh("docker", "exec", f"{P}-lb", "sh", "-c",
+           f"sed '{script}' /etc/nginx/demo.conf > /etc/nginx/nginx.conf && nginx -t && nginx -s reload", check=True)
 
     def start_mock(self):
         if os.path.exists(MOCK_LOG):
@@ -323,6 +334,49 @@ def wait_ready_everywhere(agent, version=1, timeout=60):
                                   .get("status") == "READY" for n in NODES), timeout)
 
 
+def last_errors(infra, i):
+    errors = [l for l in infra.logs(i).splitlines() if " ERROR " in l or "Exception: " in l]
+    return f"Last errors of node {i + 1}:\n" + "\n".join(l[:600] for l in errors[-8:])
+
+
+def not_ready(infra, agent, version=1):
+    """Which nodes have not deployed the agent, with their last errors."""
+    out = []
+    for i, node in enumerate(NODES):
+        status = jl(http(node, "GET", f"/administration/production/deploymentstatus/{agent}?version={version}")[2]).get("status")
+        if status != "READY":
+            out.append(f"Node {i + 1} reports {status}. {last_errors(infra, i)}")
+    return "\n".join(out)
+
+
+def require_llm(infra, agent):
+    """One turn has to reach the mock LLM and leave its conversation READY, or the run stops here.
+    A turn whose LLM task failed still answers 200, so against nodes that cannot call the mock the
+    ordering, NATS and restart scenarios would pass or fail without a single LLM call behind them."""
+    for i, node in enumerate(NODES):
+        conv = None
+        s, state, calls, b = None, None, 0, ""
+        for attempt in range(3):  # Docker Desktop's path to the host stalls at times; a refusal fails all three
+            conv = conv or start_conv(node, agent)
+            if not conv:
+                time.sleep(2)
+                continue
+            # one tag per attempt: a call whose answer got lost must not count for the next attempt
+            tag = f"[pre-{conv[-6:]}-{attempt}]"
+            s, _, b, _ = say(node, conv, f"{tag} hello {attempt}")
+            state = wait_until(lambda: conv_state(conv, node) == "READY" and "READY", 5) or conv_state(conv, node)
+            calls = len(mock_entries(tag))
+            if s == 200 and state == "READY" and calls:
+                break
+        if not conv:
+            raise SystemExit(f"preflight: node {i + 1} did not start a conversation in three attempts.\n"
+                             + last_errors(infra, i))
+        if s != 200 or state != "READY" or calls < 1:
+            raise SystemExit(f"preflight: a turn on node {i + 1} answered {s}, left its conversation {state} and made {calls} "
+                             f"mock LLM call(s); the LLM scenarios would prove nothing.\n"
+                             + last_errors(infra, i) + f"\nResponse: {b[:500]}")
+
+
 def start_conv(base, agent, user="demo-user"):
     s, h, b, _ = http(base, "POST", f"/agents/{agent}/start?userId={user}")
     m = re.search(r"conversations/([0-9a-f-]+)", h.get("Location", "") or "")
@@ -333,9 +387,18 @@ def say(base, conv, text, timeout=120):
     return http(base, "POST", f"/agents/{conv}?returnCurrentStepOnly=true", {"input": text}, timeout=timeout)
 
 
-def stored_inputs(conv, base=LB):
-    s, _, b, _ = http(base, "GET", f"/agents/{conv}?returnCurrentStepOnly=false")
-    return [o.get("input") for o in jl(b).get("conversationOutputs", []) if o.get("input")]
+def stored_inputs(conv, base=LB, timeout=10):
+    """The inputs the conversation has stored. A read that keeps failing raises, which fails the
+    scenario: as an empty list it would pass every "was not stored" check."""
+    deadline = time.time() + timeout
+    while True:
+        s, _, b, _ = http(base, "GET", f"/agents/{conv}?returnCurrentStepOnly=false")
+        outputs = jl(b).get("conversationOutputs") if s == 200 else None
+        if isinstance(outputs, list):
+            return [o.get("input") for o in outputs if o.get("input")]
+        if time.time() >= deadline:
+            raise RuntimeError(f"could not read conversation {conv}: HTTP {s} {b[:200]}")
+        time.sleep(0.5)
 
 
 def stored_after(conv, expected, timeout=15):
@@ -398,12 +461,17 @@ def s1_ordering(infra, ctx):
     stored2 = stored_after(conv2, [t for t, r in res2 if r[0] == 200])
     ok2 = [t for t, r in res2 if r[0] == 200]
     chained2 = all(b.get("prev_user") == a["user"] for a, b in zip(entries2, entries2[1:]))
+    # Every check on `entries` holds for an empty list, so the calls themselves are a condition:
+    # each turn answered 200 has to be one the mock LLM saw.
+    no_call = sorted(set(ok_inputs) - {e["user"] for e in entries}) + sorted(set(ok2) - {e["user"] for e in entries2})
     record("1", "strict ordering across nodes (18 concurrent 2 s turns + 120 instant turns)",
-           overlaps == 0 and increasing and chained and not dupes and not lost and overlaps2 == 0
+           bool(ok_inputs) and bool(ok2) and not no_call
+           and overlaps == 0 and increasing and chained and not dupes and not lost and overlaps2 == 0
            and chained2 and not (set(ok2) - set(stored2)),
            slow={"statuses": dict(statuses), "llm_calls": len(entries), "overlaps": overlaps, "message_counts": counts,
                  "grows_until_window": increasing, "each_turn_saw_previous": chained, "stored": len(stored), "duplicates": dupes, "lost": lost,
                  "wall_s": round(wall, 1)},
+           turns_without_llm_call=no_call[:5],
            fast={"statuses": dict(collections.Counter(r[0] for _, r in res2)), "llm_calls": len(entries2), "overlaps": overlaps2,
                  "each_turn_saw_previous": chained2,
                  "stored": len(stored2), "lost": sorted(set(ok2) - set(stored2))[:5],
@@ -471,9 +539,13 @@ def s3_nats(infra, ctx):
 
 
 def s4_rolling(infra, ctx):
-    """Rolling restart of all three nodes under continuous load through the LB."""
+    """Rolling restart of all three nodes under continuous load through the LB. As on Kubernetes,
+    a stopping node leaves the LB shortly after it reports not ready, inside its readiness grace (3 s).
+    A turn sent straight to the node in that grace has to be answered."""
     agent = ctx["llm"]
     convs = [start_conv(LB, agent) for _ in range(5)]
+    grace_convs = [start_conv(LB, agent) for _ in range(3)]
+    in_grace = []
     stop = threading.Event()
     log = []
 
@@ -493,16 +565,32 @@ def s4_rolling(infra, ctx):
     threads = [threading.Thread(target=client, args=(c, k)) for k, c in enumerate(convs)]
     for t in threads:
         t.start()
-    time.sleep(10)
-    for i in range(3):
-        sh("docker", "stop", "-t", "70", infra.node(i))
-        sh("docker", "start", infra.node(i))
-        infra.node_ready(i)
+    try:
+        time.sleep(10)
+        for i in range(3):
+            stopping = threading.Thread(target=sh, args=("docker", "stop", "-t", "70", infra.node(i)))
+            stopping.start()
+            try:
+                # The grace starts with the SIGTERM, which readiness shows: a turn sent before it would prove nothing.
+                if not wait_until(lambda: http(NODES[i], "GET", "/q/health/ready", timeout=5)[0] != 200, 30, 0.1):
+                    raise RuntimeError(f"node {i + 1} still reports ready 30 s after docker stop")
+                time.sleep(0.5)  # the LB still routes here: these turns are served in the grace
+                infra.lb_without(i)
+                in_grace.append(say(NODES[i], grace_convs[i], "[s4-grace] hello", timeout=30)[0])
+            finally:
+                stopping.join()
+                sh("docker", "start", infra.node(i))
+                ready = infra.node_ready(i)  # here too: a failed step must not hand on a node that is still starting
+            if not ready:
+                raise RuntimeError(f"node {i + 1} was not ready again 240 s after its restart")
+            infra.lb_without()
+            time.sleep(5)
         time.sleep(5)
-    time.sleep(5)
-    stop.set()
-    for t in threads:
-        t.join(200)
+    finally:  # a crash here must not leave the load running, or a node out of the LB, for the next scenarios
+        stop.set()
+        for t in threads:
+            t.join(200)
+        infra.lb_without()
     statuses = collections.Counter(s for _, _, s, _ in log)
     # 409 (the lease is busy) and 503 (a draining node; nginx does not re-send a POST)
     # are "not now" answers the client retries, so they are not failures.
@@ -514,8 +602,8 @@ def s4_rolling(infra, ctx):
         lost += sorted(sent_ok - set(stored_after(c, sent_ok)))
     recovery_fired = sum(l.count("Recovered stuck IN_PROGRESS") for l in [infra.logs(i) for i in range(3)])
     record("4", "rolling restart of all nodes under load: no failed or lost turns beyond retried 409/503",
-           not failed and not lost and not no_retry_after and recovery_fired == 0,
-           requests=len(log), statuses=dict(statuses), failed=failed[:10], lost=lost[:10], conflicts_without_retry_after=no_retry_after,
+           not failed and not lost and not no_retry_after and recovery_fired == 0 and in_grace == [200] * 3,
+           requests=len(log), statuses=dict(statuses), turns_in_grace=in_grace, failed=failed[:10], lost=lost[:10], conflicts_without_retry_after=no_retry_after,
            hitl_recovery_on_live_conversations=recovery_fired)
 
 
@@ -620,6 +708,13 @@ def s8_nonce(infra, ctx):
                 "degraded store fails closed)."))
 
 
+def tool_payload(result):
+    """What the tool returned, without the provenance lines EDDI puts around it. Their block id is hex,
+    so looking for "42" in the whole text also finds it in some ids."""
+    m = re.search(r"\]\n(.*)\n\[end of tool result ", result, re.S)
+    return (m.group(1) if m else result).strip()
+
+
 def s9_ratelimit(infra, ctx):
     """Global tool limit 10/min: 15 calls spread over nodes, exactly 10 allowed."""
     agent = ctx["llm"]
@@ -629,9 +724,9 @@ def s9_ratelimit(infra, ctx):
     convs = [start_conv(NODES[i % 3], agent) for i in range(15)]
     for i, c in enumerate(convs):
         say(NODES[i % 3], c, '[s9] usetool:calculate:{"expression":"6*7"}')
-    results = [e["tool_result"] or "" for e in mock_entries("[s9]", since=t0) if e.get("role") == "tool"]
+    results = [tool_payload(e["tool_result"] or "") for e in mock_entries("[s9]", since=t0) if e.get("role") == "tool"]
     ctx["ratelimit_window_used"] = time.time()
-    allowed = sum(1 for r in results if "42" in r)
+    allowed = sum(1 for r in results if r == "42")
     denied = sum(1 for r in results if "Rate limit exceeded" in r)
     elapsed = time.time() - t0
     refilled = int(elapsed * limit / 60)
@@ -639,8 +734,9 @@ def s9_ratelimit(infra, ctx):
     # one bucket for the cluster: never more than the burst plus what refilled meanwhile,
     # where three node-local buckets would have admitted all 15
     record("9", "global tool rate limit (10/min) enforced cluster-wide, calls spread over three nodes",
-           len(results) == 15 and allowed <= limit + refilled and denied >= 15 - limit - refilled and denied > 0,
-           tool_calls=len(results), allowed=allowed, denied=denied, elapsed_s=round(elapsed, 1),
+           len(results) == 15 and allowed + denied == 15 and allowed <= limit + refilled and denied >= 15 - limit - refilled and denied > 0,
+           tool_calls=len(results), allowed=allowed, denied=denied,
+           unexpected=[r[:200] for r in results if r != "42" and "Rate limit exceeded" not in r][:3], elapsed_s=round(elapsed, 1),
            refilled_during_run=refilled, global_decisions_per_node=decisions)
 
 
@@ -743,8 +839,9 @@ def fenced_turn(infra, conv, text):
 
 
 def s13_deadletters(infra, ctx):
-    """A write refused by the fence is dead-lettered with its input; every node lists it; replay on n3
-    stores it; discard answers 204 then 404; purge empties the stream."""
+    """A write refused by the fence is dead-lettered with its input; every node lists it. Its caller was
+    answered 409 and told to send the turn again, so a replay on n3 is refused (409) and stores nothing:
+    replayed as well, the turn would run twice. Discard answers 204 then 404; purge empties the stream."""
     agent = ctx["llm"]
     conv = start_conv(NODES[0], agent)
     say(NODES[0], conv, "[s13] warmup")
@@ -759,7 +856,7 @@ def s13_deadletters(infra, ctx):
     replay = None
     if entry:
         replay = http(NODES[2], "POST", f"/administration/coordinator/dead-letters/{entry['id']}/replay")[0]
-        wait_until(lambda: "[s13] linger fenced one" in stored_inputs(conv), 40)
+        time.sleep(5)  # a replay that was accepted after all would have stored the turn by then
     stored_after = stored_inputs(conv)
     still = [e for e in (jl(http(NODES[0], "GET", "/administration/coordinator/dead-letters")[2]) or [])
              if e.get("conversationId") == conv]
@@ -773,9 +870,10 @@ def s13_deadletters(infra, ctx):
         discard2 = http(NODES[2], "DELETE", f"/administration/coordinator/dead-letters/{l2[0]['id']}")[0]
     purge = http(NODES[0], "DELETE", "/administration/coordinator/dead-letters")
     after_purge = [len(jl(http(n, "GET", "/administration/coordinator/dead-letters")[2]) or []) for n in NODES]
-    record("13", "a fenced write is dead-lettered with its input; listed on every node, replayed on n3, discarded 204 then 404",
+    record("13", "a fenced write is dead-lettered with its input; listed on every node, not replayable once answered with a retry, discarded 204 then 404",
            fenced >= 1 and all(len(m) >= 1 for m in mine) and "[s13] linger fenced one" not in stored
-           and replay == 204 and "[s13] linger fenced one" in stored_after and not still
+           and status == 409 and ((entry or {}).get("turn") or {}).get("answeredRetry") is True
+           and replay == 409 and "[s13] linger fenced one" not in stored_after and len(still) == 1
            and discard == 204 and discard2 == 404 and after_purge == [0, 0, 0],
            fence_raised=raised, fenced_turn_status=status, fence_rejected=fenced, listed_per_node=[len(m) for m in mine],
            entry_turn=(entry or {}).get("turn"), stored_before_replay=("[s13] linger fenced one" in stored),
@@ -865,7 +963,10 @@ def main():
         if not args.reuse:
             infra.up()
         ctx = {"llm": setup_llm_agent(NODES[0], f"p11-llm-{int(time.time())}", "sk-demo-0123456789")}
-        wait_ready_everywhere(ctx["llm"])
+        if not wait_ready_everywhere(ctx["llm"]):
+            raise SystemExit("preflight: the LLM agent was not READY on every node within 60 s.\n"
+                             + not_ready(infra, ctx["llm"]))
+        require_llm(infra, ctx["llm"])
         if args.baseline:
             s14_baseline(infra, ctx)
         else:
@@ -895,6 +996,13 @@ def main():
                     f.write(infra.logs(i))
             except Exception as e:  # best effort: a node that is gone has no log to save
                 print(f"could not save the log of eddi-{i + 1}: {e!r}", file=sys.stderr)
+        try:
+            # why the proxy answered 502: its error log names the upstream and the reason
+            with open(os.path.join(logdir, "nginx.log"), "w", encoding="utf-8") as f:
+                lb = sh("docker", "logs", f"{P}-lb")
+                f.write(lb.stdout + lb.stderr)
+        except Exception as e:  # best effort, as above
+            print(f"could not save the log of the load balancer: {e!r}", file=sys.stderr)
         if args.summary_md:
             write_summary_md(args.summary_md, args, crashed)
         if not args.keep and not args.reuse:

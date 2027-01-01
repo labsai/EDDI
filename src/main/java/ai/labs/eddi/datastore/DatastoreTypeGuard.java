@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.datastore;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.configuration.ConfigUtils;
 import jakarta.annotation.Priority;
@@ -29,13 +30,17 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 @ApplicationScoped
 public class DatastoreTypeGuard {
 
-    static final String POSTGRES_PROFILE = "postgres";
+    public static final String POSTGRES_PROFILE = "postgres";
 
     @ConfigProperty(name = "eddi.datastore.type", defaultValue = "mongodb")
     String datastoreType;
 
     void onStart(@Observes
     @Priority(Interceptor.Priority.PLATFORM_BEFORE) StartupEvent event) {
+        OrgJobs.run("startup:DatastoreTypeGuard.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         check(datastoreType, ConfigUtils.isProfileActive(POSTGRES_PROFILE));
     }
 
@@ -46,7 +51,7 @@ public class DatastoreTypeGuard {
      *             when the {@code postgres} profile is active but the type selects
      *             MongoDB
      */
-    static void check(String configuredType, boolean postgresProfileActive) {
+    public static void check(String configuredType, boolean postgresProfileActive) {
         DatastoreType type = DatastoreType.parse(configuredType);
         if (postgresProfileActive && type != DatastoreType.POSTGRES) {
             throw new IllegalStateException("The 'postgres' profile is active (QUARKUS_PROFILE=postgres) but eddi.datastore.type is '"

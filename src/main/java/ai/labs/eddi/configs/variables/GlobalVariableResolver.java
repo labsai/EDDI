@@ -7,6 +7,7 @@ package ai.labs.eddi.configs.variables;
 import ai.labs.eddi.engine.cluster.events.IClusterEventBus;
 import ai.labs.eddi.engine.cluster.events.ClusterEvent;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
+import ai.labs.eddi.connections.model.ConnectionReference;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import jakarta.annotation.PostConstruct;
@@ -19,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -144,6 +146,30 @@ public class GlobalVariableResolver {
             current = next;
         }
         return current;
+    }
+
+    /**
+     * Whether one of the {@code ${vars:…}} references in {@code value} stands for a
+     * {@code ${connection:…}} reference now, directly or through other variables.
+     * Read on every call, so a variable that is changed counts with its new value
+     * at once. A credential expanded earlier in the turn carries the variables it
+     * came from itself ({@code SecretAccess#configuredAs}).
+     */
+    public boolean namesConnection(String value) {
+        // One pass without the length budget first, as an API call header is expanded.
+        return ConnectionReference.contains(resolveValue(value)) || ConnectionReference.contains(expandFully(this, value));
+    }
+
+    /** Every {@code ${vars:…}} reference in {@code value}, in order. */
+    public static Set<String> variableReferences(String value) {
+        Set<String> found = new LinkedHashSet<>();
+        if (containsReference(value)) {
+            Matcher matcher = VARS_PATTERN.matcher(value);
+            while (matcher.find()) {
+                found.add(matcher.group());
+            }
+        }
+        return found;
     }
 
     /**

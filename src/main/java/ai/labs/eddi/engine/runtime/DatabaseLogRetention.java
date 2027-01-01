@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.scheduler.Scheduled;
@@ -54,6 +55,10 @@ public class DatabaseLogRetention {
     @Scheduled(every = "${eddi.logs.db-retention-interval:24h}", delayed = "${eddi.logs.db-retention-initial-delay:4m}",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledSweep() {
+        OrgJobs.run("job:DatabaseLogRetention.scheduledSweep", () -> scheduledSweepBound());
+    }
+
+    private void scheduledSweepBound() {
         sweep();
     }
 

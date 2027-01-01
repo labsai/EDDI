@@ -1,0 +1,1 @@
+Knows that a source's change cursor can be reset (POST .../sources/{sourceId}/reset-cursor), that sitemap is an ingestion source type, and that a run can stop on a monthly cost ceiling (BUDGET_EXHAUSTED) or on a rate limit.

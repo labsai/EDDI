@@ -1,7 +1,9 @@
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
+import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import {
   EMAIL_MAX_ALIASES,
+  EMAIL_MAX_CONSULTABLE_PER_TARGET,
   EMAIL_MAX_MENTIONS_PER_TARGET,
   EMAIL_MAX_AI_DISCLOSURE_CHARS,
   EMAIL_MAX_FROM_NAME_CHARS,
@@ -12,6 +14,19 @@ import {
   type EmailControlProblem,
   type EmailProblem,
 } from "./email-channel";
+import type { PolicyConflict, PolicyField } from "./channel-platform-config";
+
+/** "support – Approval before acting, Read-only tools; billing – …", with the labels of the policy fields. */
+export function approvalConflictList(conflicts: readonly PolicyConflict[], t: TFunction): string {
+  const label: Record<PolicyField, string> = {
+    approvalPolicy: t("emailChannel.approval.policyLabel", "Approval before acting"),
+    readOnlyTools: t("emailChannel.approval.readOnlyLabel", "Read-only tools"),
+    rejectedReply: t("emailChannel.approval.rejectedReplyLabel", "Reply when rejected"),
+    sendOutTarget: t("emailChannel.approval.sendOutTarget", "Send-out target (this agent gets sendMail)"),
+    allowedSenders: t("emailChannel.targetAllowedSenders", "Allowed senders for this target"),
+  };
+  return conflicts.map(({ name, fields }) => `${name} – ${fields.map((field) => label[field]).join(", ")}`).join("; ");
+}
 
 /** The translated sentence for one `emailControl` problem. */
 export function emailControlProblemMessage(problem: EmailControlProblem, t: TFunction): string {
@@ -25,6 +40,11 @@ export function emailControlProblemMessage(problem: EmailControlProblem, t: TFun
       return t(
         "emailChannel.problem.smimeConnectionInvalid",
         "A connection name has letters, digits, '.', '_' and '-' only.",
+      );
+    case "smimeNeedsSmtpHost":
+      return t(
+        "emailChannel.problem.smimeNeedsSmtpHost",
+        "Signing applies to mail sent through the SMTP relay: set an SMTP host, or switch signing off.",
       );
   }
 }
@@ -116,6 +136,14 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
       });
     case "maxTurnsPerSenderPerDay":
       return t("emailChannel.problem.maxTurnsPerSenderPerDay", "The daily turn limit must be a whole number from 0 to 100000.");
+    case "maxTurnsPerDay":
+      return t("emailChannel.problem.maxTurnsPerDay", "The daily limit must be a whole number from 0 to 1000000.");
+    case "acceptedRecipientsInvalid":
+      return t("emailChannel.problem.acceptedRecipientsInvalid", "At most 50 entries, each a plain email address.");
+    case "trustedBounceDomainsInvalid":
+      return t("emailChannel.problem.trustedBounceDomainsInvalid", "At most 20 entries, each a domain name such as relay.example.com.");
+    case "signedRecipientNeedsAuthentication":
+      return t("emailChannel.problem.signedRecipientNeedsAuthentication", "Only mail written to this mailbox needs sender authentication: switch that on first.");
     case "dailyCostBudgetUsd":
       return t("emailChannel.problem.dailyCostBudgetUsd", "The daily budget must be a number above 0, or empty for no budget.");
     case "ownerNotifyTooMany":
@@ -150,6 +178,14 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
       });
     case "maxRepliesPerThreadPerHour":
       return t("emailChannel.problem.maxRepliesPerThreadPerHour", "The reply limit must be a whole number from 1 to 1000.");
+    case "graphMoveRequired":
+      return t("emailChannel.problem.graphMoveRequired", "Microsoft Graph moves processed mail to a folder: choose one.");
+    case "mailboxInvalid":
+      return t("emailChannel.problem.mailboxInvalid", "Enter the mailbox's address or its Entra object id.");
+    case "canaryInvalid":
+      return t("emailChannel.problem.canaryInvalid", "Enter the canary mailbox's address or its Entra object id.");
+    case "canarySameMailbox":
+      return t("emailChannel.problem.canarySameMailbox", "The canary must be another mailbox: one the app must not be able to read.");
     case "replyAudienceNeedsAddressed":
       return t(
         "emailChannel.problem.replyAudienceNeedsAddressed",
@@ -203,12 +239,62 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
       return t("emailChannel.problem.targetAddressDuplicate", "Each target address can address one target only.");
     case "targetAllowedSendersInvalid":
       return t("emailChannel.problem.targetAllowedSendersInvalid", "Each allowed sender of a target must be user@domain, *@domain or *@*.domain.");
+    case "consultableUnknown":
+      return t("emailChannel.problem.consultableUnknown", "Each target a target can consult must be the name of another target of this integration.");
+    case "consultableSelf":
+      return t("emailChannel.problem.consultableSelf", "A target cannot consult its own agent.");
+    case "consultableNotAgent":
+      return t("emailChannel.problem.consultableNotAgent", "Only agent targets can consult or be consulted; a team discussion consults its own members.");
+    case "consultableTooMany":
+      return t("emailChannel.problem.consultableTooMany", {
+        max: EMAIL_MAX_CONSULTABLE_PER_TARGET,
+        defaultValue: "A target can consult at most {{max}} other targets.",
+      });
+    case "consultableDuplicate":
+      return t("emailChannel.problem.consultableDuplicate", "Each target a target can consult can be listed once only.");
+    case "consultableObserver":
+      return t("emailChannel.problem.consultableObserver", "An observer cannot be consulted; only an addressable target can.");
   }
+}
+
+/** A hint, not a problem: given for every save without a workspace ID by somebody who is no administrator. */
+const SLACK_WORKSPACE_FROM_TOKEN = "slack-workspace-from-token";
+
+/** Whether a refused save asks for the workspace ID of a Slack integration. */
+export function isSlackWorkspaceNeeded(err: unknown): boolean {
+  return isApiError(err) && (err as { code?: string }).code === "SLACK_TEAM_ID_NEEDED";
+}
+
+/** What to say about a refused channel save: a translated sentence where the code has one, else the server's. */
+export function channelErrorMessage(err: unknown, t: TFunction): string {
+  if (isSlackWorkspaceNeeded(err)) {
+    return t(
+      "channels.workspaceIdNeeded",
+      "Please enter the workspace ID. It is needed because there are other Slack integrations that you may not edit, and this one must not serve the same workspace. Nothing was saved yet.",
+    );
+  }
+  if (isApiError(err) && (err as { code?: string }).code === "SLACK_IDENTITY_NOT_YOURS") {
+    return t(
+      "channels.slackIdentityNotYours",
+      "The Slack workspace, the bot token or the signing secret already belongs to another Slack integration or agent that you may not edit. Ask its owner to share it with you for editing, or ask an administrator to save this one.",
+    );
+  }
+  return getErrorMessage(err);
 }
 
 /** The translated text of one `X-Eddi-Warnings` code; an unknown code is shown as it is. */
 export function channelWarningMessage(code: string, t: TFunction): string {
   switch (code) {
+    case "slack-workspace-unconfirmed":
+      return t(
+        "channels.warning.slackWorkspaceUnconfirmed",
+        "Saved, but this Slack integration cannot receive messages yet: Slack did not confirm a workspace for its bot token. Enter the workspace ID (it starts with T) or correct the token, and save again.",
+      );
+    case SLACK_WORKSPACE_FROM_TOKEN:
+      return t(
+        "channels.warning.slackWorkspaceFromToken",
+        "Saved. The workspace is taken from the bot token: messages arrive once Slack confirms it. You can also enter the workspace ID (it starts with T); the bot token has to be valid either way.",
+      );
     case "email.open-trigger":
       return t(
         "emailChannel.warning.openTrigger",
@@ -229,6 +315,21 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.honorReplyTo",
         "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
       );
+    case "email.graph-canary-readable":
+      return t(
+        "emailChannel.warning.graphCanaryReadable",
+        "Saved, but the app can read the canary mailbox: its mail permission is not limited to this mailbox. Remove any Entra Mail.* consent and scope the Exchange role to this mailbox; role changes take up to 2 hours to apply.",
+      );
+    case "email.graph-canary-unchecked":
+      return t(
+        "emailChannel.warning.graphCanaryUnchecked",
+        "Saved, but the canary mailbox could not be checked (it was not found, or Graph failed), so the mailbox scoping was not tested.",
+      );
+    case "email.graph-no-canary":
+      return t(
+        "emailChannel.warning.graphNoCanary",
+        "Saved. Name a canary mailbox to test that the app can read only this mailbox: without one, nothing checks the scoping.",
+      );
     case "email.reply-audience-thread":
       return t(
         "emailChannel.warning.replyAudienceThread",
@@ -239,10 +340,22 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.allowlistEmptied",
         "Saved, but the allowlist is now empty: every sender can make the agent run, limited only by sender authentication, and only when it is enabled.",
       );
+    case "email.open-without-daily-limit":
+      return t("emailChannel.warning.openWithoutDailyLimit", "Saved, but any sender can start conversations and nothing limits what that costs in a day. Set turns per day or a daily cost budget, or name the allowed senders.");
     case "email.allowlist-broad":
       return t(
         "emailChannel.warning.allowlistBroad",
         "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
+      );
+    case "email.addressed-needs-signed-to":
+      return t(
+        "emailChannel.warning.addressedNeedsSignedTo",
+        "Saved, but \"Only mail that addresses {{productName}}\" reads only the To a sender's mail provider signs. A first mail to the mailbox from a sender whose provider does not sign To is recorded as not addressed and gets no answer.",
+      );
+    case "email.guarded-path-foreign-host":
+      return t(
+        "emailChannel.warning.guardedPathForeignHost",
+        "Saved, but an agent this integration targets has an HTTP call that writes to a path the email escalation guard protects, on another system's host. A turn started by a mail is refused that call when it runs.",
       );
     case "email.approval-policy-none":
       return t(
@@ -269,10 +382,25 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.readOnlyEverything",
         "Saved, but a Read-only tools pattern of a target with an approval policy matches every tool (such as *): no tool call of a mail turn waits for the email gate's approval. The agent's own tool approvals still apply. Name the read-only tools instead.",
       );
+    case "email.reply-window-exceeds-retention":
+      return t(
+        "emailChannel.warning.replyWindowExceedsRetention",
+        "Saved, but answers are accepted for longer than {{productName}} keeps the record of a sent mail. An answer that arrives after the record is deleted is treated as an ordinary mail. Shorten the reply window, or raise eddi.email.ledger-retention.",
+      );
     case "email.mailbox-not-linked":
       return t(
         "emailChannel.warning.mailboxNotLinked",
         "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
+      );
+    case "email.consult-not-enabled":
+      return t(
+        "emailChannel.warning.consultNotEnabled",
+        "Saved, but a target lists targets it can consult while its agent cannot delegate: turn on built-in tools and add converse_with_agent to the agent's built-in tools whitelist.",
+      );
+    case "email.consult-owner-cannot-use":
+      return t(
+        "emailChannel.warning.consultOwnerCannotUse",
+        "Saved, but the integration's owner may not use the agent of a target it can consult, so that consultation is refused. An admin role or a team share does not count for mail; share the agent with the owner directly.",
       );
     case "email.smime-no-certificate":
       return t(
@@ -299,9 +427,14 @@ export function channelWarningMessage(code: string, t: TFunction): string {
   }
 }
 
-/** One warning toast per save-time warning code. */
+/** One toast per save-time warning code: a warning, or an info for what is only a hint. */
 export function toastChannelWarnings(warnings: readonly string[], t: TFunction): void {
   for (const code of warnings) {
-    toast.warning(channelWarningMessage(code, t), { id: `channel-warning-${code}` });
+    const id = `channel-warning-${code}`;
+    if (code === SLACK_WORKSPACE_FROM_TOKEN) {
+      toast.info(channelWarningMessage(code, t), { id, duration: 12_000, closeButton: true });
+    } else {
+      toast.warning(channelWarningMessage(code, t), { id });
+    }
   }
 }

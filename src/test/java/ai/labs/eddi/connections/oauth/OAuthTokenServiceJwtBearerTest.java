@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.connections.grants.IConnectionGrantStore;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.CredentialReferenceResolver;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.TimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,7 +34,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -60,20 +66,22 @@ class OAuthTokenServiceJwtBearerTest {
     private static final String KEY_MATERIAL = JwtAssertionsTest.armour("BEGIN PRIVATE KEY") + "resolved"
             + JwtAssertionsTest.armour("END PRIVATE KEY");
 
-    private InMemoryConnectionGrantStore grantStore;
+    private HookedGrantStore grantStore;
     private OAuthTokenClient tokenClient;
     private SecretResolver secretResolver;
     private IConnectionStore connectionStore;
+    private ISecretProvider secretProvider;
+    private GlobalVariableResolver globalVariableResolver;
     private OAuthTokenService service;
 
     @BeforeEach
     void setUp() throws Exception {
-        grantStore = new InMemoryConnectionGrantStore();
+        grantStore = new HookedGrantStore();
         tokenClient = mock(OAuthTokenClient.class);
         connectionStore = mock(IConnectionStore.class);
         lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
         lenient().when(connectionStore.readByName(anyString(), anyString())).thenAnswer(inv -> connection());
-        ISecretProvider secretProvider = mock(ISecretProvider.class);
+        secretProvider = mock(ISecretProvider.class);
         lenient().when(secretProvider.sealAll(anyString(), any(), any())).thenAnswer(i -> {
             List<String> plaintexts = i.getArgument(1);
             List<ISecretProvider.SealedValue> sealed = new ArrayList<>();
@@ -93,9 +101,13 @@ class OAuthTokenServiceJwtBearerTest {
         // resolveValue followed by a separate fingerprint read.
         lenient().when(secretResolver.resolveWithBinding(anyString(), any(), any()))
                 .thenReturn(new SecretResolver.BoundValue(KEY_MATERIAL, "binding-1"));
-        GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
+        globalVariableResolver = mock(GlobalVariableResolver.class);
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
-        service = new OAuthTokenService(grantStore, tokenClient, secretProvider,
+        service = serviceOn(grantStore);
+    }
+
+    private OAuthTokenService serviceOn(IConnectionGrantStore store) {
+        return new OAuthTokenService(store, tokenClient, secretProvider,
                 new CredentialReferenceResolver(secretResolver, globalVariableResolver), new SimpleMeterRegistry(), connectionStore);
     }
 
@@ -119,6 +131,238 @@ class OAuthTokenServiceJwtBearerTest {
         verify(secretResolver).resolveWithBinding(eq("${vault:google-sa-key}"), any(), any());
         verify(secretResolver, never()).resolveValue(anyString(), any());
         verify(tokenClient, never()).clientCredentials(any(), anyString());
+    }
+
+    @Test
+    @DisplayName("a token the provider refuses before it expires is replaced once; one refused at once is not")
+    void refusedTokenIsReplaced() throws Exception {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()),
+                new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.rejectedAwait = Duration.ofMillis(100);
+        service.accessToken(connection, principal);
+
+        assertFalse(service.discardRejected(connection, principal, "ya29.first"), "just obtained: the account is refused, not a stale token");
+        assertEquals("ya29.first", service.accessToken(connection, principal));
+
+        ConnectionGrant aged = grantStore.find("default", connection.getName(), principal).orElseThrow();
+        aged.setLastRefreshAt(Instant.now().minus(OAuthTokenService.MIN_REJECTED_AGE).minusSeconds(1));
+        grantStore.upsert(aged);
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "another-node", Duration.ofMinutes(1)));
+        assertTrue(service.discardRejected(connection, principal, "ya29.first"));
+        assertTrue(grantStore.find("default", connection.getName(), principal).isPresent(), "a refresh in progress keeps its row");
+        grantStore.upsert(aged);
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "dead-node", Duration.ofMillis(1)));
+        Thread.sleep(20);
+        assertTrue(service.discardRejected(connection, principal, "ya29.first"));
+        assertEquals("ya29.second", service.accessToken(connection, principal));
+
+        assertTrue(service.discardRejected(connection, principal, "ya29.first"), "an older request: its token was replaced already");
+        assertEquals("ya29.second", service.accessToken(connection, principal), "and the new one stays");
+        verify(tokenClient, times(2)).jwtBearer(any(), anyString());
+    }
+
+    @Test
+    @DisplayName("two requests refused together: the second waits until the token is gone, so it never gets it again")
+    void secondRefusedRequestWaitsForTheFirst() throws Exception {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()),
+                new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+        ConnectionGrant aged = grantStore.find("default", connection.getName(), principal).orElseThrow();
+        aged.setLastRefreshAt(Instant.now().minus(OAuthTokenService.MIN_REJECTED_AGE).minusSeconds(1));
+        grantStore.upsert(aged);
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "first-request", Duration.ofMinutes(1)));
+        var sawHeldClaim = grantStore.signalRefusedClaim();
+        ExecutorService thread = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> second = thread.submit(() -> {
+                assertTrue(service.discardRejected(connection, principal, "ya29.first"));
+                return service.accessToken(connection, principal);
+            });
+            assertTrue(sawHeldClaim.await(5, TimeUnit.SECONDS), "the worker reached the held claim");
+            assertThrows(TimeoutException.class, () -> second.get(300, TimeUnit.MILLISECONDS));
+            ConnectionGrant claimed = grantStore.find("default", connection.getName(), principal).orElseThrow();
+            assertTrue(grantStore.deleteIfClaimed("default", connection.getName(), principal, "first-request", claimed.getVersion(),
+                    claimed.getAccessTokenIv()));
+            assertEquals("ya29.second", second.get(5, TimeUnit.SECONDS));
+        } finally {
+            thread.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("a refresh that waits while the refused token is dropped obtains a new one")
+    void refreshDuringADropMintsAgain() throws Exception {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()),
+                new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+        ConnectionGrant expired = grantStore.find("default", connection.getName(), principal).orElseThrow();
+        expired.setExpiresAt(Instant.now().minusSeconds(1));
+        grantStore.upsert(expired);
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "first-request", Duration.ofMinutes(1)));
+        var sawHeldClaim = grantStore.signalRefusedClaim();
+        ExecutorService thread = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> waiting = thread.submit(() -> service.accessToken(connection, principal));
+            assertTrue(sawHeldClaim.await(5, TimeUnit.SECONDS), "the worker reached the held claim");
+            assertThrows(TimeoutException.class, () -> waiting.get(400, TimeUnit.MILLISECONDS));
+            grantStore.delete("default", connection.getName(), principal);
+            assertEquals("ya29.second", waiting.get(5, TimeUnit.SECONDS));
+        } finally {
+            thread.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("a grant revoked between the first read and the claim is not dropped as a refused token")
+    void revokedGrantIsNotDropped() {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()),
+                new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+        ConnectionGrant aged = grant(connection, principal);
+        aged.setLastRefreshAt(Instant.now().minus(OAuthTokenService.MIN_REJECTED_AGE).minusSeconds(1));
+        grantStore.upsert(aged);
+        grantStore.beforeNextClaim = () -> revoke(connection, principal);
+
+        assertFalse(service.discardRejected(connection, principal, "ya29.first"), "nothing was dropped");
+
+        assertEquals(ConnectionGrant.Status.REVOKED, grant(connection, principal).getStatus());
+        assertThrows(ConnectionException.class, () -> service.accessToken(connection, principal));
+        verify(tokenClient, times(1)).jwtBearer(any(), anyString());
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "next", Duration.ofMinutes(1)), "no claim is left");
+    }
+
+    @Test
+    @DisplayName("a grant revoked between the first read and the claim is not renewed over the revocation")
+    void revokedGrantIsNotRenewed() {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()),
+                new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+        ConnectionGrant expired = grant(connection, principal);
+        expired.setExpiresAt(Instant.now().minusSeconds(1));
+        grantStore.upsert(expired);
+        grantStore.beforeNextClaim = () -> revoke(connection, principal);
+
+        var error = assertThrows(ConnectionException.class, () -> service.accessToken(connection, principal));
+
+        assertEquals(ConnectionException.Reason.GRANT_UNUSABLE, error.getReason());
+        assertEquals(ConnectionGrant.Status.REVOKED, grant(connection, principal).getStatus(), "neither renewed nor marked over");
+        verify(tokenClient, times(1)).jwtBearer(any(), anyString());
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "next", Duration.ofMinutes(1)), "no claim is left");
+    }
+
+    @Test
+    @DisplayName("a rejected grant revoked while its replacement is requested stays revoked")
+    void revokedDuringAMintStaysRevoked() {
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()))
+                .thenAnswer(i -> {
+                    revoke(connection, principal);
+                    return new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of());
+                });
+        service.accessToken(connection, principal);
+        ConnectionGrant failed = grant(connection, principal);
+        failed.setStatus(ConnectionGrant.Status.REFRESH_FAILED);
+        grantStore.upsert(failed);
+
+        var error = assertThrows(ConnectionException.class, () -> service.accessToken(connection, principal));
+
+        assertEquals(ConnectionException.Reason.GRANT_UNUSABLE, error.getReason());
+        assertEquals(ConnectionGrant.Status.REVOKED, grant(connection, principal).getStatus());
+    }
+
+    @Test
+    @DisplayName("a revoked service grant is not reported as a refused credential that the next use tries again")
+    void revocationIsNotARefusedCredential() throws Exception {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+        ConnectionGrant expired = grant(connection, principal);
+        expired.setExpiresAt(Instant.now().minusSeconds(1));
+        grantStore.upsert(expired);
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "another-node", Duration.ofMinutes(1)));
+        var sawHeldClaim = grantStore.signalRefusedClaim();
+        ExecutorService thread = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> waiting = thread.submit(() -> service.accessToken(connection, principal));
+            assertTrue(sawHeldClaim.await(5, TimeUnit.SECONDS), "the worker reached the held claim");
+            revoke(connection, principal);
+
+            var whileWaiting = assertThrows(ExecutionException.class, () -> waiting.get(5, TimeUnit.SECONDS)).getCause();
+            var afterwards = assertThrows(ConnectionException.class, () -> service.accessToken(connection, principal));
+
+            for (Throwable error : List.of(whileWaiting, afterwards)) {
+                assertTrue(error.getMessage().contains("REVOKED; no new token is requested"), error.getMessage());
+            }
+        } finally {
+            thread.shutdownNow();
+        }
+    }
+
+    private ConnectionGrant grant(ConnectionConfiguration connection, String principal) {
+        return grantStore.find("default", connection.getName(), principal).orElseThrow();
+    }
+
+    private void revoke(ConnectionConfiguration connection, String principal) {
+        ConnectionGrant revoked = grant(connection, principal);
+        revoked.setStatus(ConnectionGrant.Status.REVOKED);
+        grantStore.upsert(revoked);
+    }
+
+    /** Runs a step just before a claim, and signals when a claim is refused. */
+    private static final class HookedGrantStore extends InMemoryConnectionGrantStore {
+
+        private Runnable beforeNextClaim;
+        private volatile CountDownLatch refused;
+
+        private CountDownLatch signalRefusedClaim() {
+            refused = new CountDownLatch(1);
+            return refused;
+        }
+
+        @Override
+        public boolean claimRefresh(String tenantId, String connectionName, String principal, String claimantId, Duration lease) {
+            Runnable step = beforeNextClaim;
+            beforeNextClaim = null;
+            if (step != null) {
+                step.run();
+            }
+            boolean claimed = super.claimRefresh(tenantId, connectionName, principal, claimantId, lease);
+            CountDownLatch latch = refused;
+            if (!claimed && latch != null) {
+                latch.countDown();
+            }
+            return claimed;
+        }
+    }
+
+    @Test
+    @DisplayName("a store failure while a refused token is dropped does not leave the refresh claim behind")
+    void claimIsReleasedWhenTheStoreFails() {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+        ConnectionGrant aged = grantStore.find("default", connection.getName(), principal).orElseThrow();
+        aged.setLastRefreshAt(Instant.now().minus(OAuthTokenService.MIN_REJECTED_AGE).minusSeconds(1));
+        grantStore.upsert(aged);
+        var failing = spy(grantStore);
+        doThrow(new IllegalStateException("store")).when(failing).deleteIfClaimed(any(), any(), any(), any(), anyLong(), any());
+        var broken = serviceOn(failing);
+
+        assertThrows(IllegalStateException.class, () -> broken.discardRejected(connection, principal, "ya29.first"));
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "next", Duration.ofMinutes(1)), "no claim is left");
     }
 
     @Test

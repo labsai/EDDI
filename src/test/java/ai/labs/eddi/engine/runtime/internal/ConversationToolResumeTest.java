@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
+import ai.labs.eddi.integrations.email.reply.EmailReplyThread;
 import ai.labs.eddi.modules.output.model.types.TextOutputItem;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -438,6 +439,8 @@ class ConversationToolResumeTest {
 
         assertEquals(List.of(expl1, expl2, answer), strings(outputList()), "final record: list");
         assertEquals(List.of(expl1, expl2), strings(dataList()), "final record: Data twin (answer is written via the list by LlmTask)");
+        assertEquals(answer, EmailReplyThread.textOf(memory.getCurrentStep().getConversationOutput()),
+                "the mail to the sender leaves both narrations out");
     }
 
     @Test

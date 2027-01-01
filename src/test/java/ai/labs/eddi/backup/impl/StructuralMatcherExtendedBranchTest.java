@@ -152,7 +152,7 @@ class StructuralMatcherExtendedBranchTest {
             when(workflowStore.readWorkflow("wf1", 1)).thenReturn(targetWfConfig);
 
             // Different content
-            when(jsonSerialization.serialize(wfConfig)).thenReturn("{\"source\":true}");
+            when(jsonSerialization.serialize(any(WorkflowConfiguration.class))).thenReturn("{\"source\":true}");
             when(jsonSerialization.serialize(targetWfConfig)).thenReturn("{\"target\":true}");
             when(jsonSerialization.serialize(agentConfig)).thenReturn("{\"agent\":\"src\"}");
             when(jsonSerialization.serialize(targetConfig)).thenReturn("{\"agent\":\"tgt\"}");

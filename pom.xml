@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>ai.labs</groupId>
     <artifactId>eddi</artifactId>
-    <version>6.7.0</version>
+    <version>6.8.0</version>
     <properties>
         <compiler-plugin.version>3.16.0</compiler-plugin.version>
         <maven.compiler.source>25</maven.compiler.source>
@@ -15,7 +15,7 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
         <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id>
-        <quarkus.platform.version>4.0.1</quarkus.platform.version>
+        <quarkus.platform.version>4.0.2.1</quarkus.platform.version>
         <!-- langchain4j ships two release lines from the same reactor. Every
              dev.langchain4j artifact below is pinned to ONE of these two, and
              they must be bumped together: a split leaves modules resolving
@@ -25,20 +25,30 @@
              langchain4j-community.version were byte-identical duplicates of
              langchain4j.version and langchain4j-beta.version), which made a
              half-finished bump the likely outcome of any upgrade. -->
-        <langchain4j.version>1.24.0</langchain4j.version>
-        <langchain4j-beta.version>1.24.0-beta34</langchain4j-beta.version>
+        <langchain4j.version>1.25.0</langchain4j.version>
+        <langchain4j-beta.version>1.25.0-beta35</langchain4j-beta.version>
         <jandex-maven-plugin.version>3.6.1</jandex-maven-plugin.version>
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
         <failsafe-plugin.version>3.6.1</failsafe-plugin.version>
         <failsafe.useModulePath>false</failsafe.useModulePath>
-        <quarkus-mcp-server.version>3.0.0.Alpha1</quarkus-mcp-server.version>
+        <quarkus-mcp-server.version>3.0.0.Beta1</quarkus-mcp-server.version>
         <!-- One Bouncy Castle LTS line for every org.bouncycastle artifact: the
              bcprov-lts8on CVE override below and the S/MIME modules the email
              channel signs with (bcpkix-lts8on, bcutil-lts8on, bcjmail-lts8on).
              Mixing lines puts two copies of the provider classes on the classpath,
              so bump this property, never one artifact. -->
         <bouncycastle.version>2.73.13</bouncycastle.version>
+        <!-- Security patch releases ahead of the Quarkus platform (4.0.2.1 brings Netty
+             4.2.20.Final, Vert.x 5.2.3, MongoDB driver 5.14.0 and Jackson 3 3.1.9). Remove
+             each of these four, with its use in dependencyManagement, once the platform
+             manages the same version or a newer one. -->
+        <netty.patch.version>4.2.22.Final</netty.patch.version>
+        <vertx.patch.version>5.2.5</vertx.patch.version>
+        <mongodb-driver.patch.version>5.16.0</mongodb-driver.patch.version>
+        <jackson3.patch.version>3.1.10</jackson3.patch.version>
+        <!-- Every Jackson 2 pin in dependencyManagement: one patch for the whole family. -->
+        <jackson2.version>2.23.1</jackson2.version>
         <skipITs>true</skipITs>
         <!-- skipUTs skips surefire alone, so CI's Integration Tests job does not run
              the ~37k unit tests a second time: Build & Test runs them beside it, and
@@ -48,12 +58,18 @@
         <skipUTs>${skipTests}</skipUTs>
         <!-- How many JVMs run the unit tests in parallel. 1 locally, where other
              worktrees' builds share the machine; CI's Build & Test passes
-             -Dsurefire.forkCount=3 on its 4-vCPU runner. A dedicated property, not
+             -Dsurefire.forkCount=2 on its 4-vCPU runner. A dedicated property, not
              surefire's own `forkCount`, because failsafe reads that one too and the
              integration tests must stay in one JVM (fixed Quarkus test ports).
              Tests that share <working dir>/tmp are serialised across forks by
              @SharedWorkingDirTmp (src/test/java/ai/labs/eddi/backup/impl). -->
         <surefire.forkCount>1</surefire.forkCount>
+        <!-- Extra heap flags for the unit-test forks, empty locally. CI's Build & Test
+             passes -Dsurefire.heapArgs=-XX:MaxRAMPercentage=22 so two forks fit on its
+             16 GB runner next to Maven, Docker and the Testcontainers databases. Not
+             -DargLine: jacoco:prepare-agent rebuilds that property from the project's own
+             value, and a command-line argLine never reached the forks. -->
+        <surefire.heapArgs></surefire.heapArgs>
         <!-- The three UIs (ui/manager, ui/workforce, ui/chat) are built by Maven in
              prepare-package and copied into target/classes just before the jar is
              assembled. compile, test and quarkus:dev therefore never run npm, while
@@ -81,10 +97,34 @@
              takes whatever its default lifecycle binding says, which moves with the
              Maven wrapper. -->
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
+        <maven-antrun-plugin.version>3.1.0</maven-antrun-plugin.version>
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
     </properties>
     <dependencyManagement>
         <dependencies>
+            <!-- Before the Quarkus BOM on purpose: of two imported BOMs the first one wins.
+                 See the *.patch.version properties for when these go away. -->
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>${netty.patch.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.mongodb</groupId>
+                <artifactId>mongodb-driver-bom</artifactId>
+                <version>${mongodb-driver.patch.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>tools.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>${jackson3.patch.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>${quarkus.platform.group-id}</groupId>
                 <artifactId>${quarkus.platform.artifact-id}</artifactId>
@@ -93,11 +133,13 @@
                 <scope>import</scope>
             </dependency>
             <!-- The MCP server's own BOM, not the platform's. The Quarkus 4.0.1 platform
-                 BOM pins quarkus-mcp-server 2.1.0, which targets Quarkus 3.40 and fails
+                 BOM pinned quarkus-mcp-server 2.1.0, which targets Quarkus 3.40 and fails
                  Quarkus 4 augmentation (NoClassDefFoundError: ObjectMapperCustomizer).
-                 The Quarkus 4 line is 3.x. Go back to the platform BOM
-                 (${quarkus.platform.group-id}:quarkus-mcp-server-bom) once a platform
-                 release pins a 3.x. -->
+                 The Quarkus 4 line is 3.x. The platform BOM
+                 (${quarkus.platform.group-id}:quarkus-mcp-server-bom) pins 3.0.0.Alpha1 in
+                 4.0.2 and 3.0.0.Beta1 in 4.0.2.1; this one keeps EDDI on the version it was
+                 tested with and lets it take the 3.0.0 final before a platform release pins
+                 it. Go back to the platform BOM then. -->
             <dependency>
                 <groupId>io.quarkiverse.mcp</groupId>
                 <artifactId>quarkus-mcp-server-bom</artifactId>
@@ -105,9 +147,91 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <!-- The Vert.x artifacts EDDI resolves, one by one: the whole Vert.x BOM would move more. -->
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-auth-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-bridge-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-codegen</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-codegen-api</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-codegen-json</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-codegen-processor</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-core</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-core-logging</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-eventbus-bridge-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-grpc-client</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-grpc-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-health-check</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-uri-template</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-web</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-web-client</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-web-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
             <!-- Override guava to fix GHSA-xxph-c9ww-hj94 (uncontrolled allocation when
                  CompactHashMap/CompactHashSet/MapMakerInternalMap are deserialized, <=33.7.1).
-                 Managed at 33.6.0-jre; pulled in by langchain4j-qdrant (gRPC). -->
+                 The Quarkus 4.0.2.1 BOM manages 33.7.2-jre, which already has the fix; the pin
+                 stays above it. Pulled in by langchain4j-qdrant (gRPC). -->
             <dependency>
                 <groupId>com.google.guava</groupId>
                 <artifactId>guava</artifactId>
@@ -124,76 +248,79 @@
                 <artifactId>jinjava</artifactId>
                 <version>2.8.5</version>
             </dependency>
-            <!-- Override jackson-core to fix GHSA-r7wm-3cxj-wff9 (async parser DoS, <2.22.1).
-                 Managed transitively by the Quarkus BOM at 2.22.0. Trivy blocks the image
+            <!-- Override jackson-core to fix GHSA-r7wm-3cxj-wff9 (async parser DoS, <2.22.1)
+                 and CVE-2026-142547 (field-name hashing, <2.23.1).
+                 Managed transitively by the Quarkus BOM at 2.21.9 (4.0.2.1). Trivy blocks the image
                  push on this, so it must be overridden here rather than waiting for the BOM. -->
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-core</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <!-- Override jackson-databind to fix GHSA-5gvw-p9qm-jgwh (@JsonView bypassed for
                  @JsonUnwrapped containers) and GHSA-5jmj-h7xm-6q6v (case-insensitive
                  deserialization bypasses per-property @JsonIgnoreProperties), both <2.22.1.
-                 Managed by the Quarkus BOM at 2.22.0, same as jackson-core above. Neither is
+                 Managed by the Quarkus BOM at 2.21.9, same as jackson-core above. Neither is
                  reachable from our code — @JsonView is unused and every @JsonIgnoreProperties
                  is class-level ignoreUnknown — but OpenSSF Scorecard counts advisories
                  regardless of reachability. 2.22.3 also fixes CVE-2026-91776 and CVE-2026-91777
                  (TypeDeserializerBase._findDeserializer, @JsonIdentityInfo forward references),
-                 which Trivy blocks on. -->
+                 which Trivy blocks on, and 2.23.1 fixes CVE-2026-142546, CVE-2026-142548
+                 and CVE-2026-150521. -->
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-databind</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <!-- Keep the two jackson-dataformat modules we declare on the same patch
                  as jackson-core/databind above. The Quarkus BOM manages the whole
-                 Jackson family at 2.22.0; overriding only core and databind for the
+                 Jackson family at 2.21.9; overriding only core and databind for the
                  advisories leaves csv and xml a patch behind their own core. -->
             <dependency>
                 <groupId>com.fasterxml.jackson.dataformat</groupId>
                 <artifactId>jackson-dataformat-csv</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson.dataformat</groupId>
                 <artifactId>jackson-dataformat-xml</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <!-- The Jackson 2 modules Jackson2ObjectMapperProducer registers, on the same
                  patch as the core/databind pins above (the BOM would give 2.21.x). -->
             <dependency>
                 <groupId>com.fasterxml.jackson.datatype</groupId>
                 <artifactId>jackson-datatype-jsr310</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson.datatype</groupId>
                 <artifactId>jackson-datatype-jdk8</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson.module</groupId>
                 <artifactId>jackson-module-parameter-names</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <!-- reactor-netty-http (pulled by langchain4j-azure-open-ai) follows the Netty line
                  Quarkus manages. Quarkus 4 manages Netty 4.2, and 1.3.x is the Reactor Netty
-                 line built on it (1.3.9 declares netty 4.2.20.Final, the version Quarkus 4.0.1
-                 ships). The 1.2 line was built on Netty 4.1. ReactorNettyNettyCompatibilityTest
+                 line built on it (1.3.10 is built against netty 4.2.22.Final, the version
+                 netty.patch.version sets). The 1.2 line was built on Netty 4.1. ReactorNettyNettyCompatibilityTest
                  creates the default event loop, so a mismatched pair fails the build. -->
             <dependency>
                 <groupId>io.projectreactor.netty</groupId>
                 <artifactId>reactor-netty-http</artifactId>
-                <version>1.3.9</version>
+                <version>1.3.10</version>
             </dependency>
             <!-- Override postgresql to fix CVE-2026-42198 (SCRAM iteration count DoS, ≤42.7.10)
                  and CVE-2026-54291 (auth downgrade, ≤42.7.11).
-                 Pulled by langchain4j-pgvector (42.7.7) and Quarkus BOM. -->
+                 Pulled by langchain4j-pgvector (42.7.7) and Quarkus BOM. Keep it at or above
+                 the BOM's version (42.7.15 in Quarkus 4.0.2.1), never below it. -->
             <dependency>
                 <groupId>org.postgresql</groupId>
                 <artifactId>postgresql</artifactId>
-                <version>42.7.14</version>
+                <version>42.7.15</version>
             </dependency>
             <!-- Override bcprov-lts8on to fix GHSA-mx76-r943-rf8g (native GCM chunking can throw
                  a bad-tag exception on decryption, 2.73.0–2.73.10). Pulled by io.nats:jnats at
@@ -760,11 +887,12 @@
                     <exclude>META-INF/resources/img/**</exclude>
                 </excludes>
             </resource>
-            <!-- The Platform Operator's provisioning revision, owned by the Manager
+            <!-- The Platform Operator's base provisioning revision, owned by the Manager
                  (ui/manager/src/lib/operator/operator-revision.json). Copied onto the
                  backend classpath on EVERY build, -DskipUi included, so
                  OperatorRevisionCheck can warn at startup when the deployed operator
-                 predates the Manager this jar ships. One file, read by both halves. -->
+                 predates the Manager this jar ships. The revision is this base plus the
+                 revision notes, which maven-antrun-plugin lists (list-operator-revision-notes). -->
             <resource>
                 <directory>ui/manager/src/lib/operator</directory>
                 <targetPath>eddi-manager</targetPath>
@@ -813,10 +941,10 @@
             </plugin>
             <!-- Enforcer: no vulnerable Jackson 3 (tools.jackson.*) in the dependency tree.
                  Quarkus 4 depends on Jackson 3, so the old blanket ban-jackson3 rule cannot
-                 stay. The Quarkus BOM manages every tools.jackson artifact (3.1.8 for 4.0.1),
-                 which is the primary control; this rule is the backstop for a BOM downgrade,
-                 a direct version override or an artifact the BOM does not manage. Floor 3.1.7:
-                 the first 3.1.x with every advisory known on 2026-12-08 fixed, including the
+                 stay. The jackson-bom import (jackson3.patch.version) manages every tools.jackson
+                 artifact, which is the primary control; this rule is the backstop for a BOM
+                 downgrade, a direct version override or an artifact the BOM does not manage.
+                 Floor 3.1.10: the first 3.1.x with every advisory known on 2026-12-25 fixed, including the
                  3.0.0 that elasticsearch-java asks for (WS-2026-0003 / CVE-2026-29062,
                  fixed in 3.1.0). Raise the floor when a new advisory lands; never lower it. -->
             <plugin>
@@ -833,9 +961,9 @@
                             <rules>
                                 <bannedDependencies>
                                     <excludes>
-                                        <exclude>tools.jackson.*:*:(,3.1.7)</exclude>
+                                        <exclude>tools.jackson.*:*:(,3.1.10)</exclude>
                                     </excludes>
-                                    <message>Jackson 3 (tools.jackson.*) below 3.1.7 carries known advisories (e.g. WS-2026-0003 / CVE-2026-29062 in the 3.0.0 elasticsearch-java declares). Let the Quarkus BOM manage the version; do not override it downwards.</message>
+                                    <message>Jackson 3 (tools.jackson.*) below 3.1.10 carries known advisories (e.g. WS-2026-0003 / CVE-2026-29062 in the 3.0.0 elasticsearch-java declares). Let the imported jackson-bom manage the version; do not override it downwards.</message>
                                 </bannedDependencies>
                             </rules>
                         </configuration>
@@ -867,7 +995,7 @@
                          the Vector API is actually reachable here, so dropping the flag
                          fails the build rather than silently un-testing Jlama's SIMD
                          path. -->
-                    <argLine>@{argLine} -ea -XX:+EnableDynamicAgentLoading -Xshare:off --enable-native-access=ALL-UNNAMED --add-modules=jdk.incubator.vector</argLine>
+                    <argLine>@{argLine} ${surefire.heapArgs} -ea -XX:+EnableDynamicAgentLoading -Xshare:off --enable-native-access=ALL-UNNAMED --add-modules=jdk.incubator.vector</argLine>
                     <!-- **/*$* restores surefire's default exclude, which declaring
                          <excludes> at all replaces. Without it every @Nested class whose
                          name matches an include pattern (…$ReplayTests) is also scanned
@@ -1393,6 +1521,38 @@
                     </execution>
                 </executions>
             </plugin>
+            <!-- Lists the Platform Operator's revision notes
+                 (ui/manager/src/lib/operator/revisions/*.txt) onto the
+                 classpath, one file name per line, for OperatorRevisionCheck: the revision is
+                 operator-revision.json's baseRevision plus their count, exactly as
+                 operator-revision.ts computes it. A count of files rather than a stored number
+                 because every operator PR used to edit that number, and they all conflicted.
+                 process-resources, so compile, -DskipUi and `compile quarkus:dev` have it too. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>${maven-antrun-plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>list-operator-revision-notes</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <fileset id="operator.revision.notes" dir="${project.basedir}/ui/manager/src/lib/operator/revisions"
+                                         includes="*.txt"/>
+                                <pathconvert property="operator.revision.notes.list" refid="operator.revision.notes" pathsep="&#10;">
+                                    <flattenmapper/>
+                                </pathconvert>
+                                <echo file="${project.build.outputDirectory}/eddi-manager/operator-revision-notes.txt"
+                                      message="${operator.revision.notes.list}&#10;" encoding="UTF-8"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-resources-plugin</artifactId>
@@ -1500,6 +1660,8 @@
                                     <useMissingFile>true</useMissingFile>
                                     <missingFile>${project.basedir}/src/license/THIRD-PARTY.properties
                                     </missingFile>
+                                    <!-- Off: it asks Central for third-party descriptors that do not exist (e.g. ch.obermuhlner:big-math) on every full build, and Central's HTTP 429 fails the build. -->
+                                    <useRepositoryMissingFiles>false</useRepositoryMissingFiles>
                                 </configuration>
                             </execution>
                             <!-- Download actual license text files for each dependency -->

@@ -17,6 +17,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -103,6 +104,11 @@ final class FakeAttachmentStore implements IAttachmentStore {
     public synchronized Attachment getMetadata(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         Blob blob = readable(storageRef, requestingConversationId);
         return new Attachment(storageRef, blob.fileName(), blob.mimeType(), blob.bytes().length, blob.conversationId());
+    }
+
+    @Override
+    public void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) {
+        throw new UnsupportedOperationException();
     }
 
     @Override
@@ -268,6 +274,16 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public Map<String, OwnerRef> currentOwners(Collection<String> rootRefs) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
     public List<LibraryEntry> listByOwner(String ownerKey, String agentScopeOrNull, boolean includeRemoved, int offset, int limit) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
@@ -298,17 +314,62 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
     public boolean deleteLibraryDocument(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public List<LibraryEntry> expired(Instant now, int offset, int limit) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public long revokeGrantsOfTeam(String ownerKey) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public Optional<LibraryEntry> teamDocument(String storageRef) {
+        throw new UnsupportedOperationException();
     }
 }

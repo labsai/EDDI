@@ -115,6 +115,8 @@ only — the `Task '…' failed: ` prefix comes on top of it. A failing model ca
 
 The same text is also stored as step data under `taskError:eddi://<taskId>`.
 
+A failure caused by a `${vault:…}` reference is the exception: both places hold a generic sentence, and the full text is kept in the internal step datum `audit:restricted_task_errors`, shown only to a caller who may read the agent's configuration (see [Conversations](conversations.md)).
+
 The UI can render error digests with distinct styling (warning icon, collapsible panel). The digest is deliberately kept out of the conversation output the model is shown: `taskErrors` is not part of the history the LLM sees, so it does not see the failure unless an author puts it into a prompt themselves. To make the model aware of a failure, react to the `task_failed_<taskId>` action with a behavior rule.
 
 ### A failed turn always tells the caller why

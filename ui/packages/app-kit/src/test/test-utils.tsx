@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { ThemeProvider } from "@eddi/ui";
 import type { ReactElement } from "react";
-import { GrantRequiredDialogHost } from "../components/secrets/grant-required-dialog";
+import { GrantRequiredDialogHost } from "../components/secrets/grant-required-host";
+import { PersonalAccountApprovalHost } from "../components/agents/personal-account-approval-host";
 import { EndMemberConversationsPromptSlot } from "../components/groups/end-member-conversations-slot";
 import { AuthContext, GUEST_CONTEXT } from "../components/auth/auth-context";
 
@@ -19,10 +20,11 @@ export function renderAs(roles: string[], path: string, routes: Array<[string, R
     const location = useLocation();
     return <div data-testid="where">{location.pathname}</div>;
   }
-  return render(
+  const queryClient = createTestQueryClient();
+  const result = render(
     <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles }}>
       <MemoryRouter initialEntries={[path]}>
-        <QueryClientProvider client={createTestQueryClient()}>
+        <QueryClientProvider client={queryClient}>
           <ThemeProvider defaultTheme="light" storageKey="eddi-theme-test">
             <Routes>
               {routes.map(([pattern, element]) => (
@@ -35,6 +37,7 @@ export function renderAs(roles: string[], path: string, routes: Array<[string, R
       </MemoryRouter>
     </AuthContext.Provider>,
   );
+  return { ...result, queryClient };
 }
 
 export function createTestQueryClient() {
@@ -65,6 +68,7 @@ export function renderWithProviders(
             {/* Every deploy flow asks its vault-grant question through this one
                 host, as the app does beside its toaster. */}
             <GrantRequiredDialogHost />
+            <PersonalAccountApprovalHost />
             <EndMemberConversationsPromptSlot />
           </ThemeProvider>
         </QueryClientProvider>
@@ -108,6 +112,7 @@ export function renderPage(
               <Route path={routePattern ?? path} element={element} />
             </Routes>
             <GrantRequiredDialogHost />
+            <PersonalAccountApprovalHost />
             <EndMemberConversationsPromptSlot />
           </ThemeProvider>
         </QueryClientProvider>

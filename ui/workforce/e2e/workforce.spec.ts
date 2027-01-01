@@ -40,7 +40,7 @@ import { waitForApp } from "./e2e-helpers";
  */
 
 /** The success toast the bulk delete raises, in the singular. */
-const DELETED_TOAST = /Deleted 1 task force$/;
+const DELETED_TOAST = /Deleted 1 agent team$/;
 
 async function selectFirstTaskForce(page: import("@playwright/test").Page) {
   await page.getByTestId("bulk-select-toggle").click();
@@ -102,7 +102,7 @@ test.describe("Workforce dashboard — bulk delete", () => {
     const dialog = page.getByRole("dialog");
     // One is selected. This read "Dissolve 1 task forces?" until the key was
     // given plural forms.
-    await expect(dialog.getByRole("heading")).toHaveText(/Dissolve this task force\?/i);
+    await expect(dialog.getByRole("heading")).toHaveText(/Delete this agent team\?/i);
     await expect(dialog.getByText(/cannot be undone/i)).toBeVisible();
   });
 });
@@ -133,7 +133,7 @@ test.describe("Workforce dashboard — bulk delete, more than one", () => {
 
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("heading")).toHaveText(
-      /Dissolve 2 task forces\?/i
+      /Delete 2 agent teams\?/i
     );
   });
 });
@@ -148,7 +148,7 @@ test.describe("Workforce dashboard — bulk delete, more than one", () => {
  * that does not depend on the mock layer at all.
  */
 test.describe("Workforce dashboard — template delete", () => {
-  const STORAGE_KEY = "workforce-templates";
+  const STORAGE_KEY = "workforce-templates:anonymous";
   const TEMPLATES = [
     {
       id: "tpl-e2e-1",
@@ -184,6 +184,8 @@ test.describe("Workforce dashboard — template delete", () => {
       ([key, value]) => localStorage.setItem(key, value),
       [STORAGE_KEY, JSON.stringify(TEMPLATES)] as const,
     );
+    // Templates sit in Home's author section, which starts closed.
+    await page.addInitScript(() => localStorage.setItem("workforce-home-author-open", "true"));
     await page.goto("/workforce");
     await waitForApp(page);
   });
@@ -418,7 +420,7 @@ test.describe("Workforce board — a finished discussion stays inside the window
 });
 
 /**
- * The Sessions and Team slide-overs used to be `fixed inset-y-0 end-0`, i.e.
+ * The Discussions and Team slide-overs used to be `fixed inset-y-0 end-0`, i.e.
  * full-viewport-height and pinned to the trailing edge — which put them
  * directly on top of the right-hand half of the board's own action bar. Every
  * control there, including the "+ New" button and the Sessions toggle that
@@ -437,7 +439,7 @@ test.describe("Workforce board — slide-overs must not cover the action bar", (
     await waitForApp(page);
     await page.getByTestId("sessions-toggle").click();
     await expect(page.getByTestId("sessions-panel")).toBeVisible();
-    await expect(page.getByRole("dialog", { name: "Sessions panel" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Discussions panel" })).toBeVisible();
   });
 
   test("the panel starts below the action bar", async ({ page }) => {
@@ -459,7 +461,7 @@ test.describe("Workforce board — slide-overs must not cover the action bar", (
       const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
       return hit ? btn.contains(hit) : false;
     });
-    expect(topmost, "the + New button was covered by the Sessions panel").toBe(true);
+    expect(topmost, "the + New button was covered by the Discussions panel").toBe(true);
 
     await page.getByTestId("new-discussion-btn").click();
 

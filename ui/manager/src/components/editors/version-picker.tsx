@@ -1,3 +1,4 @@
+import { formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import { useTranslation } from "react-i18next";
 
 export interface VersionInfo {
@@ -14,18 +15,6 @@ export interface VersionPickerProps {
   onChange: (version: number) => void;
   /** Disable interaction */
   disabled?: boolean;
-}
-
-function formatRelativeTime(timestamp: number): string {
-  const diff = Date.now() - timestamp;
-  const minutes = Math.floor(diff / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(timestamp).toLocaleDateString();
 }
 
 /**
@@ -63,7 +52,7 @@ export function VersionPicker({
       {versions.map((v) => (
         <option key={v.version} value={v.version}>
           v{v.version}
-          {v.lastModifiedOn ? ` — ${formatRelativeTime(v.lastModifiedOn)}` : ""}
+          {v.lastModifiedOn ? ` — ${formatRelativeTime(v.lastModifiedOn, 30)}` : ""}
         </option>
       ))}
     </select>

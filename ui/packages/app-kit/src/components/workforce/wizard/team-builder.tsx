@@ -11,12 +11,20 @@ import { AgentPicker } from "../../shared/agent-picker";
 import { SecretKeyPicker } from "../../shared/secret-key-picker";
 import { LLM_PROVIDERS } from "../../../lib/api/agent-setup";
 import { ProviderSelect } from "../../shared/provider-select";
-import { isProvisionableByTeamSetup } from "../../../lib/model-suggestions";
+import { LlmEndpointFields } from "../../shared/llm-endpoint-fields";
+import {
+  acceptsOptionalApiKey,
+  isProvisionableBySetup,
+  llmSetupProblem,
+} from "../../../lib/model-suggestions";
+import { SELF_HOSTED_EXAMPLES, SELF_HOSTED_PROVIDER_ID } from "../../../lib/llm-provider-catalog";
 import {
   memberIssue,
   effectiveLlm,
+  llmProblemMessage,
   providerNeedsKey,
   providerLabel,
+  sharesDefaultEndpoint,
   starterPrompt,
   type LlmDefaults,
   type MemberIssue,
@@ -48,7 +56,7 @@ const labelClass = "mb-1.5 block text-xs font-medium text-muted-foreground";
 // ─── LlmFields (internal) ───────────────────────────────────────────────────
 
 /**
- * Provider / model / API key — used once for the workforce-wide defaults and
+ * Provider / model / base URL / API key — used once for the workforce-wide defaults and
  * once per new advisor. In the per-advisor case every field may be left blank
  * to inherit, and the controls say what they would inherit.
  */
@@ -59,6 +67,11 @@ function LlmFields({
   inherit,
   keyInvalid,
   keyError,
+  modelInvalid,
+  modelError,
+  urlInvalid,
+  urlError,
+  describedBy,
 }: {
   idPrefix: string;
   value: LlmDefaults;
@@ -68,10 +81,26 @@ function LlmFields({
   keyInvalid: boolean;
   /** Message shown under the key field while `keyInvalid`. */
   keyError?: string;
+  modelInvalid?: boolean;
+  modelError?: string;
+  urlInvalid?: boolean;
+  urlError?: string;
+  /** Id of the message describing a flagged field that has none of its own. */
+  describedBy?: string;
 }) {
   const { t } = useTranslation();
   const effectiveProvider = value.provider || inherit?.provider || "";
   const needsKey = providerNeedsKey(effectiveProvider);
+  const optionalKey = acceptsOptionalApiKey(effectiveProvider);
+  // What a blank field takes from the team default: nothing from another
+  // provider, and no key for another endpoint.
+  const sameProvider = !!inherit && effectiveProvider === inherit.provider;
+  const sharedKey = !!inherit?.apiKey && sharesDefaultEndpoint(value, inherit);
+  const modelRequired = effectiveProvider === SELF_HOSTED_PROVIDER_ID && !(sameProvider && inherit?.model);
+  const exampleModel =
+    effectiveProvider === SELF_HOSTED_PROVIDER_ID
+      ? SELF_HOSTED_EXAMPLES.model
+      : (LLM_PROVIDERS.find((p) => p.id === effectiveProvider)?.defaultModel ?? "");
 
   return (
     <div className="space-y-3">
@@ -86,20 +115,22 @@ function LlmFields({
             const prov = LLM_PROVIDERS.find((p) => p.id === providerId);
             // Switching provider resets the model to that provider's default;
             // a per-advisor "inherit" pick clears the model too so it inherits.
-            onChange({ provider: providerId, model: prov?.defaultModel ?? "" });
+            // So does picking the team's own provider by name (to choose a region).
+            const model = providerId === inherit?.provider ? "" : (prov?.defaultModel ?? "");
+            // Key and URL go with the old provider: a key must not reach another vendor.
+            onChange({ provider: providerId, model, apiKey: "", baseUrl: "" });
           }}
           className={cn(inputClass, "border-input")}
           // Setup cannot configure every provider (Vertex AI needs a project
-          // and location it has no field for), and a member has no base URL
-          // field, which a self-hosted endpoint cannot do without.
-          include={isProvisionableByTeamSetup}
+          // and location it has no field for).
+          include={isProvisionableBySetup}
           // Only a per-advisor field can be left blank (to inherit); the
           // defaults block always names a provider, since a blank one would
           // just be anthropic on the server anyway.
           leadingOptions={
             inherit ? (
               <option value="">
-                {t("Workforce.wizard.useDefault", "Workforce default ({{value}})", {
+                {t("Workforce.wizard.useDefault", "Team default ({{value}})", {
                   value: providerLabel(inherit.provider),
                 })}
               </option>
@@ -108,9 +139,26 @@ function LlmFields({
         />
       </div>
 
+      <LlmEndpointFields
+        idPrefix={idPrefix}
+        provider={effectiveProvider}
+        baseUrl={value.baseUrl}
+        onBaseUrlChange={(baseUrl, moved) => onChange(moved ? { baseUrl, apiKey: "" } : { baseUrl })}
+        inherited={sameProvider ? { baseUrl: inherit!.baseUrl.trim() } : undefined}
+        followsTeam={!!inherit && !value.provider}
+        invalid={urlInvalid}
+        error={urlError}
+        describedBy={describedBy}
+        inputClassName="h-9 text-sm"
+        labelClassName={labelClass}
+      />
+
       <div>
         <label htmlFor={`model-${idPrefix}`} className={labelClass}>
           {t("Workforce.wizard.model", "Model")}
+          {modelRequired && (
+            <span className="text-destructive"> *</span>
+          )}
         </label>
         <input
           id={`model-${idPrefix}`}
@@ -118,23 +166,39 @@ function LlmFields({
           value={value.model}
           onChange={(e) => onChange({ model: e.target.value })}
           placeholder={
-            inherit?.model
-              ? t("Workforce.wizard.useDefault", "Workforce default ({{value}})", {
+            sameProvider && inherit?.model
+              ? t("Workforce.wizard.useDefault", "Team default ({{value}})", {
                   value: inherit.model,
                 })
-              : t("Workforce.wizard.modelPlaceholder", "e.g. claude-sonnet-5-5")
+              : t("llmProviders.modelExample", "e.g. {{model}}", { model: exampleModel })
           }
-          className={cn(inputClass, "border-input")}
+          data-testid={`model-${idPrefix}`}
+          aria-required={modelRequired || undefined}
+          aria-invalid={modelInvalid || undefined}
+          aria-describedby={
+            modelError ? `model-${idPrefix}-error` : modelInvalid ? describedBy : undefined
+          }
+          className={cn(inputClass, modelInvalid ? "border-destructive" : "border-input")}
         />
+        {modelError && (
+          <p id={`model-${idPrefix}-error`} role="alert" className="mt-1.5 text-xs text-destructive">
+            {modelError}
+          </p>
+        )}
       </div>
 
       {/* Local providers (ollama, jlama, bedrock, oracle-genai) take no key —
-          the backend does not ask for one, so neither do we. */}
-      {needsKey && (
+          the backend does not ask for one, so neither do we. A self-hosted
+          OpenAI-compatible server may check one, so it is offered there. */}
+      {(needsKey || optionalKey) && (
         <div data-invalid={keyInvalid || undefined} data-testid={`apikey-${idPrefix}`}>
           <label htmlFor={`apikey-${idPrefix}`} className={labelClass}>
             {t("Workforce.wizard.apiKey", "API Key")}
-            {!inherit?.apiKey && <span className="text-destructive"> *</span>}
+            {optionalKey ? (
+              <span className="font-normal"> ({t("llmProviders.optional", "optional")})</span>
+            ) : (
+              !sharedKey && <span className="text-destructive"> *</span>
+            )}
           </label>
           <SecretKeyPicker
             value={value.apiKey}
@@ -143,11 +207,11 @@ function LlmFields({
             id={`apikey-${idPrefix}`}
             aria-invalid={keyInvalid || undefined}
             aria-describedby={
-              keyInvalid && keyError ? `apikey-${idPrefix}-error` : undefined
+              keyInvalid ? (keyError ? `apikey-${idPrefix}-error` : describedBy) : undefined
             }
             placeholder={
-              inherit?.apiKey
-                ? t("Workforce.wizard.useDefaultKey", "Workforce default key")
+              sharedKey
+                ? t("Workforce.wizard.useDefaultKey", "Team default key")
                 : undefined
             }
           />
@@ -220,23 +284,31 @@ function MemberCard({
 
   const errorText =
     issue === "name"
-      ? t("Workforce.wizard.nameRequired", "Give this advisor a name.")
+      ? t("Workforce.wizard.nameRequired", "Give this member a name.")
       : issue === "admin"
         ? t(
             "Workforce.wizard.createNeedsAdmin",
-            "Creating a new advisor needs an administrator. Use an existing agent instead.",
+            "Creating a new agent needs an administrator. Use an existing agent instead.",
           )
       : issue === "agent"
-        ? t("Workforce.wizard.agentRequired", "Pick the existing agent this advisor should use.")
+        ? t("Workforce.wizard.agentRequired", "Pick the existing agent this member should use.")
         : issue === "apiKey"
           ? t(
               "Workforce.wizard.apiKeyRequired",
               "{{provider}} needs an API key. Add one here or in the LLM defaults above.",
               { provider: providerLabel(effectiveLlm(member, llmDefaults).provider) },
             )
-          : t(
+          : issue === "ownApiKey"
+            ? t(
+                "Workforce.wizard.ownApiKeyRequired",
+                "{{provider}} needs an API key of its own here: this member does not use the team default's provider and endpoint.",
+                { provider: providerLabel(effectiveLlm(member, llmDefaults).provider) },
+              )
+            : issue === "model" || issue === "baseUrl" || issue === "baseUrlInvalid"
+              ? llmProblemMessage(issue, effectiveLlm(member, llmDefaults).provider, t)
+              : t(
               "Workforce.wizard.promptRequired",
-              "A system prompt is required. Describe this advisor's expertise and how it should answer.",
+              "A system prompt is required. Describe this member's expertise and how it should answer.",
             );
 
   return (
@@ -258,11 +330,12 @@ function MemberCard({
         <div className="flex flex-1 flex-col gap-2 sm:flex-row">
           <input
             id={`name-${member.id}`}
+            data-testid={`member-name-${member.id}`}
             type="text"
             value={member.displayName}
             onChange={(e) => update({ displayName: e.target.value })}
-            placeholder={t("Workforce.wizard.advisorName", "Advisor name")}
-            aria-label={t("Workforce.wizard.advisorName", "Advisor name")}
+            placeholder={t("Workforce.wizard.advisorName", "Member name")}
+            aria-label={t("Workforce.wizard.advisorName", "Member name")}
             aria-invalid={showErrors && issue === "name"}
             aria-describedby={showErrors && issue === "name" ? `member-error-${member.id}` : undefined}
             className={cn(
@@ -289,6 +362,7 @@ function MemberCard({
           )}
           <button
             type="button"
+            data-testid={`member-toggle-${member.id}`}
             onClick={() => setExpanded((p) => !p)}
             aria-expanded={open}
             // Cannot be collapsed while it holds a flagged field.
@@ -312,7 +386,7 @@ function MemberCard({
               type="button"
               onClick={onRemove}
               className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-              aria-label={t("Workforce.wizard.removeAdvisor", "Remove advisor")}
+              aria-label={t("Workforce.wizard.removeAdvisor", "Remove member")}
             >
               <X className="h-4 w-4" />
             </button>
@@ -371,7 +445,7 @@ function MemberCard({
               title={
                 mayCreateAgents
                   ? undefined
-                  : t("Workforce.wizard.createNeedsAdmin", "Creating a new advisor needs an administrator. Use an existing agent instead.")
+                  : t("Workforce.wizard.createNeedsAdmin", "Creating a new agent needs an administrator. Use an existing agent instead.")
               }
               className={cn(
                 "rounded-lg ps-3 pe-3 py-1.5 text-xs font-medium transition-colors",
@@ -381,7 +455,7 @@ function MemberCard({
                   : "bg-muted text-muted-foreground hover:bg-muted/80",
               )}
             >
-              {t("Workforce.wizard.createNew", "Create new advisor")}
+              {t("Workforce.wizard.createNew", "Create new agent")}
             </button>
           </div>
 
@@ -413,6 +487,7 @@ function MemberCard({
                 </label>
                 <textarea
                   id={`prompt-${member.id}`}
+                  data-testid={`member-prompt-${member.id}`}
                   value={member.systemPrompt}
                   onChange={(e) => update({ systemPrompt: e.target.value })}
                   rows={4}
@@ -426,7 +501,7 @@ function MemberCard({
                     .join(" ")}
                   placeholder={t(
                     "Workforce.wizard.personalityPlaceholder",
-                    "Describe this advisor's expertise, perspective, and communication style…",
+                    "Describe this member's expertise, perspective, and communication style…",
                   )}
                   className={cn(
                     "w-full rounded-lg border bg-background p-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring",
@@ -459,10 +534,18 @@ function MemberCard({
 
               <LlmFields
                 idPrefix={member.id}
-                value={{ provider: member.provider, model: member.model, apiKey: member.apiKey }}
+                value={{
+                  provider: member.provider,
+                  model: member.model,
+                  apiKey: member.apiKey,
+                  baseUrl: member.baseUrl,
+                }}
                 onChange={(patch) => update(patch)}
                 inherit={llmDefaults}
-                keyInvalid={showErrors && issue === "apiKey"}
+                keyInvalid={showErrors && (issue === "apiKey" || issue === "ownApiKey")}
+                modelInvalid={showErrors && issue === "model"}
+                urlInvalid={showErrors && (issue === "baseUrl" || issue === "baseUrlInvalid")}
+                describedBy={`member-error-${member.id}`}
               />
             </div>
           )}
@@ -504,15 +587,52 @@ function TeamBuilder({
   const mayCreateAgents = useCan("setup.guided");
   const boardNameMissing = showErrors && boardName.trim().length === 0;
   const hasNewMembers = members.some((m) => m.mode === "new" && !m.createdAgentId);
-  // Flag the shared key block itself when advisors are waiting on it — it
-  // sits above the cards, so a failed Next lands focus on the one field that
-  // fixes all of them, rather than on the first advisor's own key input.
+  // Flag the shared block itself when advisors are waiting on it — it sits
+  // above the cards, so a failed Next lands focus on the one field that fixes
+  // all of them, rather than on the first advisor's own input. Only advisors
+  // with a name and a prompt count, which come first on their own cards. Nothing
+  // is flagged for a role that cannot provision: its problem is "needs an
+  // administrator", which no shared setting resolves.
+  const waiting =
+    showErrors && mayCreateAgents
+      ? members.filter(
+          (m) => m.mode === "new" && !m.createdAgentId && m.displayName.trim() && m.systemPrompt.trim(),
+        )
+      : [];
+  const onDefaultProvider = waiting.filter((m) => !m.provider || m.provider === llmDefaults.provider);
+  const defaultsProblem = llmSetupProblem(llmDefaults.provider, llmDefaults.model, llmDefaults.baseUrl);
+  const defaultsModelMissing =
+    defaultsProblem === "model" && onDefaultProvider.some((m) => !m.model.trim());
+  // Asked with a model filled in, so a missing model does not hide the URL's problem.
+  const defaultsUrlProblem = onDefaultProvider.some((m) => !m.baseUrl.trim())
+    ? llmSetupProblem(llmDefaults.provider, "-", llmDefaults.baseUrl)
+    : null;
   const defaultsKeyMissing =
-    showErrors &&
-    // With the same permission as each card: for a role that cannot provision,
-    // a new advisor's problem is "needs an administrator", and a shared key
-    // would not resolve it.
-    members.some((m) => !m.provider && memberIssue(m, llmDefaults, mayCreateAgents) === "apiKey");
+    providerNeedsKey(llmDefaults.provider) &&
+    !llmDefaults.apiKey.trim() &&
+    waiting.some((m) => !m.apiKey.trim() && sharesDefaultEndpoint(m, llmDefaults));
+
+  // A member's own settings were entered for where it pointed then. A change of
+  // the team default must not take them elsewhere: a member following the
+  // default provider starts over, and any member whose endpoint moves loses its key.
+  const updateDefaults = (patch: Partial<LlmDefaults>) => {
+    const next = { ...llmDefaults, ...patch };
+    onLlmDefaultsChange(next);
+    let changed = false;
+    const reset = members.map((m) => {
+      if (!m.provider && next.provider !== llmDefaults.provider) {
+        if (!m.model && !m.apiKey && !m.baseUrl) return m;
+        changed = true;
+        return { ...m, model: "", apiKey: "", baseUrl: "" };
+      }
+      const before = effectiveLlm(m, llmDefaults);
+      const after = effectiveLlm(m, next);
+      if (!m.apiKey || (before.provider === after.provider && before.baseUrl === after.baseUrl)) return m;
+      changed = true;
+      return { ...m, apiKey: "" };
+    });
+    if (changed) onMembersChange(reset);
+  };
 
   const updateMember = useCallback(
     (index: number, updated: MemberSlot) => {
@@ -553,6 +673,7 @@ function TeamBuilder({
         provider: "",
         model: "",
         apiKey: "",
+        baseUrl: "",
       },
     ]);
   }, [members, onMembersChange]);
@@ -562,10 +683,11 @@ function TeamBuilder({
       {/* Board name */}
       <div>
         <label htmlFor="board-name" className="mb-1.5 block text-sm font-medium text-foreground">
-          {t("Workforce.wizard.boardName", "Workforce name")}
+          {t("Workforce.wizard.boardName", "Team name")}
         </label>
         <input
           id="board-name"
+          data-testid="board-name-input"
           type="text"
           value={boardName}
           onChange={(e) => onBoardNameChange(e.target.value)}
@@ -573,7 +695,7 @@ function TeamBuilder({
           aria-describedby={boardNameMissing ? "board-name-error" : undefined}
           placeholder={t(
             "Workforce.wizard.boardNamePlaceholder",
-            "e.g. Product Strategy Board",
+            "e.g. Product Strategy Team",
           )}
           className={cn(
             "h-11 w-full rounded-lg border bg-background ps-4 pe-4 text-lg text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring",
@@ -587,7 +709,7 @@ function TeamBuilder({
             data-testid="board-name-error"
             className="mt-1.5 text-xs text-destructive"
           >
-            {t("Workforce.wizard.boardNameRequired", "Give this workforce a name.")}
+            {t("Workforce.wizard.boardNameRequired", "Give this team a name.")}
           </p>
         )}
       </div>
@@ -604,34 +726,44 @@ function TeamBuilder({
           rows={2}
           placeholder={t(
             "Workforce.wizard.boardDescPlaceholder",
-            "Briefly describe the purpose of this advisory board…",
+            "Briefly describe the purpose of this agent team…",
           )}
           className="w-full rounded-lg border border-input bg-background p-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         />
       </div>
 
       {/* LLM defaults — one provider/model/key for every advisor created
-          here, instead of the same three fields five times over. Hidden when
+          here, instead of the same fields five times over. Hidden when
           nothing will be created (all advisors are existing agents). */}
       {hasNewMembers && (
         <div className="rounded-xl border border-border p-4" data-testid="llm-defaults">
           <h3 className="text-sm font-semibold text-foreground">
-            {t("Workforce.wizard.llmDefaults", "LLM for new advisors")}
+            {t("Workforce.wizard.llmDefaults", "LLM for new members")}
           </h3>
           <p className="mt-1 mb-4 text-xs text-muted-foreground">
             {t(
               "Workforce.wizard.llmDefaultsDesc",
-              "Used by every advisor created here unless the advisor sets its own below.",
+              "Used by every member created here unless the member sets its own below.",
             )}
           </p>
           <LlmFields
             idPrefix="defaults"
             value={llmDefaults}
-            onChange={(patch) => onLlmDefaultsChange({ ...llmDefaults, ...patch })}
+            onChange={updateDefaults}
+            modelError={
+              defaultsModelMissing ? llmProblemMessage("model", llmDefaults.provider, t) : undefined
+            }
+            modelInvalid={defaultsModelMissing}
+            urlInvalid={!!defaultsUrlProblem}
+            urlError={
+              defaultsUrlProblem
+                ? llmProblemMessage(defaultsUrlProblem, llmDefaults.provider, t)
+                : undefined
+            }
             keyInvalid={defaultsKeyMissing}
             keyError={t(
               "Workforce.wizard.llmDefaultsKeyRequired",
-              "Add a key here to cover every advisor that does not set its own.",
+              "Add a key here to cover every member that does not set its own.",
             )}
           />
         </div>
@@ -640,7 +772,7 @@ function TeamBuilder({
       {/* Section divider */}
       <div className="flex items-center gap-3">
         <h3 className="text-sm font-semibold text-foreground">
-          {t("Workforce.wizard.yourAdvisors", "Your Advisors")}
+          {t("Workforce.wizard.yourAdvisors", "Members")}
         </h3>
         <Badge variant="secondary">{members.length}</Badge>
       </div>
@@ -670,7 +802,7 @@ function TeamBuilder({
         data-testid="add-advisor-btn"
       >
         <Plus className="h-4 w-4" />
-        {t("Workforce.wizard.addAdvisor", "Add Advisor")}
+        {t("Workforce.wizard.addAdvisor", "Add member")}
       </Button>
     </div>
   );

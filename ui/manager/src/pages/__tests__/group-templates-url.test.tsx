@@ -70,7 +70,7 @@ describe("GroupTemplatesPage — selection lives in the URL", () => {
     await waitFor(() => screen.getByTestId("template-card-research-pod"));
 
     expect(screen.getByTestId("templates-wizard-note")).toHaveTextContent(/starter presets/i);
-    expect(screen.getByRole("link", { name: "Open the group wizard" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open the team wizard" })).toHaveAttribute(
       "href",
       "/manage/groups/wizard",
     );

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.connections;
 
+import jakarta.enterprise.inject.Instance;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
@@ -14,6 +16,8 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.ExecutingChain;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -34,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.time.Instant;
 import java.util.function.Consumer;
 
@@ -44,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -89,6 +95,20 @@ class ConnectionResolverTest {
             return new SecretResolver.BoundValue(
                     i.<String>getArgument(0).replace("${vault:jira-token}", "live-token").replace("${vault:jira-password}", "hunter2"), "binding");
         });
+    }
+
+    @SuppressWarnings("unchecked")
+    private ConnectionResolver resolverReading(Boolean sharedNow) {
+        var resolver = resolver(true);
+        if (sharedNow != null) {
+            var environment = mock(TeamLibraryEnvironment.class);
+            when(environment.isShared("gc-1")).thenReturn(sharedNow);
+            Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(environment);
+            resolver.teamLibraryEnvironment = instance;
+        }
+        return resolver;
     }
 
     @AfterEach
@@ -211,6 +231,76 @@ class ConnectionResolverTest {
             assertEquals("key-id:secret", credential.headerValue());
         }
 
+        private String refusalInTheDiscussion(ConnectionResolver resolver) {
+            var error = assertThrows(ConnectionException.class,
+                    () -> resolver.resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+            assertEquals(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, error.getReason());
+            assertFalse(error.getMessage().contains("key-id"), error.getMessage());
+            return error.getMessage();
+        }
+
+        @Test
+        @DisplayName("not sent in a discussion other people take part in, whether that was so at the start of the turn or only now")
+        void refusesInADiscussionOtherPeopleTakePartIn() {
+            register(acmeConnection());
+            callerSupplies(Map.of("acme", "key-id:secret"));
+            var alice = new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+
+            resolutionPrincipalContext.bind(alice.inDiscussion("gc-1", true));
+            String message = refusalInTheDiscussion(resolverReading(false));
+            assertTrue(message.contains("other people take part in this discussion"), message);
+            assertTrue(message.contains("private chat") && message.contains("service account"), "says what to do instead: " + message);
+
+            resolutionPrincipalContext.bind(alice.inDiscussion("gc-1", false));
+            refusalInTheDiscussion(resolverReading(true));
+            refusalInTheDiscussion(resolverReading(null));
+        }
+
+        @Test
+        @DisplayName("the refusal comes before the one about a missing header, which attaching a header would not cure")
+        void sharedDiscussionIsNamedBeforeAMissingHeader() {
+            register(acmeConnection());
+            callerSupplies(Map.of());
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inDiscussion("gc-1", true));
+
+            assertFalse(refusalInTheDiscussion(resolverReading(true)).contains("resume"));
+        }
+
+        @Test
+        @DisplayName("still sent in a discussion only its starter reads, and in a conversation outside any discussion")
+        void sentWithOnlyTheStarter() {
+            register(acmeConnection());
+            callerSupplies(Map.of("acme", "key-id:secret"));
+            var alice = new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+
+            resolutionPrincipalContext.bind(alice.inDiscussion("gc-1", false));
+            assertEquals("key-id:secret", resolverReading(false)
+                    .resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+            resolutionPrincipalContext.bind(alice);
+            assertEquals("key-id:secret", resolverReading(null)
+                    .resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+        }
+
+        @Test
+        @DisplayName("an agent no author assembled does not get the caller's credential; one an author assembled does")
+        void callerSuppliedIsHeldToTheAuthorRule() {
+            register(acmeConnection());
+            callerSupplies(Map.of("acme", "key-id:secret"));
+            var refusing = mock(CallerTokenChainPolicy.class);
+            doThrow(new CallerTokenChainPolicy.PersonalAccountRefusedException("Connection 'acme' was not used: not approved", "agent a v1"))
+                    .when(refusing).requireAuthorAssembledForConnection(any(), any(), any(), any());
+            var resolver = resolver(true);
+            resolver.personalAccountPolicy = refusing;
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> resolver.resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+            assertEquals(ConnectionException.Reason.NOT_PERMITTED, error.getReason());
+
+            resolver.personalAccountPolicy = mock(CallerTokenChainPolicy.class);
+            assertEquals("key-id:secret",
+                    resolver.resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+        }
+
         @Test
         @DisplayName("no credential on the request fails closed rather than calling out unauthenticated")
         void failsClosedWithoutCredential() {
@@ -245,6 +335,26 @@ class ConnectionResolverTest {
             assertTrue(error.getMessage().contains("authorization.enabled=true"), "and the fix: " + error.getMessage());
             assertFalse(error.getMessage().contains("carried no credential"),
                     "it must not claim the request carried nothing; it may well have: " + error.getMessage());
+        }
+
+        /**
+         * A-d3: the calling system did send the credential; the turn may not use it.
+         * Blaming the header sent the operator to debug the wrong system.
+         */
+        @Test
+        @DisplayName("a withheld turn's refusal names the withholding, not a missing header")
+        void namesTheWithholdingForAWithheldTurn() {
+            register(acmeConnection());
+            when(callerIdentityContext.current())
+                    .thenReturn(new CallerIdentity("tok", "alice", "https://eddi.example", Map.of("acme", "key-id:secret")).withoutCredentials());
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> resolver(true).resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NO_CALLER_CREDENTIAL, error.getReason());
+            assertTrue(error.getMessage().contains("withheld"), error.getMessage());
+            assertTrue(error.getMessage().contains("eddi.caller-identity.author-roles"), error.getMessage());
+            assertFalse(error.getMessage().contains("carried no credential"), error.getMessage());
         }
 
         @Test
@@ -638,6 +748,50 @@ class ConnectionResolverTest {
         }
 
         @Test
+        @DisplayName("a turn that answers into a discussion other people take part in is not handed the user's own account")
+        void refusesInADiscussionOtherPeopleTakePartIn() {
+            // The verified owner's turn, but what it does is steered by, and shown to,
+            // the other people in the discussion.
+            register(perUserConnection());
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inSharedDiscussion());
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> resolver(true).resolve("${connection:drive}", ALLOWED_TARGET, "alice", SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, error.getReason());
+            assertTrue(error.getMessage().contains("other people take part in this discussion"), error.getMessage());
+            assertTrue(error.getMessage().contains("private chat"), "says what to do instead");
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("the discussion is read again when the credential is released: a person who joined during the turn is seen")
+        void refusesWhenSomebodyJoinedWhileTheTurnRan() {
+            register(perUserConnection());
+            // The turn recorded "only the starter" when it began.
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inDiscussion("gc-1", false));
+
+            var error = assertThrows(ConnectionException.class, () -> resolverReading(true).resolve("${connection:drive}", ALLOWED_TARGET,
+                    "alice", SecretAccess.outsideAgentGrants("test")));
+
+            assertTrue(error.getMessage().contains("other people take part in this discussion"), error.getMessage());
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("a discussion whose only human is still its starter keeps the linked account; one nobody can read does not")
+        void resolvesInADiscussionOnlyTheStarterReads() {
+            register(perUserConnection());
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inDiscussion("gc-1", false));
+            when(accessTokenSupplier.accessToken(any(), any())).thenReturn("ya29.token");
+
+            assertEquals("Bearer ya29.token", resolverReading(false)
+                    .resolve("${connection:drive}", ALLOWED_TARGET, "alice", SecretAccess.outsideAgentGrants("test")).headerValue());
+            assertThrows(ConnectionException.class, () -> resolverReading(null).resolve("${connection:drive}", ALLOWED_TARGET, "alice",
+                    SecretAccess.outsideAgentGrants("test")), "no environment to read the roster through");
+        }
+
+        @Test
         @DisplayName("a verified conversation owner resolves their own grant")
         void resolvesForVerifiedOwner() {
             register(perUserConnection());
@@ -648,6 +802,120 @@ class ConnectionResolverTest {
 
             assertEquals("Bearer ya29.token", credential.headerValue());
             verify(accessTokenSupplier).accessToken(any(), eq("alice"));
+        }
+
+        private ConnectionResolver judged(CallerTokenChainPolicy policy) {
+            var resolver = resolver(true);
+            resolver.personalAccountPolicy = policy;
+            return resolver;
+        }
+
+        private CallerTokenChainPolicy refusing() {
+            var policy = mock(CallerTokenChainPolicy.class);
+            doThrow(new CallerTokenChainPolicy.PersonalAccountRefusedException("Connection 'drive' was not used: not approved", "agent a v1"))
+                    .when(policy).requireAuthorAssembledForConnection(any(), any(), any(), any());
+            return policy;
+        }
+
+        @Test
+        @DisplayName("an agent no author assembled does not get the user's grant: refused before any token is asked for")
+        void perUserRefusedForEditorAssembledAgent() {
+            register(perUserConnection());
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> judged(refusing()).resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NOT_PERMITTED, error.getReason());
+            assertTrue(error.getMessage().contains("not approved"), error.getMessage());
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("an agent an author assembled uses the grant, judged by the chain running on this thread")
+        void perUserAllowedForAuthorAssembledAgent() {
+            register(perUserConnection());
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+            when(accessTokenSupplier.accessToken(any(), any())).thenReturn("ya29.token");
+            var policy = mock(CallerTokenChainPolicy.class);
+            var chain = new ExecutingChain("agent-a", 1, "workflow-w", 2);
+            var previous = CallerIdentityContext.bindExecutingChain(chain);
+            try {
+                assertEquals("Bearer ya29.token", judged(policy)
+                        .resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.agent("agent-a").configuredAs("${vars:mail}"))
+                        .headerValue());
+            } finally {
+                CallerIdentityContext.bindExecutingChain(previous);
+            }
+            // The verified user of the turn is passed along: their own account in what they
+            // wrote. And the variables the credential was configured with.
+            verify(policy).requireAuthorAssembledForConnection(chain, "drive", "alice", Set.of("${vars:mail}"));
+        }
+
+        @Test
+        @DisplayName("a user id nothing authenticated is not passed as the account's owner")
+        void unverifiedPrincipalIsNoOwner() {
+            ConnectionConfiguration connection = perUserConnection();
+            register(connection);
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.SELF_ASSERTED);
+            var policy = mock(CallerTokenChainPolicy.class);
+
+            // Whatever the resolver decides about the unverified user afterwards, the
+            // policy was asked without an owner.
+            try {
+                judged(policy).resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test"));
+            } catch (ConnectionException expected) {
+                assertEquals(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, expected.getReason());
+            }
+            verify(policy).requireAuthorAssembledForConnection(any(), eq("drive"), isNull(), eq(Set.of()));
+        }
+
+        @Test
+        @DisplayName("the bare token for a mail login is held to the same rule")
+        void bareTokenIsJudgedToo() {
+            register(perUserConnection());
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+
+            var error = assertThrows(ConnectionException.class, () -> judged(refusing()).resolveAccessToken("${connection:drive}", ALLOWED_TARGET,
+                    null, SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NOT_PERMITTED, error.getReason());
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("a turn that runs with the caller's credentials withheld uses no per-user grant, whatever the chain")
+        void perUserRefusedWhenCredentialsAreWithheld() {
+            register(perUserConnection());
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+            when(callerIdentityContext.current()).thenReturn(new CallerIdentity(null, "alice", "https://eddi.example").withoutCredentials());
+            var policy = mock(CallerTokenChainPolicy.class);
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> judged(policy).resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NOT_PERMITTED, error.getReason());
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("a SERVICE connection is not judged, and nothing is judged with authorization off")
+        void serviceConnectionNotJudged() {
+            var policy = refusing();
+            register(staticConnection());
+            assertEquals("Bearer live-token",
+                    judged(policy).resolve("${connection:jira}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+
+            var off = resolver(false);
+            off.personalAccountPolicy = policy;
+            var connection = perUserConnection();
+            connection.setAllowUnverifiedPrincipal(true);
+            register(connection);
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.SELF_ASSERTED);
+            when(accessTokenSupplier.accessToken(any(), any())).thenReturn("ya29.token");
+            assertEquals("Bearer ya29.token",
+                    off.resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+            verify(policy, never()).requireAuthorAssembledForConnection(any(), any(), any(), any());
         }
 
         @Test

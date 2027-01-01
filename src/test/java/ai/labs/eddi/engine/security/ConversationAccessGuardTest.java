@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.security.Principal;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -579,6 +580,86 @@ class ConversationAccessGuardTest {
             var guard = guardFor(identityOf(null), false);
 
             assertNull(guard.resolveOwnerUserId(null));
+        }
+    }
+
+    @Nested
+    @DisplayName("requireConversationOwnerForPermanentDelete")
+    class RequireConversationOwnerForPermanentDelete {
+
+        private ConversationAccessGuard guardWithMemory(SecurityIdentity identity, Instance<IConversationMemoryStore> memory) {
+            var guard = guardFor(identity, true);
+            guard.conversationMemoryStoreInstance = memory;
+            return guard;
+        }
+
+        private void noDescriptor() throws Exception {
+            doThrow(new ResourceNotFoundException("gone")).when(descriptorStore).readDescriptor(anyString(), anyInt());
+            doThrow(new ResourceNotFoundException("gone")).when(descriptorStore).readDescriptorWithHistory(anyString(), anyInt());
+        }
+
+        @Test
+        @DisplayName("without a descriptor the user the memory names may repeat the delete, and do nothing else")
+        void ownerMayRepeatTheDelete() throws Exception {
+            noDescriptor();
+            var guard = guardWithMemory(identityOf(OWNER, "eddi-viewer"), memoryRecording(OWNER));
+
+            assertEquals(OWNER, guard.requireConversationOwnerForPermanentDelete(CONVERSATION_ID));
+            assertThrows(NotFoundException.class, () -> guard.requireConversationOwner(CONVERSATION_ID));
+            assertThrows(NotFoundException.class, () -> guard.requireConversationOwnerStrict(CONVERSATION_ID));
+            assertThrows(NotFoundException.class, () -> guard.requireExistingConversationOwner(CONVERSATION_ID));
+            assertThrows(NotFoundException.class, () -> guard.requireConversationRead(CONVERSATION_ID));
+            assertThrows(NotFoundException.class, () -> guard.requireConversationTurnAccess(CONVERSATION_ID));
+        }
+
+        @Test
+        @DisplayName("everyone else gets the same answer as for a conversation that does not exist")
+        void othersLearnNothing() throws Exception {
+            noDescriptor();
+            var nothingStored = mock(IConversationMemoryStore.class);
+            when(nothingStored.loadListingSummaries(anyCollection())).thenReturn(Map.of());
+            String unknown = assertThrows(NotFoundException.class, () -> guardWithMemory(identityOf(OTHER, "eddi-editor"), instanceOf(nothingStored))
+                    .requireConversationOwnerForPermanentDelete(CONVERSATION_ID)).getMessage();
+
+            var anonymousCaller = mock(SecurityIdentity.class);
+            when(anonymousCaller.isAnonymous()).thenReturn(true);
+            for (var caller : List.of(identityOf(OTHER, "eddi-editor"), namelessIdentity(), anonymousCaller)) {
+                for (String recorded : new String[]{OWNER, "anonymous-6f1c2a", " ", null}) {
+                    var guard = guardWithMemory(caller, memoryRecording(recorded));
+                    assertEquals(unknown, assertThrows(NotFoundException.class,
+                            () -> guard.requireConversationOwnerForPermanentDelete(CONVERSATION_ID)).getMessage());
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("a failed read is no missing descriptor, and a failed memory read admits nobody")
+        void failedReadsAreErrors() throws Exception {
+            doThrow(new ResourceStoreException("db down")).when(descriptorStore).readDescriptor(anyString(), anyInt());
+            var memory = memoryRecording(OWNER);
+            var guard = guardWithMemory(identityOf(OWNER, "eddi-viewer"), memory);
+            assertThrows(ForbiddenException.class, () -> guard.requireConversationOwnerForPermanentDelete(CONVERSATION_ID));
+            verify(memory, never()).get();
+
+            noDescriptor();
+            var failing = mock(IConversationMemoryStore.class);
+            when(failing.loadListingSummaries(anyCollection())).thenThrow(new ResourceStoreException("db down"));
+            assertThrows(ForbiddenException.class, () -> guardWithMemory(identityOf(OWNER, "eddi-viewer"), instanceOf(failing))
+                    .requireConversationOwnerForPermanentDelete(CONVERSATION_ID));
+        }
+
+        @Test
+        @DisplayName("a descriptor that is there decides alone, the archived one of a soft delete included")
+        void descriptorDecides() throws Exception {
+            descriptorOwnedBy(OWNER);
+            var guard = guardWithMemory(identityOf(OTHER, "eddi-viewer"), memoryRecording(OTHER));
+            assertThrows(ForbiddenException.class, () -> guard.requireConversationOwnerForPermanentDelete(CONVERSATION_ID));
+
+            noDescriptor();
+            var archived = new ConversationDescriptor();
+            archived.setUserId(OWNER);
+            doReturn(archived).when(descriptorStore).readDescriptorWithHistory(CONVERSATION_ID, 0);
+            assertThrows(ForbiddenException.class, () -> guard.requireConversationOwnerForPermanentDelete(CONVERSATION_ID));
         }
     }
 

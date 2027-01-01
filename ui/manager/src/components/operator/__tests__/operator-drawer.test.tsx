@@ -24,6 +24,7 @@ vi.mock("@eddi/app-kit/hooks/use-auth", () => ({
   }),
   // Mirrors the real implementation: every role is granted when auth is off.
   useHasRole: (role: string) => authState.method === "none" || authState.roles.includes(role),
+  useCan: () => true,
 }));
 
 const VAR_URL = `*/variablestore/variables/default/${OPERATOR_VARIABLE_KEY}`;

@@ -144,4 +144,16 @@ class RestSecretStoreGrantAgentTest {
         assertEquals(200, rest.grantAgent("default", "gemini-api-key", AGENT, false).getStatus());
         verify(grantService).grantAgent(REF, AGENT, null, "rest", false);
     }
+
+    @Test
+    @DisplayName("an agent is not added to a grant that awaits confirmation: 409 with what to do")
+    void anUnconfirmedGrantIsAConflict() throws Exception {
+        when(grantService.grantAgent(REF, AGENT, "alice", "rest", false))
+                .thenThrow(new ISecretProvider.GrantIntegrityException("Confirm it: POST …/grant/accept"));
+
+        Response response = rest.grantAgent("default", "gemini-api-key", AGENT, false);
+
+        assertEquals(409, response.getStatus());
+        assertTrue(String.valueOf(response.getEntity()).contains("/grant/accept"));
+    }
 }

@@ -23,9 +23,11 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -48,6 +50,101 @@ class RestUserMemoryStoreTest {
         ownershipValidator = mock(OwnershipValidator.class);
         groupMemoryAccessGuard = mock(GroupMemoryAccessGuard.class);
         rest = new RestUserMemoryStore(store, identity, ownershipValidator, groupMemoryAccessGuard);
+    }
+
+    // === copying a Slack user's memories from the team-less id ===
+
+    private static UserMemoryEntry memory(String userId, String key) {
+        return new UserMemoryEntry("id-" + key, userId, key, "v", "fact", Visibility.global, "agent-1", List.of(), "conv-1", false, 3,
+                Instant.EPOCH, Instant.EPOCH, UserMemoryEntry.Assessment.ACCEPTED, null, List.of(), "agent-1", null);
+    }
+
+    @Test
+    @DisplayName("an administrator copies the team-less id's memories to the workspace id; existing and engine-owned entries are left")
+    void copyTeamlessSlackMemories_copiesWithoutOverwriting() throws Exception {
+        when(ownershipValidator.isAdmin(identity)).thenReturn(true);
+        when(store.getAllEntries("slack:U0ALICE"))
+                .thenReturn(List.of(memory("slack:U0ALICE", "likes"), memory("slack:U0ALICE", "city"), memory("slack:U0ALICE", "_gdpr_x")));
+        when(store.insertCopyIfAbsent(argThat(e -> e != null && "likes".equals(e.key())))).thenReturn("new-id");
+        when(store.insertCopyIfAbsent(argThat(e -> e != null && "city".equals(e.key())))).thenReturn(null);
+
+        Response response = rest.copyTeamlessSlackMemories("U0ALICE", "T024BE7LD");
+
+        assertEquals(200, response.getStatus());
+        Map<?, ?> body = (Map<?, ?>) response.getEntity();
+        assertEquals("slack:T024BE7LD:U0ALICE", body.get("to"));
+        assertEquals(1, body.get("copied"));
+        assertEquals(1, body.get("alreadyThere"));
+        assertEquals(1, body.get("notCopied"));
+        verify(store).insertCopyIfAbsent(argThat(e -> "slack:T024BE7LD:U0ALICE".equals(e.userId()) && e.id() == null && "likes".equals(e.key())));
+        assertEquals(0, body.get("supersededNotCopied"));
+        verify(store, never()).insertIfAbsent(any());
+        verify(store, never()).upsert(any());
+        verify(store, never()).deleteAllForUser(any());
+    }
+
+    private static UserMemoryEntry assessed(String userId, String id, String key, String value, UserMemoryEntry.Assessment assessment,
+                                            String supersededBy) {
+        return new UserMemoryEntry(id, userId, key, value, "fact", Visibility.global, "agent-1", List.of(), "conv-1", false, 3,
+                Instant.EPOCH, Instant.EPOCH, assessment, supersededBy, List.of(), "agent-1", null);
+    }
+
+    @Test
+    @DisplayName("a copy keeps what was judged: contested stays contested, superseded names the copy of its replacement")
+    void copyTeamlessSlackMemories_keepsAssessments() throws Exception {
+        String from = "slack:U0ALICE";
+        String to = "slack:T024BE7LD:U0ALICE";
+        when(ownershipValidator.isAdmin(identity)).thenReturn(true);
+        when(store.getAllEntries(from)).thenReturn(List.of(
+                assessed(from, "o1", "city-oldest", "Linz", UserMemoryEntry.Assessment.SUPERSEDED, "o2"),
+                assessed(from, "o2", "city-old", "Graz", UserMemoryEntry.Assessment.SUPERSEDED, "o3"),
+                assessed(from, "o3", "city", "Vienna", UserMemoryEntry.Assessment.ACCEPTED, null),
+                assessed(from, "o4", "diet", "vegan", UserMemoryEntry.Assessment.CONTESTED, null),
+                assessed(from, "o5", "job-old", "nurse", UserMemoryEntry.Assessment.SUPERSEDED, "deleted-since"),
+                assessed(from, "o6", "pet-old", "cat", UserMemoryEntry.Assessment.SUPERSEDED, "o7"),
+                assessed(from, "o7", "pet", "dog", UserMemoryEntry.Assessment.ACCEPTED, null),
+                assessed(from, "o8", "car-old", "red", UserMemoryEntry.Assessment.SUPERSEDED, "o9"),
+                assessed(from, "o9", "car", "blue", UserMemoryEntry.Assessment.ACCEPTED, null)));
+        // "pet" is there with another value, "car" with the same one (a repeated copy).
+        when(store.getAllEntries(to)).thenReturn(List.of(
+                assessed(to, "t7", "pet", "bird", UserMemoryEntry.Assessment.ACCEPTED, null),
+                assessed(to, "t9", "car", "blue", UserMemoryEntry.Assessment.ACCEPTED, null)));
+        var written = new HashMap<String, UserMemoryEntry>();
+        when(store.insertCopyIfAbsent(any())).thenAnswer(inv -> {
+            UserMemoryEntry entry = inv.getArgument(0);
+            if (List.of("pet", "car").contains(entry.key())) {
+                return null;
+            }
+            written.put(entry.key(), entry);
+            return "new-" + entry.key();
+        });
+
+        Map<?, ?> body = (Map<?, ?>) rest.copyTeamlessSlackMemories("U0ALICE", "T024BE7LD").getEntity();
+
+        assertEquals(Set.of("city", "city-old", "city-oldest", "diet", "car-old"), written.keySet());
+        assertEquals("new-city", written.get("city-old").supersededBy());
+        assertEquals("new-city-old", written.get("city-oldest").supersededBy());
+        assertEquals("t9", written.get("car-old").supersededBy());
+        assertEquals(UserMemoryEntry.Assessment.SUPERSEDED, written.get("city-old").assessment());
+        assertEquals(UserMemoryEntry.Assessment.CONTESTED, written.get("diet").assessment());
+        assertEquals(5, body.get("copied"));
+        assertEquals(2, body.get("alreadyThere"));
+        assertEquals(2, body.get("supersededNotCopied"), "a replacement that is gone, and one another value stands in for");
+    }
+
+    @Test
+    @DisplayName("only an administrator copies, and only between a Slack user's own two ids")
+    void copyTeamlessSlackMemories_isForAdministratorsAndSlackIdsOnly() throws Exception {
+        assertThrows(ForbiddenException.class, () -> rest.copyTeamlessSlackMemories("U0ALICE", "T024BE7LD"));
+
+        when(ownershipValidator.isAdmin(identity)).thenReturn(true);
+        assertEquals(400, rest.copyTeamlessSlackMemories("T1:U2", "T024BE7LD").getStatus());
+        assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", null).getStatus());
+        assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", "T1:T2").getStatus());
+        // The name of a workspace, or an id in lower case: no id an event carries.
+        assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", "acme").getStatus());
+        assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", "t024be7ld").getStatus());
+        verifyNoInteractions(store);
     }
 
     // === group scoping of a recall (H3) ===

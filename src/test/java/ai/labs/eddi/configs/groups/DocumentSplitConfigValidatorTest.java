@@ -59,14 +59,31 @@ class DocumentSplitConfigValidatorTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"{\"assign\": \"BID\"}", "{\"merge\": {\"strategy\": \"MODERATOR_SYNTHESIS\"}}",
-            "{\"merge\": {\"maxInputTokens\": 60000}}",
-            "{\"maxCostPerUnit\": 0.40}", "{\"onUnitFailure\": \"NOTE_GAP\"}", "{\"retryOnOtherMember\": true}"})
+    @ValueSource(strings = {"{\"assign\": \"BID\"}", "{\"merge\": {\"strategy\": \"HIERARCHICAL\"}}",
+            "{\"merge\": {\"maxInputTokens\": 60000}}"})
     @DisplayName("a key that is not available yet is refused, even at its default value")
     void notLiveKeys_areRefused(String json) throws Exception {
         List<String> problems = problems(json);
         assertEquals(1, problems.size(), problems.toString());
         assertTrue(problems.getFirst().endsWith("is not available in this version"), problems.toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"{\"merge\": {\"strategy\": \"MODERATOR_SYNTHESIS\"}}", "{\"merge\": {\"strategy\": \"CONCATENATE\"}}",
+            "{\"maxCostPerUnit\": 0.40}", "{\"onUnitFailure\": \"NOTE_GAP\"}", "{\"onUnitFailure\": \"FAIL\"}",
+            "{\"retryOnOtherMember\": false}"})
+    @DisplayName("WP 3.3's keys are available")
+    void wp33Keys_areAccepted(String json) throws Exception {
+        List<String> problems = problems(json);
+        assertTrue(problems.isEmpty(), problems.toString());
+    }
+
+    @Test
+    @DisplayName("maxCostPerUnit must be above zero, and onUnitFailure a known name")
+    void wp33Values() throws Exception {
+        assertTrue(String.join(";", problems("{\"maxCostPerUnit\": 0}")).contains("documentSplit.maxCostPerUnit must be above 0"));
+        assertTrue(String.join(";", problems("{\"maxCostPerUnit\": -0.5}")).contains("documentSplit.maxCostPerUnit must not be negative"));
+        assertTrue(String.join(";", problems("{\"onUnitFailure\": \"SKIP\"}")).contains("unknown value 'SKIP'"));
     }
 
     @Test
@@ -77,7 +94,8 @@ class DocumentSplitConfigValidatorTest {
                  "perUnitInstruction": "x", "assign": "ROUND_ROBIN", "maxUnitsPerMember": 6, "maxParallelUnits": 4, "waitForStructure": true,
                  "merge": {"strategy": "MODERATOR_SYNTHESIS", "maxInputTokens": 60000},
                  "maxCostPerUnit": 0.40, "onUnitFailure": "NOTE_GAP", "retryOnOtherMember": true}""";
-        assertEquals(5, problems(json).size(), problems(json).toString());
+        // Only merge.maxInputTokens (HIERARCHICAL's) is still unavailable.
+        assertEquals(1, problems(json).size(), problems(json).toString());
     }
 
     @Test
@@ -138,8 +156,8 @@ class DocumentSplitConfigValidatorTest {
     @Test
     @DisplayName("validate throws with every problem; no block never reads the bounds")
     void validate_throws() throws Exception {
-        var e = assertThrows(IllegalArgumentException.class, () -> DocumentSplitConfigValidator.validate(group("{\"maxCostPerUnit\": 1.0}")));
-        assertTrue(e.getMessage().contains("documentSplit.maxCostPerUnit is not available in this version"), e.getMessage());
+        var e = assertThrows(IllegalArgumentException.class, () -> DocumentSplitConfigValidator.validate(group("{\"assign\": \"BID\"}")));
+        assertTrue(e.getMessage().contains("documentSplit.assign is not available in this version"), e.getMessage());
         DocumentSplitConfigValidator.validate(group(null));
     }
 

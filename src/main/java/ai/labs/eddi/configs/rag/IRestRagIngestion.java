@@ -106,6 +106,21 @@ public interface IRestRagIngestion {
                            @Parameter(name = "version", required = true, example = "1")
                            @QueryParam("version") Integer version);
 
+    @POST
+    @Path("/{id}/sources/{sourceId}/reset-cursor")
+    @Produces(MediaType.APPLICATION_JSON)
+    @APIResponse(responseCode = "200", description = "The source's change cursors were forgotten; its next run "
+            + "lists it in full.")
+    @APIResponse(responseCode = "409", description = "A run is in flight for this source; reset once it ends.")
+    @Operation(summary = "Reset an ingestion source's change cursors",
+               description = "Forgets where the source's change feed resumes, for every partition, so the next run "
+                       + "lists the whole source and reconciles deletions. For a feed suspected of having missed "
+                       + "changes. Embeds nothing by itself; documents that did not change are not embedded again.")
+    Response resetSourceCursor(@PathParam("id") String ragConfigId,
+                               @PathParam("sourceId") String sourceId,
+                               @Parameter(name = "version", required = true, example = "1")
+                               @QueryParam("version") Integer version);
+
     @GET
     @Path("/{id}/sources/{sourceId}/drive/folders")
     @Produces(MediaType.APPLICATION_JSON)

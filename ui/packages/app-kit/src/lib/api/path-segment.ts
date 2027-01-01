@@ -67,3 +67,25 @@ export function seg(value: string | number): string {
   if (problem) throw new InvalidPathSegmentError(problem);
   return encodeURIComponent(String(value));
 }
+
+/** An id made only of characters that can never form an ambiguous path. */
+const PLAIN_USER_ID = /^[A-Za-z0-9_@.+-]+$/;
+
+/**
+ * Whether a user id may NOT travel as a URL path segment.
+ *
+ * Quarkus 4.0.2.1 answers 400 to a path that, after percent-decoding (also
+ * twice), holds a backslash, a NUL or a `.`/`..` segment, or combines `%2F` with
+ * a matrix parameter, and no setting turns that off. A stored id such as an
+ * AD-style `DOMAIN\user` therefore needs the body- or principal-addressed routes
+ * (`/admin/gdpr-subject/*`, `/usermemorystore/self/*`).
+ *
+ * This is an allow-list: only a plain token (letters, digits, `_ @ . + -`, with
+ * no `..` and not `.` alone) keeps the path route. Everything else, a slash
+ * (`a/./b` decodes to a dot segment), a space, `;`, `%`, a control character, a
+ * non-ASCII letter, takes the body route, which is correct for every id; the
+ * path route is only a nicety for the common case.
+ */
+export function userIdNeedsBodyRoute(userId: string): boolean {
+  return !PLAIN_USER_ID.test(userId) || userId === "." || userId.includes("..");
+}

@@ -4,7 +4,6 @@
  */
 package ai.labs.eddi.integrations.teams;
 
-import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.events.HitlResumeCompletedEvent;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -13,29 +12,39 @@ import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.SlackHitlSupport;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
+import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore.TeamsConversationReference;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.ObservesAsync;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.util.Locale;
-
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * Posts the outcome of a resumed Teams conversation into the Teams conversation
- * it belongs to: the decision summary ({@link ChatHitlNotices#decisionSummary})
- * and, after an approval, the agent's continuation.
+ * Posts the outcome of a resumed Teams conversation into the chat or channel
+ * thread it belongs to: {@link ChatHitlNotices#decisionSummary} and, after an
+ * approval that continued, the agent's answer.
  * <p>
- * The conversation is found from its thread mapping
+ * The conversation is found from its mapping
  * ({@code channel:teams:<appId>:<conversationId>:<agentId>}), and only when it
  * is owned by a {@code teams:} user: the intent is a general-purpose string an
  * editor could write for an agent of their own, but only the Teams adapter
- * creates conversations for {@code teams:} users. The message goes to the
- * {@code serviceUrl} last seen for that conversation, with the credential of
- * the integration that serves it.
+ * creates conversations for {@code teams:} users. Where to send comes from the
+ * stored {@link TeamsConversationReference}, never from the intent, and the
+ * conversation has to pass what an inbound activity passes now
+ * ({@link TeamsActivityHandler#owningIntegration},
+ * {@link TeamsActivityHandler#stillAccepts}): an integration that declares the
+ * app, accepts the tenant and holds the app's own connection. The connector
+ * then applies its own checks to the {@code serviceUrl}, as for every send. The
+ * agent's answer is added only while that integration still has the agent as a
+ * target; otherwise the outcome is posted alone.
+ * <p>
+ * <b>Known limit.</b> A resumed turn that reaches another gate fires a pause,
+ * not this event, and a pause of a turn the user just sent is announced by that
+ * turn, so nothing here can tell the two apart: the second wait is not
+ * announced in Teams.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsHitlResumeObserver {
@@ -43,7 +52,7 @@ public class TeamsHitlResumeObserver {
     private static final Logger LOGGER = Logger.getLogger(TeamsHitlResumeObserver.class);
 
     static final String INTENT_PREFIX = "channel:teams:";
-    private static final int APP_ID_LENGTH = 36;
+    private static final int MAX_DECIDER_LENGTH = 120;
 
     private final IUserConversationStore userConversationStore;
     private final ITeamsConversationReferenceStore references;
@@ -59,37 +68,46 @@ public class TeamsHitlResumeObserver {
         this.connector = connector;
     }
 
-    /** The app id and Teams conversation id of a Teams thread intent. */
-    record Route(String appId, String conversationId) {
+    /** Where a Teams conversation lives, and its agent. */
+    record Route(String appId, String conversationId, String agentId) {
+    }
+
+    /** The intent of a Teams conversation. */
+    static String intent(String appId, String conversationId, String agentId) {
+        return INTENT_PREFIX + appId + ":" + conversationId + ":" + agentId;
     }
 
     /**
-     * Parses {@code channel:teams:<appId>:<conversationId>:<agentId>}. The app id
-     * is a GUID of fixed length; the conversation id may itself contain colons, so
-     * the agent id is what follows the last one.
+     * Parses {@link #intent}. A Teams conversation id contains colons, an app id
+     * and an agent id do not, so it is what lies between the first and the last
+     * one.
      */
     static Route parseIntent(String intent) {
         if (intent == null || !intent.startsWith(INTENT_PREFIX)) {
             return null;
         }
         String rest = intent.substring(INTENT_PREFIX.length());
-        if (rest.length() <= APP_ID_LENGTH + 1 || rest.charAt(APP_ID_LENGTH) != ':') {
+        int first = rest.indexOf(':');
+        int last = rest.lastIndexOf(':');
+        if (first < 0 || last <= first + 1 || last == rest.length() - 1 || !TeamsChannelType.isGuid(rest.substring(0, first))) {
             return null;
         }
-        String appId = rest.substring(0, APP_ID_LENGTH);
-        String afterApp = rest.substring(APP_ID_LENGTH + 1);
-        int lastColon = afterApp.lastIndexOf(':');
-        if (!TeamsChannelType.isGuid(appId) || lastColon <= 0) {
-            return null;
-        }
-        return new Route(appId.toLowerCase(Locale.ROOT), afterApp.substring(0, lastColon));
+        return new Route(rest.substring(0, first), rest.substring(first + 1, last), rest.substring(last + 1));
     }
 
     public void onResumeCompleted(@ObservesAsync HitlResumeCompletedEvent event) {
         try {
-            deliver(event);
+            if (event.org() == null) {
+                deliver(event);
+            } else {
+                // the engine does not bind this thread: run under the org that fired the event
+                event.org().call(() -> {
+                    deliver(event);
+                    return null;
+                });
+            }
         } catch (Exception e) {
-            LOGGER.warnf("[TEAMS] Could not deliver the HITL outcome of %s: %s", sanitize(event.conversationId()), e.getMessage());
+            LOGGER.warnf("[TEAMS] Could not deliver the HITL outcome of %s: %s", sanitize(event.conversationId()), sanitize(e.getMessage()));
         }
     }
 
@@ -99,41 +117,51 @@ public class TeamsHitlResumeObserver {
         if (route == null) {
             return;
         }
-        if (!TeamsUserIdentity.isTeamsPrincipal(mapping.getUserId())) {
-            LOGGER.warnf("[TEAMS] Conversation %s has a Teams-shaped intent but is not owned by a Teams user — not posting its outcome",
+        String ownerTenant = TeamsUserIdentity.tenantOf(mapping.getUserId());
+        if (ownerTenant == null) {
+            LOGGER.warnf("[TEAMS] Conversation %s has a Teams-shaped intent but is not owned by a Teams user — not posting to it",
                     sanitize(event.conversationId()));
             return;
         }
-        var reference = references.find(route.appId(), route.conversationId());
-        if (reference.isEmpty()) {
-            LOGGER.debugf("[TEAMS] No conversation reference for %s — cannot post the HITL outcome", sanitize(route.conversationId()));
+        TeamsConversationReference reference = references.find(route.appId(), route.conversationId()).orElse(null);
+        if (reference == null) {
+            LOGGER.infof("[TEAMS] The bot is no longer in the Teams conversation of %s, so its approval outcome is not posted",
+                    sanitize(event.conversationId()));
             return;
         }
-        String base = baseOf(route.conversationId());
-        ChannelIntegrationConfiguration integration = handler.owningIntegration(route.appId(), base).orElse(null);
-        if (integration == null) {
-            LOGGER.debugf("[TEAMS] No integration serves app %s any more — HITL outcome not posted", sanitize(route.appId()));
+        var integration = handler.owningIntegration(route.appId(), TeamsActivityHandler.baseConversationId(route.conversationId())).orElse(null);
+        // The tenants of the user and of the last activity seen there can differ (a
+        // chat
+        // with a guest); both have to be accepted now, as they were when they wrote.
+        if (integration == null || !handler.stillAccepts(integration, null, route.appId(), ownerTenant)
+                || !TeamsChannelType.acceptedTenants(integration.getPlatformConfig()).contains(reference.tenantId())) {
+            LOGGER.warnf("[TEAMS] No integration serves app %s for the tenant of conversation %s any more, or its connection could not be "
+                    + "proven — its approval outcome is not posted", sanitize(route.appId()), sanitize(event.conversationId()));
             return;
         }
         boolean failed = event.snapshot() != null && event.snapshot().getConversationState() == ConversationState.ERROR;
-        StringBuilder text = new StringBuilder(
-                ChatHitlNotices.decisionSummary(event.verdict(), event.decidedBy(), failed, TeamsHitlResumeObserver::deciderName));
+        var text = new StringBuilder(
+                ChatHitlNotices.decisionSummary(event.verdict(), event.decidedBy(), failed, TeamsHitlResumeObserver::decider));
         if (event.verdict() == HitlVerdict.APPROVED && !failed) {
             String continuation = SlackHitlSupport.extractSlackResponseText(event.snapshot());
-            if (continuation != null && !continuation.startsWith("_")) {
+            if (!handler.stillAnswers(integration, route.appId(), route.conversationId(), route.agentId())) {
+                LOGGER.infof(
+                        "[TEAMS] The agent of conversation %s is no longer a target of integration '%s' or a member of one of its groups — its answer is not posted",
+                        sanitize(event.conversationId()), sanitize(integration.getName()));
+            } else if (!continuation.isBlank() && !SlackHitlSupport.producedNoText(continuation)) {
                 text.append("\n\n").append(continuation);
             }
         }
-        connector.sendText(integration, reference.get().serviceUrl(), route.conversationId(), null, text.toString());
+        connector.sendText(integration, reference.serviceUrl(), reference.conversationId(), null, text.toString());
     }
 
-    /** A Teams approver is shown generically: the id carries no display name. */
-    static String deciderName(String decidedBy) {
-        return decidedBy != null && decidedBy.startsWith(TeamsUserIdentity.PREFIX) ? "an approver" : TeamsMarkdown.escape(decidedBy);
-    }
-
-    private static String baseOf(String conversationId) {
-        int semicolon = conversationId.indexOf(';');
-        return semicolon < 0 ? conversationId : conversationId.substring(0, semicolon);
+    /**
+     * The decider's id as plain text: Teams renders the message as Markdown with
+     * HTML, and the id comes from another system, so everything but the characters
+     * of an id, a name or a mail address is left out.
+     */
+    static String decider(String decidedBy) {
+        String plain = decidedBy.replaceAll("[^\\p{L}\\p{M}\\p{N} ._:@+'-]", " ").replaceAll(" {2,}", " ").trim();
+        return plain.length() <= MAX_DECIDER_LENGTH ? plain : plain.substring(0, MAX_DECIDER_LENGTH);
     }
 }

@@ -477,7 +477,7 @@ class EmailThreadRepliesTest {
         processor(racing).process(context(Map.of()), fromAlice.polled(1), now);
 
         assertTrue(sayConversations.isEmpty(), "never joins Bob's conversation");
-        LedgerEntry row = ledger.findByMessage(INTEGRATION, Direction.IN, fromAlice.messageId()).orElseThrow();
+        LedgerEntry row = ledger.mail(INTEGRATION, fromAlice.messageId()).orElseThrow();
         assertEquals(State.RECEIVED, row.state());
         assertEquals("conversation_busy", row.lastError());
         verify(conversations).endConversation(eq("conv-1"), anyString());
@@ -549,7 +549,7 @@ class EmailThreadRepliesTest {
 
         processor.process(otherContext, new EmailTestMail.Polled(7, reply, parsed.messageId(), Instant.now(), false), Instant.now());
 
-        LedgerEntry row = ledger.findByMessage(other, Direction.IN, parsed.messageId()).orElseThrow();
+        LedgerEntry row = ledger.mail(other, parsed.messageId()).orElseThrow();
         assertEquals(State.REFUSED, row.state());
         assertTrue(row.lastError().startsWith("loop:"), row.lastError());
         assertEquals(1, envelopes.size(), "the first integration's one reply, nothing more");
@@ -634,7 +634,7 @@ class EmailThreadRepliesTest {
             processor.process(context(ANY_PARTICIPANT), again.polled(4), Instant.now());
 
             assertEquals(3, sayConversations.size(), "no turn ran in conv-2");
-            LedgerEntry row = ledger.findByMessage(INTEGRATION, Direction.IN, again.messageId()).orElseThrow();
+            LedgerEntry row = ledger.mail(INTEGRATION, again.messageId()).orElseThrow();
             assertEquals(State.RECEIVED, row.state());
             assertEquals("thread_participant_check", row.lastError());
         }
@@ -701,6 +701,17 @@ class EmailThreadRepliesTest {
                     State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30)));
             assertNotNull(EmailReplySender.reviewNowRequired(settings, inbound, mailTo(List.of(BOB, "eve@external.com"))));
             assertNull(EmailReplySender.reviewNowRequired(settings, inbound, mailTo(List.of(BOB))));
+        }
+
+        @Test
+        @DisplayName("a mail whose recipient list was cut waits too: nobody looked at the rest of it")
+        void cutRecipientListWaits() {
+            EmailChannelSettings settings = external(Map.of());
+            Map<String, Object> cut = new HashMap<>(mailTo(List.of(BOB)));
+            cut.put("anomalies", List.of("address_list_truncated"));
+
+            assertTrue(EmailReplyRecipients.threadNamesExternal(settings, cut));
+            assertFalse(EmailReplyRecipients.threadNamesExternal(external(Map.of("replyAudience", "sender")), cut));
         }
 
         @Test

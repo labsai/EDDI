@@ -37,12 +37,14 @@ public interface ISpendControlChangeStore {
     long count(Status status);
 
     /**
-     * Replaces a change only while it still has {@code expected} status — the claim
-     * that makes approving, rejecting and expiring mutually exclusive across nodes.
+     * Replaces a change only while the stored one is still exactly {@code expected}
+     * — status, names and texts — so a writer never puts back what another one has
+     * changed since it read the row. It is also the claim that makes approving,
+     * rejecting and expiring mutually exclusive across nodes.
      *
-     * @return whether it was replaced
+     * @return whether it was replaced; if not, read it again and decide anew
      */
-    boolean compareAndSetStatus(String id, Status expected, SpendControlChange next);
+    boolean compareAndSet(SpendControlChange expected, SpendControlChange next);
 
     /**
      * Deletes decided changes proposed before the cutoff (retention). Pending ones

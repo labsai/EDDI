@@ -82,9 +82,9 @@ transcripts are substituted into the template and never parsed as one — the sa
 | `call` | **Rule blocks only.** The one gated call the rule matched, same shape as one `hitl.toolCalls[]` entry. |
 | `group` | **Group pauses only.** See below. |
 
-**Tool arguments are always the redacted ones.** `arguments` is the redacted text stored with the pause, passed through
-the current redaction filter again; `args` is that same text parsed as JSON (empty when it is not JSON). The raw
-arguments are never read.
+**Tool arguments are always the redacted ones.** `arguments` is the redacted copy every approval surface shows, made
+with the current redaction rules: every argument is listed, secret values are masked. `args` is that same text parsed as
+JSON (empty when it is not JSON). The raw arguments are never exposed.
 
 `group` holds:
 

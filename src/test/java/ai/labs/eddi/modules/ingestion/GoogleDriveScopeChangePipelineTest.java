@@ -76,11 +76,11 @@ class GoogleDriveScopeChangePipelineTest {
         drive = new FakeDrive(DRIVE);
         stateStore = new InMemoryIngestionStateStore() {
             @Override
-            public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+            public synchronized void markTombstoned(String sourceId, String runId, List<String> documentIds) {
                 if (failTombstone) {
                     throw new IllegalStateException("state store is unwell");
                 }
-                super.markTombstoned(sourceId, documentIds);
+                super.markTombstoned(sourceId, runId, documentIds);
             }
         };
         embeddingStore = new RecordingEmbeddingStore();
@@ -110,6 +110,9 @@ class GoogleDriveScopeChangePipelineTest {
         config = new GoogleDriveSource();
         config.setConnection("google-drive-sa");
         config.setSharedDriveId(DRIVE);
+        // What these runs test is the full listing on every run; the change feed
+        // between listings has its own suite (GoogleDriveChangeFeedPipelineTest).
+        config.setChangeFeed(false);
         config.setFolders(List.of(DriveFolder.ofPath("Sales"), DriveFolder.ofPath("Legal")));
         source = new IngestionSource();
         source.setId("src-drive");

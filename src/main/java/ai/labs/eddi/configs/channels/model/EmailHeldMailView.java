@@ -72,7 +72,8 @@ public final class EmailHeldMailView {
      *            {@code REFUSED} when discarded)
      * @param allowlistVersion
      *            for {@code runAndAllow}: the integration version that added the
-     *            sender, or null
+     *            sender, or null when nothing was written (the allowlist was empty
+     *            or already admitted the sender; {@code warnings} says which)
      */
     public record DecisionResult(String rowId, String decision, String state, Integer allowlistVersion, List<String> warnings) {
     }

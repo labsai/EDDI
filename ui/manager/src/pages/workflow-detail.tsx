@@ -1,7 +1,7 @@
 import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 import { RequestAccessPanel } from "@/components/workspaces/request-access-panel";
 import { isForbidden } from "@/lib/access";
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useRef, useState, useCallback, useMemo, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -26,6 +26,7 @@ import { describeSaveError } from "@/lib/save-error";
 import { showSavedNotLiveToast } from "@/lib/save-not-live-toast";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { UnsavedChangesDialog } from "@eddi/app-kit/components/ui/unsaved-changes-dialog";
+import { RedactedCredentialNotice } from "@/components/shared/redacted-credential-notice";
 import { EditableTitle } from "@/components/shared/editable-title";
 import {
   useWorkflow,
@@ -54,6 +55,10 @@ import { useLatestVersions } from "@/hooks/use-latest-versions";
 import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { useSaveAndDeploy } from "@/hooks/use-save-and-deploy";
 import { getAgent, updateAgent, type Agent } from "@eddi/app-kit/lib/api/agents";
+import { useChangeNote } from "@/hooks/use-change-note";
+import { changeNoteProblemText } from "@eddi/app-kit/lib/change-note-state";
+import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { CompatibleVersionCheckbox } from "@eddi/app-kit/components/agents/compatible-version-checkbox";
 import {
   ParserEditor,
@@ -99,7 +104,7 @@ export function WorkflowDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // Cascade context from URL (when navigating from agent-detail)
   const agentId = searchParams.get("agentId") ?? undefined;
@@ -172,6 +177,7 @@ export function WorkflowDetailPage() {
     refetch,
   } = useWorkflow(id!, resolvedVersion);
   const updateMutation = useUpdateWorkflow();
+  const changeNote = useChangeNote(id);
   const deleteMutation = useDeleteWorkflow();
 
   // The agent this page was opened from, to see whether it references THIS
@@ -322,6 +328,34 @@ export function WorkflowDetailPage() {
   );
 
 
+  // What the address shows right now, for a save that ends later; null once left.
+  const shown = useRef<{ id: string | undefined; params: URLSearchParams } | null>(null);
+  useEffect(() => {
+    shown.current = { id, params: searchParams };
+    return () => {
+      shown.current = null;
+    };
+  }, [id, searchParams]);
+
+  // After a save, a reload has to open what was saved. A link that names no
+  // version keeps naming none: it means the latest. Each part is written as soon
+  // as it is saved, so a version the user opens afterwards is never overwritten;
+  // `from` is the address the save started at, in case they left it since.
+  const followSavedVersions = useCallback(
+    (from: typeof shown.current, saved: { version?: number; agentVer?: number }) => {
+      const now = shown.current;
+      if (!from || !now || now.id !== from.id) return;
+      const same = (key: string) => now.params.get(key) === from.params.get(key);
+      const next = new URLSearchParams(now.params);
+      if (saved.version !== undefined && next.has("version") && same("version")) next.set("version", String(saved.version));
+      if (saved.agentVer !== undefined && same("agentId") && same("agentVer")) next.set("agentVer", String(saved.agentVer));
+      // At once: a later part may be written before the page has rendered this one.
+      shown.current = { id: now.id, params: next };
+      setSearchParams(next, { replace: true });
+    },
+    [setSearchParams],
+  );
+
   /**
    * Write the edited steps as a new workflow version and, when this page was
    * opened from an agent, point that agent at it.
@@ -331,11 +365,13 @@ export function WorkflowDetailPage() {
    * unchanged as a new version, reported as saved and — by Save & Test —
    * deployed, without the edit.
    */
-  const persist = useCallback(async (): Promise<{
+  const persist = useCallback(async ({ followUrl = true } = {}): Promise<{
     newWorkflowVersion: number;
     newAgentVersion?: number;
   }> => {
     if (!localExtensions) throw new Error("Nothing to save");
+    const from = shown.current;
+    if (!changeNote.check()) throw new Error(changeNoteProblemText(t, changeNote) ?? "");
     let agent: Agent | undefined;
     let refIndex = -1;
     if (agentId && currentAgentVer) {
@@ -366,17 +402,22 @@ export function WorkflowDetailPage() {
       }
     }
 
+    // One change: the workflow and the agent that points at it.
+    const change = changeNote.change();
     const wfResult = await updateMutation.mutateAsync({
       id: id!,
       version: resolvedVersion,
       config: { workflowSteps: localExtensions },
+      change,
     });
+    changeNote.clear();
     const newWorkflowVersion = parseVersionFromLocation(wfResult.location);
     if (newWorkflowVersion === null) {
       throw new Error(t("packageEditor.noVersionReturned", "The server did not report the new workflow version."));
     }
     // Track the new version so subsequent saves target the correct version
     setVersion(newWorkflowVersion);
+    if (followUrl) followSavedVersions(from, { version: newWorkflowVersion });
     setLocalExtensions(null);
     setCreatedResources([]);
 
@@ -388,15 +429,17 @@ export function WorkflowDetailPage() {
       workflows: (agent.workflows ?? []).map((u, i) => (i === refIndex ? newWfUri : u)),
     };
     try {
-      const agentResult = agentCompatible
-        ? await updateAgent(agentId, currentAgentVer, updatedAgent, { compatible: true })
-        : await updateAgent(agentId, currentAgentVer, updatedAgent);
+      const agentResult = await updateAgent(agentId, currentAgentVer, updatedAgent, {
+        ...(agentCompatible ? { compatible: true } : {}),
+        change,
+      });
       const newAgentVersion = parseVersionFromLocation(agentResult.location);
       if (newAgentVersion === null) {
         throw new Error(t("packageEditor.noVersionReturned", "The server did not report the new workflow version."));
       }
       setAgentCompatible(false);
       setCurrentAgentVer(newAgentVersion);
+      if (followUrl) followSavedVersions(from, { agentVer: newAgentVersion });
       queryClient.invalidateQueries({ queryKey: ["agents"] });
       return { newWorkflowVersion, newAgentVersion };
     } catch (err) {
@@ -410,7 +453,7 @@ export function WorkflowDetailPage() {
         ),
       );
     }
-  }, [localExtensions, agentId, currentAgentVer, id, resolvedVersion, updateMutation, agentCompatible, queryClient, t]);
+  }, [localExtensions, agentId, currentAgentVer, id, resolvedVersion, updateMutation, agentCompatible, changeNote, queryClient, followSavedVersions, t]);
 
   const reportSaveError = useCallback(
     (err: unknown) => {
@@ -422,10 +465,10 @@ export function WorkflowDetailPage() {
   );
 
   /** Saves the edits. Resolves whether they landed (Save & leave waits on it). */
-  const handleSave = useCallback(async (): Promise<boolean> => {
+  const handleSave = useCallback(async (options?: { followUrl?: boolean }): Promise<boolean> => {
     if (!isDirty || !localExtensions || readOnly) return true;
     try {
-      const result = await persist();
+      const result = await persist(options);
       if (agentId && result.newAgentVersion !== undefined) {
         showSavedNotLiveToast({ t, queryClient, agentId, newAgentVersion: result.newAgentVersion });
       }
@@ -442,7 +485,9 @@ export function WorkflowDetailPage() {
 
   // Warn on tab close/reload, and hold in-app navigation, when dirty — with
   // Save & leave, since this page can save on demand.
-  useUnsavedChangesGuard(isDirty, { onSave: handleSave });
+  // The address stays as it is there: any navigation, even one that only changes
+  // the query string, makes the router forget the one it is holding back.
+  useUnsavedChangesGuard(isDirty, { onSave: () => handleSave({ followUrl: false }) });
 
   const handleSaveAndDeploy = useCallback(async () => {
     if (!isDirty || !localExtensions || !agentId || !currentAgentVer || readOnly) return;
@@ -491,6 +536,7 @@ export function WorkflowDetailPage() {
   // repoint it, as a new (not yet live) agent version.
   const handlePointAgent = useCallback(async () => {
     if (!agentId || !currentAgentVer) return;
+    const from = shown.current;
     try {
       const agent = await getAgent(agentId, currentAgentVer);
       const newWfUri = `eddi://ai.labs.workflow/workflowstore/workflows/${id}?version=${resolvedVersion}`;
@@ -524,13 +570,16 @@ export function WorkflowDetailPage() {
         : await updateAgent(agentId, currentAgentVer, updatedAgent);
       const newAgentVersion = parseVersionFromLocation(result.location);
       setAgentCompatible(false);
-      if (newAgentVersion !== null) setCurrentAgentVer(newAgentVersion);
+      if (newAgentVersion !== null) {
+        setCurrentAgentVer(newAgentVersion);
+        followSavedVersions(from, { agentVer: newAgentVersion });
+      }
       queryClient.invalidateQueries({ queryKey: ["agents"] });
       showSavedNotLiveToast({ t, queryClient, agentId, newAgentVersion });
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
-  }, [agentId, currentAgentVer, id, resolvedVersion, agentCompatible, queryClient, t]);
+  }, [agentId, currentAgentVer, id, resolvedVersion, agentCompatible, queryClient, followSavedVersions, t]);
 
   // Discarding is destructive and used to be one click.
   const handleDiscard = useCallback(() => {
@@ -541,6 +590,7 @@ export function WorkflowDetailPage() {
   const confirmDiscard = useCallback(async () => {
     setShowDiscardConfirm(false);
     setLocalExtensions(null);
+    changeNote.clear();
     const created = createdResources;
     setCreatedResources([]);
     if (!deleteCreatedOnDiscard || created.length === 0) return;
@@ -557,7 +607,7 @@ export function WorkflowDetailPage() {
         }),
       );
     }
-  }, [createdResources, deleteCreatedOnDiscard, t]);
+  }, [createdResources, deleteCreatedOnDiscard, changeNote, t]);
 
   // Ctrl/Cmd+S saves, as in the config editors.
   useEffect(() => {
@@ -627,7 +677,16 @@ export function WorkflowDetailPage() {
   const handleVersionChange = useCallback((v: number) => {
     setVersion(v);
     setLocalExtensions(null);
-  }, []);
+    // The breadcrumb and document title name the version in the URL.
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set("version", String(v));
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
 
   /* ─── Loading / Error states ─── */
   if (isLoading) {
@@ -797,6 +856,10 @@ export function WorkflowDetailPage() {
         </div>
       </div>
 
+      {isDirty && !readOnly && (
+        <ChangeNoteField note={changeNote} disabled={updateMutation.isPending || isSaveAndDeploying} className="max-w-2xl" />
+      )}
+
       {/* An older version: read-only, with the way to the latest */}
       {viewingOlderVersion && latestVersion !== undefined && (
         <div
@@ -828,6 +891,8 @@ export function WorkflowDetailPage() {
           </button>
         </div>
       )}
+
+      {!readOnly && <RedactedCredentialNotice document={workflow} />}
 
       {/* The agent this page was opened from pins another version of this workflow */}
       {!readOnly && agentMismatch && pinnedVersions && (
@@ -920,6 +985,16 @@ export function WorkflowDetailPage() {
         />
       </section>
 
+      <ChangeHistoryPanel
+        key={`history-${id}`}
+        collection={{ store: "workflowstore", plural: "workflows" }}
+        resourceId={id!}
+        currentVersion={resolvedVersion}
+        latestVersion={latestVersion ?? resolvedVersion}
+        onOpenVersion={handleVersionChange}
+        openDisabled={isDirty || updateMutation.isPending || isSaveAndDeploying}
+      />
+
       {/* Add extension dialog */}
       <AddExtensionDialog
         open={showAddDialog}
@@ -951,6 +1026,9 @@ export function WorkflowDetailPage() {
           "editor.discardMessage",
           "Are you sure you want to discard all unsaved changes? This action cannot be undone."
         )}
+        // Discarding stays on the page, so the button does not say "& Leave".
+        confirmLabel={t("editor.discard", "Discard")}
+        cancelLabel={t("editor.keepEditing", "Keep editing")}
       >
         {createdResources.length > 0 && (
           <label className="mt-3 flex cursor-pointer items-start gap-2 text-sm text-foreground">

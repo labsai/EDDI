@@ -14,6 +14,8 @@ amendments as they always worked, a derived approval category and the built-in r
 
 ### Agents — `hitlConfig.review`
 
+In the Manager: open the agent, then **Review and oversight** → *What reviewers can do*.
+
 ```json
 "hitlConfig": {
   "review": {
@@ -66,6 +68,9 @@ A call governed by the rule is recorded under its `approvalCategory`; any other 
 | `maxEditChars` | `16000` | As for agents. |
 | `phaseCategories` | derived | Phase name → category for the PHASE and TASK pauses of that phase. Derived: `group:<groupId>:phase:<name>` / `group:<groupId>:task:<name>`. |
 | `reasonCodes` | built-in set | As for agents. |
+
+In the Manager, the first three are under *Editing and reporting* in the *Human Approval* settings on the group's page;
+`reasonCodes` is set in the JSON. The Workforce app keeps these values when it saves a team, but has no form for them.
 
 ### Built-in reason codes
 
@@ -172,11 +177,12 @@ explanations of a change are useful.
 
 Regular-conversation approval cards gain two buttons that open modals (`views.open`):
 
-- **Edit & approve** on a TOOL_CALL card when the batch has exactly **one** call, not truncated, whose redacted
-  arguments fit Slack's 3000-character input, and the agent's effective `toolApprovals.allowArgumentAmendments` is not
-  `false` (every edit is an amendment, which that setting refuses). The modal shows the **redacted** arguments as JSON. On submit the edit
-  is merged server-side against the raw arguments: a value left as shown keeps its raw value (a redacted secret never
-  travels through Slack), a redacted value cannot be changed from Slack, and a new `<REDACTED>` marker is refused.
+- **Edit & approve** on a TOOL_CALL card when the batch has exactly **one** call, not truncated, that holds no redacted
+  value and whose arguments fit Slack's 3000-character input, and the agent's effective `toolApprovals.allowArgumentAmendments` is not
+  `false` (every edit is an amendment, which that setting refuses). The modal shows the arguments as JSON. A
+  call that holds a redacted value has no edit button, because the hidden value would be sent along with whatever is
+  changed beside it; the card says so and that the call can be edited in the Manager. Approve and Reject stay. The
+  server applies the same rule to a submitted edit and refuses a new `<REDACTED>` marker.
 - **Edit & approve** on a RULE card only when the agent allows answer edits, the integration opted in with
   `platformConfig.hitlShareRuleDrafts = "true"` (drafts reach Slack only with this flag — data minimisation), and the
   draft fits 3000 characters and holds no secret. Otherwise the card says to edit in the Manager.
@@ -206,7 +212,7 @@ raw map: it reads schema 1 and 2 into `HitlDecisionUnit`s.
 | `verdict` | legacy: `APPROVED` \| `REJECTED` \| `CANCELLED` (group human turns write `HUMAN_*`) |
 | `decisionOutcome` | the units' common outcome, `MIXED` when they differ, absent when there are no units |
 | `decidedBy`, `automated` | legacy |
-| `channel` | `REST` \| `MANAGER` \| `MCP` \| `SLACK` \| `TIMEOUT` \| `SYSTEM` — from the `decidedBy` prefix (`slack:`, `mcp:`, `system:timeout`, other `system:*`), else the `X-EDDI-Client: manager` request header (a client's claim, an analytics hint, never used for authorization), else `REST` |
+| `channel` | `REST` \| `MANAGER` \| `MCP` \| `SLACK` \| `DISCORD` \| `TEAMS` \| `TIMEOUT` \| `SYSTEM` — from the `decidedBy` prefix (`slack:`, `discord:`, `teams:`, `mcp:`, `system:timeout`, other `system:*`), else the `X-EDDI-Client: manager` request header (a client's claim, an analytics hint, never used for authorization), else `REST` |
 | `automationReason` | for `system:*` deciders: `TIMEOUT_POLICY`, `NO_PROGRESS`, `PENDING_MAX_AGE`, `MEMBER_PAUSE_IN_GROUP`, or the decider's suffix upper-cased |
 | `timeoutPolicy` | the pause's effective timeout policy |
 | `approvalCategory`, `approvalCategorySource` | the pause's category; `CONFIG` \| `DERIVED` |

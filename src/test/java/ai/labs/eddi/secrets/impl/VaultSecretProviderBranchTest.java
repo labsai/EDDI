@@ -117,6 +117,7 @@ class VaultSecretProviderBranchTest {
             when(persistence.findDek(TENANT_ID)).thenReturn(Optional.empty());
             when(persistence.findSecret(TENANT_ID, KEY_NAME)).thenReturn(Optional.empty());
             when(persistence.insertDek(any(EncryptedDek.class))).thenReturn(true);
+            when(persistence.insertSecretIfAbsent(any())).thenReturn(true);
 
             // Store should succeed, creating a new DEK along the way
             provider.store(new SecretReference(TENANT_ID, KEY_NAME),
@@ -126,7 +127,7 @@ class VaultSecretProviderBranchTest {
             // generation 1 underneath a secret already sealed with it.
             verify(persistence).insertDek(any(EncryptedDek.class));
             verify(persistence, never()).upsertDek(any(EncryptedDek.class));
-            verify(persistence).upsertSecret(any(EncryptedSecret.class));
+            verify(persistence).insertSecretIfAbsent(any(EncryptedSecret.class));
         }
 
         @Test
@@ -399,20 +400,19 @@ class VaultSecretProviderBranchTest {
             when(persistence.findSecret(TENANT_ID, KEY_NAME)).thenReturn(Optional.empty());
 
             assertThrows(IllegalArgumentException.class, () -> provider.store(new SecretReference(TENANT_ID, KEY_NAME), "value", null, null));
-            verify(persistence, never()).upsertSecret(any());
+            verify(persistence, never()).insertSecretIfAbsent(any());
 
             // An update: null is passed down as "not supplied", so the store keeps the
             // row's grant.
             when(persistence.findSecret(TENANT_ID, KEY_NAME)).thenReturn(Optional.of(createEncryptedSecret(KEY_NAME, dek)));
-            when(persistence.updateSecretIfPresent(any())).thenReturn(true);
+            when(persistence.updateSecretIfPresent(any())).thenReturn(Optional.of(createEncryptedSecret(KEY_NAME, dek)));
             provider.store(new SecretReference(TENANT_ID, KEY_NAME),
                     "value", null, null);
 
-            // A rotation is update-only: never the upsert, whose insert branch would
-            // write the wildcard default.
+            // A rotation is update-only: never an insert.
             var captor = ArgumentCaptor.forClass(EncryptedSecret.class);
             verify(persistence).updateSecretIfPresent(captor.capture());
-            verify(persistence, never()).upsertSecret(any());
+            verify(persistence, never()).insertSecretIfAbsent(any());
             assertNull(captor.getValue().getAllowedAgents());
         }
 
@@ -426,12 +426,13 @@ class VaultSecretProviderBranchTest {
 
             when(persistence.findDek(TENANT_ID)).thenReturn(Optional.of(encDek));
             when(persistence.findSecret(TENANT_ID, KEY_NAME)).thenReturn(Optional.empty());
+            when(persistence.insertSecretIfAbsent(any())).thenReturn(true);
 
             provider.store(new SecretReference(TENANT_ID, KEY_NAME),
                     "value", null, List.of("agent-1"));
 
             var captor = ArgumentCaptor.forClass(EncryptedSecret.class);
-            verify(persistence).upsertSecret(captor.capture());
+            verify(persistence).insertSecretIfAbsent(captor.capture());
             assertNull(captor.getValue().getDescription());
             assertEquals(List.of("agent-1"), captor.getValue().getAllowedAgents());
         }
@@ -636,6 +637,7 @@ class VaultSecretProviderBranchTest {
             when(persistence.findDek(TENANT_ID)).thenReturn(Optional.empty());
             when(persistence.findSecret(TENANT_ID, KEY_NAME)).thenReturn(Optional.empty());
             when(persistence.insertDek(any(EncryptedDek.class))).thenReturn(true);
+            when(persistence.insertSecretIfAbsent(any())).thenReturn(true);
 
             // Store a secret — this forces DEK creation
             provider.store(new SecretReference(TENANT_ID, KEY_NAME),
@@ -650,7 +652,7 @@ class VaultSecretProviderBranchTest {
             assertNotNull(generatedDek.getIv());
 
             // Verify the secret was also stored
-            verify(persistence).upsertSecret(any(EncryptedSecret.class));
+            verify(persistence).insertSecretIfAbsent(any(EncryptedSecret.class));
         }
     }
 

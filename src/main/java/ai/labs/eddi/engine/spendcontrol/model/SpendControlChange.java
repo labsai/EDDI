@@ -100,6 +100,22 @@ public record SpendControlChange(String id, Kind kind, Status status, String ten
                 reason, proposedBy, channel, proposedAtMillis, expiresAtMillis, by, atMillis, note, outcomeText, contentHash);
     }
 
+    /**
+     * The same change naming {@code pseudonym} wherever it named {@code person},
+     * without the reason or note that person wrote.
+     */
+    public SpendControlChange withoutPerson(String person, String pseudonym) {
+        boolean proposer = person.equals(proposedBy);
+        boolean decider = person.equals(decidedBy);
+        ModelPriceCatalog catalog = proposedCatalog != null && person.equals(proposedCatalog.updatedBy())
+                ? new ModelPriceCatalog(proposedCatalog.revision(), proposedCatalog.unpricedPolicy(), proposedCatalog.updatedAt(), pseudonym,
+                        proposedCatalog.entries())
+                : proposedCatalog;
+        return new SpendControlChange(id, kind, status, tenantId, baseRevision, baseQuota, catalog, proposedQuota, changes, loosening,
+                proposer ? null : reason, proposer ? pseudonym : proposedBy, channel, proposedAtMillis, expiresAtMillis,
+                decider ? pseudonym : decidedBy, decidedAtMillis, decider ? null : decisionNote, outcome, contentHash);
+    }
+
     /** Whether it is pending and past its expiry. */
     public boolean expiredAt(long nowMillis) {
         return status == Status.PENDING && nowMillis >= expiresAtMillis;

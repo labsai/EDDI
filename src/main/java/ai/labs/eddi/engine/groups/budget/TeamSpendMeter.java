@@ -71,7 +71,7 @@ public class TeamSpendMeter {
      */
     public void beginLeg(GroupConversation gc, AgentGroupConfiguration config) {
         try {
-            if (gc == null || gc.getDepth() != 0) {
+            if (gc == null || !gc.chargesTeamBudget()) {
                 return;
             }
             TeamBudgetConfig budget = config == null ? null : config.getTeamBudget();
@@ -129,7 +129,7 @@ public class TeamSpendMeter {
      */
     public void charge(GroupConversation gc) {
         try {
-            if (!meteringEnabled || gc == null || gc.getDepth() != 0 || gc.getGroupId() == null) {
+            if (!meteringEnabled || gc == null || !gc.chargesTeamBudget() || gc.getGroupId() == null) {
                 return;
             }
             // Only a group that configures a teamBudget has a state (beginLeg creates it).

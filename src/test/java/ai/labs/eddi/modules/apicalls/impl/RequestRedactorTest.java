@@ -64,6 +64,21 @@ class RequestRedactorTest {
             assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("X-Api-Key", KEY));
         }
 
+        /**
+         * The runtime path lacked the "ends in key" rule config reads and exports
+         * apply, so a literal shapeless key under these names was stored in memory in
+         * full.
+         */
+        @Test
+        void aHeaderWhoseNameEndsInKeyIsRedacted() {
+            String shapeless = "fixturefixturefixturefixture";
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("Ocp-Apim-Subscription-Key", shapeless));
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("X-Functions-Key", shapeless));
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("DD-APPLICATION-KEY", shapeless));
+            assertEquals(RequestRedactor.REDACTED, redactor.redactHeaderValue("Cookie", "session=abc"));
+            assertEquals("order-42", redactor.redactHeaderValue("Idempotency-Key", "order-42"), "not a credential, stays visible");
+        }
+
         @Test
         void aSecretUnderAnUnconventionalHeaderNameIsStillRedacted() {
             // The gap this closes. "x-client-auth" contains none of the sensitive
@@ -179,6 +194,17 @@ class RequestRedactorTest {
                 redactor.redactRequestMap(map);
                 assertEquals(uri, map.get(IRequest.KEY_URI), "host '" + host + "' must stay legible");
             }
+        }
+
+        @Test
+        void theRecordedBodyMasksEveryNameWithACredentialWord() {
+            String body = "{\"tokenAddress\":\"0xfixture-address-1\"}";
+            var map = new HashMap<String, Object>();
+            map.put(IRequest.KEY_BODY, body);
+            redactor.redactRequestMap(map);
+            assertEquals("{\"tokenAddress\":\"<REDACTED>\"}", map.get(IRequest.KEY_BODY));
+            // The preview an approver decides on shows it.
+            assertEquals(body, ResolvedRequest.of("POST", "https://x/y", Map.of(), Map.of(), body, true).body());
         }
 
         @Test

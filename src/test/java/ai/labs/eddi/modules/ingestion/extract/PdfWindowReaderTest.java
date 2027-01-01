@@ -367,6 +367,17 @@ class PdfWindowReaderTest {
     }
 
     @Test
+    @DisplayName("a file with an owner password only: no password is asked for, and its text is not promised, since a large file has none")
+    void ownerPasswordOnly() {
+        Path pdf = PdfFixtures.writeTo(dir.resolve("protected.pdf"), PdfFixtures.ownerProtected(PdfFixtures.plain(1), ""));
+
+        var refused = assertThrows(UnreadableDocumentException.class,
+                () -> reader.withWindow(pdf, 1, 1, (document, window) -> text(document, window)));
+        assertEquals(PdfWindowReader.PROTECTED_WINDOWS, refused.getMessage());
+        assertTrue(refused.getMessage().contains("Only a file small enough"), refused.getMessage());
+    }
+
+    @Test
     @DisplayName("a file that is not a PDF is refused, and its handle released")
     void notAPdf() throws IOException {
         Path file = Files.writeString(dir.resolve("notes.pdf"), "just some text", StandardCharsets.US_ASCII);

@@ -101,6 +101,12 @@ Snippets are cached in a Caffeine cache with a **5-minute TTL**. This means:
 - The 5-minute TTL is the fallback for changes made outside the REST API (a direct database write, or another node)
 - Cache hit/miss metrics are exposed at `/q/metrics` as `eddi.snippets.cache.hits` and `eddi.snippets.cache.misses`
 
+### Agents Approved for a Personal Knowledge Base
+
+A change of a snippet takes back the approval of every agent that names it, for every
+[personal knowledge base](rag.md#approving-an-agent-for-a-personal-knowledge-base), until its owner approves the agent
+again. Until then the agent answers without that knowledge base and says so.
+
 ### Name Validation
 
 Snippet names **must** match the pattern `[a-z0-9_]+`:
@@ -161,6 +167,10 @@ Create and update answer `400` when `name` violates the `[a-z0-9_]+` pattern.
 | `filter` | `""` | Filter by name (substring match) |
 | `index` | `0` | Pagination offset |
 | `limit` | `20` | Max results |
+
+### Over MCP
+
+The same operations are MCP tools for the same two roles: `list_prompt_snippets`, `read_prompt_snippet`, `create_prompt_snippet`, `update_prompt_snippet` and `delete_prompt_snippet`. They call these endpoints, so validation, access checks and cache invalidation are the same. See [MCP Server → Prompt Snippet Tools](mcp-server.md#prompt-snippet-tools-5).
 
 ---
 

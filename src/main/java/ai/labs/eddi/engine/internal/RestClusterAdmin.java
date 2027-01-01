@@ -74,6 +74,10 @@ public class RestClusterAdmin implements IRestClusterAdmin {
     });
     private volatile Sse pingSse;
 
+    /** Writes a stream's response head on the request thread. */
+    @Inject
+    SseResponseHead responseHead = SseResponseHead.NONE;
+
     @Inject
     public RestClusterAdmin(ClusterAdminService service, ClusterActivityLog activity, SecurityIdentity identity) {
         this.service = service;
@@ -127,6 +131,9 @@ public class RestClusterAdmin implements IRestClusterAdmin {
         boolean admin = isAdmin();
         Consumer<ActivityEvent> listener = event -> send(sink, sse.newEventBuilder().name("activity").mediaType(MediaType.APPLICATION_JSON_TYPE)
                 .data(ActivityEvent.class, forCaller(event, admin)).build());
+        // This request thread writes the response head, before an activity record or
+        // the pinger can reach the sink from another thread.
+        responseHead.open(sink, sse);
         if (!activity.addListener(listener, admin)) {
             closeAfter(sink.send(sse.newEventBuilder().name("busy").data("too many subscribers on this node").build()), sink, "busy");
             return;

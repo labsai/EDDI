@@ -4,11 +4,13 @@
  */
 package ai.labs.eddi.engine.documents.library;
 
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.LibraryMeta;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
@@ -20,13 +22,19 @@ import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import ai.labs.eddi.engine.security.spaces.SpaceTenants;
 import ai.labs.eddi.engine.security.spaces.Subjects;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import org.junit.jupiter.api.function.Executable;
+import java.text.Normalizer.Form;
+import java.text.Normalizer;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -88,6 +96,47 @@ class DocumentLibraryServiceTest {
     private double refused(Reason reason) {
         var counter = meters.find(DocumentLibraryService.METER_REFUSED).tag("reason", reason.tag()).counter();
         return counter == null ? 0 : counter.count();
+    }
+
+    @Test
+    @DisplayName("a conversation whose stored mark says an A2A peer reached it saves nothing, whatever the turn's memory says")
+    void storedPeerMarkRefusesTheSave() throws Exception {
+        var conversations = mock(IConversationMemoryStore.class);
+        when(conversations.isA2aPeer(CONV)).thenReturn(true);
+        service.useConversationStore(conversations);
+
+        var refusal = assertThrows(DocumentLibraryService.LibraryRefusal.class,
+                () -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
+
+        assertTrue(refusal.getMessage().contains("A2A peer"), refusal.getMessage());
+        verify(store, never()).promote(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a mark stored after the turn started refuses listing, opening and removing too")
+    void storedPeerMarkRefusesTheReads() {
+        var conversations = mock(IConversationMemoryStore.class);
+        when(conversations.isA2aPeer(CONV)).thenReturn(true);
+        service.useConversationStore(conversations);
+
+        for (Executable read : List.<Executable>of(() -> service.list(caller(AGENT, CONV), null, null, 10),
+                () -> service.open(caller(AGENT, CONV), "mine/annual-report", Set.of()),
+                () -> service.remove(caller(AGENT, CONV), "mine/annual-report"))) {
+            var refusal = assertThrows(DocumentLibraryService.LibraryRefusal.class, read);
+            assertTrue(refusal.getMessage().contains("A2A peer"), refusal.getMessage());
+        }
+        verify(store, never()).listByOwner(anyString(), any(), anyBoolean(), anyInt(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a mark that cannot be read saves nothing")
+    void unreadablePeerMarkRefusesTheSave() {
+        var conversations = mock(IConversationMemoryStore.class);
+        when(conversations.isA2aPeer(CONV)).thenThrow(new IllegalStateException("down"));
+        service.useConversationStore(conversations);
+
+        assertThrows(DocumentLibraryService.LibraryRefusal.class,
+                () -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
     }
 
     @Nested
@@ -205,6 +254,16 @@ class DocumentLibraryServiceTest {
         }
 
         @Test
+        @DisplayName("WP-5a.4: the retention the agent's settings give is stored on the document")
+        void savesRetention() throws Exception {
+            LibraryEntry saved = service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf", true, null, 7);
+            assertEquals(7, saved.retentionDays());
+            assertEquals(7, store.getLibraryEntry(alice.ownerKey(), REPORT).orElseThrow().retentionDays());
+            LibraryEntry unlimited = service.save(caller(AGENT, CONV), MINUTES, Set.of(), null, null, "minutes.txt", true, null, 0);
+            assertEquals(0, unlimited.retentionDays());
+        }
+
+        @Test
         @DisplayName("global scope has no agent; a given title is kept and slugged, collisions get a suffix")
         void savesGlobalWithTitle() throws Exception {
             LibraryEntry first = service.save(caller(AGENT, CONV), REPORT, Set.of(), Scope.GLOBAL, "Board pack", "annual-report.pdf");
@@ -249,7 +308,8 @@ class DocumentLibraryServiceTest {
             assertDoesNotThrow(() -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
             var e = assertThrows(LibraryRefusal.class, () -> service.save(caller(AGENT, CONV), MINUTES, Set.of(), null, null, "m"));
             assertEquals(Reason.LIBRARY_FULL, e.reason());
-            assertEquals("The library is full: 1 of 1 documents. Remove a document first.", e.getMessage());
+            assertEquals("The library is full: 1 of 1 documents. A removed document counts until it is purged, after the grace period.",
+                    e.getMessage());
         }
 
         @Test
@@ -280,6 +340,58 @@ class DocumentLibraryServiceTest {
             for (String name : List.of("mine/annual-report", "annual-report", "ANNUAL REPORT", "annual-report.pdf")) {
                 assertEquals(REPORT, service.resolve(caller(AGENT, CONV), name).storageRef(), name);
             }
+        }
+
+        @Test
+        @DisplayName("a title or file name is found whichever way Unicode writes it")
+        void otherUnicodeSpelling() throws Exception {
+            String composed = "Prüfbericht é";
+            String decomposed = Normalizer.normalize(composed, Form.NFD);
+            store.put("6560a1b2c3d4e5f6a7b8c9d4", decomposed + ".pdf", "application/pdf", 10, CONV);
+            service.save(caller(AGENT, CONV), "6560a1b2c3d4e5f6a7b8c9d4", Set.of(), Scope.GLOBAL, decomposed, decomposed + ".pdf");
+            for (String name : List.of(composed, decomposed, composed.toUpperCase(Locale.ROOT), composed + ".pdf")) {
+                assertEquals("6560a1b2c3d4e5f6a7b8c9d4", service.resolve(caller(AGENT, CONV), name).storageRef(), name);
+                assertEquals(1, service.list(caller(AGENT, CONV), name, null, 10).matched(), name);
+            }
+        }
+
+        @Test
+        @DisplayName("two titles that differ only in how the accent is written, or in case: the one typed is found, a third spelling is ambiguous")
+        void exactTitleFirst() throws Exception {
+            String composed = "Pr\u00fcfplan";
+            String decomposed = Normalizer.normalize(composed, Form.NFD);
+            String upper = composed.toUpperCase(Locale.ROOT);
+            List<Map.Entry<String, String>> refs = List.of(Map.entry(composed, "6560a1b2c3d4e5f6a7b8c9d4"),
+                    Map.entry(decomposed, "6560a1b2c3d4e5f6a7b8c9d5"), Map.entry(upper, "6560a1b2c3d4e5f6a7b8c9d6"));
+            for (var entry : refs) {
+                store.put(entry.getValue(), entry.getValue() + ".pdf", "application/pdf", 10, CONV);
+                service.save(caller(AGENT, CONV), entry.getValue(), Set.of(), Scope.GLOBAL, entry.getKey(), "slug" + entry.getValue());
+            }
+            for (var entry : refs) {
+                assertEquals(entry.getValue(), service.resolve(caller(AGENT, CONV), entry.getKey()).storageRef(), entry.getKey());
+            }
+            var e = assertThrows(LibraryRefusal.class, () -> service.resolve(caller(AGENT, CONV), composed.toLowerCase(Locale.ROOT)));
+            assertEquals(Reason.AMBIGUOUS, e.reason());
+        }
+
+        @Test
+        @DisplayName("the same in a team's library")
+        void exactTeamTitleFirst() throws Exception {
+            TeamSpace team = TeamSpace.parse("team:engineering").orElseThrow();
+            String composed = "Pr\u00fcfplan";
+            List<Map.Entry<String, String>> refs = List.of(Map.entry(composed, "6560a1b2c3d4e5f6a7b8c9d4"),
+                    Map.entry(Normalizer.normalize(composed, Form.NFD), "6560a1b2c3d4e5f6a7b8c9d5"),
+                    Map.entry(composed.toUpperCase(Locale.ROOT), "6560a1b2c3d4e5f6a7b8c9d6"));
+            for (var entry : refs) {
+                store.put(entry.getValue(), entry.getValue() + ".pdf", "application/pdf", 10, CONV);
+                store.promote(entry.getValue(), CONV, new OwnerRef(OwnerScope.TEAM, team.ownerKey(), "alice"),
+                        new LibraryMeta(entry.getKey(), "slug-" + entry.getValue(), null, null));
+            }
+            for (var entry : refs) {
+                assertEquals(entry.getValue(), service.resolveTeam(caller(AGENT, CONV), team, entry.getKey()).storageRef(), entry.getKey());
+            }
+            var e = assertThrows(LibraryRefusal.class, () -> service.resolveTeam(caller(AGENT, CONV), team, composed.toLowerCase(Locale.ROOT)));
+            assertEquals(Reason.AMBIGUOUS, e.reason());
         }
 
         @Test
@@ -360,7 +472,7 @@ class DocumentLibraryServiceTest {
             var e = assertThrows(LibraryRefusal.class, () -> service.open(caller(AGENT, CONV_2), "mine/annual-report", Set.of(REPORT)));
             assertEquals(Reason.WITHHELD, e.reason());
             assertFalse(store.isGranted(REPORT, CONV_2));
-            verify(store, never()).grantAccess(anyString(), anyString());
+            verify(store, never()).grantAccessIfOwnedBy(anyString(), anyString(), anyString());
         }
 
         @Test

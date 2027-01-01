@@ -14,6 +14,7 @@ import {
 // Side-effect import: without it @monaco-editor/react falls back to the jsDelivr CDN.
 import "@eddi/app-kit/lib/monaco-setup";
 import Editor from "@monaco-editor/react";
+import { EditorSection } from "@eddi/app-kit/components/editors/editor-section";
 import { PropertyValueField } from "@eddi/app-kit/components/editors/property-value-field";
 
 // ─── Types matching PropertySetterConfiguration backend model ────────────────
@@ -67,6 +68,8 @@ export interface SetOnActions {
 
 export interface PropertySetterConfig {
   setOnActions: SetOnActions[];
+  /** Honour `properties*` context entries a client sends, applied after `setOnActions`. Server default false. */
+  acceptClientProperties?: boolean;
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -394,6 +397,42 @@ export function PropertySetterEditor({ data, onChange, readOnly }: PropertySette
             readOnly={readOnly} />
         ))}
       </div>
+
+      <EditorSection
+        label={t("propertySetterEditor.advanced", "Advanced")}
+        defaultOpen={data.acceptClientProperties === true}
+        toggleTestId="propertysetter-advanced"
+      >
+        <label className="flex items-start gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={data.acceptClientProperties === true}
+            onChange={(e) => onChange({ ...data, acceptClientProperties: e.target.checked })}
+            disabled={readOnly}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-primary"
+            data-testid="accept-client-properties"
+          />
+          <span>
+            <span className="font-medium text-foreground/80">
+              {t("propertySetterEditor.acceptClientProperties", "Let callers set properties")}
+            </span>
+            <span className="block text-[11px] text-muted-foreground">
+              {t(
+                "propertySetterEditor.acceptClientPropertiesHint",
+                "A client may then send properties with its message, and they replace the values set above. Off by default: such properties are ignored.",
+              )}
+            </span>
+          </span>
+        </label>
+        {data.acceptClientProperties === true && (
+          <p className="text-xs text-warn-700 dark:text-warn-400" role="status" data-testid="accept-client-properties-warning">
+            {t(
+              "propertySetterEditor.acceptClientPropertiesWarning",
+              "Only turn this on when you trust every caller of the agent: a caller can overwrite any property, for example a user's role.",
+            )}
+          </p>
+        )}
+      </EditorSection>
     </div>
   );
 }

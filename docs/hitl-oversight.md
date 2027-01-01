@@ -17,6 +17,9 @@ approval categories it reads.
 
 ## Configuration
 
+In the Manager, open the agent and then **Review and oversight**. The form covers every field below, offers the tool
+calls the agent already gates as categories, and refuses what a save would refuse.
+
 Everything lives in the **agent's** `hitlConfig.oversight` — never in an LLM task, so an `llmstore` write can never touch
 it, and the self-ungating guard protects it like the rest of `hitlConfig`. Absent, nothing is sampled, nothing is
 recommended or suspended; decisions are still counted for analytics.
@@ -128,7 +131,7 @@ PATCH /hitl/samples/{id}
 `FLAGGED` needs a reason code from the agent's vocabulary (400 `UNKNOWN_REASON_CODE`); the reviewer is always the
 caller; a sample reviewed, expired or changed since it was read answers 409 `SAMPLE_ALREADY_REVIEWED`. There is no bulk
 verdict on purpose — approving many samples in one click is the rubber-stamping the queue exists to prevent. The
-**Manager → Oversight** page is the review UI. Expired samples are shown, not hidden: a rising expiry share means the
+**Manager → Approvals → Oversight** page is the review UI. Expired samples are shown, not hidden: a rising expiry share means the
 deployment's oversight capacity is short.
 
 ## Earned autonomy
@@ -184,8 +187,14 @@ A suspension:
 - always **waits for a human** — the overlay adds a `WAIT_INDEFINITELY` friction rule for the pattern, and an
   overlapping `AUTO_APPROVE` rule waits instead; a suspension never auto-executes;
 - resets the evidence and starts the cooldown;
-- opens a `REVERT` recommendation ("make permanent"): applying it writes the gate back into configuration and clears
-  the suspension;
+- opens a `REVERT` recommendation ("make permanent"): applying it writes the gate back into configuration as a new agent
+  version. The suspension stays active for conversations on **older** versions, which have no gate of their own, and adds
+  nothing from the new version on (`suspension.permanentFromVersion`). Deploy the new version; once no conversation runs
+  on an older one, lift the suspension. The category's tier and evaluation follow the newest version again. Suspending the
+  category again covers every version.
+  When upgrading to the release that introduced this, update all nodes before anybody presses "Make permanent": a node
+  of the older release lifts the suspension at once. After such a press, or after a rollback, check the Oversight page and
+  suspend the category again if older versions are still in use;
 - **never expires**. `POST …/lift {note}` (administrators, or editors with `EDIT`; never approvers) lifts it and writes `autonomy.suspension.lifted`.
 
 Each node caches an agent's suspensions for `eddi.hitl.autonomy.suspension-cache-ttl` (default 15 s) and drops its own

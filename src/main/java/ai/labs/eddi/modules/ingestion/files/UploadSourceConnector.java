@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.files;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
@@ -22,6 +23,7 @@ import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.IngestedFileStore
 import org.jboss.logging.Logger;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.StoredFile;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.modules.ingestion.media.MediaTypes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -171,6 +173,11 @@ public class UploadSourceConnector implements SourceConnector {
         }
         if (file.mimeType() != null) {
             hints.put(HINT_MIME_TYPE, file.mimeType());
+            MediaModality modality = MediaTypes.modalityOf(file.mimeType());
+            if (modality != null) {
+                hints.put(WorkItem.HINT_MEDIA, modality.id());
+                hints.put(WorkItem.HINT_MEDIA_BYTES, String.valueOf(file.sizeBytes()));
+            }
         }
         return hints;
     }

@@ -1,0 +1,3 @@
+Knows the documents block's AUTO_EXPAND structure mode, `unitForm` (AUTO or BLOCKS) and
+`images.*` options (EMBEDDED figures, the extractDocumentImages tool), and which keys this
+version accepts.

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.health.model.HealthDeletedRows;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.annotation.PreDestroy;
@@ -248,6 +249,10 @@ public class HealthDirtyDays {
     /** Writes the noted pairs to the store. */
     @Scheduled(every = "5s", delayed = "5s", identity = "health-dirty-flush", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     public void flush() {
+        OrgJobs.run("job:HealthDirtyDays.flush", () -> flushBound());
+    }
+
+    private void flushBound() {
         for (String agentId : List.copyOf(pending.keySet())) {
             // Taken out under the key's lock: no note can add to this set any more.
             Set<LocalDate> set = pending.remove(agentId);

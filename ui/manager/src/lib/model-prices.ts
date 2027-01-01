@@ -1,4 +1,9 @@
-import type { ModelPriceCatalog, ModelPriceEntry } from "@eddi/app-kit/lib/api/model-prices";
+import {
+  UNPRICED_POLICIES,
+  type ModelPriceCatalog,
+  type ModelPriceEntry,
+  type UnpricedPolicy,
+} from "@eddi/app-kit/lib/api/model-prices";
 
 /**
  * Client-side mirror of ModelPriceCatalogValidator — the server is the
@@ -131,8 +136,25 @@ export function mergeReference(current: readonly ModelPriceEntry[], reference: r
   return { entries, added, changed, unchanged };
 }
 
-/** Parses an imported catalog file; throws on anything that is not one. */
-export function parseCatalogImport(text: string): Pick<ModelPriceCatalog, "unpricedPolicy" | "entries"> {
+/** An import whose `unpricedPolicy` is none of the known ones; `policy` is what the file says. */
+export class UnknownUnpricedPolicyError extends Error {
+  constructor(readonly policy: string) {
+    super(`unknown unpricedPolicy: ${policy}`);
+    this.name = "UnknownUnpricedPolicyError";
+  }
+}
+
+/** Whether `next` lets more unpriced calls run than `current` does. */
+export function loosensPolicy(current: UnpricedPolicy, next: UnpricedPolicy): boolean {
+  return UNPRICED_POLICIES.indexOf(next) < UNPRICED_POLICIES.indexOf(current);
+}
+
+/**
+ * Parses an imported catalog file; throws on anything that is not one.
+ * `unpricedPolicy` is there only when the file states it: a file with prices
+ * alone says nothing about the policy, so the caller keeps the one it has.
+ */
+export function parseCatalogImport(text: string): Pick<ModelPriceCatalog, "entries"> & { unpricedPolicy?: UnpricedPolicy } {
   const parsed = JSON.parse(text) as Partial<ModelPriceCatalog> | null;
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.entries)) {
     throw new Error("not a price catalog");
@@ -143,5 +165,9 @@ export function parseCatalogImport(text: string): Pick<ModelPriceCatalog, "unpri
   if (!wellFormed) {
     throw new Error("not a price catalog");
   }
-  return { unpricedPolicy: parsed.unpricedPolicy ?? "ALLOW", entries: parsed.entries };
+  if (parsed.unpricedPolicy == null) return { entries: parsed.entries };
+  if (!UNPRICED_POLICIES.includes(parsed.unpricedPolicy)) {
+    throw new UnknownUnpricedPolicyError(String(parsed.unpricedPolicy));
+  }
+  return { unpricedPolicy: parsed.unpricedPolicy, entries: parsed.entries };
 }

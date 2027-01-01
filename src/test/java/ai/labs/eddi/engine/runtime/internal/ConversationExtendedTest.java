@@ -212,6 +212,7 @@ class ConversationExtendedTest {
             verify(currentStep).removeData("quickReplies");
             verify(currentStep).resetConversationOutput("output");
             verify(currentStep).resetConversationOutput("quickReplies");
+            verify(currentStep).removeConversationOutput("hitl:narration");
         }
 
         /**

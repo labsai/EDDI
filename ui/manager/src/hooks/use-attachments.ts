@@ -3,6 +3,7 @@ import {
   listAttachments,
   deleteAttachment,
   deleteAllAttachments,
+  getDocumentStatus,
   type AttachmentMeta,
 } from "@eddi/app-kit/lib/api/attachments";
 
@@ -34,6 +35,24 @@ export function useConversationAttachments(conversationId: string | undefined) {
         };
       });
     },
+  });
+}
+
+/**
+ * Where the background reading of one stored PDF stands. The attachment list
+ * does not say, so this is one request per PDF; the server answers for a PDF
+ * only and refuses any other file. An answer that fails is not worth a second
+ * try or a message: the row then just shows no reading state.
+ */
+export function useDocumentReading(conversationId: string, storageRef: string) {
+  return useQuery({
+    queryKey: ["document-reading", conversationId, storageRef] as const,
+    queryFn: () => getDocumentStatus(conversationId, storageRef),
+    staleTime: 0,
+    retry: false,
+    // One request per PDF: a document still being read is followed by its note.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }
 

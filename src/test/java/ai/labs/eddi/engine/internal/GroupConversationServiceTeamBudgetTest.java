@@ -250,6 +250,46 @@ class GroupConversationServiceTeamBudgetTest {
     }
 
     @Test
+    @DisplayName("a delegated discussion of an exhausted team is refused before a conversation is created")
+    void delegatedDiscussion_exhaustedTeamIsRefused() throws Exception {
+        config(10.0, null, protocol(null, null));
+        budgetStore.addSpend(GROUP_ID, MONTH, 10.0, Instant.parse("2027-12-01T00:00:00Z"));
+
+        var e = assertThrows(TeamBudgetRefusedException.class,
+                () -> service.discussDelegated(GROUP_ID, "Q?", USER_ID, 1, null, null, null));
+
+        assertEquals("exhausted", e.reason());
+        verify(conversationStore, never()).create(any());
+        verifyNoInteractions(conversationService);
+    }
+
+    @Test
+    @DisplayName("a delegated discussion runs under the team ceiling")
+    void delegatedDiscussion_teamCeilingBinds() throws Exception {
+        config(1.0, CostPolicy.SYNTHESIZE_NOW, protocol(null, null));
+        stubAgentSayCosting(2.0);
+
+        GroupConversation gc = service.discussDelegated(GROUP_ID, "Q?", USER_ID, 1, null, null, null);
+
+        assertTrue(gc.isDelegated());
+        assertNotNull(gc.getTeamBudgetState(), "the team ceiling is set for a delegated discussion");
+        assertTrue(gc.getTranscript().stream().anyMatch(e -> e.errorReason() != null && e.errorReason().startsWith("Team budget reached (2026-11)")),
+                "the team ceiling cut the discussion");
+    }
+
+    @Test
+    @DisplayName("a delegated discussion's spend is charged to the target team")
+    void delegatedDiscussion_isCharged() throws Exception {
+        config(100.0, null, protocol(null, null));
+        stubAgentSayCosting(2.0);
+
+        GroupConversation gc = service.discussDelegated(GROUP_ID, "Q?", USER_ID, 1, null, null, null);
+
+        assertTrue(gc.getTotalCost() > 0.0);
+        assertEquals(gc.getTotalCost(), teamSpent(), 1e-9, "everything the delegated discussion spent is charged to its team");
+    }
+
+    @Test
     @DisplayName("a continuation of an existing root discussion is gated, a resume is not")
     void continueIsGated() throws Exception {
         config(10.0, null, protocol(null, null));

@@ -256,7 +256,7 @@ class JetStreamEventBusTest {
         when(connections.requireConnected()).thenReturn(connection);
         bus.publishTransient(ClusterEvent.USER_EVENT, Map.of("k", "v"));
         ArgumentCaptor<String> subject = ArgumentCaptor.forClass(String.class);
-        verify(connection).publish(subject.capture(), any(byte[].class));
+        verify(connection).publish(subject.capture(), (Headers) any(), any(byte[].class));
         assertTrue(subject.getValue().endsWith(".tevt." + ClusterEvent.USER_EVENT), subject.getValue());
         assertFalse(subject.getValue().contains(".evt."), "outside the event stream's subjects");
         verify(jetStream, never()).publishAsync(anyString(), any(byte[].class));

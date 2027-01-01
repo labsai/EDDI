@@ -17,6 +17,7 @@ import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.configs.migration.model.MigrationLog;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import org.junit.jupiter.api.*;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -561,5 +562,19 @@ class ChannelConnectorMigrationTest {
 
         verify(deploymentStore).readDeploymentInfos(deployed);
         verify(migrationLogStore).createMigrationLog(argThat(log -> MIGRATION_KEY.equals(log.getName())));
+    }
+
+    @Test
+    @DisplayName("a legacy connector of an unregistered type is warned about, naming the type; a registered one is not")
+    void unregisteredLegacyTypeIsWarnedAbout() {
+        var registry = ChannelTypeRegistry.builtIns();
+
+        String warning = ChannelConnectorMigration.unregisteredTypeWarning(registry, "eddi://ai.labs.channel.slack", "C0UPGLEGACY");
+
+        assertNotNull(warning);
+        assertTrue(warning.contains("'eddi://ai.labs.channel.slack'"), warning);
+        assertTrue(warning.contains("C0UPGLEGACY"), warning);
+        assertTrue(warning.contains("slack"), warning);
+        assertNull(ChannelConnectorMigration.unregisteredTypeWarning(registry, "slack", "C1"));
     }
 }

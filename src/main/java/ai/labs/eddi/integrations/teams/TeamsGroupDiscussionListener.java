@@ -37,7 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * subjects) is escaped with {@link TeamsMarkdown}; the members' own answers are
  * posted as they are, like any agent answer.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 public class TeamsGroupDiscussionListener implements GroupDiscussionEventListener {
 

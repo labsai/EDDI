@@ -5,6 +5,9 @@
 package ai.labs.eddi.integrations.teams;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupStartEvent;
@@ -43,7 +46,7 @@ class TeamsGroupDiscussionsTest {
     void setUp() {
         groupService = mock(IGroupConversationService.class);
         connector = mock(TeamsConnectorClient.class);
-        discussions = new TeamsGroupDiscussions(groupService, connector, TeamsMetrics.none());
+        discussions = new TeamsGroupDiscussions(groupService, mock(IAgentGroupStore.class), connector, TeamsMetrics.none());
         integration = new ChannelIntegrationConfiguration();
         integration.setName("general");
     }
@@ -87,5 +90,23 @@ class TeamsGroupDiscussionsTest {
         assertTrue(input.contains("Peer feedback you received:\nFrom Bob: no"));
         assertTrue(input.endsWith("User follow-up question: why?"));
         assertFalse(TeamsGroupDiscussions.followUpInput(new AgentContext("a", "Alice", "y", "", "q", "gc"), "m").contains("Peer feedback"));
+    }
+
+    @Test
+    @DisplayName("membership comes from the stored group; a group that is gone or cannot be read has no members")
+    void isMember() throws Exception {
+        IAgentGroupStore store = mock(IAgentGroupStore.class);
+        var stored = new TeamsGroupDiscussions(groupService, store, connector, TeamsMetrics.none());
+        IResourceStore.IResourceId id = mock(IResourceStore.IResourceId.class);
+        when(id.getVersion()).thenReturn(3);
+        when(store.getCurrentResourceId("group-1")).thenReturn(id);
+        var group = new AgentGroupConfiguration();
+        group.setMembers(List.of(new AgentGroupConfiguration.GroupMember("a", "Alice", 1, null, AgentGroupConfiguration.MemberType.AGENT)));
+        when(store.read("group-1", 3)).thenReturn(group);
+        when(store.getCurrentResourceId("broken")).thenThrow(new IllegalStateException("database down"));
+        assertTrue(stored.isMember("group-1", "a"));
+        assertFalse(stored.isMember("group-1", "b"));
+        assertFalse(stored.isMember("gone", "a"));
+        assertFalse(stored.isMember("broken", "a"));
     }
 }

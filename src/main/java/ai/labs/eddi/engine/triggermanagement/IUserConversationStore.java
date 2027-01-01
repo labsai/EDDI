@@ -16,10 +16,10 @@ public interface IUserConversationStore {
 
     /**
      * {@link #readUserConversation}, read where a write that just committed is
-     * certain to be visible. The MongoDB client reads from the nearest member, and
-     * a lagging secondary can answer "no mapping" for one the primary already
-     * holds; the claim path decides on this read whether to end a conversation, so
-     * it reads the primary. The default is the plain read, for a store without
+     * certain to be visible. Named explicitly whatever the client default: a
+     * lagging secondary can answer "no mapping" for one the primary already holds;
+     * the claim path decides on this read whether to end a conversation, so it
+     * reads the primary. The default is the plain read, for a store without
      * replicas.
      */
     default UserConversation readUserConversationFromPrimary(String intent, String userId) throws IResourceStore.ResourceStoreException {

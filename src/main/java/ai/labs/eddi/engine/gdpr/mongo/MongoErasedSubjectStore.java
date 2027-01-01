@@ -31,8 +31,8 @@ import static com.mongodb.client.model.Updates.max;
  * idempotent and two concurrent erasures of one person keep the later time.
  * <p>
  * <b>Read from the primary with majority read concern, written with majority
- * write concern</b>, whatever the client defaults are. The client is built with
- * {@code ReadPreference.nearest()} ({@code PersistenceModule}), and a write's
+ * write concern</b>, whatever the client defaults are. The guarantee does not
+ * rest on the client default ({@code PersistenceModule}): a write's
  * after-append check ({@code ConfigChangeRecorder}) runs right after the
  * erasure may have recorded the person: a lagging secondary would answer "not
  * erased" for a record the erasure has already committed, and the row would

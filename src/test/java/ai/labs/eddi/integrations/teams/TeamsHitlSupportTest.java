@@ -36,11 +36,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -114,7 +116,7 @@ class TeamsHitlSupportTest {
 
     private HitlDecision resumed() throws Exception {
         ArgumentCaptor<HitlDecision> decision = ArgumentCaptor.forClass(HitlDecision.class);
-        verify(conversationService).resumeConversation(eq(SUBJECT), decision.capture(), isNull());
+        verify(conversationService).resumeConversation(eq(SUBJECT), decision.capture(), any());
         return decision.getValue();
     }
 
@@ -125,7 +127,7 @@ class TeamsHitlSupportTest {
         HitlDecision decision = resumed();
         assertEquals(HitlVerdict.APPROVED, decision.getVerdict());
         assertEquals(HitlDecision.pauseIdOf(PAUSED_AT), decision.getPauseId());
-        assertEquals("teams:" + TENANT + ":" + APPROVER, decision.getDecidedBy());
+        assertEquals("teams:" + APP + ":" + TENANT + ":" + APPROVER, decision.getDecidedBy());
         assertEquals(TeamsHitlCards.CONTENT_TYPE, response.get("type"));
         assertTrue(String.valueOf(response.get("value")).contains("Approved by Ann \\*Admin\\*"), String.valueOf(response.get("value")));
     }
@@ -235,7 +237,16 @@ class TeamsHitlSupportTest {
         when(references.find(APP, APPROVALS)).thenReturn(Optional.empty());
         hitl.notifyApprovers(integration, APP, SUBJECT, "agent-1", conversationService.getConversationMemorySnapshot(SUBJECT));
         verify(connector, never()).send(any(), any(), any(), any(), any());
-        verify(records).delete("teams|helpdesk", SUBJECT, ChatHitlNotices.pauseEpochOf(PAUSED_AT));
+        verify(records).deleteCard(eq("teams|helpdesk"), eq(SUBJECT), eq(ChatHitlNotices.pauseEpochOf(PAUSED_AT)), anyString());
+    }
+
+    @Test
+    @DisplayName("a store that fails after the card was recorded drops the record, so a later message posts the card")
+    void referenceStoreFails() throws Exception {
+        when(records.tryRecord(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
+        when(references.find(APP, APPROVALS)).thenThrow(new IllegalStateException("database down"));
+        hitl.notifyApprovers(integration, APP, SUBJECT, "agent-1", conversationService.getConversationMemorySnapshot(SUBJECT));
+        verify(records).deleteCard(eq("teams|helpdesk"), eq(SUBJECT), eq(ChatHitlNotices.pauseEpochOf(PAUSED_AT)), anyString());
     }
 
     @Test
@@ -246,13 +257,13 @@ class TeamsHitlSupportTest {
                 TENANT, "28:" + APP, null, PAUSED_AT)));
         when(connector.send(any(), any(), any(), any(), any())).thenThrow(new TeamsDeliveryException("403"));
         hitl.notifyApprovers(integration, APP, SUBJECT, "agent-1", conversationService.getConversationMemorySnapshot(SUBJECT));
-        verify(records).delete("teams|helpdesk", SUBJECT, ChatHitlNotices.pauseEpochOf(PAUSED_AT));
+        verify(records).deleteCard(eq("teams|helpdesk"), eq(SUBJECT), eq(ChatHitlNotices.pauseEpochOf(PAUSED_AT)), anyString());
     }
 
     @Test
     @DisplayName("a Teams decision is audited with the channel TEAMS")
     void auditChannel() {
-        assertEquals(HitlChannel.TEAMS, HitlChannel.of("teams:" + TENANT + ":" + APPROVER, HitlChannel.MANAGER));
+        assertEquals(HitlChannel.TEAMS, HitlChannel.of("teams:" + APP + ":" + TENANT + ":" + APPROVER, HitlChannel.MANAGER));
     }
 
     @Test
@@ -297,7 +308,7 @@ class TeamsHitlSupportTest {
     @DisplayName("a changed plan and an already resolved pause replace the card and resolve nothing new")
     void planChangedAndAlreadyResolved() throws Exception {
         doThrow(new IConversationService.PlanMismatchException("changed")).when(conversationService)
-                .resumeConversation(eq(SUBJECT), any(), isNull());
+                .resumeConversation(eq(SUBJECT), any(), any());
         var changed = hitl.handleInvoke(APP, invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
         assertEquals(TeamsHitlCards.CONTENT_TYPE, changed.get("type"));
         assertTrue(String.valueOf(changed.get("value")).contains(TeamsHitlSupport.PLAN_CHANGED_DETAIL), String.valueOf(changed.get("value")));
@@ -312,7 +323,7 @@ class TeamsHitlSupportTest {
     @Test
     @DisplayName("a resume refused while the conversation still waits asks for a retry; once it no longer waits the card is resolved")
     void refusedResumeRereadsThePause() throws Exception {
-        doThrow(new IllegalStateException("agent not deployed")).when(conversationService).resumeConversation(eq(SUBJECT), any(), isNull());
+        doThrow(new IllegalStateException("agent not deployed")).when(conversationService).resumeConversation(eq(SUBJECT), any(), any());
         var stillWaiting = hitl.handleInvoke(APP, invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
         assertEquals(TeamsHitlSupport.RETRY, stillWaiting.get("value"));
 
@@ -332,5 +343,43 @@ class TeamsHitlSupportTest {
         assertEquals(TeamsHitlSupport.CARD_NOT_ON_RECORD, response.get("value"));
         verify(conversationService, never()).resumeConversation(anyString(), any(), any());
         assertEquals(TeamsHitlSupport.NOT_THIS_BOT, TeamsHitlSupport.refusalText(ChatHitlNotices.CardVerdict.NOT_BOUND));
+    }
+
+    private IConversationService.ConversationResponseHandler acceptedHandler() throws Exception {
+        hitl.handleInvoke(APP, invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
+        ArgumentCaptor<IConversationService.ConversationResponseHandler> handler = ArgumentCaptor
+                .forClass(IConversationService.ConversationResponseHandler.class);
+        verify(conversationService).resumeConversation(eq(SUBJECT), any(), handler.capture());
+        return handler.getValue();
+    }
+
+    @Test
+    @DisplayName("an accepted decision whose resume is dropped is reported, and its record goes so a new card can follow")
+    void droppedResume() throws Exception {
+        acceptedHandler().onSkipped(null);
+        verify(connector, timeout(5_000)).sendText(eq(integration), eq(SERVICE_URL), eq(APPROVALS), isNull(), contains("Not applied"));
+        verify(records).deleteCard("teams|helpdesk", SUBJECT, HitlDecision.pauseIdOf(PAUSED_AT), "card-1");
+    }
+
+    @Test
+    @DisplayName("a dropped decision whose pause is over, or which now waits for another approval, is not reported as waiting")
+    void droppedResumeOfAFinishedPause() throws Exception {
+        var activity = TeamsActivityHandler.parse(invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
+        hitl.reportDropped(integration, activity, "teams|helpdesk", SUBJECT, "card-1", HitlDecision.pauseIdOf(PAUSED_AT.minusSeconds(60)));
+        var done = new ConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        when(conversationService.getConversationMemorySnapshot(SUBJECT)).thenReturn(done);
+        hitl.reportDropped(integration, activity, "teams|helpdesk", SUBJECT, "card-1", HitlDecision.pauseIdOf(PAUSED_AT));
+        verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(records, never()).deleteCard(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a pause that changed after the card check is shown as resolved")
+    void pauseChangedDuringTheResume() throws Exception {
+        doThrow(new IConversationService.PauseMismatchException("another pause")).when(conversationService)
+                .resumeConversation(eq(SUBJECT), any(), any());
+        var response = hitl.handleInvoke(APP, invoke(TeamsHitlCards.VERB_APPROVE, APPROVER, APPROVALS, Map.of()));
+        assertTrue(String.valueOf(response.get("value")).contains("already resolved"), String.valueOf(response.get("value")));
     }
 }

@@ -13,6 +13,14 @@ import { updateDescriptor } from "@eddi/app-kit/lib/api/descriptors";
  */
 export const OPERATOR_DESCRIPTOR_MARKER = "[eddi-platform-operator]";
 
+/**
+ * The first provisioning revision whose Manager stamped the marker (EDDI 6.6.0;
+ * 6.5.0 provisioned revision 2, and 6.4 recorded none). A registered operator that
+ * records this revision or a later one and has no marker is not one the Manager
+ * set up; one that records an earlier revision never had the marker to lose.
+ */
+export const OPERATOR_MARKER_SINCE_REVISION = 10;
+
 /** What the operator agent's descriptor description is set to. Stored data, not UI text. */
 export const OPERATOR_DESCRIPTOR_DESCRIPTION =
   `Platform Operator — managed from the Manager's Operator screen. ${OPERATOR_DESCRIPTOR_MARKER}`;

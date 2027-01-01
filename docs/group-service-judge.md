@@ -27,10 +27,10 @@ should stop repeating once it has converged.
     "judge": "SERVICE",
     "service": {
       "llmProvider": "openai",
-      "llmModel": "gpt-4o-mini",
+      "llmModel": "gpt-6-luna",
       "parameters": { "apiKey": "${vault:openai-key}" },
-      "inputPricePer1M": 0.15,
-      "outputPricePer1M": 0.60,
+      "inputPricePer1M": 0.10,
+      "outputPricePer1M": 0.50,
       "timeoutMs": 20000
     }
   }
@@ -89,8 +89,8 @@ exactly as for an LLM task. See [Secrets Vault](secrets-vault.md).
   summaries: a spent or unreadable tenant budget, or an unpriced judge model under
   [strict pricing](model-pricing.md#strict-mode), skips the call — the check is `outcome=error`, "not converged",
   and the discussion continues. If the quota store cannot take the charge after the call, the verdict still stands,
-  the ledger keeps the cost, and the amount is carried to the next group system charge (see
-  [Tenant Quotas](tenant-quotas.md)).
+  the ledger keeps the cost, and the charge waits in the outbox until the store takes it (see
+  [Tenant Quotas](tenant-quotas.md#charges-the-store-could-not-take)).
 - The judge **never ends a phase on doubt**. A provider error, a timeout or a reply that is not the expected
   JSON is "not converged", and the phase runs its next repeat. The provider's error text is not copied into the
   transcript; the log names only the exception class.

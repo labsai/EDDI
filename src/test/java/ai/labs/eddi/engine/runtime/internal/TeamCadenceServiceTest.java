@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import java.util.Optional;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskDefinition;
@@ -22,6 +25,8 @@ import ai.labs.eddi.engine.groups.budget.TeamBudgetSnapshot;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.internal.groups.GroupSigningGuard;
 import ai.labs.eddi.engine.internal.groups.GroupSigningGuard.RecordedFeedback;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,9 +37,11 @@ import org.mockito.ArgumentCaptor;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.mockito.Mockito.doAnswer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -139,6 +146,96 @@ class TeamCadenceServiceTest {
         assertFalse(result.isSuccess(), "a forged cadence schedule must fail, so it dead-letters where an operator sees it");
         assertTrue(result.error().contains("not the one registered"), result.error());
         verify(groupConversationService, never()).prepareCadenceDiscussion(any(), any(), any(), any(), any(), any());
+    }
+
+    /** The library space of a run fired for {@code creator}. */
+    private String librarySpaceFor(TeamCadenceService.Creator creator) throws Exception {
+        workspace(cadence(1, null), new TaskItem("Do it", "", 1));
+        var gc = startedGc();
+        var atLaunch = new ArrayList<String>();
+        doAnswer(inv -> atLaunch.add(gc.getCadenceLibrarySpace())).when(prepared).launch();
+        assertTrue(service.processScheduledFire("sched-1", metadata(), creator).isSuccess());
+        assertEquals(1, atLaunch.size(), "a run without a library still runs");
+        return atLaunch.get(0);
+    }
+
+    @Test
+    @DisplayName("a run may read its team's library only for a creator who is an administrator or in the team, set before it runs")
+    void fire_admitsTheRunToTheLibraryByItsCreator() throws Exception {
+        var insider = new TeamCadenceService.Creator(List.of("team:engineering"), false);
+        assertNull(librarySpaceFor(insider), "no team library environment");
+
+        var environment = mock(TeamLibraryEnvironment.class);
+        service.teamLibraryEnvironment = environment;
+        when(environment.cadenceTeam(GROUP_ID)).thenReturn(Optional.empty());
+        assertNull(librarySpaceFor(insider), "the group is filed in no team");
+
+        when(environment.cadenceTeam(GROUP_ID)).thenReturn(TeamSpace.parse("team:engineering"));
+        assertEquals("team:engineering", librarySpaceFor(insider));
+        assertEquals("team:engineering", librarySpaceFor(new TeamCadenceService.Creator(null, true)));
+        assertNull(librarySpaceFor(new TeamCadenceService.Creator(List.of("team:sales"), false)), "in another team");
+        assertNull(librarySpaceFor(new TeamCadenceService.Creator(null, false)), "no record of their teams");
+        assertNull(librarySpaceFor(TeamCadenceService.Creator.unconfirmed(false)), "teams nobody can confirm");
+        assertEquals("team:engineering", librarySpaceFor(TeamCadenceService.Creator.unconfirmed(true)), "an administrator needs no team");
+        assertNull(librarySpaceFor(null), "nobody");
+    }
+
+    /** The gate bound while the discussion of a fire with this metadata is made. */
+    private Map<String, Object> gateOfTheDiscussion(Object storedGate) throws Exception {
+        return gateOfTheDiscussion(storedGate, metadata());
+    }
+
+    private Map<String, Object> gateOfTheDiscussion(Object storedGate, Map<String, Object> scheduleMetadata) throws Exception {
+        workspace(cadence(1, null), new TaskItem("Do it", "", 1));
+        var gc = startedGc();
+        List<Map<String, Object>> bound = new ArrayList<>();
+        when(groupConversationService.prepareCadenceDiscussion(eq(GROUP_ID), anyString(), anyString(), anyList(), any(), any()))
+                .thenAnswer(inv -> {
+                    bound.add(EmailApprovalGate.discussionGate());
+                    return prepared;
+                });
+        Map<String, Object> metadata = new HashMap<>(scheduleMetadata);
+        if (storedGate != null) {
+            metadata.put(EmailApprovalGate.SCHEDULE_METADATA_KEY, storedGate);
+        }
+
+        var result = service.processScheduledFire("sched-1", metadata);
+
+        assertTrue(result.isSuccess(), String.valueOf(result.error()));
+        assertEquals(gc.getId(), result.discussionId());
+        assertEquals(1, bound.size());
+        assertNull(EmailApprovalGate.discussionGate(), "the binding ends with the preparation");
+        return bound.get(0);
+    }
+
+    @Test
+    @DisplayName("the email approval gate a cadence's schedule carries is the gate of its discussion")
+    void fire_handsTheSchedulesEmailGateToTheDiscussion() throws Exception {
+        assertEquals(EmailApprovalGate.failClosedCarried(), gateOfTheDiscussion(EmailApprovalGate.failClosedCarried()));
+    }
+
+    @Test
+    @DisplayName("a gate that cannot be read fails closed")
+    void fire_unreadableEmailGate_failsClosed() throws Exception {
+        assertEquals(EmailApprovalGate.failClosedCarried(), gateOfTheDiscussion("garbage"));
+    }
+
+    @Test
+    @DisplayName("a cadence a mail added before schedules carried a gate fails closed")
+    void fire_mailCadenceWithoutAGate_failsClosed() throws Exception {
+        assertEquals(EmailApprovalGate.failClosedCarried(), gateOfTheDiscussion(null, TurnOrigin.stampMetadata(metadata(), TurnOrigin.EMAIL)));
+    }
+
+    @Test
+    @DisplayName("a cadence a mail added under an explicit none stays ungated")
+    void fire_mailCadenceWithExplicitNone_bindsNone() throws Exception {
+        assertNull(gateOfTheDiscussion(Map.of("policy", "none"), TurnOrigin.stampMetadata(metadata(), TurnOrigin.EMAIL)));
+    }
+
+    @Test
+    @DisplayName("a cadence no mail touched starts an ungated discussion")
+    void fire_withoutEmailGate_bindsNone() throws Exception {
+        assertNull(gateOfTheDiscussion(null));
     }
 
     @Test

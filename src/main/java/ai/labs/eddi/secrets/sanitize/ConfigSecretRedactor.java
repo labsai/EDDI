@@ -29,15 +29,16 @@ import java.util.regex.Pattern;
  * document to a caller who is not an {@code eddi-admin}.
  * <p>
  * <h3>Why it exists</h3> Editors author configurations, but the credentials in
- * them are the administrator's: {@code /secretstore} is admin-only and the
- * Manager never shows a vault value. A store that returns a plaintext literal
- * verbatim undoes that — an editor who could not read the vault reads the key
- * straight out of an LLM, MCP, channel, RAG or httpcalls document instead. The
- * LLM store was the first to redact (L12 of the 2026-10-15 review); the
- * 2026-10-17 review (M1) found the same literal readable in every other kind of
- * document, and in the LLM fields that fix did not reach. One shared walk
- * replaces the per-store patches, so a new credential field in any of them is
- * covered by the same rules rather than by whoever remembers to add it.
+ * them are the administrator's: {@code /secretstore/secrets} is admin-only and
+ * the Manager never shows a vault value. A store that returns a plaintext
+ * literal verbatim undoes that — an editor who could not read the vault reads
+ * the key straight out of an LLM, MCP, channel, RAG or httpcalls document
+ * instead. The LLM store was the first to redact (L12 of the 2026-10-15
+ * review); the 2026-10-17 review (M1) found the same literal readable in every
+ * other kind of document, and in the LLM fields that fix did not reach. One
+ * shared walk replaces the per-store patches, so a new credential field in any
+ * of them is covered by the same rules rather than by whoever remembers to add
+ * it.
  * <p>
  * <h3>What is redacted</h3>
  * <ul>
@@ -494,7 +495,7 @@ public final class ConfigSecretRedactor {
      * scaffolding: a password made of symbols or non-ASCII letters splits into no
      * word, and used to be left in clear for that reason alone.
      */
-    static boolean isLiteral(String value) {
+    public static boolean isLiteral(String value) {
         Matcher references = REFERENCE_OR_TEMPLATE.matcher(value);
         if (!references.find()) {
             return true;
@@ -549,6 +550,27 @@ public final class ConfigSecretRedactor {
         }
         String normalized = normalize(name);
         return UriRedactor.isSensitiveHeaderName(name) || normalized.endsWith("key") || "cookie".equals(normalized);
+    }
+
+    /**
+     * Header names that end in "key" without carrying a credential: their values
+     * are kept visible on the runtime path, where an approver may need to see them.
+     */
+    private static final Set<String> BENIGN_KEY_HEADER_NAMES = Set.of("idempotencykey");
+
+    /**
+     * {@link #isCredentialHeaderName} for the runtime request record — what is
+     * stored in conversation memory and shown to an approver — less the
+     * {@link #BENIGN_KEY_HEADER_NAMES}.
+     * <p>
+     * The runtime path used only {@link UriRedactor#isSensitiveHeaderName}, which
+     * has no "ends in key" rule, so a literal {@code Ocp-Apim-Subscription-Key},
+     * {@code X-Functions-Key} or {@code DD-APPLICATION-KEY} value was stored in
+     * memory in plaintext and returned by the detailed conversation view (m08-2),
+     * while config reads and exports already redacted it.
+     */
+    public static boolean isRuntimeCredentialHeaderName(String name) {
+        return isCredentialHeaderName(name) && !BENIGN_KEY_HEADER_NAMES.contains(normalize(name));
     }
 
     /**

@@ -15,6 +15,7 @@ import { api } from "../../lib/api-client";
 import { clearWorkforcePins } from "../../lib/workforce-pins";
 import { clearWorkforceHandoffs } from "../../lib/workforce-handoffs";
 import { clearWorkforceThreads, principalOf } from "../../lib/workforce-threads-storage";
+import { clearPersonalActivity, setSessionPrincipal } from "../../lib/personal-storage";
 import { emitSignOut } from "../../lib/session-events";
 import { mockRolesOverride } from "../../lib/mock-roles";
 import { realmRolesOf } from "../../lib/roles";
@@ -213,19 +214,20 @@ function KeycloakAuthProvider({
 
           // Load user info from OIDC /userinfo endpoint (has CORS headers).
           // loadUserProfile() uses /account which lacks CORS for cross-origin setups.
+          let signedIn: AuthUser;
           try {
             const info = await keycloak.loadUserInfo() as Record<string, string>;
-            setUser({
+            signedIn = {
               sub: (info.sub ?? (keycloak.tokenParsed?.sub as string | undefined)) || undefined,
               username: info.preferred_username ?? (keycloak.tokenParsed?.preferred_username as string) ?? "",
               firstName: info.given_name ?? (keycloak.tokenParsed?.given_name as string) ?? "",
               lastName: info.family_name ?? (keycloak.tokenParsed?.family_name as string) ?? "",
               email: info.email ?? (keycloak.tokenParsed?.email as string) ?? "",
               fullName: info.name ?? (keycloak.tokenParsed?.name as string) ?? "",
-            });
+            };
           } catch {
             // Fallback to token claims if userinfo request fails
-            setUser({
+            signedIn = {
               sub: (keycloak.tokenParsed?.sub as string | undefined) || undefined,
               username:
                 (keycloak.tokenParsed?.preferred_username as string) ?? "",
@@ -233,8 +235,11 @@ function KeycloakAuthProvider({
               lastName: (keycloak.tokenParsed?.family_name as string) ?? "",
               email: (keycloak.tokenParsed?.email as string) ?? "",
               fullName: (keycloak.tokenParsed?.name as string) ?? "",
-            });
+            };
           }
+          // Before the app renders: what it reads from storage is this person's.
+          setSessionPrincipal(principalOf(signedIn));
+          setUser(signedIn);
 
           // Extract realm roles
           setRoles(realmRolesOf(keycloak.tokenParsed));
@@ -276,6 +281,8 @@ function KeycloakAuthProvider({
     clearWorkforceHandoffs();
     // And the pointers to each advisor's conversation, which name this person's chats.
     clearWorkforceThreads(principalOf(user));
+    // The pages and agents this person opened, and this tab's pointers to their work.
+    clearPersonalActivity();
     // In-memory per-person state (running Workforce threads) goes too.
     emitSignOut();
     // Keycloak 26 only terminates the SSO session when id_token_hint is present.

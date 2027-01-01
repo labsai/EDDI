@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
 import ai.labs.eddi.engine.api.IGroupConversationService;
@@ -29,18 +30,21 @@ import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChatThreadConversations;
 import ai.labs.eddi.integrations.channels.ObserveGate;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
+import ai.labs.eddi.integrations.slack.SlackHitlSupport;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
+import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore.TeamsConversationReference;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
-import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -54,6 +58,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -94,6 +99,7 @@ class TeamsActivityHandlerTest {
     private final List<DocumentDescriptor> descriptors = new ArrayList<>();
     private int nextId;
     private ChannelTargetRouter router;
+    private Supplier<ChannelTargetRouter> routers;
     private ChannelConnectionCredentials credentials;
     private ChatThreadConversations threads;
     private IConversationService conversationService;
@@ -101,6 +107,7 @@ class TeamsActivityHandlerTest {
     private ITeamsConversationReferenceStore references;
     private TeamsActivityHandler handler;
     private TeamsHitlSupport hitl;
+    private TeamsGroupDiscussions discussions;
     private IGroupConversationService groupService;
     private ObserveGate observeGate;
     private ToolCostTracker costs;
@@ -119,8 +126,9 @@ class TeamsActivityHandlerTest {
         when(locks.get(any())).thenAnswer(inv -> lockMap.get(inv.getArgument(0)));
         when(locks.put(any(), any())).thenAnswer(inv -> lockMap.put(inv.getArgument(0), inv.getArgument(1)));
         when(cacheFactory.<String, ChannelTarget>getCache(anyString(), any(Duration.class))).thenReturn(locks);
-        router = new ChannelTargetRouter(channelStore, descriptorStore, agentAdmin, mock(IAgentStore.class), mock(SecretResolver.class), null,
-                cacheFactory, TeamsChannelTypeTest.registry());
+        routers = () -> new ChannelTargetRouter(channelStore, descriptorStore, agentAdmin, mock(IAgentStore.class), mock(SecretResolver.class),
+                null, cacheFactory, TeamsChannelTypeTest.registry());
+        router = routers.get();
 
         credentials = mock(ChannelConnectionCredentials.class);
         when(credentials.checkRequiredIdentity(any(), any())).thenReturn(ChannelConnectionCredentials.IdentityCheck.HELD);
@@ -141,9 +149,22 @@ class TeamsActivityHandlerTest {
         groupService = mock(IGroupConversationService.class);
         observeGate = mock(ObserveGate.class);
         costs = mock(ToolCostTracker.class);
-        handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                hitl, new TeamsGroupDiscussions(groupService, connector, TeamsMetrics.none()), observeGate, costs,
-                TeamsMetrics.none(), 5, 200);
+        discussions = new TeamsGroupDiscussions(groupService, mock(IAgentGroupStore.class), connector, TeamsMetrics.none());
+        handler = newHandler();
+    }
+
+    private TeamsActivityHandler newHandler() {
+        return new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
+                hitl, discussions, observeGate, costs, TeamsMetrics.none(), 5, 200);
+    }
+
+    /**
+     * The router caches the integrations; a fresh one reads them as a save would
+     * make it.
+     */
+    private void integrationsChanged() {
+        router = routers.get();
+        handler = newHandler();
     }
 
     private ChannelIntegrationConfiguration integration(String name, String appId, String conversationId, String agentId) throws Exception {
@@ -192,7 +213,7 @@ class TeamsActivityHandlerTest {
     void personalChat() throws Exception {
         integration("dm", APP, null, "agent-dm");
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
-        verify(threads).open(eq("agent-dm"), eq("teams:" + TENANT + ":" + USER), anyString());
+        verify(threads).open(eq("agent-dm"), eq("teams:" + APP + ":" + TENANT + ":" + USER), anyString());
         verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"));
         verify(references).upsert(any());
     }
@@ -210,6 +231,33 @@ class TeamsActivityHandlerTest {
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         handler.handle(APP, message(CHANNEL + ";messageid=1700000000000", "channel", TENANT, "<at>Bot</at> what's up"));
         verify(threads).open(eq("agent-general"), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("the conversation a message opens leads back to the reference stored for it, so an approval's outcome finds its way")
+    void intentLeadsToTheStoredReference() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        integration("general", APP, CHANNEL, "agent-general");
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(answer("hi"));
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+        handler.handle(APP, message(CHANNEL + ";messageid=17", "channel", TENANT, "<at>Bot</at> hello"));
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+
+        var userIds = ArgumentCaptor.forClass(String.class);
+        var intents = ArgumentCaptor.forClass(String.class);
+        var stored = ArgumentCaptor.forClass(TeamsConversationReference.class);
+        verify(threads, times(2)).open(anyString(), userIds.capture(), intents.capture());
+        verify(references, times(2)).upsert(stored.capture());
+        for (int i = 0; i < 2; i++) {
+            var route = TeamsHitlResumeObserver.parseIntent(intents.getAllValues().get(i));
+            assertEquals(stored.getAllValues().get(i).appId(), route.appId());
+            assertEquals(stored.getAllValues().get(i).conversationId(), route.conversationId());
+            assertEquals(stored.getAllValues().get(i).tenantId(), TeamsUserIdentity.tenantOf(userIds.getAllValues().get(i)));
+        }
+        assertEquals(CHANNEL + ";messageid=17", stored.getAllValues().get(0).conversationId(), "the thread, not only its channel");
     }
 
     @Test
@@ -234,7 +282,8 @@ class TeamsActivityHandlerTest {
     @DisplayName("no more activities are accepted than there are slots; a finished one frees its slot")
     void acceptedWorkIsBounded() throws Exception {
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                hitl, new TeamsGroupDiscussions(groupService, connector, TeamsMetrics.none()), observeGate, costs, TeamsMetrics.none(), 5, 1);
+                hitl, new TeamsGroupDiscussions(groupService, mock(IAgentGroupStore.class), connector, TeamsMetrics.none()), observeGate, costs,
+                TeamsMetrics.none(), 5, 1);
         integration("dm", APP, null, "agent-dm");
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -354,6 +403,44 @@ class TeamsActivityHandlerTest {
     }
 
     @Test
+    @DisplayName("text in italics said before a pause is posted; the no-text placeholder is not")
+    void italicTextBeforeAPauseIsPosted() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        var said = new AtomicReference<>("_Checking with a colleague._");
+        doAnswer(inv -> {
+            var snapshot = answer(said.get());
+            snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        said.set(SlackHitlSupport.NO_TEXT_OUTPUT);
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello again"));
+
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("_Checking with a colleague._"));
+        verify(connector, times(2)).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq(ChatHitlNotices.PAUSE_NOTICE));
+        verify(connector, never()).sendText(any(), any(), any(), any(), eq(SlackHitlSupport.NO_TEXT_OUTPUT));
+    }
+
+    @Test
+    @DisplayName("an answer whose post was cut off is not reported as undelivered: it may be there")
+    void unknownDeliveryGetsItsOwnNotice() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(answer("The answer"));
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        when(connector.sendText(any(), any(), any(), any(), eq("The answer")))
+                .thenThrow(new TeamsDeliveryException("connection lost", new IOException("reset"), true));
+
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq(TeamsActivityHandler.DELIVERY_UNKNOWN_TEXT));
+        verify(connector, never()).sendText(any(), any(), any(), any(), eq(TeamsActivityHandler.DELIVERY_FAILED_TEXT));
+    }
+
+    @Test
     @DisplayName("an answer whose text renders blank is replaced by a short notice, not posted as nothing")
     void blankAnswerGetsANotice() throws Exception {
         integration("dm", APP, null, "agent-dm");
@@ -426,7 +513,8 @@ class TeamsActivityHandlerTest {
     void identityUnverified() throws Exception {
         var registry = new SimpleMeterRegistry();
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                hitl, new TeamsGroupDiscussions(groupService, connector, TeamsMetrics.none()), observeGate, costs, new TeamsMetrics(registry), 5,
+                hitl, new TeamsGroupDiscussions(groupService, mock(IAgentGroupStore.class), connector, TeamsMetrics.none()), observeGate, costs,
+                new TeamsMetrics(registry), 5,
                 200);
         integration("dm", APP, null, "agent-dm");
         when(credentials.checkRequiredIdentity(any(), any())).thenReturn(ChannelConnectionCredentials.IdentityCheck.UNVERIFIED);
@@ -694,7 +782,7 @@ class TeamsActivityHandlerTest {
     void groupInChannel() throws Exception {
         groupChannel();
         handler.handle(APP, message(CHANNEL + ";messageid=r1", "channel", TENANT, "<at>Bot</at> ship it?"));
-        verify(groupService).startAndDiscussAsync(eq("group-1"), eq("ship it?"), eq("teams:" + TENANT + ":" + USER), any());
+        verify(groupService).startAndDiscussAsync(eq("group-1"), eq("ship it?"), eq("teams:" + APP + ":" + TENANT + ":" + USER), any());
         verify(threads, never()).open(anyString(), anyString(), anyString());
     }
 
@@ -712,14 +800,15 @@ class TeamsActivityHandlerTest {
      * Starts a discussion and lets member agent-a post its first contribution, as
      * post "post-a".
      */
-    private void discussionWithMemberA() throws Exception {
-        groupChannel();
+    private ChannelIntegrationConfiguration discussionWithMemberA() throws Exception {
+        var config = groupChannel();
         when(connector.sendText(any(), eq(SERVICE_URL), eq(CHANNEL), isNull(), anyString())).thenReturn("post-a");
         handler.handle(APP, message(CHANNEL + ";messageid=r1", "channel", TENANT, "<at>Bot</at> ship it?"));
         ArgumentCaptor<GroupDiscussionEventListener> listener = ArgumentCaptor.forClass(GroupDiscussionEventListener.class);
         verify(groupService).startAndDiscussAsync(anyString(), anyString(), anyString(), listener.capture());
         listener.getValue().onGroupStart(new GroupStartEvent("gc-1", "group-1", "ship it?", "ROUND_TABLE", 1, List.of("agent-a")));
         listener.getValue().onSpeakerComplete(new SpeakerCompleteEvent("agent-a", "Alice", "Yes, ship.", 0, "p", null, null, null));
+        return config;
     }
 
     @Test
@@ -743,6 +832,27 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, reply);
         verify(threads).open(eq("agent-a"), anyString(), anyString());
         verify(groupService).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("once the group is no longer a target of the integration, its members take no more follow-ups")
+    void followUpOfARemovedGroup() throws Exception {
+        var config = discussionWithMemberA();
+        config.setTargets(List.of(target("panel", "group-2", ChannelTarget.TargetType.GROUP, false)));
+        integrationsChanged();
+        handler.handle(APP, unaddressed(CHANNEL + ";messageid=post-a", "channel", "why?", "post-a"));
+        verify(threads, never()).open(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("an unaddressed reply in a chain bound to a target the integration no longer has is ignored")
+    void unaddressedReplyToARemovedTarget() throws Exception {
+        integration("general", APP, CHANNEL, "agent-general");
+        JsonNode activity = unaddressed(CHANNEL + ";messageid=r1", "channel", "and then?", "r1");
+        router.lockThreadTarget("teams", CHANNEL, TeamsActivityHandler.threadKey(APP, TeamsActivityHandler.parse(activity)),
+                target("assistant", "agent-removed", ChannelTarget.TargetType.AGENT, false));
+        handler.handle(APP, activity);
+        verify(threads, never()).open(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -827,6 +937,32 @@ class TeamsActivityHandlerTest {
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         handler.handle(APP, unaddressed(CHANNEL + ";messageid=r1", "channel", "invoice", "r1"));
         verify(threads).open(eq("agent-watch"), anyString(), anyString());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        assertTrue(lockMap.isEmpty());
+    }
+
+    @Test
+    @DisplayName("an observer that outlives the wait posts nothing, and is charged the rest when its turn ends")
+    void observerTimeoutChargedLater() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        ChannelTarget watcher = target("watcher", "agent-watch", ChannelTarget.TargetType.AGENT, true);
+        config.setTargets(List.of(config.getTargets().get(0), watcher));
+        when(observeGate.select(any(), any(), any(), any(), any())).thenReturn(Optional.of(observed(watcher)));
+        AtomicLong now = new AtomicLong(1_000_000L);
+        handler.clock = now::get;
+        var pending = new ArrayList<IConversationService.ConversationResponseHandler>();
+        doAnswer(inv -> {
+            pending.add(inv.getArgument(6));
+            now.addAndGet(600_000);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        var spent = mock(ToolCostTracker.ConversationCostMetrics.class);
+        when(spent.getTotalCost()).thenReturn(0.0, 0.25, 1.0);
+        when(costs.getConversationCosts("conv-1")).thenReturn(spent);
+        handler.handle(APP, unaddressed(CHANNEL + ";messageid=r1", "channel", "invoice", "r1"));
+        verify(observeGate).addCost("teams", CHANNEL, watcher, 0.25);
+        pending.get(0).onComplete(new SimpleConversationMemorySnapshot());
+        verify(observeGate).addCost("teams", CHANNEL, watcher, 0.75);
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
         assertTrue(lockMap.isEmpty());
     }

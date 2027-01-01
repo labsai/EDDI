@@ -182,8 +182,8 @@ export function VariablesPage() {
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-foreground">
-            {t("variables.title", "Global Variables")}
+          <h1 className="text-2xl font-bold text-foreground" data-testid="variables-title">
+            {t("variables.title", "Variables")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
@@ -217,7 +217,7 @@ export function VariablesPage() {
           <p className="text-xs text-muted-foreground">
             {t(
               "variables.infoLine2",
-              "Changes take effect within 2 minutes (cache TTL). For sensitive values, use the Secrets Vault instead.",
+              "Changes take effect within 2 minutes (cache TTL). For sensitive values, use Secrets instead.",
             )}
           </p>
         </div>
@@ -503,7 +503,7 @@ export function VariablesPage() {
                   onChange={(e) => setFormValue(e.target.value)}
                   placeholder={t(
                     "variables.valuePlaceholder",
-                    "e.g., gpt-4.1",
+                    "e.g., gpt-6.2-sol",
                   )}
                   className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
                   data-testid="var-value-input"
@@ -514,7 +514,7 @@ export function VariablesPage() {
                   <Info className="h-3 w-3 shrink-0" />
                   {t(
                     "variables.valueWarning",
-                    "Values are visible in UI and logs. Use the Secrets Vault for sensitive data.",
+                    "Values are visible in UI and logs. Use Secrets for sensitive data.",
                   )}
                 </p>
               </div>

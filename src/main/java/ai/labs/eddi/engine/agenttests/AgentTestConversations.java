@@ -65,6 +65,11 @@ public final class AgentTestConversations {
 
     /** The user id of one repetition of one case of a run. */
     public static String userIdFor(String runId, int caseIndex, int repetition) {
-        return USER_ID_PREFIX + runId + ":" + caseIndex + ":" + repetition;
+        return userIdPrefixOf(runId) + caseIndex + ":" + repetition;
+    }
+
+    /** What the user ids of all conversations of a run start with. */
+    public static String userIdPrefixOf(String runId) {
+        return USER_ID_PREFIX + runId + ":";
     }
 }

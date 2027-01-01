@@ -600,6 +600,24 @@ class ToolArgumentInjectionTest {
     }
 
     @Test
+    void aPathValueThatIsADotSegmentIsAnsweredToTheModelAndCounted() throws Exception {
+        var registry = new SimpleMeterRegistry();
+        Metrics.globalRegistry.add(registry);
+        try {
+            ApiCall call = call("{\"a\":1}");
+            call.getRequest().setPath("/items/{id}");
+
+            String result = executorFor(call).execute(toolCall("{\"id\":\"..\"}"), "m");
+
+            assertTrue(result.contains("{id}") && result.contains("name or id"), result);
+            assertTrue(sent.isEmpty(), sent.toString());
+            assertEquals(1.0, registry.get("eddi.httpcalls.tool.argument.refused").tag("reason", "path").counter().count());
+        } finally {
+            Metrics.globalRegistry.remove(registry);
+        }
+    }
+
+    @Test
     void aRefusalAtTheGateIsThrownAsItself() throws Exception {
         ApiCall call = call("{\"ids\":[{id ?: 0}]}");
         var provider = provider(call);
@@ -613,7 +631,7 @@ class ToolArgumentInjectionTest {
     }
 
     @Test
-    void optOutAndNonJsonBodiesAreRenderedRaw() throws Exception {
+    void optOutAndPlainTextBodiesAreRenderedRaw_aFormBodyIsEncoded() throws Exception {
         ApiCall optedOut = call("{\"name\":\"{name}\"}");
         optedOut.setEscapeToolArguments(false);
         executorFor(optedOut).execute(toolCall("{\"name\":\"x\\\",\\\"role\\\":\\\"admin\"}"), "m");
@@ -623,7 +641,13 @@ class ToolArgumentInjectionTest {
         ApiCall form = call("name={name}");
         form.getRequest().setContentType("application/x-www-form-urlencoded");
         executorFor(form).execute(toolCall("{\"name\":\"a\\\"&b=c\"}"), "m");
-        assertEquals("name=a\"&b=c", sent.getFirst(), "a body that is not JSON is untouched");
+        assertEquals("name=a%22%26b%3Dc", sent.getFirst(), "a form value stays one value");
+
+        sent.clear();
+        ApiCall plain = call("name={name}");
+        plain.getRequest().setContentType("text/plain");
+        executorFor(plain).execute(toolCall("{\"name\":\"a\\\"&b=c\"}"), "m");
+        assertEquals("name=a\"&b=c", sent.getFirst(), "plain text has no structure to keep");
     }
 
     @Test

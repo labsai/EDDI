@@ -16,6 +16,10 @@ import { CopyButton, MarkdownContent } from "../markdown/Markdown";
 import { useConversationText } from "../react/hooks";
 // Reply thumbs only for an agent that asks for them: not in the widget's first load.
 const StepRating = lazy(() => import("./StepRating").then((m) => ({ default: m.StepRating })));
+// Only a large document has one, and most servers take none.
+const DocumentReadingNote = lazy(() =>
+  import("./DocumentReadingNote").then((m) => ({ default: m.DocumentReadingNote })),
+);
 
 export interface MessageProps {
   message: ConversationMessage;
@@ -182,7 +186,13 @@ export function MessageAttachments({ attachments }: { attachments: readonly Mess
               {a.sizeBytes != null && <span className="message__attachment-size">{formatSize(a.sizeBytes)}</span>}
             </span>
           )}
-          {a.forwardableInline === false && (
+          {a.reading && (
+            <Suspense fallback={null}>
+              <DocumentReadingNote document={a.reading} sent className="message__attachment-note" />
+            </Suspense>
+          )}
+          {/* A document that is read in the background reaches the agent that way. */}
+          {a.forwardableInline === false && !a.reading && (
             <span className="message__attachment-note" data-testid="attachment-not-forwarded">
               {t("conversation.attach.chipLarge")}
             </span>
@@ -216,9 +226,11 @@ export function GuardrailNotes({ notices }: { notices: readonly GuardrailNotice[
               ? t("conversation.guardrail.actionRedact")
               : n.action === "reprompt"
                 ? t("conversation.guardrail.actionReprompt")
-                : n.action === "warn"
-                  ? t("conversation.guardrail.actionWarn")
-                  : n.action;
+                : n.action === "require_approval"
+                  ? t("conversation.guardrail.actionRequireApproval")
+                  : n.action === "warn"
+                    ? t("conversation.guardrail.actionWarn")
+                    : n.action;
         return (
           <li key={i} className="message__guardrail" data-testid="guardrail-notice">
             <ShieldAlert size="1em" aria-hidden="true" />

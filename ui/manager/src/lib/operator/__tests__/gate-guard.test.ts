@@ -399,3 +399,31 @@ describe("findGateCarryingCalls — toolCallGuardrails (the argument screen befo
     ).toEqual([]);
   });
 });
+
+describe("findGateCarryingCalls — trustToolHints (exempts what an MCP server calls read-only)", () => {
+  const mcpCall = (method: string, body: unknown) =>
+    call("m1", {
+      method,
+      uri: "https://eddi.example/mcpcallsstore/mcpcalls/abc123?version=3",
+      body: JSON.stringify(body),
+    });
+
+  it("refuses a document that turns it on, and a patch that names it", () => {
+    for (const refused of [
+      mcpCall("PUT", { name: "s", trustToolHints: true }),
+      mcpCall("PATCH", [{ op: "add", path: "/trustToolHints", value: true }]),
+      mcpCall("PATCH", [{ op: "replace", path: "", value: { trustToolHints: true } }]),
+    ]) {
+      expect(findGateCarryingCalls([refused])).toEqual([{ callId: "m1", reason: "trusts-tool-hints" }]);
+    }
+  });
+
+  it("allows a document that leaves it off, and a patch of another field", () => {
+    expect(
+      findGateCarryingCalls([
+        mcpCall("PUT", { name: "s", trustToolHints: false }),
+        mcpCall("PATCH", [{ op: "replace", path: "/timeoutMs", value: 5000 }]),
+      ]),
+    ).toEqual([]);
+  });
+});

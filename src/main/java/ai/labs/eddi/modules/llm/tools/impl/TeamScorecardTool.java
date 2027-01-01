@@ -47,7 +47,9 @@ import java.util.TreeMap;
  * {@link AgentOpsScope} — the agent's own group, the teams that group's budget
  * lets it oversee, and any the designer listed — and a group the conversation's
  * user may not view is left out of the answer, not shown empty. There is no
- * {@code userId} parameter: who is asking is the conversation's user.
+ * {@code userId} parameter: who is asking is the conversation's user. In a
+ * discussion other people read, only the discussion's own group is reported and
+ * the answer says so ({@code otherTeams}).
  * <p>
  * Each section fails on its own: a store that is down costs the scorecard that
  * section ({@code "unavailable"}), never the whole answer.
@@ -91,17 +93,22 @@ public class TeamScorecardTool {
     public String readTeamScorecard(@P(value = "One team's group id, from a previous scorecard. Omit for every team you can read.",
                                        required = false) String groupId) {
         List<String> visible = scope.visible();
+        boolean onlyOwnGroup = scope.onlyOwnGroup();
+        Map<String, Object> out = new LinkedHashMap<>();
         if (groupId != null && !groupId.isBlank()) {
             String wanted = groupId.strip();
             // A group outside the scope and a group the user may not view answer the
             // same way, so the tool is not a probe for which group ids exist.
             if (!visible.contains(wanted)) {
-                return json(Map.of("error", "No scorecard for that group: it is not one of your teams or a team you oversee, or you may not view it.",
-                        "readable", visible));
+                out.put("error", "No scorecard for that group: it is not one of your teams or a team you oversee, or you may not view it.");
+                out.put("readable", visible);
+                if (onlyOwnGroup) {
+                    out.put("otherTeams", AgentOpsScope.OTHER_TEAMS_NOT_SHOWN);
+                }
+                return json(out);
             }
             visible = List.of(wanted);
         }
-        Map<String, Object> out = new LinkedHashMap<>();
         out.put("generatedAt", clock.instant().toString());
         out.put("weeks", config.effectiveWeeks());
         List<Map<String, Object>> teams = new ArrayList<>();
@@ -112,7 +119,9 @@ public class TeamScorecardTool {
         if (visible.size() > MAX_GROUPS) {
             out.put("truncated", "Showing the first " + MAX_GROUPS + " of " + visible.size() + " teams; ask for one by groupId.");
         }
-        if (teams.isEmpty()) {
+        if (onlyOwnGroup) {
+            out.put("otherTeams", AgentOpsScope.OTHER_TEAMS_NOT_SHOWN);
+        } else if (teams.isEmpty()) {
             out.put("note", "You have no team to report on: you are not in a team discussion and no team is configured for this agent.");
         }
         return json(out);

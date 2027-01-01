@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.engine.mail;
 
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.UnknownHostException;
+import java.net.http.HttpConnectTimeoutException;
+import java.time.Duration;
 import java.util.List;
 
 /**
@@ -44,6 +49,8 @@ public class MailSendException extends Exception {
     private final Category category;
     private final boolean permanent;
     private final List<String> rejectedRecipients;
+    private Duration retryAfter;
+    private Boolean submitting;
 
     public MailSendException(Category category, boolean permanent, String message, Throwable cause) {
         this(category, permanent, message, cause, List.of());
@@ -71,6 +78,54 @@ public class MailSendException extends Exception {
 
     public Category getCategory() {
         return category;
+    }
+
+    /** This failure, with how long the provider asked to wait before a retry. */
+    public MailSendException withRetryAfter(Duration wait) {
+        this.retryAfter = wait;
+        return this;
+    }
+
+    /** How long the provider asked to wait before a retry, or null. */
+    public Duration getRetryAfter() {
+        return retryAfter;
+    }
+
+    /**
+     * This failure, with whether the message was being handed over when it
+     * happened. False for a failure while connecting or logging in, where nothing
+     * was sent whatever the category says.
+     */
+    public MailSendException whileSubmitting(boolean handingOver) {
+        this.submitting = handingOver;
+        return this;
+    }
+
+    /**
+     * Whether the message may have been delivered although the send failed: the
+     * connection broke or timed out, or the provider failed, after the message
+     * could have reached it. False when no connection was made, and for every
+     * refusal.
+     */
+    public boolean mayHaveBeenDelivered() {
+        if (permanent || retryAfter != null) {
+            return false;
+        }
+        if (submitting != null) {
+            // The sender knows how far it got. TLS too: the session can break after DATA.
+            return submitting && (category == Category.CONNECT || category == Category.OTHER || category == Category.TLS);
+        }
+        if (category != Category.CONNECT && category != Category.OTHER) {
+            return false;
+        }
+        Throwable cause = getCause();
+        for (int depth = 0; cause != null && depth < 10; depth++, cause = cause.getCause()) {
+            if (cause instanceof ConnectException || cause instanceof UnknownHostException || cause instanceof NoRouteToHostException
+                    || cause instanceof HttpConnectTimeoutException) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether retrying the same message to the same relay cannot succeed. */

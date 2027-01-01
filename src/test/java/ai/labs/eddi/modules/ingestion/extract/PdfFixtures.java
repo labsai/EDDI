@@ -42,6 +42,8 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import java.io.ByteArrayOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
@@ -92,9 +94,49 @@ public final class PdfFixtures {
     private PdfFixtures() {
     }
 
+    /**
+     * {@code pdf} encrypted with an owner password; it opens with
+     * {@code userPassword}, so without any when that is empty.
+     */
+    public static byte[] ownerProtected(byte[] pdf, String userPassword) {
+        try (PDDocument document = Loader.loadPDF(pdf); var out = new ByteArrayOutputStream()) {
+            var policy = new StandardProtectionPolicy("owner", userPassword, new AccessPermission());
+            policy.setEncryptionKeyLength(128);
+            document.protect(policy);
+            document.save(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     /** Text pages with no outline. */
     public static byte[] plain(int pages) {
         return build(document -> addTextPages(document, pages));
+    }
+
+    /**
+     * One page per count, holding that many lines of about 170 characters ("torque
+     * line number n" repeated) — pages of chosen lengths, for character limits.
+     */
+    public static byte[] linesPerPage(int... lines) {
+        return build(document -> {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            for (int count : lines) {
+                var page = new PDPage();
+                document.addPage(page);
+                try (var content = new PDPageContentStream(document, page)) {
+                    content.beginText();
+                    content.setFont(font, 2);
+                    content.newLineAtOffset(20, 780);
+                    for (int line = 0; line < count; line++) {
+                        content.showText(("torque line number " + line + " ").repeat(8));
+                        content.newLineAtOffset(0, -3);
+                    }
+                    content.endText();
+                }
+            }
+        });
     }
 
     /**
@@ -615,6 +657,23 @@ public final class PdfFixtures {
      */
     public static byte[] twoLines(String first, String second) {
         byte[] content = ascii("BT /F1 12 Tf 72 700 Td (" + first + ") Tj 0 -20 Td (" + second + ") Tj ET");
+        return rawPdf(List.of(
+                ascii("<</Type/Catalog/Pages 2 0 R>>"),
+                ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>"
+                        + "/Contents 5 0 R>>"),
+                ascii("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"),
+                stream("", content)));
+    }
+
+    /**
+     * One page with three rows, {@code ROW_ONE} at the top, whose content stream
+     * draws them bottom row first — as generated PDFs often draw a table. Read in
+     * stream order the page says THREE, TWO, ONE; in reading order ONE, TWO, THREE.
+     */
+    public static byte[] rowsDrawnBottomUp() {
+        byte[] content = ascii("BT /F1 12 Tf 72 600 Td (ROW_THREE) Tj ET BT /F1 12 Tf 72 650 Td (ROW_TWO) Tj ET "
+                + "BT /F1 12 Tf 72 700 Td (ROW_ONE) Tj ET");
         return rawPdf(List.of(
                 ascii("<</Type/Catalog/Pages 2 0 R>>"),
                 ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),

@@ -1,3 +1,4 @@
+import { formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { useDebounce } from "@eddi/app-kit/hooks/use-debounce";
 import { useOnboarding } from "@/hooks/use-onboarding";
@@ -1033,23 +1034,6 @@ function ConvStateBadge({ state }: { state: string }) {
   );
 }
 
-// ==================== Relative Time ====================
-
-function formatRelativeTime(ts: number | string | undefined): string {
-  if (!ts) return "—";
-  const d = typeof ts === "string" ? new Date(ts) : new Date(ts);
-  const now = Date.now();
-  const diffMs = now - d.getTime();
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 1) return "just now";
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 30) return `${diffDay}d ago`;
-  return d.toLocaleDateString();
-}
-
 function formatAbsoluteTime(ts: number | string | undefined): string {
   if (!ts) return "";
   return formatDateTimeWithZone(ts);
@@ -1175,7 +1159,7 @@ function ConversationPicker({
               {selectedConv.name || selectedConv.agentId || parseConversationUri(selectedConv.resource).substring(0, 10)}
             </span>
             <span className="text-muted-foreground">
-              {formatRelativeTime(selectedConv.lastModifiedOn)}
+              {formatRelativeTime(selectedConv.lastModifiedOn, 30)}
             </span>
           </span>
         ) : (
@@ -1265,7 +1249,7 @@ function ConversationPicker({
                       </span>
                       <span className="ms-auto shrink-0 text-[10px] text-muted-foreground">
                         <Clock className="me-0.5 inline h-2.5 w-2.5" />
-                        {formatRelativeTime(conv.lastModifiedOn)}
+                        {formatRelativeTime(conv.lastModifiedOn, 30)}
                       </span>
                     </div>
                     {/* Row 2: ID + Steps + User */}

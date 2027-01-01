@@ -6,11 +6,14 @@ package ai.labs.eddi.configs.groups.validation;
 
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.FacilitatorConfig;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.FacilitatorMove;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TiePolicy;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.VoteConfig;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.HumanTieBreakConfig;
 import ai.labs.eddi.configs.groups.model.HumanTieBreakConfig.OnTieBreakTimeout;
 
@@ -21,6 +24,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Save-time rules for the group capabilities that put a human where the engine
@@ -152,5 +156,61 @@ public final class GroupGapsValidation {
                         .filter(m -> m.memberType() == MemberType.HUMAN && m.agentId() != null && !m.agentId().isBlank())
                         .toList();
         return humans.size() == 1 ? humans.getFirst().agentId() : null;
+    }
+
+    /**
+     * The people the configuration names as somebody who may be asked about
+     * {@code discussion} without being a member of it: the facilitator's
+     * {@code escalateTo}, while {@code ESCALATE_HUMAN} is a move it may make, and
+     * whoever decides a tie of a {@code HUMAN_DECIDES} vote
+     * ({@link #resolveDecider}). Either is shown a question written from the
+     * transcript, so they count as readers of the discussion from its start. Only
+     * explicit phases are read: no preset style expands to that tie policy.
+     * <p>
+     * The facilitator of a discussion that runs as a GROUP member's turn cannot
+     * escalate, so {@code escalateTo} is left out there. Whoever decides a tie is
+     * not: a tied vote pauses there too and shows them the question until the
+     * parent cancels the pause.
+     */
+    public static Set<String> peopleWhoMayBeAsked(AgentGroupConfiguration config, GroupConversation discussion) {
+        var people = new LinkedHashSet<String>();
+        if (config == null) {
+            return people;
+        }
+        FacilitatorConfig facilitator = config.getFacilitator();
+        if (!discussion.runsAsMembersTurn()
+                && facilitator != null && facilitator.enabled() && facilitator.allowedMoves().contains(FacilitatorMove.ESCALATE_HUMAN)
+                && facilitator.escalateTo() != null && !facilitator.escalateTo().isBlank()) {
+            people.add(facilitator.escalateTo());
+        }
+        people.addAll(tieDeciders(config.getPhases(), config));
+        return people;
+    }
+
+    /**
+     * Whoever decides a tie of a {@code HUMAN_DECIDES} vote among {@code phases}: a
+     * configuration's own, or those a discussion stored to run on
+     * ({@code GroupConversation#getRuntimePhases}), which an edit of the group does
+     * not change.
+     *
+     * @param config
+     *            the configuration a vote without a named decider is resolved with;
+     *            may be {@code null}
+     */
+    public static Set<String> tieDeciders(List<DiscussionPhase> phases, AgentGroupConfiguration config) {
+        var deciders = new LinkedHashSet<String>();
+        if (phases == null) {
+            return deciders;
+        }
+        for (DiscussionPhase phase : phases) {
+            if (phase != null && phase.type() == PhaseType.VOTE && phase.voteConfig() != null
+                    && phase.voteConfig().tiePolicy() == TiePolicy.HUMAN_DECIDES) {
+                String decider = resolveDecider(phase.voteConfig().humanTieBreak(), config);
+                if (decider != null) {
+                    deciders.add(decider);
+                }
+            }
+        }
+        return deciders;
     }
 }

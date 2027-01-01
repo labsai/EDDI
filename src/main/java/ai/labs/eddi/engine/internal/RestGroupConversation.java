@@ -28,11 +28,13 @@ import ai.labs.eddi.engine.internal.groups.PendingHumanInputView;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.utils.RestUtilities;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
 import io.smallrye.common.annotation.RunOnVirtualThread;
@@ -243,9 +245,33 @@ public class RestGroupConversation implements IRestGroupConversation {
         return Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity(budgetRefusalText(e)).build();
     }
 
+    /**
+     * 409 for a discussion that lost its email approval gate, with the reason: the
+     * canned wrong-state texts would invite a retry that can never succeed.
+     */
+    private static Response emailGateLost(String gcId) {
+        LOGGER.warnf("Group conversation %s refused: it lost its email approval gate", sanitize(gcId));
+        return Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN)
+                .entity(IGroupConversationService.GroupEmailGateLostException.MESSAGE).build();
+    }
+
     private static String budgetRefusalText(TeamBudgetRefusedException e) {
         String message = e.getMessage();
         return message == null || message.isBlank() ? "The team's budget does not allow new work right now." : message;
+    }
+
+    /**
+     * 409 for a {@link IGroupConversationService.DiscussionRefusedException}: the
+     * refusal's own text (written by the engine for the caller, no request text)
+     * with the id of the discussion it ended, which {@code Location} also names.
+     */
+    static Response discussionRefused(String groupId, IGroupConversationService.DiscussionRefusedException e) {
+        var response = Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity(e.callerMessage());
+        String gcId = e.getGroupConversationId();
+        if (gcId != null && RestUtilities.isValidId(gcId) && RestUtilities.isValidId(groupId)) {
+            response.location(URI.create("/groups/" + groupId + "/conversations/" + gcId));
+        }
+        return response.build();
     }
 
     private static Response badRequest(String reason) {
@@ -276,6 +302,12 @@ public class RestGroupConversation implements IRestGroupConversation {
                     : groupConversationService.discuss(groupId, request.question(), userId, 0, null, attachments);
             URI location = URI.create("/groups/" + groupId + "/conversations/" + gc.getId());
             return Response.created(location).entity(gc).build();
+        } catch (IGroupConversationService.DiscussionRefusedException e) {
+            // A deterministic refusal before any member turn (the document split's cost
+            // estimate): its message is written for the caller, with both amounts, and
+            // the discussion it ended is named in the body and in Location.
+            LOGGER.infof("Group discussion refused for group %s: %s", sanitize(groupId), sanitize(e.getMessage()));
+            return discussionRefused(groupId, e);
         } catch (IGroupConversationService.GroupAttachmentRejectedException e) {
             LOGGER.infof("Group discussion rejected (attachment %s quota) for group %s", e.getScope(), sanitize(groupId));
             return badRequest(quotaRejection(e));
@@ -525,6 +557,8 @@ public class RestGroupConversation implements IRestGroupConversation {
         } catch (TeamBudgetRefusedException e) {
             LOGGER.infof("Follow-up on %s refused (team budget, %s)", sanitize(gcId), e.reason());
             return budgetRefused(e);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return emailGateLost(gcId);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             // Base type now means only a state / concurrency conflict.
             LOGGER.infof("Follow-up on %s conflicted: %s", sanitize(gcId), sanitize(e.getMessage()));
@@ -654,6 +688,8 @@ public class RestGroupConversation implements IRestGroupConversation {
             LOGGER.infof("Approve of group conversation %s rejected (pause changed)", sanitize(gcId));
             return Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN)
                     .entity(PAUSE_CHANGED_MESSAGE).build();
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return emailGateLost(gcId);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             // #12: wrong-state (e.g., double-approve) → 409, not 500. The current state
             // is discoverable via the approval-status endpoint.
@@ -688,7 +724,11 @@ public class RestGroupConversation implements IRestGroupConversation {
         // I6: NOT the approve guard — speaking as a member is impersonation unless
         // the caller IS that member (or an admin); an eddi-approver may decide
         // approvals but not talk for people.
-        hitlAccessGuard.requireGroupHumanInputAccess(groupId, gcId, request.memberId());
+        try {
+            hitlAccessGuard.requireGroupHumanInputAccess(groupId, gcId, request.memberId());
+        } catch (ForbiddenException e) {
+            return removedMemberOrRethrow(e);
+        }
         String submittedBy = identity != null && identity.getPrincipal() != null
                 ? identity.getPrincipal().getName()
                 : "anonymous";
@@ -708,6 +748,8 @@ public class RestGroupConversation implements IRestGroupConversation {
             LOGGER.infof("Human input for group conversation %s → not found: %s", sanitize(gcId), e.getMessage());
             return Response.status(Response.Status.NOT_FOUND).type(TEXT_PLAIN)
                     .entity("Group conversation not found.").build();
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return emailGateLost(gcId);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             LOGGER.infof("Human input for group conversation %s rejected (wrong state): %s", sanitize(gcId), e.getMessage());
             // Review finding: the blanket "not awaiting human input" body affirmatively
@@ -791,6 +833,12 @@ public class RestGroupConversation implements IRestGroupConversation {
             return Response.ok(result).build();
         } catch (ForbiddenException e) {
             throw e;
+        } catch (IGroupConversationService.DiscussionRefusedException e) {
+            // A continuation re-runs the PLAN phase, which can refuse on the cumulative
+            // cost: the same deterministic refusal as discuss(), with both amounts. It
+            // precedes GroupExecutionException, which it extends.
+            LOGGER.infof("Continue on %s refused: %s", sanitize(gcId), sanitize(e.getMessage()));
+            return discussionRefused(groupId, e);
         } catch (IGroupConversationService.GroupTimeoutException e) {
             LOGGER.warn("Continue on " + sanitize(gcId) + " timed out", e);
             return Response.status(Response.Status.GATEWAY_TIMEOUT).type(TEXT_PLAIN)
@@ -808,6 +856,8 @@ public class RestGroupConversation implements IRestGroupConversation {
         } catch (TeamBudgetRefusedException e) {
             LOGGER.infof("Continue on %s refused (team budget, %s)", sanitize(gcId), e.reason());
             return budgetRefused(e);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return emailGateLost(gcId);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             // Base type now means only a state / concurrency conflict.
             LOGGER.infof("Continue on %s conflicted: %s", sanitize(gcId), sanitize(e.getMessage()));
@@ -872,7 +922,8 @@ public class RestGroupConversation implements IRestGroupConversation {
             // scope is gone, so the member turns' own capture finds nobody and every
             // ${caller:...} reference fails closed — on this path alone, since
             // startAndDiscussAsync captures for a streamed start the same way.
-            final CallerIdentity caller = callerIdentityContext.captureOrCurrent();
+            // Nobody when the request says the turns it starts run without a caller.
+            final CallerIdentity caller = callerIdentityContext.callerForStartedTurn();
             // The origin taint likewise (email plan v3 §5.3): read from the request here,
             // bound again around the continuation, which taints the discussion with it.
             final String origin = TurnOrigin.current();
@@ -882,6 +933,10 @@ public class RestGroupConversation implements IRestGroupConversation {
                 } catch (TeamBudgetRefusedException e) {
                     LOGGER.infof("Continue streaming on %s refused (team budget, %s)", sanitize(gcId), e.reason());
                     listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(budgetRefusalText(e)));
+                } catch (IGroupConversationService.GroupEmailGateLostException e) {
+                    LOGGER.warnf("Group conversation %s refused: it lost its email approval gate", sanitize(gcId));
+                    listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(
+                            IGroupConversationService.GroupEmailGateLostException.MESSAGE));
                 } catch (Exception e) {
                     // Curated event text — never forward the raw message over SSE.
                     LOGGER.errorf("Continue discussion streaming failed: %s", e.getMessage());
@@ -961,8 +1016,8 @@ public class RestGroupConversation implements IRestGroupConversation {
             return;
         }
         requireResumeUseAccess(groupId);
-        admitted(channel);
         setDecidedByFromIdentity(request);
+        admitted(channel);
         try {
             // Deciding a pause and reading the resumed discussion are separate rights
             // (as on the agent resume: "a reply is a read"). An approver-only caller
@@ -993,6 +1048,10 @@ public class RestGroupConversation implements IRestGroupConversation {
         } catch (IGroupConversationService.GroupPauseMismatchException e) {
             // Still awaiting approval, but not the pause this decision was made for.
             endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, PAUSE_CHANGED_MESSAGE));
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            LOGGER.warnf("Group conversation %s refused: it lost its email approval gate", sanitize(gcId));
+            endStream(channel, SseChannel.CloseReason.FAILED,
+                    () -> sendErrorEvent(channel, IGroupConversationService.GroupEmailGateLostException.MESSAGE));
         } catch (IGroupConversationService.GroupDiscussionException e) {
             // wrong-state (e.g., double-approve) — the current state is discoverable
             // via the approval-status endpoint.
@@ -1050,12 +1109,27 @@ public class RestGroupConversation implements IRestGroupConversation {
                 toJson(new GroupConversationEventSink.GroupErrorEvent(message)));
     }
 
+    /**
+     * The plain answer for a person who was taken out of the group while a turn
+     * waited on them; any other refusal is rethrown for the usual 403.
+     */
+    private static Response removedMemberOrRethrow(ForbiddenException e) {
+        if (GroupHumanMembers.REMOVED_MESSAGE.equals(e.getMessage()) || GroupHumanMembers.UNCHECKED_MESSAGE.equals(e.getMessage())) {
+            return Response.status(Response.Status.FORBIDDEN).type(TEXT_PLAIN).entity(e.getMessage()).build();
+        }
+        throw e;
+    }
+
     @Override
     public Response getGroupApprovalStatus(String groupId, String gcId, String detail) {
         // I6: the READ guard, not the strict HITL guard — the pending HUMAN
         // member must be able to see the status of the turn they owe (their
         // rendered prompt lives in the summary below).
-        hitlAccessGuard.requireGroupConversationReadAccess(groupId, gcId);
+        try {
+            hitlAccessGuard.requireGroupConversationReadAccess(groupId, gcId);
+        } catch (ForbiddenException e) {
+            return removedMemberOrRethrow(e);
+        }
         try {
             var gc = groupConversationService.readGroupConversation(gcId);
             boolean paused = gc.getState() == GroupConversation.GroupConversationState.AWAITING_APPROVAL
@@ -1115,6 +1189,11 @@ public class RestGroupConversation implements IRestGroupConversation {
             if (gc.getPendingHumanInput() != null) {
                 summary.put("pendingMemberId", gc.getPendingHumanInput().memberId());
                 summary.put("pendingMemberDisplayName", gc.getPendingHumanInput().displayName());
+                // Whoever may read this (the owner, an administrator, an approver) learns
+                // that the person the turn waits on can no longer answer it.
+                if (groupConversationService.isPendingMemberRemoved(gc)) {
+                    summary.put("pendingMemberRemoved", true);
+                }
                 boolean mayReadPrompt = hitlAccessGuard.mayReadPendingHumanPrompt(gc);
                 if (mayReadPrompt) {
                     summary.put("pendingHumanPrompt", gc.getPendingHumanInput().renderedPrompt());
@@ -1480,10 +1559,13 @@ public class RestGroupConversation implements IRestGroupConversation {
     }
 
     /**
-     * The stream's caller passed its checks: from here on the silence is kept
+     * The stream's caller passed its checks: this request thread writes the
+     * response head, before the discussion's thread can
+     * ({@link SseChannel#openResponse()}), and from here on the silence is kept
      * alive.
      */
     private static void admitted(SseChannel channel) {
+        channel.openResponse();
         channel.startKeepAlive();
     }
 

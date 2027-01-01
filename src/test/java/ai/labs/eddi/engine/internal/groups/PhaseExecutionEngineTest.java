@@ -24,6 +24,10 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.Dissent;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.SharedTaskList;
+import ai.labs.eddi.configs.groups.model.SharedTaskList.ChapterTask;
+import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
+import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskStatus;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import org.junit.jupiter.api.Test;
 
@@ -31,6 +35,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -750,5 +755,94 @@ class PhaseExecutionEngineTest {
         assertEquals(DecisionType.VOTE, gc.getDecision().type());
         assertEquals(List.of(earlier, fromVote), gc.getDecision().dissents(),
                 "earlier dissents first, the vote's added, an identical one kept once");
+    }
+
+    // ==================== WP 3.3 — the ordered merge at its call sites
+    // ====================
+
+    /**
+     * A discussion whose latest chapter batch holds two completed chapters, filed
+     * out of document order (u2 first), so only a merge that sorts by the document
+     * gets u1 first.
+     */
+    private GroupConversation gcWithChapters() {
+        var list = new SharedTaskList();
+        for (String[] t : new String[][]{{"t2", "u2 — Risks", "Risks summary"}, {"t1", "u1 — Intro", "Intro summary"}}) {
+            list.addTask(new TaskItem(t[0], t[1], "Summarize", TaskStatus.ASSIGNED, "a", "a", List.of(), null, null, false, 0, Instant.now(),
+                    null, null, null));
+            list.startTask(t[0]);
+            list.completeTask(t[0], t[2]);
+        }
+        int batch = list.nextChapterBatch();
+        list.markChapter("t1", ChapterTask.filed(batch, 0, "u1", "Intro", "1-4", "0123456789abcdef"));
+        list.markChapter("t2", ChapterTask.filed(batch, 1, "u2", "Risks", "5-8", "0123456789abcdef"));
+        var g = gc();
+        g.setTaskList(list);
+        return g;
+    }
+
+    private DiscussionPhase synthesis(TurnOrder turnOrder) {
+        return new DiscussionPhase("S", PhaseType.SYNTHESIS, "ALL", turnOrder, ContextScope.FULL, false, null, 1, false);
+    }
+
+    /** Records every member turn's input, on either executeAgentTurn overload. */
+    private List<String> recordInputs() throws Exception {
+        List<String> inputs = new CopyOnWriteArrayList<>();
+        when(memberTurnExecutor.executeAgentTurn(any(), any(), any(), any(), anyInt(), any(), any(), any())).thenAnswer(inv -> {
+            inputs.add(inv.getArgument(2));
+            return opinionEntry(((GroupMember) inv.getArgument(0)).agentId());
+        });
+        when(memberTurnExecutor.executeAgentTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any())).thenAnswer(inv -> {
+            inputs.add(inv.getArgument(2));
+            return opinionEntry(((GroupMember) inv.getArgument(0)).agentId());
+        });
+        return inputs;
+    }
+
+    private static void assertOrderedMerge(String input) {
+        int u1 = input.indexOf("[u1 'Intro', p.1–4]");
+        int u2 = input.indexOf("[u2 'Risks', p.5–8]");
+        assertTrue(u1 >= 0 && u2 > u1, "the chapters in document order:\n" + input);
+        // Each chapter's summary sits under its own heading, before the next one.
+        int intro = input.indexOf("Intro summary", u1);
+        int risks = input.indexOf("Risks summary", u2);
+        assertTrue(intro > u1 && intro < u2, "the Intro summary between its heading and the next:\n" + input);
+        assertTrue(risks > u2, "the Risks summary after its heading:\n" + input);
+        assertFalse(input.contains("rendered-input"), "the ordered merge replaces the default synthesis prompt:\n" + input);
+    }
+
+    @Test
+    void sequentialSynthesis_overChapters_readsThemInDocumentOrder() throws Exception {
+        var engine = engine();
+        List<String> inputs = recordInputs();
+
+        engine.executeSequentialPhase(gcWithChapters(), new AgentGroupConfiguration(), List.of(member("mod")), synthesis(TurnOrder.SEQUENTIAL),
+                protocol(), "Q?", 1, null, new AtomicInteger(), 5);
+
+        assertEquals(1, inputs.size());
+        assertOrderedMerge(inputs.getFirst());
+    }
+
+    @Test
+    void parallelSynthesis_overChapters_readsThemInDocumentOrder() throws Exception {
+        var engine = engine();
+        List<String> inputs = recordInputs();
+
+        engine.executeParallelPhase(gcWithChapters(), new AgentGroupConfiguration(), List.of(member("a"), member("b")),
+                synthesis(TurnOrder.PARALLEL), protocol(), "Q?", 1, null, new AtomicInteger(), 5);
+
+        assertEquals(2, inputs.size());
+        inputs.forEach(PhaseExecutionEngineTest::assertOrderedMerge);
+    }
+
+    @Test
+    void synthesisWithoutChapters_keepsTheRenderedInput() throws Exception {
+        var engine = engine();
+        List<String> inputs = recordInputs();
+
+        engine.executeSequentialPhase(gc(), new AgentGroupConfiguration(), List.of(member("mod")), synthesis(TurnOrder.SEQUENTIAL), protocol(),
+                "Q?", 1, null, new AtomicInteger(), 5);
+
+        assertEquals(List.of("rendered-input"), inputs);
     }
 }

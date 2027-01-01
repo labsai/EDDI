@@ -11,7 +11,11 @@ import { seg } from "./path-segment";
  * webhook targets (403 `WEBHOOK_ADMIN_ONLY`); a webhook is shown to them by host.
  */
 
-export type AlertSource = "RATING" | "CONVERSATION_ERROR" | "OUTPUT_MATCH";
+/**
+ * `HEALTH` rules watch an agent's health (status change, burn rate, critical trend); their condition is
+ * `healthTriggers` and, for STATUS_CHANGE, `healthStatuses`.
+ */
+export type AlertSource = "RATING" | "CONVERSATION_ERROR" | "OUTPUT_MATCH" | "HEALTH";
 export type MatchOp = "exists" | "eq" | "neq" | "in" | "gt" | "gte" | "lt" | "lte" | "contains";
 export type ErrorKind = "TURN_ERROR" | "TURN_INTERRUPTED" | "TURN_DEADLINE" | "COST_CEILING" | "TENANT_BUDGET";
 export type DigestMode = "NONE" | "HOURLY" | "DAILY";
@@ -20,6 +24,12 @@ export type EventState = "PENDING" | "DELIVERED" | "FAILED" | "INBOX_ONLY" | "DI
 export type DeliveryStatus = "PENDING" | "DELIVERED" | "FAILED";
 
 export const ERROR_KINDS: ErrorKind[] = ["TURN_ERROR", "TURN_INTERRUPTED", "TURN_DEADLINE", "COST_CEILING", "TENANT_BUDGET"];
+
+/** HEALTH triggers (docs/alerts.md, Sources and conditions). */
+export type HealthTrigger = "STATUS_CHANGE" | "BURN_RATE" | "CRITICAL_TREND";
+export const HEALTH_TRIGGERS: HealthTrigger[] = ["STATUS_CHANGE", "BURN_RATE", "CRITICAL_TREND"];
+/** The statuses a STATUS_CHANGE trigger can report; none chosen means both. */
+export const HEALTH_ALERT_STATUSES = ["WATCH", "NEEDS_ATTENTION"] as const;
 
 /** Mirrors AlertRuleValidator. */
 export const ALERT_LIMITS = {
@@ -49,6 +59,10 @@ export interface AlertCondition {
   value?: string | number | boolean | (string | number | boolean)[] | null;
   /** OUTPUT_MATCH: include the matched runtime value — honoured only with conversation review on. */
   includeValue?: boolean | null;
+  /** HEALTH: STATUS_CHANGE, BURN_RATE, CRITICAL_TREND (docs/agent-health.md, Health alerts). */
+  healthTriggers?: string[] | null;
+  /** HEALTH: the statuses a STATUS_CHANGE reports (WATCH and NEEDS_ATTENTION by default). */
+  healthStatuses?: string[] | null;
 }
 
 export interface DeliveryTarget {
@@ -89,6 +103,12 @@ export interface AlertRule {
   createdAt?: string | null;
   updatedBy?: string | null;
   updatedAt?: string | null;
+  /**
+   * Counts the saves; send back the one that was read. An update made from an
+   * older one is refused with 409 `RULE_MODIFIED`; without one the stored rule
+   * is replaced whatever it holds.
+   */
+  version?: number | null;
 }
 
 export interface RulePage {
@@ -186,6 +206,10 @@ export function listAlertRules(agentId?: string, index = 0, limit = 50): Promise
   return api.get<RulePage>(`/alerts/rules${queryString({ agentId }, { index, limit })}`);
 }
 
+export function getAlertRule(id: string): Promise<AlertRule> {
+  return api.get<AlertRule>(`/alerts/rules/${seg(id)}`);
+}
+
 export function createAlertRule(rule: AlertRule): Promise<AlertRule> {
   return api.post<AlertRule>("/alerts/rules", rule);
 }
@@ -254,6 +278,9 @@ export function defaultCondition(source: AlertSource): AlertCondition {
       return { maxNormalizedScore: 0.5, onComment: true };
     case "OUTPUT_MATCH":
       return { path: "properties.escalate", op: "eq", value: true, includeValue: false };
+    case "HEALTH":
+      // healthStatuses left out: the backend then reports both WATCH and NEEDS_ATTENTION.
+      return { healthTriggers: ["STATUS_CHANGE", "BURN_RATE"] };
     default:
       return { errorKinds: ["TURN_ERROR", "TURN_DEADLINE"] };
   }

@@ -6,9 +6,11 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.TurnAuditBuffer;
+import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.health.TurnExecutions;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
@@ -24,6 +26,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IConversationProperties;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
 import ai.labs.eddi.engine.model.Context;
@@ -410,6 +413,17 @@ public class Conversation implements IConversation {
      */
     public static final String KEY_CONTESTED_MEMORIES = ContestedMemoryMarker.KEY;
 
+    /**
+     * Conversation property holding the user's document library cards (WP-5a.3): a
+     * list of {@code {name, title, pages, savedAt}} maps, most recently saved or
+     * opened first, at most the agent's {@code documents.library.maxCardsRecalled}.
+     * Present only when there is at least one card and the user may have a library.
+     * A designer shows it with {@code {properties.document_library}}; EDDI puts
+     * nothing into a prompt by itself. A long-term memory of the same name wins,
+     * with a WARN, as for {@link #KEY_CONTESTED_MEMORIES}.
+     */
+    public static final String KEY_DOCUMENT_LIBRARY = "document_library";
+
     private static boolean precedes(UserMemoryEntry a, UserMemoryEntry b) {
         int byScope = Integer.compare(scopeRank(a.visibility()), scopeRank(b.visibility()));
         if (byScope != 0) {
@@ -468,8 +482,23 @@ public class Conversation implements IConversation {
             // (UserMemoryEntry#origin); the store leaves those out before the limit
             // too. A tainted conversation reads everything: it can be tainted no more.
             boolean tainted = TurnOrigin.ofConversation(memory.getOrigin(), userId) != null;
+            // A conversation that answers into a discussion somebody other than its
+            // starter reads (a member's, or one the work was handed to from there) is
+            // given none of the user's own memories: only those shared with the group.
+            // What it is told ends up in front of the other people. The store applies
+            // that restriction in its query, so the recall window counts the group's
+            // entries alone: a personal entry never takes the place of a group one.
+            String discussionId = DiscussionAudience.idOf(context);
+            boolean shared = propertiesHandler.isSharedDiscussion(discussionId);
+            if (discussionId != null && !shared) {
+                // Recorded with the load itself: the roster is read again before the first
+                // task runs, and somebody may have joined by then.
+                DiscussionAudience.markShared(memory, false);
+            }
             List<UserMemoryEntry> visible;
-            if (tainted) {
+            if (shared) {
+                visible = store.getGroupEntries(userId, agentId, groupIds, recallOrder, maxEntries, tainted, memory.isPeerVerificationRequired());
+            } else if (tainted) {
                 visible = memory.isPeerVerificationRequired()
                         ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries, true)
                         : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true);
@@ -499,7 +528,12 @@ public class Conversation implements IConversation {
                 if (KEY_USER_INFO.equals(entry.key()) && entry.value() instanceof Map<?, ?>) {
                     @SuppressWarnings("unchecked")
                     var userInfoMap = (Map<String, Object>) entry.value();
-                    memory.getConversationProperties().put(KEY_USER_INFO, new Property(KEY_USER_INFO, userInfoMap, Scope.conversation));
+                    // Conversation-scoped, but still a recalled memory: it keeps the
+                    // visibility it is stored with, so a conversation that becomes shared
+                    // later can tell whether it is the group's (recordSharedDiscussion).
+                    var userInfo = new Property(KEY_USER_INFO, userInfoMap, Scope.conversation);
+                    userInfo.setVisibility(entry.visibility());
+                    memory.getConversationProperties().put(KEY_USER_INFO, userInfo);
                 } else {
                     memory.getConversationProperties().put(entry.key(), prop);
                 }
@@ -520,12 +554,65 @@ public class Conversation implements IConversation {
                 LOGGER.debugf("[MEMORY] Loaded %d user properties for user='%s', agent='%s'", entries.size(), userId, agentId);
             }
 
+            // The library's cards are not among `visible` (the stores leave category
+            // document out of a recall, so cards never take the places of memories):
+            // they are loaded on their own, capped, into one property.
+            // ... and none at all in a shared discussion: they describe the user's own
+            // files.
+            if (!shared) {
+                loadDocumentCards(memory, store, userId, agentId, tainted);
+            }
+
             // Everything just loaded came FROM the store — it is by definition already
             // persisted and must not be re-upserted at the end of this turn.
             captureLongTermBaseline();
         } catch (IResourceStore.ResourceStoreException e) {
             throw new LifecycleException("Failed to load user properties: " + e.getLocalizedMessage(), e);
         }
+    }
+
+    /**
+     * Loads the user's document library cards into {@link #KEY_DOCUMENT_LIBRARY}:
+     * at most the largest {@code documents.library.maxCardsRecalled} of this
+     * agent's workflows, only for a user who may have a library. As for memories, a
+     * conversation no mail started is shown no card a mail-started one wrote. A
+     * failure costs the cards, never the conversation.
+     */
+    private void loadDocumentCards(IConversationMemory memory, IUserMemoryStore store, String userId, String agentId, boolean tainted) {
+        int max = documentCardsRecalled();
+        if (max <= 0 || !propertiesHandler.isLibraryUser()) {
+            return;
+        }
+        try {
+            List<Map<String, Object>> cards = DocumentCardWriter.recall(store, propertiesHandler.getAttachmentStore(), userId, agentId,
+                    memory.isPeerVerificationRequired(), tainted, max);
+            if (cards.isEmpty()) {
+                return;
+            }
+            Property occupant = memory.getConversationProperties().get(KEY_DOCUMENT_LIBRARY);
+            if (occupant != null && occupant.getScope() == Scope.longTerm) {
+                LOGGER.warnf("[MEMORY] Not exposing %d document library cards as '%s' for agent='%s': a memory of that name exists",
+                        cards.size(), KEY_DOCUMENT_LIBRARY, sanitize(agentId));
+                return;
+            }
+            memory.getConversationProperties().put(KEY_DOCUMENT_LIBRARY,
+                    new Property(KEY_DOCUMENT_LIBRARY, new ArrayList<Object>(cards), Scope.conversation));
+        } catch (Exception e) {
+            LOGGER.warnf("[MEMORY] Could not load the document library cards for agent='%s': %s", sanitize(agentId),
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    private int documentCardsRecalled() {
+        int max = 0;
+        if (executableWorkflows != null) {
+            for (IExecutableWorkflow workflow : executableWorkflows) {
+                if (workflow != null) {
+                    max = Math.max(max, workflow.documentCardsRecalled());
+                }
+            }
+        }
+        return max;
     }
 
     private ConversationState getConversationState() {
@@ -684,6 +771,9 @@ public class Conversation implements IConversation {
         if (output != null) {
             output.remove(MemoryKeys.TASK_ERRORS);
         }
+        // The full texts belong to those entries, by position: gone together, and
+        // kept together by a rerun that keeps the entries.
+        step.removeData(MemoryKeys.RESTRICTED_TASK_ERRORS.key());
         IData<List<String>> actions = step.getLatestData(MemoryKeys.ACTIONS);
         if (actions != null && actions.getResult() != null && actions.getResult().stream().anyMatch(Conversation::isFailureAction)) {
             List<String> kept = actions.getResult().stream().filter(action -> !isFailureAction(action)).toList();
@@ -1004,7 +1094,7 @@ public class Conversation implements IConversation {
             var extraction = AttachmentContextExtractor.resolveAndGuard(
                     parsedAttachments, propertiesHandler.getAttachmentStore(),
                     conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn(),
-                    propertiesHandler.getAttachmentPartResolver());
+                    propertiesHandler.getAttachmentPartResolver(conversationMemory));
 
             // Supplied attachments replace a rerun's earlier ones, even when every one is
             // refused: a refused replacement must not leave the previous run's file, or its
@@ -1047,6 +1137,10 @@ public class Conversation implements IConversation {
                 currentStep.removeData(type);
                 currentStep.resetConversationOutput(type);
             });
+            if (taskTypeResultsToBeRemoved.contains(MemoryKeys.OUTPUT_PREFIX)) {
+                // Positions in the list just dropped.
+                currentStep.removeConversationOutput(MemoryKeys.HITL_NARRATION_OUTPUT_KEY);
+            }
         }
     }
 
@@ -1302,6 +1396,16 @@ public class Conversation implements IConversation {
      * cleanly writes it even though the value now equals its baseline.
      */
     private void storePropertiesPermanently(Set<String> owed) throws IResourceStore.ResourceStoreException {
+        storePropertiesPermanently(owed, null);
+    }
+
+    /**
+     * @param only
+     *            the keys to write, all of them owed by an earlier turn, outside
+     *            the commit of a turn; {@code null} for a turn's own write, which
+     *            considers every property
+     */
+    private void storePropertiesPermanently(Set<String> owed, Set<String> only) throws IResourceStore.ResourceStoreException {
         IUserMemoryStore store = propertiesHandler.getUserMemoryStore();
         if (store == null)
             return;
@@ -1324,6 +1428,11 @@ public class Conversation implements IConversation {
         // The groups this conversation belongs to — a group-visible property must
         // carry them, or no reader (the writer included) can ever match it.
         List<String> groupIds = ConversationGroups.resolveGroupIds(conversationMemory, propertiesHandler.getGroupMembershipCheck());
+        // Whether somebody other than the user reads what this turn produced, as the
+        // turn recorded it when it started. What an earlier turn owes was not produced
+        // in such a turn (recordPendingLongTermWrites).
+        boolean sharedDiscussion = only == null && Boolean.TRUE.equals(DiscussionAudience.markedShared(conversationMemory));
+        Set<String> stillOwed = new HashSet<>();
         Set<String> written = new LinkedHashSet<>();
         Map<String, Long> owedSince = new LinkedHashMap<>(conversationMemory.getPendingLongTermWritesSince());
         // Read once, and only when a make-up write needs it (rare): see
@@ -1332,7 +1441,18 @@ public class Conversation implements IConversation {
         try {
             for (Map.Entry<String, Property> propertyEntry : conversationMemory.getConversationProperties().entrySet()) {
                 Property property = propertyEntry.getValue();
-                if (property == null || property.getScope() != Scope.longTerm) {
+                if (property == null || property.getScope() != Scope.longTerm || (only != null && !only.contains(propertyEntry.getKey()))) {
+                    continue;
+                }
+                if (UserMemoryWriteRules.isDocumentCardKey(propertyEntry.getKey())) {
+                    // A document library's memory card is the library's: a property setter
+                    // naming such a key must not create or overwrite one.
+                    if (!property.equals(longTermBaseline.get(propertyEntry.getKey()))) {
+                        LOGGER.warnf("Not persisting longTerm property '%s' of conversation %s: keys starting with '%s' belong to the "
+                                + "document library", sanitize(propertyEntry.getKey()), sanitize(conversationId),
+                                UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
+                    }
+                    pending.remove(propertyEntry.getKey());
                     continue;
                 }
                 if (IUserMemoryStore.isRefusedWriteKey(propertyEntry.getKey())) {
@@ -1358,6 +1478,24 @@ public class Conversation implements IConversation {
                 // Apply visibility at persistence boundary only
                 Visibility vis = ConversationGroups.persistedVisibility(property, config, groupIds);
                 boolean makeUp = writeOwed && isMakeUp(owed, propertyEntry.getKey(), property);
+                if (sharedDiscussion && vis != Visibility.group && makeUp) {
+                    // Owed by a turn only the user read, and storeOwedBeforeSharing could not
+                    // write it: the conversation keeps the property, so it stays owed.
+                    stillOwed.add(propertyEntry.getKey());
+                    continue;
+                }
+                if (sharedDiscussion && vis != Visibility.group) {
+                    // What was said in a discussion other people take part in is not
+                    // written into its starter's own memories: a later private chat would
+                    // read somebody else's words as the user's. Shared with the group, it
+                    // is stored.
+                    LOGGER.debugf("[MEMORY] Not persisting longTerm property '%s' of conversation %s: it answers into a discussion "
+                            + "other people read, and the property is not shared with the group", sanitize(propertyEntry.getKey()),
+                            sanitize(conversationId));
+                    propertiesHandler.countLongTermWrite("skipped_shared_discussion");
+                    pending.remove(propertyEntry.getKey());
+                    continue;
+                }
                 if (makeUp) {
                     // A make-up write: owed by an earlier turn (its write failed, or the node
                     // stopped before it), not changed in this one. The value may have been
@@ -1388,13 +1526,20 @@ public class Conversation implements IConversation {
                     // Only if the slot still holds what was read (null: it was empty): a value
                     // another conversation wrote between the read and this write is newer
                     // than the owed one, so it stands — a plain upsert here overwrote it. An
-                    // entry deleted in between (by the user, an erasure, retention) stays
-                    // deleted: writing it back could restore erased data. The slot is looked
-                    // up by the entry's own key, the one the store checks.
-                    if (!store.upsertIfUnchanged(entry, slotEntry(stored, entry.key(), vis, agentId))) {
-                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: the stored entry changed "
-                                + "or was removed after it was read", sanitize(propertyEntry.getKey()), sanitize(conversationId));
-                        propertiesHandler.countLongTermWrite("skipped_newer");
+                    // entry deleted in between (by the user, retention) stays deleted. An
+                    // empty slot says nothing about an erasure of the user, so the writer
+                    // asks for one before and after it fills it. The slot is looked up by the
+                    // entry's own key, the one the store checks.
+                    OwedMemoryWriter.Outcome outcome = writeOwed(store, entry, slotEntry(stored, entry.key(), vis, agentId),
+                            owedSince.get(propertyEntry.getKey()));
+                    if (outcome != OwedMemoryWriter.Outcome.WRITTEN) {
+                        boolean erased = outcome == OwedMemoryWriter.Outcome.ERASED;
+                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: %s", sanitize(propertyEntry.getKey()),
+                                sanitize(conversationId),
+                                erased
+                                        ? "its user's data was erased since"
+                                        : "the stored entry changed or was removed after it was read");
+                        propertiesHandler.countLongTermWrite(erased ? "skipped_erased" : "skipped_newer");
                         pending.remove(propertyEntry.getKey());
                         continue;
                     }
@@ -1406,7 +1551,9 @@ public class Conversation implements IConversation {
             }
             // Every live longTerm property has been considered, so a leftover marker
             // refers to a property that no longer exists — there is nothing to write.
-            pending.clear();
+            if (only == null) {
+                pending.retainAll(stillOwed);
+            }
         } finally {
             conversationMemory.setPendingLongTermWrites(pending);
             owedSince.keySet().retainAll(pending);
@@ -1416,7 +1563,67 @@ public class Conversation implements IConversation {
 
         // The turn's writes are now the new baseline — a resume that persists twice
         // within the same Conversation must not rewrite them a second time.
-        captureLongTermBaseline();
+        if (only == null) {
+            captureLongTermBaseline();
+        }
+    }
+
+    private OwedMemoryWriter.Outcome writeOwed(IUserMemoryStore store, UserMemoryEntry entry, UserMemoryEntry expected, Long changedAt)
+            throws IResourceStore.ResourceStoreException {
+        OwedMemoryWriter writer = propertiesHandler.getOwedMemoryWriter();
+        if (writer != null) {
+            return writer.write(entry, expected, changedAt != null ? Instant.ofEpochMilli(changedAt) : null);
+        }
+        return store.upsertIfUnchanged(entry, expected) ? OwedMemoryWriter.Outcome.WRITTEN : OwedMemoryWriter.Outcome.SLOT_CHANGED;
+    }
+
+    @Override
+    public boolean storeOwedMemories() throws IResourceStore.ResourceStoreException {
+        Set<String> owed = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
+        if (owed.isEmpty() || propertiesHandler.getUserMemoryStore() == null) {
+            return false;
+        }
+        storePropertiesPermanently(owed, owed);
+        return true;
+    }
+
+    /**
+     * Writes the user's own memories an earlier turn still owes, before a turn
+     * other people read begins: that turn neither sees nor writes them, and what it
+     * sets under the same key is not the user's. The rules of every make-up write
+     * apply.
+     *
+     * @return the keys that could not be written; the store's failure is logged
+     */
+    private Set<String> storeOwedBeforeSharing(List<String> groupIds) {
+        if (propertiesHandler.getUserMemoryStore() == null || conversationMemory.isLeaseLost()) {
+            return Set.of();
+        }
+        Set<String> owed = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
+        Set<String> personal = new LinkedHashSet<>(owed);
+        personal.removeIf(key -> !isPersonalMemory(conversationMemory.getConversationProperties().get(key), groupIds));
+        if (personal.isEmpty()) {
+            return Set.of();
+        }
+        try {
+            storePropertiesPermanently(owed, personal);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf(e, "Could not write the long-term memories conversation %s owes its user before other people read it",
+                    sanitize(conversationMemory.getConversationId()));
+        }
+        personal.retainAll(conversationMemory.getPendingLongTermWrites());
+        return personal;
+    }
+
+    /**
+     * Whether {@code property} is a memory of the user's own: the visibility it is
+     * stored with counts, not the one written on it. One without a visibility of
+     * its own takes the agent's defaultVisibility, and is the group's when that
+     * says so.
+     */
+    private boolean isPersonalMemory(Property property, List<String> groupIds) {
+        return property != null && property.getScope() == Scope.longTerm
+                && ConversationGroups.persistedVisibility(property, conversationMemory.getUserMemoryConfig(), groupIds) != Visibility.group;
     }
 
     /**
@@ -1530,7 +1737,20 @@ public class Conversation implements IConversation {
         Set<String> pending = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
         Map<String, Long> since = new LinkedHashMap<>(conversationMemory.getPendingLongTermWritesSince());
         long now = System.currentTimeMillis();
+        // What a turn other people read sets for its user alone is never written
+        // (storePropertiesPermanently), so it is not owed either: a later turn could
+        // not tell it from what the user said in private.
+        boolean shared = Boolean.TRUE.equals(DiscussionAudience.markedShared(conversationMemory));
+        List<String> groupIds = shared
+                ? ConversationGroups.resolveGroupIds(conversationMemory, propertiesHandler.getGroupMembershipCheck())
+                : List.of();
         properties.forEach((key, property) -> {
+            if (shared && isPersonalMemory(property, groupIds)) {
+                if (!isMakeUp(pending, key, property)) {
+                    pending.remove(key);
+                }
+                return;
+            }
             if (property != null && property.getScope() == Scope.longTerm && !property.equals(longTermBaseline.get(key))) {
                 pending.add(key);
                 // When this conversation changed it: a later make-up write yields to a
@@ -1583,7 +1803,8 @@ public class Conversation implements IConversation {
 
     /** Spend and usage records the secret-context scrub leaves alone. */
     private static final Set<String> ACCOUNTING_KEYS = Set.of(MemoryKeys.AUDIT_COST, MemoryKeys.AUDIT_METERED_COST,
-            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_DELEGATED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
+            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_DELEGATED_COST, MemoryKeys.AUDIT_DELEGATION_CHARGES,
+            MemoryKeys.AUDIT_DISCARDED_DELEGATION_SPEND, MemoryKeys.AUDIT_TOKEN_USAGE);
 
     private boolean isSecretContextKey(String dataKey) {
         return dataKey.startsWith(KEY_CONTEXT + ":") && secretContextKeys.contains(dataKey.substring(KEY_CONTEXT.length() + 1));
@@ -1984,6 +2205,7 @@ public class Conversation implements IConversation {
                 // later turns without one (a self-continuation, a scheduled check-back)
                 // are gated as it was (EmailApprovalGate#of).
                 EmailApprovalGate.record(conversationMemory, data);
+                recordSharedDiscussion();
                 pauseBeforeRunIfEmailGateAsks(data, executableWorkflow.getWorkflowId());
             }
             first = false;
@@ -2005,6 +2227,71 @@ public class Conversation implements IConversation {
             }
         }
         pauseForReplyReviewIfAsked();
+    }
+
+    /**
+     * Records, once the turn's context is on its step, whether somebody other than
+     * the conversation's user reads what this turn produces
+     * ({@link DiscussionAudience#markShared}); nothing for a turn with no
+     * discussion. Everything that decides what the turn is offered reads this mark,
+     * so the discussion is read once per turn.
+     * <p>
+     * A member's conversation that became shared after it loaded its user's
+     * memories (a person joined the discussion later) gives them up here: the
+     * {@code longTerm} properties that are not shared with the group, and the
+     * document library cards. Member conversations only: a conversation of the
+     * user's own that a delegation continues keeps its properties for the turns the
+     * user sends themselves.
+     */
+    private void recordSharedDiscussion() {
+        String discussionId = DiscussionAudience.idOf(conversationMemory);
+        if (discussionId == null) {
+            return;
+        }
+        boolean shared = propertiesHandler.isSharedDiscussion(discussionId);
+        DiscussionAudience.markShared(conversationMemory, shared);
+        if (!shared) {
+            return;
+        }
+        List<String> groupIds = ConversationGroups.resolveGroupIds(conversationMemory, propertiesHandler.getGroupMembershipCheck());
+        Set<String> unwritten = storeOwedBeforeSharing(groupIds);
+        if (!ConversationGroups.hasContext(conversationMemory, "context:groupConversationId")) {
+            return;
+        }
+        if (!unwritten.isEmpty()) {
+            // Their values leave the conversation below, so no later turn can make them up.
+            Set<String> pending = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
+            pending.removeAll(unwritten);
+            conversationMemory.setPendingLongTermWrites(pending);
+            unwritten.forEach(key -> propertiesHandler.countLongTermWrite("dropped_shared_discussion"));
+            LOGGER.warnf("[MEMORY] %d long-term memories conversation %s owed its user are lost: they could not be written before other "
+                    + "people took part in the discussion", unwritten.size(), sanitize(conversationMemory.getConversationId()));
+        }
+        var properties = conversationMemory.getConversationProperties();
+        List<String> personal = new ArrayList<>();
+        for (Map.Entry<String, Property> entry : properties.entrySet()) {
+            Property property = entry.getValue();
+            if (property == null) {
+                continue;
+            }
+            boolean ownMemory = isPersonalMemory(property, groupIds);
+            // What init recalled from the user's memories into a property of another
+            // scope: userInfo (unless it is the group's) and the library's cards.
+            boolean recalledUserInfo = KEY_USER_INFO.equals(entry.getKey()) && property.getVisibility() != Visibility.group;
+            if (ownMemory || recalledUserInfo || KEY_DOCUMENT_LIBRARY.equals(entry.getKey())) {
+                personal.add(entry.getKey());
+            }
+        }
+        personal.forEach(key -> {
+            properties.remove(key);
+            longTermBaseline.remove(key);
+        });
+        // ... and the marker that names the contested ones among them.
+        ContestedMemoryMarker.lift(properties, personal);
+        if (!personal.isEmpty()) {
+            LOGGER.debugf("[MEMORY] Conversation %s answers into a discussion other people read: %d of its user's own memories are no "
+                    + "longer available to it", sanitize(conversationMemory.getConversationId()), personal.size());
+        }
     }
 
     /**
@@ -2093,6 +2380,8 @@ public class Conversation implements IConversation {
                     step.removeConversationOutput(key);
                 }
             }
+            // Positions in the list just dropped.
+            step.removeConversationOutput(MemoryKeys.HITL_NARRATION_OUTPUT_KEY);
         }
         for (String key : new ArrayList<>(step.getAllKeys())) {
             if (key != null && (key.equals(MemoryKeys.OUTPUT_PREFIX) || key.startsWith(MemoryKeys.OUTPUT_PREFIX + ":text:"))) {
@@ -2229,6 +2518,12 @@ public class Conversation implements IConversation {
             }
             outputs.add(pending);
             var step = conversationMemory.getCurrentStep();
+            if (outputs.size() > 1) {
+                // Which item of the output list is narration. Only the placeholder behind it
+                // is ever removed, so the position stays right.
+                var written = step.getConversationOutput() == null ? null : step.getConversationOutput().get(MemoryKeys.OUTPUT_PREFIX);
+                step.addConversationOutputList(MemoryKeys.HITL_NARRATION_OUTPUT_KEY, List.of(written instanceof List<?> items ? items.size() : 0));
+            }
             // The Data twin must ACCUMULATE, exactly as the output list does: a turn
             // may pause several times, and each pause's explanation is a permanent
             // part of the record — retrospectively, the admin must be able to see
@@ -2505,8 +2800,23 @@ public class Conversation implements IConversation {
      * placeholder stranded in the resolved turn's output.
      */
     private String resolvePendingMessage(IConversationMemory memory) {
+        return resolvePendingMessage(memory.getHitlPendingToolCalls(), memory.getAgentToolApprovalsConfig());
+    }
+
+    /**
+     * {@link #resolvePendingMessage(IConversationMemory)} from the pending batch
+     * and the agent-level tool-approval config alone, so a reader of a stored
+     * conversation (the email channel's pause notice) can recognise the placeholder
+     * without the live memory.
+     *
+     * @param batch
+     *            the pending tool-call batch, or null
+     * @param agentToolApprovals
+     *            the agent-level {@code toolApprovals}, used when the batch carries
+     *            no effective config (a legacy batch), or null
+     */
+    public static String resolvePendingMessage(PendingToolCallBatch batch, ToolApprovalsConfig agentToolApprovals) {
         String template = null;
-        var batch = memory.getHitlPendingToolCalls();
         // Fix #1: prefer the task-scoped effective config that ACTUALLY gated this
         // batch (persisted by ToolApprovalGateSupport.buildPendingBatch) over the
         // agent-level
@@ -2514,7 +2824,7 @@ public class Conversation implements IConversation {
         // the agent-level config exactly as before.
         var cfg = batch != null && batch.getEffectiveToolApprovals() != null
                 ? batch.getEffectiveToolApprovals()
-                : memory.getAgentToolApprovalsConfig();
+                : agentToolApprovals;
         var rule = batch != null ? batch.getEffectiveRule() : null;
         // isBlank, not isNullOrEmpty (which is isEmpty-only): a whitespace-only
         // pendingMessage would otherwise be used verbatim and render as an empty
@@ -2580,14 +2890,22 @@ public class Conversation implements IConversation {
      * version boundary, and predates all of this.)
      */
     private List<String> pendingPlaceholderCandidates(IConversationMemory memory) {
-        String current = resolvePendingMessage(memory);
+        return pendingPlaceholderCandidates(memory.getHitlPendingToolCalls(), memory.getAgentToolApprovalsConfig());
+    }
+
+    /**
+     * {@link #pendingPlaceholderCandidates(IConversationMemory)} from the pending
+     * batch and the agent-level tool-approval config alone (see
+     * {@link #resolvePendingMessage(PendingToolCallBatch, ToolApprovalsConfig)}).
+     */
+    public static List<String> pendingPlaceholderCandidates(PendingToolCallBatch batch, ToolApprovalsConfig agentToolApprovals) {
+        String current = resolvePendingMessage(batch, agentToolApprovals);
         var candidates = new ArrayList<String>();
         candidates.add(current);
 
-        var batch = memory.getHitlPendingToolCalls();
         var cfg = batch != null && batch.getEffectiveToolApprovals() != null
                 ? batch.getEffectiveToolApprovals()
-                : memory.getAgentToolApprovalsConfig();
+                : agentToolApprovals;
         var rule = batch != null ? batch.getEffectiveRule() : null;
         boolean configured = (rule != null && rule.getPendingMessage() != null && !rule.getPendingMessage().isBlank())
                 || (cfg != null && !isNullOrEmpty(cfg.getPendingMessage()));
@@ -2696,6 +3014,10 @@ public class Conversation implements IConversation {
         try {
             setConversationState(ConversationState.IN_PROGRESS);
             injectResumeSecretContext(resumeSecretContext);
+            // Somebody may have joined the discussion while the turn waited: what the
+            // resumed turn is offered, and what it keeps of its user's own memories,
+            // follows the roster as it is now.
+            recordSharedDiscussion();
 
             // Store decision in step data (internal — not template-visible via colon keys)
             conversationMemory.getCurrentStep().storeData(new Data<>("hitl:decision_verdict", decision.getVerdict().name()));

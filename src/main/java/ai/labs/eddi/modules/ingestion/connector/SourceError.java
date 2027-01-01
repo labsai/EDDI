@@ -61,6 +61,25 @@ public sealed interface SourceError {
         }
     }
 
+    /**
+     * The source's own budget for its API is spent — Google Drive's daily unit
+     * ceiling ({@code googleDrive.maxQuotaUnitsPerDay}) — until
+     * {@code retryAfterHint} from now. Of kind {@link Kind#THROTTLED}, so every
+     * connector stops calling exactly as for a throttle; the pipeline tells it
+     * apart and reports a budget stop, which is never a failure.
+     */
+    record BudgetSpent(String reason, Duration retryAfterHint) implements SourceError {
+        @Override
+        public Kind kind() {
+            return Kind.THROTTLED;
+        }
+
+        @Override
+        public Optional<Duration> retryAfter() {
+            return Optional.ofNullable(retryAfterHint);
+        }
+    }
+
     /** The provider is rate-limiting: back off, then retry. */
     record Throttled(String reason, Duration retryAfterHint) implements SourceError {
         public Throttled(String reason) {

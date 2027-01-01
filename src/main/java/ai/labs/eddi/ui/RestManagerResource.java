@@ -6,6 +6,7 @@ package ai.labs.eddi.ui;
 
 import ai.labs.eddi.configs.branding.BrandRequest;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.utils.LogSanitizer;
 import io.vertx.core.http.HttpServerRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -168,10 +169,10 @@ public class RestManagerResource implements IRestManagerResource {
             return Response.ok(fileStream).build();
 
         } catch (SecurityException e) {
-            LOGGER.error("Blocked resource access attempt: " + path, e);
+            LOGGER.error("Blocked resource access attempt: " + LogSanitizer.sanitize(path), e);
             throw new ForbiddenException("Access to the requested resource is forbidden");
         } catch (IOException e) {
-            LOGGER.error("Failed to serve resource: " + path, e);
+            LOGGER.error("Failed to serve resource: " + LogSanitizer.sanitize(path), e);
             throw new InternalServerErrorException("An error occurred while accessing the resource");
         }
     }

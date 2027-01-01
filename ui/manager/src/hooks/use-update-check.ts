@@ -5,6 +5,7 @@ import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { getUpdateCheckSettings, setUpdateCheckEnabled } from "@/lib/api/update-check-settings";
 import { getEddiVersion, UNKNOWN_VERSION } from "@/lib/api/system";
 import { isUpdateUiVisible } from "@eddi/app-kit/lib/brand";
+import { useCan } from "@eddi/app-kit/hooks/use-auth";
 import { useBrand } from "@eddi/app-kit/hooks/use-brand";
 import {
   dockerImageFor,
@@ -38,9 +39,13 @@ export const UPDATE_CHECK_SETTINGS_QUERY_KEY = ["eddi-update-check-settings"] as
  */
 export function useUpdateCheckSwitch() {
   const queryClient = useQueryClient();
+  // A role the endpoint refuses (an approver) does not ask: every page would
+  // answer 403, and the switch stays off either way.
+  const mayRead = useCan("updates.read");
   const { data } = useQuery({
     queryKey: UPDATE_CHECK_SETTINGS_QUERY_KEY,
     queryFn: getUpdateCheckSettings,
+    enabled: mayRead,
     staleTime: 5 * 60_000,
     retry: false,
   });

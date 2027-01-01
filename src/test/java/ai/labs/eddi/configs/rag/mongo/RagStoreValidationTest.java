@@ -104,7 +104,9 @@ class RagStoreValidationTest {
     @DisplayName("update accepts an unsupported strategy rather than aborting a replayed write")
     void updateDoesNotRejectUnknownChunkStrategy() throws Exception {
         var existing = mock(IResourceStorage.IResource.class);
+        when(existing.getData()).thenReturn(knowledgeBase("recursive"));
         when(resourceStorage.read(eq("kb1"), eq(1))).thenReturn(existing);
+        when(resourceStorage.storeHistoryAndUpdateIfUnchanged(any(), eq(existing))).thenReturn(true);
 
         assertDoesNotThrow(() -> ragStore.update("kb1", 1, knowledgeBase("kmeans")));
     }

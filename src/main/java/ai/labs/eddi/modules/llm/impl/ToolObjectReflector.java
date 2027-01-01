@@ -148,7 +148,7 @@ final class ToolObjectReflector {
             case "UserMemoryTool" -> "memory";
             case "ConversationRecallTool" -> "recall";
             case "CreateSubAgentTool", "ConverseWithAgentTool", "ConverseWithAgentAndFilesTool", "FindAgentsByCapabilityTool",
-                    "TeardownAgentTool",
+                    "TeardownAgentTool", "DelegateToGroupTool", "DelegateToGroupAndFilesTool",
                     // RecruitAgentTool is the highest-privilege of the five — it mutates a
                     // live roster. Left on the `builtin` default it would MISS a documented
                     // requireApproval:["dynamic:*"] and, worse, MATCH exempt:["builtin:*"],

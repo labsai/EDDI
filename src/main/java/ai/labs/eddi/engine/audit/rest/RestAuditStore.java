@@ -12,16 +12,25 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.audit.model.AuditVerificationReport;
 import ai.labs.eddi.engine.audit.model.AuditVerificationReport.ChainStatus;
 import ai.labs.eddi.engine.audit.model.AuditVerificationReport.EntryProblem;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
 import ai.labs.eddi.engine.org.OrgBound;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
 
+import java.util.HashMap;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.jboss.logging.Logger;
 
 /**
@@ -61,8 +70,14 @@ public class RestAuditStore implements IRestAuditStore {
      */
     static final int DEFAULT_READ_LIMIT = 100;
 
+    /** A record's {@code documentId}: 16 bytes, hex. */
+    private static final Pattern DOCUMENT_ID = Pattern.compile("[0-9a-f]{32}");
+
     /** Hard ceiling on one page of audit entries, whatever the caller asks for. */
     static final int MAX_READ_LIMIT = 1_000;
+
+    /** Conversations per question for the first signed entry. */
+    static final int FIRST_SIGNED_BATCH = 100;
 
     @Override
     public List<AuditEntry> getAuditTrail(String conversationId, int skip, int limit) {
@@ -91,8 +106,60 @@ public class RestAuditStore implements IRestAuditStore {
 
     @Override
     public List<AuditEntry> getAdminActions(String actor, int skip, int limit) {
-        String actorFilter = actor == null || actor.isBlank() ? null : actor.trim();
-        return auditStore.getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, actorFilter, clampSkip(skip), clampReadLimit(limit));
+        return auditStore.getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, trimToNull(actor), clampSkip(skip), clampReadLimit(limit));
+    }
+
+    @Override
+    public AuditVerificationReport verifyAdminActions(String actor, int skip, int limit) {
+        List<AuditEntry> entries = auditStore.getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, trimToNull(actor), clampSkip(skip),
+                clampLimit(limit));
+        return verify("task", AuditLedgerService.ADMIN_ACTION_TASK_ID, entries, false, false);
+    }
+
+    @Override
+    public List<AuditEntry> getDocumentLibraryRecords(String actor, String document, String documentId, int skip, int limit) {
+        return auditStore.getEntriesByTask(DocumentLibraryAudit.TASK_ID, trimToNull(actor), documentFilter(document, documentId),
+                clampSkip(skip), clampReadLimit(limit));
+    }
+
+    @Override
+    public AuditVerificationReport verifyDocumentLibraryRecords(String actor, String document, String documentId, int skip, int limit) {
+        List<AuditEntry> entries = auditStore.getEntriesByTask(DocumentLibraryAudit.TASK_ID, trimToNull(actor),
+                documentFilter(document, documentId), clampSkip(skip), clampLimit(limit));
+        return verify("task", DocumentLibraryAudit.TASK_ID, entries, false, false);
+    }
+
+    /**
+     * The {@code documentId} to select by, or {@code null} for every document: from
+     * the storage reference (hashed here, as the record's writer does), or as
+     * given.
+     */
+    private static String documentFilter(String document, String documentId) {
+        String reference = trimToNull(document);
+        String given = trimToNull(documentId);
+        if (given != null) {
+            given = given.toLowerCase(Locale.ROOT);
+            if (!DOCUMENT_ID.matcher(given).matches()) {
+                throw badRequest("documentId must be the 32 hexadecimal digits a record carries; pass a storage reference as document");
+            }
+        }
+        if (reference == null) {
+            return given;
+        }
+        String computed = DocumentLibraryAudit.documentId(reference);
+        if (given != null && !given.equals(computed)) {
+            throw badRequest("document and documentId name two different documents; pass one of them");
+        }
+        return computed;
+    }
+
+    private static BadRequestException badRequest(String message) {
+        return new BadRequestException(message,
+                Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON).entity(Map.of("error", message)).build());
+    }
+
+    private static String trimToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     @Override
@@ -102,10 +169,10 @@ public class RestAuditStore implements IRestAuditStore {
 
     @Override
     public AuditVerificationReport verifyConversation(String conversationId, int skip, int limit) {
-        List<AuditEntry> entries = auditStore.getEntries(conversationId, clampSkip(skip), clampLimit(limit));
+        List<AuditEntry> entries = auditStore.getEntriesInChainOrder(conversationId, clampSkip(skip), clampLimit(limit));
         // Anchoring the run at sequence 0 is only sound when the window provably
-        // holds the WHOLE conversation. skip == 0 does NOT establish that: getEntries
-        // sorts by timestamp DESCENDING ("newest first"), so skip == 0 is the most
+        // holds the WHOLE conversation. skip == 0 does NOT establish that: the chain
+        // order is sequence DESCENDING (newest first), so skip == 0 is the most
         // recent page. Verifying the latest 10 entries of a 1000-entry conversation
         // would otherwise report ~990 deleted. Compare against the stored count
         // instead, which is independent of sort order and paging.
@@ -145,13 +212,36 @@ public class RestAuditStore implements IRestAuditStore {
         int invalid = 0;
         int unsigned = 0;
         int agentSignatureUnproven = 0;
+        int agentSignatureLegacy = 0;
         var problems = new ArrayList<EntryProblem>();
         // One budget for the whole sweep — see AuditRecoveryBudget. Spent only on
         // rows whose direct check already failed.
         var recoveryBudget = auditLedgerService.newRecoveryBudget();
-
+        Instant signingSince = signingEnabled ? auditLedgerService.signingSince().orElse(null) : null;
+        Map<String, Long> firstSigned = firstSignedSequences(entries);
+        List<AuditVerificationStatus> statuses = new ArrayList<>(entries.size());
+        Set<String> undecided = new LinkedHashSet<>();
         for (AuditEntry entry : entries) {
             AuditVerificationStatus status = auditLedgerService.verifyEntry(entry, recoveryBudget);
+            statuses.add(status);
+            if (status == AuditVerificationStatus.UNSIGNED && entry.conversationId() != null && entry.sequence() > 0
+                    && !shouldBeSigned(entry, signingSince, firstSigned)) {
+                undecided.add(entry.conversationId());
+            }
+        }
+        // The signed entry may lie outside the entries that were asked for.
+        List<String> asked = List.copyOf(undecided);
+        for (int from = 0; from < asked.size(); from += FIRST_SIGNED_BATCH) {
+            auditStore.firstSignedSequences(asked.subList(from, Math.min(from + FIRST_SIGNED_BATCH, asked.size())))
+                    .forEach((conversationId, sequence) -> firstSigned.merge(conversationId, sequence, Math::min));
+        }
+
+        for (int i = 0; i < entries.size(); i++) {
+            AuditEntry entry = entries.get(i);
+            AuditVerificationStatus status = statuses.get(i);
+            if (status == AuditVerificationStatus.UNSIGNED && shouldBeSigned(entry, signingSince, firstSigned)) {
+                status = AuditVerificationStatus.SIGNATURE_REMOVED;
+            }
             switch (status) {
                 case VALID -> valid++;
                 // A recovered entry is intact — it counts as valid, and is also counted
@@ -163,11 +253,16 @@ public class RestAuditStore implements IRestAuditStore {
                 // Not proven intact, so not valid — but reported by its own status in
                 // the problem list, where an operator can tell a missing key from a
                 // forged row, and a forged agent signature from edited content.
-                case INVALID, UNKNOWN_KEY, AGENT_SIGNATURE_INVALID -> invalid++;
+                case INVALID, UNKNOWN_KEY, AGENT_SIGNATURE_INVALID, SIGNATURE_REMOVED -> invalid++;
                 // The HMAC proved the content; only the agent's vouching for it is
                 // missing. Not tampering (an owner deleting their agent is routine),
                 // but not proven either.
                 case AGENT_SIGNATURE_MISSING, AGENT_KEY_REVOKED, AGENT_KEY_UNAVAILABLE -> agentSignatureUnproven++;
+                // The signature verified, under a key the agent has superseded or one
+                // below the minimum algorithm now in force: proven, and old. Listed with
+                // the problems so an auditor can tell which entries, counted on its own so
+                // retiring a key or raising the minimum does not turn the sweep red.
+                case AGENT_KEY_LEGACY -> agentSignatureLegacy++;
                 case UNSIGNED -> unsigned++;
                 case SIGNING_DISABLED -> {
                     // counted only as a problem — nothing was actually checked
@@ -187,8 +282,39 @@ public class RestAuditStore implements IRestAuditStore {
                 : ChainStatus.NOT_APPLICABLE;
 
         return new AuditVerificationReport(scope, scopeId, signingEnabled, entries.size(), valid, recovered,
-                recoveryBudget.searchesSkipped(), invalid, unsigned, agentSignatureUnproven, chainStatus, missing, undelivered, duplicates, problems,
-                Instant.now());
+                recoveryBudget.searchesSkipped(), invalid, unsigned, agentSignatureUnproven, agentSignatureLegacy, chainStatus, missing,
+                undelivered, duplicates, problems, Instant.now());
+    }
+
+    /**
+     * Whether an entry without a signature was written while the deployment was
+     * signing: after the recorded beginning of signing, or later in its
+     * conversation than a signed entry (which also holds for a changed timestamp).
+     * An entry a GDPR erasure redacted is no exception: an erasure signs a verified
+     * row afresh and leaves only a row unsigned that was unsigned before, whose
+     * timestamp and sequence it keeps.
+     */
+    private static boolean shouldBeSigned(AuditEntry entry, Instant signingSince, Map<String, Long> firstSigned) {
+        if (signingSince != null && entry.timestamp() != null && entry.timestamp().isAfter(signingSince)) {
+            return true;
+        }
+        Long signed = entry.conversationId() == null ? null : firstSigned.get(entry.conversationId());
+        return signed != null && entry.sequence() > signed;
+    }
+
+    /**
+     * The lowest sequence number among the entries that carries a signature, per
+     * conversation. Numbers start at 0; one below was never given out and says
+     * nothing about the order.
+     */
+    private static Map<String, Long> firstSignedSequences(List<AuditEntry> entries) {
+        Map<String, Long> first = new HashMap<>();
+        for (AuditEntry entry : entries) {
+            if (entry.conversationId() != null && entry.sequence() >= 0 && entry.hmac() != null && !entry.hmac().isBlank()) {
+                first.merge(entry.conversationId(), entry.sequence(), Math::min);
+            }
+        }
+        return first;
     }
 
     /**

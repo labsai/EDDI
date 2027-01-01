@@ -122,6 +122,8 @@ export interface AgentOpsConfig {
     maxPerTurn?: number;
     maxHorizonDays?: number;
     maxCostPerFireUsd?: number;
+    /** Check-backs that may follow one another without a message from the user; server default 3. */
+    maxChainLength?: number;
   };
 }
 
@@ -342,7 +344,7 @@ export interface LlmTask {
  * in the Manager; the rest of the shape is here so a stored value round-trips.
  */
 export interface DocumentsConfig {
-  /** `OFF` | `ON_DEMAND` | `AUTO_EXPAND` (the last reserved for a later version). */
+  /** `OFF` | `ON_DEMAND` | `AUTO_EXPAND` */
   structure?: string;
   split?: {
     /** `AUTO` | `OUTLINE` | `HEADINGS` | `PAGES` */
@@ -352,9 +354,12 @@ export interface DocumentsConfig {
     minUnitTokens?: number;
     maxUnits?: number;
   };
+  /** `AUTO` | `BLOCKS` */
   unitForm?: string;
   images?: {
+    /** `EMBEDDED`; absent means no image is taken (there is no `OFF`). */
     mode?: string;
+    /** `NEVER` | `SCANNED` | `VECTOR` | `ALWAYS` */
     pageRender?: string;
     maxPerUnit?: number;
     maxEdgePx?: number;
@@ -387,13 +392,25 @@ export interface DocumentsConfig {
     thresholdBytes?: number;
     processOnUpload?: boolean;
     onReady?: string;
-    summary?: Record<string, unknown>;
+    summary?: {
+      llm?: string | null;
+      leafOutputTokens?: number;
+      reduceFanIn?: number;
+      maxLevels?: number;
+      maxParallelUnits?: number;
+      maxCostPerDocument?: number;
+      images?: string;
+    };
   };
   bridge?: Record<string, unknown> | null;
 }
 
-/** What a guardrail finding does. Mirrors the backend `GuardrailAction`. */
-export type GuardrailActionName = "block" | "redact" | "reprompt" | "warn";
+/**
+ * What a guardrail finding does. Mirrors the backend `GuardrailAction`.
+ * `require_approval` pauses a tool call for a human, so it exists on
+ * `toolCallGuardrails` only; on input or output the engine blocks instead.
+ */
+export type GuardrailActionName = "block" | "redact" | "reprompt" | "require_approval" | "warn";
 
 /** What a `reprompt` guardrail does once its retries are spent. */
 export type GuardrailOnExhausted = "block" | "deliver-best";

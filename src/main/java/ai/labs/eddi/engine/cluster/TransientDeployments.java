@@ -237,6 +237,40 @@ public class TransientDeployments {
     }
 
     /**
+     * Every record of {@code agentId}, for a caller that deletes something when
+     * there is none: a {@code DEPLOYED} one, or an {@code UNDEPLOYED} tombstone,
+     * which lives for {@link #ttl()} and marks a version other nodes may still be
+     * taking down.
+     *
+     * @throws ClusterUnavailableException
+     *             when "none" cannot be told: NATS is unreachable, the listing
+     *             reached its cap, a record cannot be decoded (it may be this
+     *             agent's; it is never refreshed, so it expires), or a write of
+     *             this node has not reached the bucket yet
+     */
+    public List<Entry> listOfAgent(String agentId) {
+        if (!enabled()) {
+            return List.of();
+        }
+        if (!pending.isEmpty()) {
+            throw new ClusterUnavailableException("a deployment record of this node is not written to the bucket yet");
+        }
+        List<ISharedKv.Entry> all = bucket().entries(KEY_PREFIX, MAX_ENTRIES);
+        if (all.size() >= MAX_ENTRIES) {
+            throw new ClusterUnavailableException("the listing of deployment records reached its cap of " + MAX_ENTRIES);
+        }
+        List<Entry> entries = new ArrayList<>();
+        for (ISharedKv.Entry e : all) {
+            Entry entry = decode(e.value())
+                    .orElseThrow(() -> new ClusterUnavailableException("a deployment record in the bucket cannot be decoded"));
+            if (agentId.equals(entry.agentId())) {
+                entries.add(entry);
+            }
+        }
+        return entries;
+    }
+
+    /**
      * Rewrites a {@code DEPLOYED} record that is older than a third of the TTL, so
      * it does not expire while a node serves it. Compare-and-set: a tombstone
      * written since is never overwritten.
@@ -292,7 +326,12 @@ public class TransientDeployments {
             Map<String, Object> raw = JSON.readValue(versioned.value(), new TypeReference<Map<String, Object>>() {
             });
             String environment = String.valueOf(raw.get("env"));
-            String agentId = String.valueOf(raw.get("agentId"));
+            // Not valueOf: a missing id would read as the agent "null", and the record
+            // would drop out of an agent's listing instead of counting as unreadable.
+            if (!(raw.get("agentId") instanceof String agentId) || agentId.isBlank()) {
+                LOGGER.debug("Unreadable transient deployment record: no agentId");
+                return Optional.empty();
+            }
             int version = Integer.parseInt(String.valueOf(raw.get("version")));
             State state = State.valueOf(String.valueOf(raw.get("state")));
             long writtenAt = versioned.writtenAt() > 0

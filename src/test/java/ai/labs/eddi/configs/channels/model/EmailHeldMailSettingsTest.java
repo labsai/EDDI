@@ -71,6 +71,10 @@ class EmailHeldMailSettingsTest {
                 new EmailControl.Review("P1Y", 0, 101, List.of("role:"))));
         assertTrue(errors.stream().anyMatch(e -> e.startsWith("emailControl.onRefused.notAllowlisted")), errors.toString());
         assertTrue(errors.stream().anyMatch(e -> e.startsWith("emailControl.onRefused.notAddressed")), errors.toString());
+        // Addressing (actWhen: addressed) ships; only holding not_addressed mail does
+        // not.
+        String notAddressed = errors.stream().filter(e -> e.startsWith("emailControl.onRefused.notAddressed")).findFirst().orElseThrow();
+        assertTrue(notAddressed.contains("actWhen: addressed") && !notAddressed.contains("does not have"), notAddressed);
         assertTrue(errors.stream().anyMatch(e -> e.startsWith("emailControl.review.expiry")), errors.toString());
         assertTrue(errors.stream().anyMatch(e -> e.startsWith("emailControl.review.maxHeldPerDay")), errors.toString());
         assertTrue(errors.stream().anyMatch(e -> e.startsWith("emailControl.review.maxHeldPerSenderDomainPerDay")), errors.toString());

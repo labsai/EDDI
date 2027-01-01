@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.OwedRemoval;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
 import org.junit.jupiter.api.DisplayName;
@@ -15,12 +16,16 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -1217,6 +1222,97 @@ public interface IngestionStateStoreContract {
         assertEquals(List.of("kb-1:a@d", "kb-1:b@d"), store().pendingCleanups("kb-1").stream().map(PendingCleanup::cleanupKey).toList());
     }
 
+    @Test
+    @DisplayName("the knowledge bases owed a removal as a whole are named once each; records of sources do not count")
+    default void knowledgeBasesOwedAWholeRemoval() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        assertTrue(store().knowledgeBasesOwed(PendingCleanup.WHOLE_KNOWLEDGE_BASE).isEmpty());
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@loc", "kb-1", "{}", "{}", at));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-2@d1", "kb-2", "{}", null, at));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-2@d2", "kb-2", "{}", null, at));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-3@d1", "kb-3", "{}", null, at));
+
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.BY_HAND + "kb-4@d1", "kb-4", "{}", null, at));
+
+        assertEquals(List.of("kb-2", "kb-3"), store().knowledgeBasesOwed(PendingCleanup.WHOLE_KNOWLEDGE_BASE).stream().sorted().toList());
+        assertEquals(List.of("kb-4"), store().knowledgeBasesOwed(PendingCleanup.BY_HAND));
+    }
+
+    @Test
+    @DisplayName("a knowledge base's owed cleanups are linked to an erasure until they are cleared; retries and a new record keep the link")
+    default void owedCleanupsAreLinkedToAnErasure() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        String whole = PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-1@d";
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@d", "kb-1", "{}", "{}", at));
+        store().recordPendingCleanup(new PendingCleanup(whole, "kb-1", "{}", null, at));
+        store().recordPendingCleanup(new PendingCleanup("kb-2:src-a@d", "kb-2", "{}", "{}", at));
+        assertTrue(store().knowledgeBasesOwedToErasure("token-1").isEmpty(), "a record without a link belongs to no erasure");
+
+        store().linkPendingCleanupsToErasure("kb-1", "token-1");
+
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedToErasure("token-1"));
+        assertTrue(store().knowledgeBasesOwedToErasure("token-2").isEmpty());
+        assertEquals(2, store().pendingCleanups("kb-1").size());
+
+        PendingCleanup owed = store().pendingCleanup(whole).orElseThrow();
+        assertTrue(store().notePendingCleanupAttempt(owed, at.plusSeconds(60)));
+        store().recordPendingCleanup(owed);
+        store().clearPendingCleanup("kb-1:src-a@d", null);
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedToErasure("token-1"), "still owed");
+
+        store().clearPendingCleanup(whole, null);
+        assertTrue(store().knowledgeBasesOwedToErasure("token-1").isEmpty(), "the link goes with the debt");
+    }
+
+    @Test
+    @DisplayName("a cleanup recorded with its owner's token is found by it, and recording it again without one, or retrying it, keeps the token")
+    default void aCleanupCarriesItsOwnersToken() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        var late = new PendingCleanup("kb-1:src-a@d", "kb-1", "{}", "{}", at, "d", 0, null, false, "r1", null, "token-1");
+        store().recordPendingCleanup(late);
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedToErasure("token-1"));
+
+        assertTrue(store().notePendingCleanupAttempt(late, at.plusSeconds(60)));
+        assertEquals("token-1", store().pendingCleanups("kb-1").get(0).erasureToken());
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@d", "kb-1", "{}", "{}", at));
+        assertEquals("token-1", store().pendingCleanup("kb-1:src-a@d").orElseThrow().erasureToken());
+
+        store().clearPendingCleanup("kb-1:src-a@d", null);
+        assertTrue(store().knowledgeBasesOwedToErasure("token-1").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a source's cleanup recorded without its owner's token is listed as such; one with a token, or of a whole knowledge base, is not")
+    default void cleanupsWithoutALinkAreListed() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@d", "kb-1", "{}", "{}", at));
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-b@d", "kb-1", "{}", "{}", at));
+        store().recordPendingCleanup(new PendingCleanup("kb-2:src-a@d", "kb-2", "{}", "{}", at, "d", 0, null, false, "r1", null, "token-1"));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-3@d", "kb-3", "{}", null, at));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.BY_HAND + "kb-4@d", "kb-4", "{}", null, at));
+
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedWithoutLink());
+
+        store().linkPendingCleanupsToErasure("kb-1", "token-2");
+        assertTrue(store().knowledgeBasesOwedWithoutLink().isEmpty());
+    }
+
+    @Test
+    @DisplayName("what one direct ingestion left is kept without a source, found by the owner's token, and listed when it has none")
+    default void whatOneIngestionLeftIsKept() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        String key = PendingCleanup.ONE_INGESTION + "ingestion-1/kb-1@d";
+        store().recordPendingCleanup(new PendingCleanup(key, "kb-1", "{}", null, at, "d", 0, null, false, "r1", null, null));
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedWithoutLink());
+
+        store().linkPendingCleanupsToErasure("kb-1", "token-1");
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedToErasure("token-1"));
+        PendingCleanup kept = store().pendingCleanups("kb-1").get(0);
+        assertEquals("ingestion-1", kept.ingestionId());
+        assertNull(kept.source());
+        assertTrue(store().knowledgeBasesOwed(PendingCleanup.WHOLE_KNOWLEDGE_BASE).isEmpty());
+    }
+
     private static PendingCleanup identified(String key, String recordId, String generation) {
         return new PendingCleanup(key, "kb-1", "{\"kb\":1}", "{\"src\":1}", Instant.parse("2026-01-01T00:00:00Z"), "sha256:abc", 0, null,
                 false, recordId, generation);
@@ -1310,6 +1406,34 @@ public interface IngestionStateStoreContract {
         PendingCleanup read = store().pendingCleanup("kb-1:a@d").orElseThrow();
         assertTrue(read.vectorsRemoved(), "an attempt does not write the removal's progress");
         assertEquals(2, read.attempts(), "both attempts count");
+    }
+
+    @Test
+    @DisplayName("forgotten content is noted on that record only, survives every other write to it, and a record written again starts without it")
+    default void forgottenContentIsNotedOncePerRecord() {
+        // As long as the key of what one run left gets.
+        String key = "5a8b1c2d3e4f5a6b7c8d9e0f:" + UUID.randomUUID() + "@sha256:" + "a".repeat(64) + ":" + "b".repeat(64) + ":q#run:"
+                + UUID.randomUUID();
+        store().recordPendingCleanup(identified(key, "record-1", "gen-1"));
+        PendingCleanup read = store().pendingCleanup(key).orElseThrow();
+        assertFalse(read.contentForgotten());
+
+        assertTrue(store().markPendingCleanupContentForgotten(read));
+        // From the read before the note.
+        assertTrue(store().notePendingCleanupAttempt(read, Instant.now()));
+        assertTrue(store().markPendingCleanupVectorsRemoved(read.withVectorsRemoved()));
+        store().linkPendingCleanupsToErasure("kb-1", "token-1");
+        PendingCleanup noted = store().pendingCleanup(key).orElseThrow();
+        assertTrue(noted.contentForgotten());
+        assertTrue(noted.vectorsRemoved());
+        assertEquals(1, noted.attempts());
+
+        store().recordPendingCleanup(identified(key, "record-2", "gen-1"));
+        assertFalse(store().markPendingCleanupContentForgotten(read), "another record by now");
+        assertFalse(store().pendingCleanup(key).orElseThrow().contentForgotten());
+        store().clearPendingCleanup(key, "record-2");
+        assertFalse(store().markPendingCleanupContentForgotten(noted));
+        assertTrue(store().pendingCleanup(key).isEmpty());
     }
 
     @Test
@@ -1608,5 +1732,195 @@ public interface IngestionStateStoreContract {
         List<DocumentState> documents = store().listDocuments(SOURCE, 100);
 
         assertEquals(2, documents.size());
+    }
+
+    @Test
+    @DisplayName("retired documents are not counted as held, and do not use up the count's limit")
+    default void theHeldCountSkipsRetiredDocuments() {
+        String runOne = openRun(SOURCE);
+        for (String id : List.of("gone-1", "gone-2", "gone-3", "kept-1", "kept-2")) {
+            store().recordIngested(SOURCE, id, "hash", null, null, runOne);
+        }
+        closeRun(runOne, SOURCE, IngestionRun.Status.COMPLETED);
+        String runTwo = openRun(SOURCE);
+        store().recordSeen(SOURCE, "kept-1", runTwo);
+        store().recordSeen(SOURCE, "kept-2", runTwo);
+        assertEquals(3, store().tombstoneMissing(SOURCE, runTwo, 1).size());
+        // The orphan sweep's marker is a row, not a document.
+        store().recordIngested(SOURCE, IIngestionStateStore.SWEEP_MARKER, "marker", null, null, runTwo);
+
+        assertEquals(2, store().countHeldDocuments(SOURCE, 2));
+        assertEquals(2, store().countHeldDocuments(SOURCE, 10));
+    }
+
+    // === removals: what they may take, and what is still owed ===
+
+    @Test
+    @DisplayName("a run that lost the source marks nothing gone")
+    default void tombstoningIsFenced() {
+        String stale = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, stale);
+        closeRun(stale, SOURCE, IngestionRun.Status.CANCELLED);
+        String current = openRun(SOURCE);
+
+        store().markTombstoned(SOURCE, stale, List.of(DOC));
+        assertFalse(store().lookup(SOURCE, DOC).orElseThrow().tombstoned());
+
+        store().markTombstoned(SOURCE, current, List.of(DOC));
+        assertTrue(store().lookup(SOURCE, DOC).orElseThrow().tombstoned());
+    }
+
+    @Test
+    @DisplayName("every run that may have written a document's chunks is listed, before it writes")
+    default void theRunsThatWroteADocumentAreListed() {
+        String first = openRun(SOURCE);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+        store().startPublishing(SOURCE, DOC, first);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC), "no row, nothing written");
+        store().recordIngested(SOURCE, DOC, "hash-1", "etag", "lm", first);
+        assertEquals(Optional.of(Set.of(first)), store().chunkRuns(SOURCE, DOC));
+        closeRun(first, SOURCE, IngestionRun.Status.COMPLETED);
+
+        String second = openRun(SOURCE);
+        store().startPublishing(SOURCE, DOC, first);
+        assertEquals("hash-1", store().lookup(SOURCE, DOC).orElseThrow().contentHash(), "fenced");
+        store().startPublishing(SOURCE, DOC, second);
+
+        DocumentState publishing = store().lookup(SOURCE, DOC).orElseThrow();
+        assertNull(publishing.contentHash());
+        assertNull(publishing.etag());
+        assertNull(publishing.lastModified());
+        assertEquals(Optional.of(Set.of(first, second)), store().chunkRuns(SOURCE, DOC));
+
+        store().recordIngested(SOURCE, DOC, "hash-2", null, null, second);
+        assertEquals(Optional.of(Set.of(first, second)), store().chunkRuns(SOURCE, DOC));
+        store().invalidateContent(SOURCE);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC), "its chunks may be in another store");
+        store().startPublishing(SOURCE, DOC, second);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC), "one run is not the whole list");
+    }
+
+    @Test
+    @DisplayName("a run that starts to publish without a list that counts is in the list a later run vouches for")
+    default void aLateWriterIsInTheSuccessorsList() {
+        String recorded = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, recorded);
+        closeRun(recorded, SOURCE, IngestionRun.Status.COMPLETED);
+        String late = openRun(SOURCE);
+        store().invalidateContent(SOURCE);
+        store().startPublishing(SOURCE, DOC, late);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+        closeRun(late, SOURCE, IngestionRun.Status.CANCELLED);
+
+        String second = openRun(SOURCE);
+        store().startPublishing(SOURCE, DOC, second);
+        store().recordIngested(SOURCE, DOC, "hash-2", null, null, second);
+
+        assertEquals(Optional.of(Set.of(recorded, late, second)), store().chunkRuns(SOURCE, DOC));
+    }
+
+    @Test
+    @DisplayName("a document that is queued and was never ingested has no list that counts")
+    default void aDocumentNeverIngestedHasNoList() {
+        String run = openRun(SOURCE);
+        assertEquals(IngestionWorkQueue.EnqueueOutcome.QUEUED,
+                store().enqueueWork(SOURCE, run, new IngestionWorkQueue.WorkRequest(DOC, "v1", "{}"), Instant.now()));
+
+        store().startPublishing(SOURCE, DOC, run);
+
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+    }
+
+    @Test
+    @DisplayName("a list that would lose an entry stops counting until the document has been recorded again")
+    default void aFullListStopsCounting() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, run);
+        for (int i = 1; i < IIngestionStateStore.MAX_CHUNK_RUNS; i++) {
+            store().startPublishing(SOURCE, DOC, run);
+        }
+        assertEquals(Optional.of(Set.of(run)), store().chunkRuns(SOURCE, DOC));
+
+        store().startPublishing(SOURCE, DOC, run);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+
+        store().recordIngested(SOURCE, DOC, "hash-2", null, null, run);
+        store().startPublishing(SOURCE, DOC, run);
+        assertEquals(Optional.of(Set.of(run)), store().chunkRuns(SOURCE, DOC), "with room again");
+    }
+
+    /**
+     * Re-ingests a document as a node that does not keep {@code chunkRuns} would.
+     */
+    void ingestedByAnEarlierRelease(String sourceId, String documentId);
+
+    @Test
+    @DisplayName("the list no longer counts once a node of an earlier release has written the document")
+    default void anEarlierReleaseVoidsTheListOfRuns() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, run);
+
+        ingestedByAnEarlierRelease(SOURCE, DOC);
+
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+    }
+
+    @Test
+    @DisplayName("owed removals are kept until settled, fenced for documents, and go with the source")
+    default void owedRemovalsAreKeptUntilSettled() {
+        String stale = openRun(SOURCE);
+        closeRun(stale, SOURCE, IngestionRun.Status.CANCELLED);
+        String run = openRun(SOURCE);
+        var document = OwedRemoval.document(DOC);
+        var ended = OwedRemoval.run(stale);
+
+        assertFalse(store().oweRemovals(SOURCE, stale, List.of(document)), "not this run's source any more");
+        assertThrows(IllegalArgumentException.class, () -> store().oweRemovals(SOURCE, null, List.of(document)));
+        assertEquals(List.of(), store().owedRemovals(SOURCE));
+
+        assertTrue(store().oweRemovals(SOURCE, run, List.of(document)));
+        assertTrue(store().oweRemovals(SOURCE, run, List.of(document)), "again is no second one");
+        assertTrue(store().oweRemovals(SOURCE, null, List.of(ended)));
+        assertEquals(Set.of(document, ended), Set.copyOf(store().owedRemovals(SOURCE)));
+        assertEquals(2, store().owedRemovals(SOURCE).size());
+        assertEquals(List.of(), store().owedRemovals(SOURCE + "-other"));
+
+        store().settleOwedRemovals(SOURCE, stale, List.of(document));
+        assertEquals(2, store().owedRemovals(SOURCE).size(), "fenced");
+        store().settleOwedRemovals(SOURCE, run, List.of(document));
+        assertEquals(List.of(ended), store().owedRemovals(SOURCE));
+
+        store().purgeSource(SOURCE);
+        assertEquals(List.of(), store().owedRemovals(SOURCE));
+    }
+
+    @Test
+    @DisplayName("a run's removal is recorded for a source that has no state left")
+    default void aRunRemovalIsOwedWithoutSourceState() {
+        var ended = OwedRemoval.run("run-of-a-purged-source");
+        store().purgeSource(SOURCE);
+
+        assertTrue(store().oweRemovals(SOURCE, null, List.of(ended)));
+        assertTrue(store().oweRemovals(SOURCE, null, List.of(ended)), "again is no second one");
+
+        assertEquals(List.of(ended), store().owedRemovals(SOURCE));
+        assertEquals(Optional.empty(), store().stateGeneration(SOURCE));
+        assertEquals(Optional.empty(), store().storeFingerprint(SOURCE));
+        openRun(SOURCE);
+        assertEquals(List.of(ended), store().owedRemovals(SOURCE), "the next run finds it");
+        store().purgeSource(SOURCE);
+    }
+
+    @Test
+    @DisplayName("a source owes a bounded number of removals, and says when it cannot take another")
+    default void owedRemovalsAreBounded() {
+        String run = openRun(SOURCE);
+        List<OwedRemoval> most = IntStream.range(0, IIngestionStateStore.MAX_OWED_REMOVALS)
+                .mapToObj(i -> OwedRemoval.document("doc-" + i)).toList();
+        assertTrue(store().oweRemovals(SOURCE, run, most));
+
+        assertFalse(store().oweRemovals(SOURCE, run, List.of(OwedRemoval.document("one-more"))));
+        assertTrue(store().oweRemovals(SOURCE, run, List.of(OwedRemoval.document("doc-0"))), "already on record");
+        assertEquals(IIngestionStateStore.MAX_OWED_REMOVALS, store().owedRemovals(SOURCE).size());
     }
 }

@@ -24,10 +24,10 @@ import java.util.regex.Pattern;
  * <p>
  * <b>A role only narrows.</b> {@link #validate} refuses a policy that would
  * widen what the integration allows (a cap above the integration's, a target it
- * does not have, a setting of a phase that has not shipped), and the runtime
- * ({@code EmailSenderRoleResolver}) computes every limit as an intersection
- * again, so a stored document that slipped past this check widens nothing
- * either.
+ * does not have, an approval policy that a group target could not honour), and
+ * the runtime ({@code EmailSenderRoleResolver}) computes every limit as an
+ * intersection again, so a stored document that slipped past this check widens
+ * nothing either.
  * <p>
  * Roles are never granted by anything the sender controls: they bind to the
  * authenticated {@code From} of an aligned DKIM pass only, read from the signed
@@ -196,15 +196,17 @@ public final class EmailSenderRoles {
             throw new IllegalArgumentException(String.join(" ", errors));
         }
         if (roles.isEmpty() && policies.isEmpty() && control.getSmime() == null && control.getOnRefused() == null && control.getReview() == null
-                && control.getReplyReview() == null && control.getInternalDomains() == null) {
+                && control.getReplyReview() == null && control.getInternalDomains() == null && control.getSendOut() == null) {
             return null;
         }
         // Everything else the control holds (S/MIME, onRefused, review, replyReview,
         // internalDomains) is carried
         // through as is.
-        return new EmailControl(control.getSmime(), control.getOnRefused(), control.getReview(), control.getReplyReview(),
+        EmailControl validated = new EmailControl(control.getSmime(), control.getOnRefused(), control.getReview(), control.getReplyReview(),
                 control.getInternalDomains(), roles.isEmpty() ? null : roles,
                 policies.isEmpty() ? null : policies);
+        validated.setSendOut(control.getSendOut());
+        return validated;
     }
 
     private static RolePolicy validatePolicy(String role, RolePolicy policy, Map<String, ChannelTarget> targetsByName, int integrationCap,
@@ -280,8 +282,12 @@ public final class EmailSenderRoles {
             errors.add(where + ".approvalPolicy: '" + clip(approvalPolicy) + "' cannot be set on a role: the email approval gate is "
                     + "configured per target (approvalPolicy of the target); only 'none' is accepted here. Restrict the role's tools instead.");
         }
-        if (Boolean.TRUE.equals(policy.sendOut())) {
-            errors.add(where + ".sendOut: send-out to third parties is not available in this version; leave it out or false.");
+        if (Boolean.TRUE.equals(policy.sendOut()) && ROLE_ANONYMOUS.equals(role)) {
+            errors.add(where + ".sendOut: an unauthenticated sender never causes outgoing mail; leave it out or false.");
+        }
+        if (Boolean.TRUE.equals(policy.sendOut()) && ROLE_DEFAULT.equals(role)) {
+            errors.add(where + ".sendOut: the default role (every authenticated sender no role names) never sends out; give the "
+                    + "senders who may a role of their own.");
         }
 
         Integer cap = policy.maxTurnsPerSenderPerDay();

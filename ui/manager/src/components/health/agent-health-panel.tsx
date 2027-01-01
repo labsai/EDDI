@@ -2,15 +2,16 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router-dom";
 import { ChevronDown, ChevronRight, GitCompareArrows, HeartPulse, LayoutList, Link2, SlidersHorizontal } from "lucide-react";
-import { laterHealthPhasesAvailable, type HealthQuery, type MeasureUnit } from "@eddi/app-kit/lib/api/health";
-import { useAgentHealth } from "./use-agent-health";
-import { isApiError, Button, Skeleton, getErrorMessage } from "./deps";
+import type { HealthQuery, MeasureUnit } from "@eddi/app-kit/lib/api/health";
+import { useAgentHealth, useHealthSeries } from "./use-agent-health";
+import { isApiError, Button, ErrorState, Skeleton } from "./deps";
 import { ChecksStrip } from "./checks-strip";
 import { CompareDialog } from "./compare-dialog";
 import type { DrillFilter } from "./drill";
 import { ExportButtons } from "./export-buttons";
 import { HealthFilters, type HealthFilterState } from "./filters";
 import { formatShortDate, measureLabel, orderedSections } from "./format";
+import { MarkerList } from "./marker-list";
 import { OutcomeSuggestionsDialog } from "./outcome-suggestions-dialog";
 import { ProfileDialog } from "./profile-dialog";
 import { ReportLinksDialog } from "./report-links-dialog";
@@ -48,8 +49,6 @@ type Dialog = "compare" | "profile" | "reports" | "suggestions" | null;
  * `canEdit` gates the profile and the report links (the backend enforces it
  * too) and the sessions drill-down, which needs EDIT on top of review being
  * enabled; everything else needs only the VIEW that reaching this page implies.
- * The profile, report links and export are hidden until their backend phases
- * land (see `laterHealthPhasesAvailable`).
  */
 export function AgentHealthPanel({
   agentId,
@@ -112,8 +111,12 @@ export function AgentHealthPanel({
   const forbidden = health.isError && isApiError(health.error) && health.error.status === 403;
   const canReadQuality = data?.sections.quality ? !data.sections.quality.restricted : false;
   const bodyId = useId();
-  // Profile (H4), report links (H4b) and export (H5) have no backend endpoint yet.
-  const laterPhases = laterHealthPhasesAvailable();
+  // The changes of the period (deployments, new versions, profile edits) are the same for every
+  // section: they are listed once, under the status. The series call is the one the first readable
+  // section makes for its trends (same measures, same query, so one cache entry and one request).
+  const firstReadable = data ? orderedSections(data.sections).find((id) => !data.sections[id]!.restricted && (data.sections[id]!.measures ?? []).length > 0) : undefined;
+  const markerMeasures = firstReadable ? data!.sections[firstReadable]!.measures.map((m) => m.id) : [];
+  const markers = useHealthSeries(agentId, markerMeasures, query, open && markerMeasures.length > 0).markers;
 
   return (
     <section ref={sectionRef} id="health" className="rounded-xl border border-border bg-card p-4" data-testid="agent-health-panel">
@@ -128,14 +131,14 @@ export function AgentHealthPanel({
 
       {open && (
         <div id={bodyId} className="mt-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <HealthFilters value={filters} onChange={setFilters} latestVersion={latestVersion} />
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-start gap-2">
               <Button size="sm" variant="outline" onClick={() => setDialog("compare")} disabled={latestVersion < 2 || forbidden} data-testid="health-open-compare">
                 <GitCompareArrows aria-hidden="true" />
                 {t("health.compare.open", "Compare versions")}
               </Button>
-              {canEdit && laterPhases && (
+              {canEdit && (
                 <>
                   <Button size="sm" variant="outline" onClick={() => setDialog("profile")} data-testid="health-open-profile">
                     <SlidersHorizontal aria-hidden="true" />
@@ -147,22 +150,39 @@ export function AgentHealthPanel({
                   </Button>
                 </>
               )}
-              {laterPhases && <ExportButtons agentId={agentId} period={filters.period} disabled={forbidden} />}
+              <ExportButtons agentId={agentId} period={filters.period} disabled={forbidden} />
             </div>
           </div>
 
-          {health.isLoading && <Skeleton className="h-40 w-full" />}
+          {health.isLoading && (
+            <div className="space-y-4" data-testid="health-loading">
+              <div className="flex items-center gap-4 rounded-xl border border-border bg-muted/30 p-4">
+                <Skeleton className="h-14 w-14 rounded-full" />
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-5 w-40" />
+                  <Skeleton className="h-4 w-2/3" />
+                </div>
+              </div>
+              <div className="grid gap-4 lg:grid-cols-2">
+                <Skeleton className="h-48 w-full rounded-xl" />
+                <Skeleton className="h-48 w-full rounded-xl" />
+              </div>
+            </div>
+          )}
           {forbidden && (
             <p className="text-sm text-muted-foreground" role="alert" data-testid="health-forbidden">
               {t("health.forbidden", "You do not have permission to view this agent's health.")}
             </p>
           )}
           {health.isError && !forbidden && (
-            <p className="text-sm text-destructive" role="alert" data-testid="health-error">{getErrorMessage(health.error)}</p>
+            <div data-testid="health-error">
+              <ErrorState error={health.error} message={t("health.loadError", "The agent's health could not be loaded.")} onRetry={() => void health.refetch()} retryLabel={t("common.retry", "Retry")} />
+            </div>
           )}
 
           {data && (
             <>
+              <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-4" data-testid="health-summary">
               {data.status !== null && <StatusRing status={data.status} reasons={data.reasons} />}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                 <span>
@@ -178,7 +198,10 @@ export function AgentHealthPanel({
                 </Link>
               </div>
               <ChecksStrip checks={data.checks} />
-              <div className="grid gap-4 lg:grid-cols-2">
+              <MarkerList markers={markers} />
+              </div>
+              {/* items-start: a short section keeps its own height instead of stretching to its neighbour's. */}
+              <div className="grid items-start gap-4 lg:grid-cols-2">
                 {orderedSections(data.sections).map((id) => (
                   <SectionCard
                     key={id}
@@ -199,8 +222,8 @@ export function AgentHealthPanel({
       <SessionsDialog open={drill !== null} onClose={() => setDrill(null)} agentId={agentId} query={query} filter={drill} canEdit={canEdit} />
       <OutcomeSuggestionsDialog open={dialog === "suggestions"} onClose={() => setDialog(null)} agentId={agentId} />
       <CompareDialog open={dialog === "compare"} onClose={() => setDialog(null)} agentId={agentId} latestVersion={latestVersion} />
-      {canEdit && laterPhases && <ProfileDialog open={dialog === "profile"} onClose={() => setDialog(null)} agentId={agentId} info={info} />}
-      {canEdit && laterPhases && <ReportLinksDialog open={dialog === "reports"} onClose={() => setDialog(null)} agentId={agentId} canReadQuality={canReadQuality} />}
+      {canEdit && <ProfileDialog open={dialog === "profile"} onClose={() => setDialog(null)} agentId={agentId} info={info} />}
+      {canEdit && <ReportLinksDialog open={dialog === "reports"} onClose={() => setDialog(null)} agentId={agentId} canReadQuality={canReadQuality} />}
     </section>
   );
 }

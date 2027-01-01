@@ -48,20 +48,21 @@ class AgentGroupStoreDocumentSplitTest {
         return config;
     }
 
-    private static final DocumentSplitConfig NOT_LIVE = new DocumentSplitConfig(true, null, null, null, null, null, null, null, 0.4, null, null);
+    private static final DocumentSplitConfig NOT_LIVE = new DocumentSplitConfig(true, null, null, null, null, null, null,
+            new DocumentSplitConfig.Merge("HIERARCHICAL", null), null, null, null);
 
     @Test
     @DisplayName("create refuses a key that is not available")
     void create_refusesANonLiveKey() {
         var e = assertThrows(IllegalArgumentException.class, () -> store().create(groupWith(NOT_LIVE)));
-        assertTrue(e.getMessage().contains("documentSplit.maxCostPerUnit is not available in this version"), e.getMessage());
+        assertTrue(e.getMessage().contains("documentSplit.merge.strategy is not available in this version"), e.getMessage());
     }
 
     @Test
     @DisplayName("update refuses a key that is not available")
     void update_refusesANonLiveKey() {
         var e = assertThrows(IllegalArgumentException.class, () -> store().update("6740a1b2c3d4e5f6a7b8c9d0", 1, groupWith(NOT_LIVE)));
-        assertTrue(e.getMessage().contains("documentSplit.maxCostPerUnit is not available in this version"), e.getMessage());
+        assertTrue(e.getMessage().contains("documentSplit.merge.strategy is not available in this version"), e.getMessage());
     }
 
     @Test

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.lifecycle;
 
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import java.util.Map;
 
 /**
@@ -168,11 +169,42 @@ public interface ConversationEventSink {
     }
 
     /**
+     * Called when a document too large to send whole was sent as a card this turn,
+     * or its background processing changed state since the last turn (WP-4.4a):
+     * where the reading of that document stands.
+     *
+     * @param fileName
+     *            the document's file name
+     * @param state
+     *            {@code not_started}, {@code queued}, {@code running},
+     *            {@code ready}, {@code partial}, {@code failed}, {@code cancelled}
+     *            or {@code unavailable}
+     * @param pagesDone
+     *            pages read so far
+     * @param pagesTotal
+     *            the document's pages; 0 while unknown
+     */
+    default void onAttachmentProgress(String fileName, String state, int pagesDone, int pagesTotal) {
+    }
+
+    /**
      * Called when a pipeline task fails during execution. Provides structured error
      * information for admin monitoring.
      */
     default void onTaskFailed(TaskId taskId, String taskType, long durationMs,
                               String errorType, String errorSummary) {
+    }
+
+    /**
+     * {@link #onTaskFailed(TaskId, String, long, String, String)} for a failure
+     * whose own text names a vault reference: {@code errorSummary} is the generic
+     * sentence any client may read, {@code restricted} the full one, only for a
+     * client that may read the agent's configuration. A sink that does not know its
+     * client falls back to the generic sentence.
+     */
+    default void onTaskFailed(TaskId taskId, String taskType, long durationMs,
+                              String errorType, String errorSummary, RestrictedTaskErrors.Failure restricted) {
+        onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary);
     }
 
     /**

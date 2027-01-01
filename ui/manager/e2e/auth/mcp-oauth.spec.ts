@@ -51,7 +51,7 @@ function loginFormAction(html: string): string {
  * `required-action?execution=OAUTH_GRANT` redirect, rather than the callback.
  * A real MCP client shows that page to the user once; this test accepts it
  * the way the user would, by posting the consent form's `accept` button with
- * its `code`, and returns the redirect that follows. Any other location is
+ * its session code, and returns the redirect that follows. Any other location is
  * returned unchanged.
  */
 async function acceptConsentIfAsked(request: APIRequestContext, location: string): Promise<string> {
@@ -63,12 +63,14 @@ async function acceptConsentIfAsked(request: APIRequestContext, location: string
   // the page, or the request context would send it to its own baseURL.
   const rawAction = /<form[^>]+action="([^"]+)"/i.exec(html)?.[1]?.replace(/&amp;/g, "&");
   const action = rawAction ? new URL(rawAction, location).toString() : undefined;
-  const code = /<input[^>]+name="code"[^>]+value="([^"]+)"/i.exec(html)?.[1]
-    ?? /<input[^>]+value="([^"]+)"[^>]+name="code"/i.exec(html)?.[1];
+  // The hidden field is `session_code` since Keycloak 26.8.4, which refuses a
+  // consent whose session code is missing or stale. Older releases called it `code`.
+  const sessionCode = /<input[^>]+name="session_code"[^>]+value="([^"]+)"/i.exec(html)?.[1]
+    ?? /<input[^>]+value="([^"]+)"[^>]+name="session_code"/i.exec(html)?.[1];
   expect(action, "no form on the consent page").toBeTruthy();
-  expect(code, "no code field on the consent page").toBeTruthy();
+  expect(sessionCode, "no session_code field on the consent page").toBeTruthy();
   const accepted = await request.post(action as string, {
-    form: { code: code as string, accept: "Yes" },
+    form: { session_code: sessionCode as string, accept: "Yes" },
     maxRedirects: 0,
   });
   expect(accepted.status(), "accepting the consent did not redirect").toBe(302);

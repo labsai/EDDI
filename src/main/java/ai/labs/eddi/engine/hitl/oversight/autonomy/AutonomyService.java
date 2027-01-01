@@ -133,7 +133,7 @@ public class AutonomyService {
         AutonomyState state = stateStore.read(agentId, category).orElse(AutonomyState.initial(agentId, category));
         AgentConfiguration.HitlConfig hitl = configLookup.hitlConfig(agentId, null);
         AutonomyPolicyConfig.Resolved policy = policyOf(hitl, category);
-        String pattern = state.suspended() ? state.suspension().pattern() : PromotionPatchBuilder.patternOf(hitl, category);
+        String pattern = state.suspendedInEveryVersion() ? state.suspension().pattern() : PromotionPatchBuilder.patternOf(hitl, category);
         if (policy == null) {
             return new CategoryView(agentId, category, tierOf(state), pattern, state, null, "the agent's autonomyPolicy does not name it",
                     null);
@@ -177,7 +177,7 @@ public class AutonomyService {
             return false;
         }
         AutonomyState state = stateStore.read(agentId, category).orElse(AutonomyState.initial(agentId, category));
-        if (state.suspended()) {
+        if (state.suspendedInEveryVersion()) {
             return false;
         }
         AutonomyEvaluator.Result result = evaluate(agentId, category, policy, state);
@@ -204,7 +204,7 @@ public class AutonomyService {
                     clock.instant(), agentVersion, result.evidence(), pattern, true, patch.preview(), patch.changes(), patch.leavesNoGate(),
                     null, null, null, null, null, null);
         }
-        Optional<AutonomyState> saved = update(agentId, category, s -> s.suspended() || s.hasOpenRecommendation()
+        Optional<AutonomyState> saved = update(agentId, category, s -> s.suspendedInEveryVersion() || s.hasOpenRecommendation()
                 ? s
                 : s.withRecommendation(recommendation));
         boolean openedNow = saved.isPresent() && saved.get().recommendation() != null
@@ -447,7 +447,9 @@ public class AutonomyService {
                     ? s.withRecommendation(s.recommendation().applied(actor, at, resulting))
                     : s;
             if (revert && next.suspended()) {
-                next = next.withSuspension(next.suspension().lifted(actor, at, "made permanent in agent version " + resulting));
+                // Not lifted: the new version is not deployed yet, and a running
+                // conversation stays on its old one, which has no gate of its own.
+                next = next.withSuspension(next.suspension().permanentFrom(resulting));
             }
             if (!revert) {
                 // Promotion evidence starts over: the next question is whether to keep it.
@@ -496,13 +498,21 @@ public class AutonomyService {
         Recommendation revertRecommendation = revert;
         boolean[] newlySuspended = {false};
         Optional<AutonomyState> saved = update(agentId, category, s -> {
-            if (s.suspended()) {
+            if (s.suspendedInEveryVersion()) {
                 return s;
             }
             newlySuspended[0] = true;
-            AutonomyState next = s.withSuspension(new Suspension(true, pattern, now, trigger, triggerRef, reasonCode, actor, null, null, note))
+            // First the recommendation: beside an applied one, AutonomyState takes a
+            // suspension without a version for the one that was made permanent.
+            AutonomyState next = s;
+            if (revertRecommendation != null) {
+                next = s.withRecommendation(revertRecommendation);
+            } else if (s.recommendation() != null && s.recommendation().kind() == Recommendation.Kind.REVERT
+                    && s.recommendation().status() == Recommendation.Status.APPLIED) {
+                next = s.withRecommendation(s.recommendation().withStatus(Recommendation.Status.STALE));
+            }
+            return next.withSuspension(new Suspension(true, pattern, now, trigger, triggerRef, reasonCode, actor, null, null, note, null))
                     .withEvidenceResetAt(now).withLastDemotionAt(now);
-            return revertRecommendation != null ? next.withRecommendation(revertRecommendation) : next;
         });
         if (saved.isPresent() && newlySuspended[0]) {
             overlay.invalidate(agentId);
@@ -554,7 +564,7 @@ public class AutonomyService {
     }
 
     static String tierOf(AutonomyState state) {
-        if (state.suspended()) {
+        if (state.suspendedInEveryVersion()) {
             return "SUSPENDED";
         }
         Recommendation r = state.recommendation();

@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.workflows.model;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.net.URI;
 import java.util.HashMap;
@@ -18,6 +19,49 @@ import java.util.Map;
 
 public class WorkflowConfiguration {
     private List<WorkflowStep> workflowSteps = new LinkedList<>();
+
+    /**
+     * {@code true} when whoever wrote this version held one of
+     * {@code eddi.caller-identity.author-roles}, {@code false} otherwise, absent
+     * only on a version saved before 6.8. Owned by {@code WorkflowStore}, which
+     * sets it on every create and update and ignores what the body says — see
+     * {@code AgentConfiguration#getCallerTokenAuthor()} for why, and
+     * {@code CallerTokenChainPolicy} for where it is read.
+     *
+     * @since 6.8.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean callerTokenAuthor;
+
+    public Boolean getCallerTokenAuthor() {
+        return callerTokenAuthor;
+    }
+
+    public void setCallerTokenAuthor(Boolean callerTokenAuthor) {
+        this.callerTokenAuthor = callerTokenAuthor;
+    }
+
+    /**
+     * Who wrote this version, as a keyed one-way token of their user id (never the
+     * id itself); absent when nobody was signed in, on a version the agent cascade
+     * wrote over somebody else's, and on a version saved before the field existed.
+     * Owned by the store like {@code callerTokenAuthor}: set on every create and
+     * update, whatever the body says. Read by {@code CallerTokenChainPolicy}, which
+     * lets a person use their own linked account in a version they wrote themselves
+     * before anyone has approved it.
+     *
+     * @since 6.8.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String savedBy;
+
+    public String getSavedBy() {
+        return savedBy;
+    }
+
+    public void setSavedBy(String savedBy) {
+        this.savedBy = savedBy;
+    }
 
     public static class WorkflowStep {
         private URI type;

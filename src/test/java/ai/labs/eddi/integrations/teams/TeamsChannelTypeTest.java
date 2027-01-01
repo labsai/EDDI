@@ -28,6 +28,8 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -150,9 +152,26 @@ class TeamsChannelTypeTest {
 
     @Test
     void userIdentityIsNamespacedAndValidated() {
-        assertEquals("teams:" + TENANT + ":" + APP_ID, TeamsUserIdentity.eddiUserId(TENANT.toUpperCase(), APP_ID));
-        assertThrows(IllegalArgumentException.class,
-                () -> TeamsUserIdentity.eddiUserId(TENANT + ":x", APP_ID));
+        String user = "33333333-2222-3333-4444-555555555555";
+        assertEquals("teams:" + APP_ID + ":" + TENANT + ":" + user,
+                TeamsUserIdentity.eddiUserId(APP_ID.toUpperCase(), TENANT.toUpperCase(), user));
+        assertThrows(IllegalArgumentException.class, () -> TeamsUserIdentity.eddiUserId(APP_ID, TENANT + ":x", user));
+        assertThrows(IllegalArgumentException.class, () -> TeamsUserIdentity.eddiUserId("not-a-bot", TENANT, user));
+    }
+
+    @Test
+    void twoBotsGiveOnePersonTwoIds() {
+        String user = "33333333-2222-3333-4444-555555555555";
+        String otherBot = "22222222-2222-3333-4444-555555555555";
+        assertNotEquals(TeamsUserIdentity.eddiUserId(APP_ID, TENANT, user), TeamsUserIdentity.eddiUserId(otherBot, TENANT, user));
+    }
+
+    @Test
+    void theTenantIsReadFromTheBotQualifiedIdOnly() {
+        String user = "33333333-2222-3333-4444-555555555555";
+        assertEquals(TENANT, TeamsUserIdentity.tenantOf(TeamsUserIdentity.eddiUserId(APP_ID, TENANT, user)));
+        assertNull(TeamsUserIdentity.tenantOf("teams:" + TENANT + ":" + user), "the form without a bot is no longer a Teams user");
+        assertNull(TeamsUserIdentity.tenantOf("slack:T1:U1"));
     }
 
     private ConnectionResolver resolver;

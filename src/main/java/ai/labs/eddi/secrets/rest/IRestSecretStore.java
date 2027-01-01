@@ -89,7 +89,9 @@ public interface IRestSecretStore {
      * @return 200 with the new grant plus any deployed agents it strips access
      *         from, 404 if the secret does not exist, 400 on a malformed grant
      *         list, 409 with the current grant when
-     *         {@link GrantRequest#expectedAllowedAgents} no longer matches
+     *         {@link GrantRequest#expectedAllowedAgents} no longer matches;
+     *         {@code hostsWritten} in it tells whether the host list of the same
+     *         request is stored already
      */
     @PUT
     @Path("/{tenantId}/{keyName}/grant")
@@ -182,14 +184,76 @@ public interface IRestSecretStore {
      * @param tenantId
      *            the tenant namespace
      * @return a {@link SecretListing} per secret: its metadata without the
-     *         checksum, plus {@code unrestrictedDestination} and, once a startup
-     *         scan has run, {@code referencedBy}
+     *         checksum, plus {@code unrestrictedDestination}, once a startup scan
+     *         has run {@code referencedBy}, and {@code grantUnverified} on a secret
+     *         whose grant must be confirmed before it is handed out again
      */
     @GET
     @Path("/{tenantId}")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "List all secrets for a tenant")
     Response listSecrets(@PathParam("tenantId") String tenantId);
+
+    /**
+     * Confirm the grant of one secret.
+     * <p>
+     * A secret whose {@code allowedAgents} or {@code allowedHosts} was changed
+     * outside EDDI is not handed out (the listing marks it
+     * {@code grantUnverified}). After looking at the two lists, an administrator
+     * confirms them here and the secret works again with exactly those lists. To
+     * change a list instead, use {@code PUT …/grant}. A secret that needs no
+     * confirmation is left as it is.
+     * <p>
+     * Send the lists that were looked at as the body. The grant is then confirmed
+     * only if the stored lists still mean the same; if they changed meanwhile the
+     * answer is 409 with the lists as they are now, and nothing is confirmed.
+     * Without a body, whatever is stored is confirmed.
+     *
+     * @param shown
+     *            optional: the {@code allowedAgents} and {@code allowedHosts} the
+     *            caller was shown. An absent agent list reads as "all agents", an
+     *            absent host list as "any destination"
+     * @return 200 with {@code accepted} (whether anything had to be confirmed) and
+     *         the secret's metadata; 404 if it does not exist; 409 with the current
+     *         lists when they are not the ones shown, or when nothing can be
+     *         confirmed right now (the message says what to do)
+     */
+    @POST
+    @Path("/{tenantId}/{keyName}/grant/accept")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @RolesAllowed("eddi-admin")
+    @Operation(summary = "Confirm a secret's stored grant",
+               description = "For a secret the listing marks grantUnverified: its allowedAgents or allowedHosts were changed outside "
+                       + "EDDI, so it is not handed out. Send the two lists you reviewed; they are confirmed only if they are still "
+                       + "what is stored (409 with the current lists otherwise).")
+    Response acceptStoredGrant(@PathParam("tenantId") String tenantId, @PathParam("keyName") String keyName, GrantShown shown);
+
+    /** The lists an administrator reviewed before confirming a grant. */
+    record GrantShown(List<String> allowedAgents, List<String> allowedHosts) {
+    }
+
+    /**
+     * Confirm the stored grant of every secret that needs it, in every tenant — for
+     * after a restore of the secrets from another copy, or a rollback to an EDDI
+     * version that did not tag grant lists.
+     *
+     * @return 200 with {@code accepted}, the secrets that were confirmed and the
+     *         lists that now count for each, and {@code unresolved}, the secrets
+     *         that needed confirming and were not because a list changed while the
+     *         call ran: those are still not handed out
+     */
+    @POST
+    @Path("/admin/accept-stored-grants")
+    @Produces(MediaType.APPLICATION_JSON)
+    @RolesAllowed("eddi-admin")
+    @Operation(summary = "Confirm the stored grants of all secrets",
+               description = "Confirms allowedAgents and allowedHosts as stored for every secret marked grantUnverified, in every "
+                       + "tenant, and returns them with the lists exactly as confirmed. Use after restoring secrets from another "
+                       + "copy; review the returned lists. Each secret is confirmed on its own: a call that fails part-way "
+                       + "answers 500 and still lists under 'accepted' what it had confirmed; a repeat lists only what it "
+                       + "confirms itself.")
+    Response acceptStoredGrants();
 
     /**
      * Health check for the vault.
@@ -253,8 +317,10 @@ public interface IRestSecretStore {
      * @param confirm
      *            must be {@code true}; the call is destructive to anything sealed
      *            under the lost key
-     * @return 200 with {@code tenantsNeedingReset}, {@code systemValuesReset} and
-     *         {@code checksumKeyReset}, 400 without confirmation
+     * @return 200 with {@code tenantsNeedingReset}, {@code systemValuesReset},
+     *         {@code checksumKeyReset}, and the grants tagged anew under
+     *         {@code accepted} and {@code unresolved} (as
+     *         {@link #acceptStoredGrants}), 400 without confirmation
      */
     @POST
     @Path("/admin/adopt-master-key")
@@ -263,7 +329,9 @@ public interface IRestSecretStore {
     @Operation(summary = "Adopt the configured master key after the previous one was lost",
                description = "Only for a LOST master key — never during an unfinished KEK rotation, where rotate-kek recovers "
                        + "everything. Re-announces this node's KEK as the vault's, resets the system tenant if its DEKs no "
-                       + "longer open, and lists the tenants that still need POST /{tenantId}/reset. Requires confirm=true.")
+                       + "longer open, and lists the tenants that still need POST /{tenantId}/reset. When the checksum key was "
+                       + "replaced, lists the grants it tagged anew under 'accepted'; review them and restart every other server. "
+                       + "Requires confirm=true.")
     Response adoptMasterKey(@QueryParam("confirm")
     @DefaultValue("false") boolean confirm);
 
@@ -361,17 +429,29 @@ public interface IRestSecretStore {
      *            as it is; {@code []} or {@code ["*"]} removes the restriction.
      *            Like the grant, it needs no secret value — which is the point: the
      *            plaintext is gone by the time a host has to be added
+     * @param expectedAllowedHosts
+     *            the host list the editor loaded. When present together with
+     *            {@code allowedHosts}, the host list is written only if the stored
+     *            one is still that list (as a set; absent and empty are equal), and
+     *            the answer is 409 with the current list otherwise. Without it the
+     *            host list is written unconditionally
      */
-    record GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts) {
+    record GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts,
+            List<String> expectedAllowedHosts) {
+
+        /** A grant update whose host list, if any, is written unconditionally. */
+        public GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts) {
+            this(allowedAgents, description, expectedAllowedAgents, allowedHosts, null);
+        }
 
         /** An unconditional grant update. */
         public GrantRequest(List<String> allowedAgents, String description) {
-            this(allowedAgents, description, null, null);
+            this(allowedAgents, description, null, null, null);
         }
 
         /** A grant update without a change to the allowed hosts. */
         public GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents) {
-            this(allowedAgents, description, expectedAllowedAgents, null);
+            this(allowedAgents, description, expectedAllowedAgents, null, null);
         }
     }
 

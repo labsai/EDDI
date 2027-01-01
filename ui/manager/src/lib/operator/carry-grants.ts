@@ -32,8 +32,8 @@ import {
  * wildcard grant already covers the new agent and is left alone.
  *
  * The caller decides whether the predecessor may be trusted at all: the id comes
- * from `platform.operator`, which an editor can write, and copying the grants of
- * whatever agent an editor names would be a way to hand them out.
+ * from `platform.operator`, which may name an agent nobody provisioned as an
+ * operator, and copying that agent's grants would be a way to hand them out.
  *
  * Best-effort and silent on failure: a non-admin (403), a vault that is off, or
  * a backend without the preflight simply carries nothing, and the deploy that

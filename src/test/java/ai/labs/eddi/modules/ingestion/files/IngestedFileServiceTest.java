@@ -598,14 +598,14 @@ class IngestedFileServiceTest {
             var source = source(500, 100_000L, 1_000_000L);
             var stored = service.upload(KB_ID, source,
                     List.of(file("notes.txt", 10))).accepted().getFirst();
-            when(pipeline.forgetDocument(anyString(), any(), any(), anyString()))
+            when(pipeline.forgetDocument(anyString(), any(), any(), anyString(), anyString()))
                     .thenReturn(IngestionPipeline.ForgetOutcome.REMOVED);
 
             // The file must still be there when the vectors go. The other order
             // leaves content in the knowledge base that the operator can no longer
             // see, let alone delete, if the removal fails.
             AtomicBoolean fileStillPresentWhenVectorsWent = new AtomicBoolean();
-            when(pipeline.forgetDocument(anyString(), any(), any(), anyString())).thenAnswer(invocation -> {
+            when(pipeline.forgetDocument(anyString(), any(), any(), anyString(), anyString())).thenAnswer(invocation -> {
                 fileStillPresentWhenVectorsWent.set(
                         fileStore.find(IngestionPipeline.stateKey(KB_ID, source), stored.fileId()).isPresent());
                 return IngestionPipeline.ForgetOutcome.REMOVED;
@@ -614,7 +614,7 @@ class IngestedFileServiceTest {
             var outcome = service.delete(KB_ID, new RagConfiguration(), source, stored.fileId());
 
             assertEquals(IngestedFileService.DeleteOutcome.DELETED, outcome);
-            verify(pipeline).forgetDocument(eq(KB_ID), any(), any(), eq(stored.fileId()));
+            verify(pipeline).forgetDocument(eq(KB_ID), any(), any(), eq(stored.fileId()), anyString());
             assertTrue(fileStillPresentWhenVectorsWent.get(), "the vectors must go before the file");
             assertTrue(fileStore.find(IngestionPipeline.stateKey(KB_ID, source), stored.fileId()).isEmpty());
         }
@@ -625,7 +625,7 @@ class IngestedFileServiceTest {
             var source = source(500, 100_000L, 1_000_000L);
             var stored = service.upload(KB_ID, source,
                     List.of(file("notes.txt", 10))).accepted().getFirst();
-            when(pipeline.forgetDocument(anyString(), any(), any(), anyString()))
+            when(pipeline.forgetDocument(anyString(), any(), any(), anyString(), anyString()))
                     .thenReturn(IngestionPipeline.ForgetOutcome.UNSUPPORTED);
 
             var outcome = service.delete(KB_ID, new RagConfiguration(), source, stored.fileId());
@@ -644,7 +644,7 @@ class IngestedFileServiceTest {
             var source = source(500, 100_000L, 1_000_000L);
             var stored = service.upload(KB_ID, source,
                     List.of(file("notes.txt", 10))).accepted().getFirst();
-            when(pipeline.forgetDocument(anyString(), any(), any(), anyString()))
+            when(pipeline.forgetDocument(anyString(), any(), any(), anyString(), anyString()))
                     .thenReturn(IngestionPipeline.ForgetOutcome.FAILED);
 
             var outcome = service.delete(KB_ID, new RagConfiguration(), source, stored.fileId());
@@ -669,8 +669,32 @@ class IngestedFileServiceTest {
             var outcome = service.delete(KB_ID, new RagConfiguration(), source, stored.fileId());
 
             assertEquals(IngestedFileService.DeleteOutcome.BUSY, outcome);
-            verify(pipeline, never()).forgetDocument(anyString(), any(), any(), anyString());
+            verify(pipeline, never()).forgetDocument(anyString(), any(), any(), anyString(), anyString());
             assertTrue(fileStore.find(IngestionPipeline.stateKey(KB_ID, source), stored.fileId()).isPresent());
+        }
+
+        @Test
+        @DisplayName("keeps the file when its claim was lost while the vectors were removed")
+        void keepsTheFileWhenTheClaimWasLost() {
+            var source = source(500, 100_000L, 1_000_000L);
+            var stored = service.upload(KB_ID, source,
+                    List.of(file("notes.txt", 10))).accepted().getFirst();
+            String key = IngestionPipeline.stateKey(KB_ID, source);
+            fileStore.useClaimCheck((sourceKey, claimId) -> stateStore.activeRun(sourceKey)
+                    .map(run -> run.runId().equals(claimId)).orElse(false));
+            when(pipeline.forgetDocument(anyString(), any(), any(), anyString(), anyString())).thenAnswer(invocation -> {
+                // Reaped while the delete ran, and a successor run took the source.
+                stateStore.finishRun(new IIngestionStateStore.IngestionRun(invocation.getArgument(4), key,
+                        IIngestionStateStore.IngestionRun.Status.CANCELLED, null, Instant.now(),
+                        0, 0, 0, 0, 0, 0, 0.0, "reaped"));
+                stateStore.startRun(key);
+                return IngestionPipeline.ForgetOutcome.REMOVED;
+            });
+
+            var outcome = service.delete(KB_ID, new RagConfiguration(), source, stored.fileId());
+
+            assertEquals(IngestedFileService.DeleteOutcome.BUSY, outcome);
+            assertTrue(fileStore.find(key, stored.fileId()).isPresent(), "the successor's run may hold its chunks");
         }
 
         @Test
@@ -679,7 +703,7 @@ class IngestedFileServiceTest {
             var source = source(500, 100_000L, 1_000_000L);
             var stored = service.upload(KB_ID, source,
                     List.of(file("notes.txt", 10))).accepted().getFirst();
-            when(pipeline.forgetDocument(anyString(), any(), any(), anyString()))
+            when(pipeline.forgetDocument(anyString(), any(), any(), anyString(), anyString()))
                     .thenThrow(new IllegalStateException("vector store is unwell"));
 
             assertThrows(IllegalStateException.class,
@@ -698,7 +722,7 @@ class IngestedFileServiceTest {
             var outcome = service.delete(KB_ID, new RagConfiguration(), source, "nope");
 
             assertEquals(IngestedFileService.DeleteOutcome.NOT_FOUND, outcome);
-            verify(pipeline, never()).forgetDocument(anyString(), any(), any(), anyString());
+            verify(pipeline, never()).forgetDocument(anyString(), any(), any(), anyString(), anyString());
         }
     }
 }

@@ -183,32 +183,32 @@ describe("DashboardPage", () => {
 
   it("renders quick action buttons", () => {
     renderWithProviders(<DashboardPage />);
-    expect(screen.getByText("Agent Wizard")).toBeInTheDocument();
+    expect(screen.getByText("New agent")).toBeInTheDocument();
   });
 
   it("renders expanded quick actions", () => {
     renderWithProviders(<DashboardPage />);
     expect(screen.getByText("View Logs")).toBeInTheDocument();
-    expect(screen.getByText("Audit Trail")).toBeInTheDocument();
-    expect(screen.getByText("Secret Vault")).toBeInTheDocument();
-    expect(screen.getByText("Create Group")).toBeInTheDocument();
+    expect(screen.getByText("Audit trail")).toBeInTheDocument();
+    expect(screen.getByText("Secrets")).toBeInTheDocument();
+    expect(screen.getByText("New agent team")).toBeInTheDocument();
   });
 
   it("quick action links navigate to correct routes", () => {
     renderWithProviders(<DashboardPage />);
-    const wizardLink = screen.getByText("Agent Wizard").closest("a");
+    const wizardLink = screen.getByTestId("quick-action-new-agent");
     expect(wizardLink).toHaveAttribute("href", "/manage/agents/wizard");
 
-    const logsLink = screen.getByText("View Logs").closest("a");
+    const logsLink = screen.getByTestId("quick-action-logs");
     expect(logsLink).toHaveAttribute("href", "/manage/logs");
 
-    const auditLink = screen.getByText("Audit Trail").closest("a");
+    const auditLink = screen.getByTestId("quick-action-audit");
     expect(auditLink).toHaveAttribute("href", "/manage/audit");
 
-    const vaultLink = screen.getByText("Secret Vault").closest("a");
+    const vaultLink = screen.getByTestId("quick-action-secrets");
     expect(vaultLink).toHaveAttribute("href", "/manage/secrets");
 
-    const groupLink = screen.getByText("Create Group").closest("a");
+    const groupLink = screen.getByTestId("quick-action-new-team");
     expect(groupLink).toHaveAttribute("href", "/manage/groups/wizard");
   });
 
@@ -222,7 +222,7 @@ describe("DashboardPage", () => {
 
   it("shows coordinator connected status", () => {
     renderWithProviders(<DashboardPage />);
-    expect(screen.getByText("Coordinator connected")).toBeInTheDocument();
+    expect(screen.getByText("Cluster connected")).toBeInTheDocument();
   });
 
   it("shows vault ready status", () => {
@@ -330,7 +330,7 @@ describe("DashboardPage", () => {
 
   it("renders chat quick action with correct link", () => {
     renderWithProviders(<DashboardPage />);
-    const chatLink = screen.getByText("Chat").closest("a");
+    const chatLink = screen.getByTestId("quick-action-chat");
     expect(chatLink).toHaveAttribute("href", "/manage/chat");
   });
 
@@ -516,7 +516,7 @@ describe("DashboardPage", () => {
       isLoading: false,
     });
     renderWithProviders(<DashboardPage />);
-    expect(screen.getByText("Coordinator disconnected")).toBeInTheDocument();
+    expect(screen.getByText("Cluster disconnected")).toBeInTheDocument();
   });
 
   it("shows in-memory coordinator icon when type is inMemory", () => {
@@ -525,7 +525,7 @@ describe("DashboardPage", () => {
       isLoading: false,
     });
     renderWithProviders(<DashboardPage />);
-    expect(screen.getByText("Coordinator connected")).toBeInTheDocument();
+    expect(screen.getByText("Cluster connected")).toBeInTheDocument();
   });
 
   it("shows fallback coordinator status when coordinator data is null", () => {
@@ -534,7 +534,7 @@ describe("DashboardPage", () => {
       isLoading: false,
     });
     renderWithProviders(<DashboardPage />);
-    expect(screen.getByText("Coordinator —")).toBeInTheDocument();
+    expect(screen.getByText("Cluster —")).toBeInTheDocument();
   });
 
   // ═══════════════════════════════════════════════════════════════════════

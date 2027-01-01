@@ -69,7 +69,7 @@ public class McpPricingTools {
             + "Read only; administrators change prices with update_model_prices (a lower price waits for approval in the Manager).")
     public String readModelPrices(@ToolArg(description = "Model type, e.g. openai, anthropic (with model: resolve that model)",
                                            required = false) String provider,
-                                  @ToolArg(description = "Model name, e.g. gpt-4o-mini (with provider: resolve that model)",
+                                  @ToolArg(description = "Model name, e.g. gpt-6-luna (with provider: resolve that model)",
                                            required = false) String model) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("read_model_prices"));
         boolean hasProvider = provider != null && !provider.isBlank();

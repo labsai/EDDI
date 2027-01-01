@@ -10,17 +10,20 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.TeamBudgetConfig;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetService;
 import ai.labs.eddi.engine.hitl.oversight.analytics.ApprovalAnalyticsService;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.engine.hitl.tools.TaskToolApprovalsResolver;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfig;
 import ai.labs.eddi.modules.llm.tools.impl.AgentOpsScope;
@@ -32,6 +35,7 @@ import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -106,6 +110,18 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
         this.clock = clock;
     }
 
+    /**
+     * Reads who takes part in the discussion a turn answers into. Field-injected so
+     * the constructors stay as they are; absent (a provider built by hand), a turn
+     * with a discussion counts as read by other people.
+     */
+    @Inject
+    Instance<TeamLibraryEnvironment> teamEnvironments;
+
+    private TeamLibraryEnvironment teamEnvironment() {
+        return teamEnvironments != null && teamEnvironments.isResolvable() ? teamEnvironments.get() : null;
+    }
+
     @Override
     public String source() {
         return "builtin";
@@ -140,8 +156,11 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
         }
         if (ctx.isWhitelisted(AgentOpsConfig.SLUG_FOLLOW_UP) && scheduleStore != null) {
             tools.add(new FollowUpTools(new FollowUpTools.Booker(ctx.agentId(), memory.getUserId(), memory.getConversationId(),
-                    ctx.groupConversationId() != null, creatorTeams(), EmailApprovalGate.carriedBy(memory)), AgentOpsConfig.followUpOf(config),
-                    scheduleStore, clock));
+                    ctx.groupConversationId() != null, creatorTeams(), EmailApprovalGate.carriedBy(memory), isConsultation(memory))
+                    .withChainDepth(FollowUpTools.chainDepthOf(memory)),
+                    AgentOpsConfig.followUpOf(config),
+                    scheduleStore, clock)
+                    .refuseBookingWhen(() -> readByOtherPeople(memory)));
         }
         if (tools.isEmpty()) {
             return ToolContribution.empty();
@@ -149,6 +168,15 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
         var reflected = ToolObjectReflector.reflect(tools);
         return new ToolContribution(reflected.specs(), reflected.executors(), reflected.toolSources(), Map.of(), List.of(),
                 reflected.toolCanonicalNames());
+    }
+
+    /**
+     * Whether this turn is a consultation a mail asked for, whose conversation is
+     * ended once it has answered. Exact key, current step only.
+     */
+    static boolean isConsultation(IConversationMemory memory) {
+        var step = memory.getCurrentStep();
+        return step != null && step.getData("context:" + ConverseWithAgentTool.CONTEXT_CONSULTATION) != null;
     }
 
     /**
@@ -188,17 +216,21 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
      * budget oversees, then the designer's extra groups. The membership check on
      * the live discussion is the same as every other group-bound tool: a
      * client-suppliable {@code groupConversationId} authorizes nothing by itself.
+     * While other people read the discussion the turn answers into, the scope is
+     * the own group alone, see {@link AgentOpsScope}; a conversation such a
+     * discussion handed work to is no member and has none.
      */
     AgentOpsScope scope(ToolAssemblyContext ctx, CallerIdentity caller, boolean withOversight) {
         Set<String> groups = new LinkedHashSet<>();
+        String ownGroupId = null;
         String callerConversationId = ctx.memory() != null ? ctx.memory().getConversationId() : null;
         if (ctx.groupConversationId() != null && liveDiscussionRegistry != null) {
             var live = liveDiscussionRegistry.getForMember(ctx.groupConversationId(), callerConversationId);
             if (live.isPresent() && live.get().getGroupId() != null) {
-                String own = live.get().getGroupId();
-                groups.add(own);
+                ownGroupId = live.get().getGroupId();
+                groups.add(ownGroupId);
                 if (withOversight) {
-                    groups.addAll(oversightTeams(own));
+                    groups.addAll(oversightTeams(ownGroupId));
                 }
             }
         }
@@ -208,7 +240,13 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
             }
         }
         String userId = ctx.userId();
-        return new AgentOpsScope(List.copyOf(groups), groupId -> mayView(groupId, userId, caller));
+        return new AgentOpsScope(List.copyOf(groups), groupId -> mayView(groupId, userId, caller), ownGroupId,
+                () -> readByOtherPeople(ctx.memory()));
+    }
+
+    /** As the turn recorded it at its start, or as it is now. */
+    private boolean readByOtherPeople(IConversationMemory memory) {
+        return Boolean.TRUE.equals(DiscussionAudience.markedShared(memory)) || TeamLibraryEnvironment.sharedNow(teamEnvironment(), memory);
     }
 
     private List<String> oversightTeams(String groupId) {

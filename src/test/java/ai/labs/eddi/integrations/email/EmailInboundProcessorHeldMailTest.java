@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
@@ -24,12 +26,14 @@ import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.Disposition;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.IntegrationContext;
 import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.reply.EmailReplySender;
+import ai.labs.eddi.integrations.email.transport.MailTransport;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -134,7 +138,7 @@ class EmailInboundProcessorHeldMailTest {
         return polled.computeIfAbsent(mail, m -> m.polled(1));
     }
     private LedgerEntry row(EmailTestMail mail) {
-        return ledger.findByMessage(INTEGRATION, Direction.IN, mail.messageId()).orElseThrow();
+        return ledger.mail(INTEGRATION, mail.messageId()).orElseThrow();
     }
 
     private void release(EmailTestMail mail, String decision) {
@@ -281,6 +285,55 @@ class EmailInboundProcessorHeldMailTest {
     }
 
     @Test
+    @DisplayName("an unproven mail held for review is found again by the id it names and runs on its own row, although the real mail with that id ran")
+    void releasedUnprovenMailRunsOnItsOwnRow() throws Exception {
+        IntegrationContext ctx = context(review("review", "review"), Map.of("senderAllowlist", STRANGER));
+        EmailTestMail unproven = EmailTestMail.mail().from(STRANGER).body("held body");
+        verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        assertEquals(Disposition.HELD, processor.process(ctx, once(unproven), Instant.now()));
+        LedgerEntry held = row(unproven);
+        verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "partner.com");
+        EmailTestMail genuine = EmailTestMail.mail().from(STRANGER).messageId(unproven.messageId()).body("genuine body");
+        assertEquals(Disposition.SETTLED, processor.process(ctx, genuine.polled(2), Instant.now()));
+        assertEquals(1, inputs.size());
+
+        Instant at = Instant.now();
+        assertTrue(ledger.transitionReview(held.id(), State.HELD, State.RECEIVED,
+                EmailReviewState.released(EmailReviewState.RUN_ONCE, EmailReviewState.reasons(held.review()), true, at), null, null,
+                at.minusSeconds(1),
+                "review_released", at));
+        var due = processor.pendingResubmissions(INTEGRATION, at);
+        assertEquals(List.of(held.id()), due.stream().map(LedgerEntry::id).toList());
+        assertEquals(unproven.messageId(), due.get(0).wireMessageId(), "what the mailbox is searched by");
+        EmailTestMail.Polled original = once(unproven);
+        verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        assertEquals(Disposition.SETTLED, processor.process(ctx, EmailMailboxPoller.refetched(due.get(0),
+                new MailTransport.FoundMessage(original.raw, original.internalDate, "imap:Held:1:9")), at));
+
+        assertEquals(2, inputs.size());
+        assertTrue(inputs.get(1).getInput().contains("held body"));
+        assertEquals(State.TURN_SUBMITTED, ledger.findById(held.id()).orElseThrow().state());
+    }
+
+    @Test
+    @DisplayName("a released mail that is refused before it is read is refused on its own row, wherever it lies now")
+    void releasedMailIsRefusedOnItsOwnRow() throws Exception {
+        verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        EmailTestMail mail = EmailTestMail.mail().from(STRANGER).body("long text ".repeat(20_000));
+        assertEquals(Disposition.HELD, processor.process(context(review("review", "review"), Map.of()), once(mail), Instant.now()));
+        release(mail, EmailReviewState.RUN_ONCE);
+        LedgerEntry released = row(mail);
+        EmailTestMail.Polled original = once(mail);
+
+        IntegrationContext smaller = context(review("review", "review"), Map.of("maxMessageBytes", "100000"));
+        assertEquals(Disposition.SETTLED, processor.process(smaller, EmailMailboxPoller.refetched(released,
+                new MailTransport.FoundMessage(original.raw, original.internalDate, "imap:Held:1:9")), Instant.now()));
+
+        assertEquals(1, ledger.all().size());
+        assertEquals(State.REFUSED, ledger.findById(released.id()).orElseThrow().state());
+    }
+
+    @Test
     @DisplayName("run once, forged: the mail runs anonymously, armed to readOnlyTools only, with no rejectedReply")
     void runOnceForgedIsAnonymousAndReadOnly() throws Exception {
         verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
@@ -352,6 +405,114 @@ class EmailInboundProcessorHeldMailTest {
         assertTrue(startUserId().startsWith(EmailUserIdentity.ANONYMOUS_PREFIX));
         assertTrue(EmailReviewState.anonymousReleaseMarked(row(mail).review()), row(mail).review());
         assertTrue(EmailReviewState.anonymousRelease(row(mail)));
+    }
+
+    @Test
+    @DisplayName("released without a stored aligned pass, a mail that qualifies as a send-out answer on the live verdict still runs anonymously")
+    void anonymousReleaseNeverTakesTheSendOutAnswerPath() throws Exception {
+        Instant sentAt = Instant.now().minus(Duration.ofHours(1));
+        String sentId = "<so-held@contoso.com>";
+        ledger.insertIfAbsent(new LedgerEntry("row-so", INTEGRATION, IEmailMessageLedger.Kind.SENDOUT, Direction.OUT, sentId, null,
+                "sendout:" + AGENT + ":req", "sendout:req:c1", STRANGER, State.SENT, 1, null, null, "250 OK", null, sentAt, sentAt,
+                sentAt.plus(Duration.ofDays(30)), "sendout").withRequester("alice@supplier.com"));
+        EmailControl control = review("review", "review").withSendOut(new EmailControl.SendOut(true, List.of("*@partner.com"), null, null, null,
+                null, null, null), null);
+        IntegrationContext ctx = context(control, Map.of(), EmailInboundProcessorTest.target("intake", AGENT));
+        EmailTestMail mail = EmailTestMail.mail().from(STRANGER).header("In-Reply-To: " + sentId);
+        verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        assertEquals(Disposition.HELD, processor.process(ctx, once(mail), Instant.now()));
+        release(mail, EmailReviewState.RUN_ONCE);
+        // The live check now passes, so the answer lookup would find the send-out.
+        verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "partner.com");
+
+        processor.process(ctx, once(mail), Instant.now());
+
+        String user = startUserId();
+        assertTrue(user.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX), "anonymous, never the send-out answer identity: " + user);
+        assertEquals(true, gateOf(inputs.get(0).getContext()).get("readOnlyOnly"));
+    }
+
+    /** A send-out to {@code STRANGER}, whose answer the returned mail is. */
+    private EmailTestMail answerToSendOut(State state, Instant leaseUntil) {
+        Instant sentAt = Instant.now().minus(Duration.ofMinutes(1));
+        String sentId = "<so-answer@contoso.com>";
+        ledger.insertIfAbsent(new LedgerEntry("row-so", INTEGRATION, IEmailMessageLedger.Kind.SENDOUT, Direction.OUT, sentId, null,
+                "sendout:" + AGENT, "sendout:req:c1", STRANGER, state, 1, leaseUntil, "claim-1", null, null, sentAt, sentAt,
+                sentAt.plus(Duration.ofDays(30)), "sendout").withRequester("alice@supplier.com"));
+        return EmailTestMail.mail().from(STRANGER).header("In-Reply-To: " + sentId);
+    }
+
+    private static EmailControl sendOutControl() {
+        return review(null, null)
+                .withSendOut(new EmailControl.SendOut(true, List.of("*@partner.com"), null, null, null, null, null, null), null);
+    }
+
+    @Test
+    @DisplayName("an answer that arrives before the send-out is recorded as SENT waits, and runs once it is")
+    void answerDuringSentWriteIsDeferred() throws Exception {
+        EmailTestMail mail = answerToSendOut(State.PENDING, Instant.now().plus(Duration.ofMinutes(4)));
+        IntegrationContext ctx = context(sendOutControl(), Map.of(), EmailInboundProcessorTest.target("intake", AGENT));
+
+        assertEquals(Disposition.DEFERRED, processor.process(ctx, once(mail), Instant.now()));
+        assertEquals(State.RECEIVED, row(mail).state(), "not refused: it must stay retryable");
+        assertEquals("sendout_pending", row(mail).lastError());
+
+        assertTrue(ledger.complete("row-so", "claim-1", State.SENT, "250 OK", null, Instant.now()));
+        processor.process(ctx, once(mail), Instant.now().plus(Duration.ofMinutes(6)));
+
+        assertTrue(startUserId().startsWith(EmailUserIdentity.SENDOUT_PREFIX), startUserId());
+    }
+
+    @ParameterizedTest(name = "surfaced to the owners: {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("the recipient's answer to a send-out still PENDING after its lease records it as SENT and runs as an answer")
+    void answerConfirmsAnUnrecordedSendOut(boolean surfaced) throws Exception {
+        // Surfaced: the sweeper cleared the row's next attempt.
+        EmailTestMail mail = answerToSendOut(State.PENDING, surfaced ? null : Instant.now().minusSeconds(1));
+        IntegrationContext ctx = context(sendOutControl(), Map.of(), EmailInboundProcessorTest.target("intake", AGENT));
+
+        processor.process(ctx, once(mail), Instant.now());
+
+        assertEquals(State.SENT, ledger.findById("row-so").orElseThrow().state());
+        assertTrue(startUserId().startsWith(EmailUserIdentity.SENDOUT_PREFIX), startUserId());
+    }
+
+    @Test
+    @DisplayName("somebody else naming the Message-ID of an unconfirmed send-out confirms nothing")
+    void otherSenderDoesNotConfirm() throws Exception {
+        String reference = "<so-answer@contoso.com>";
+        answerToSendOut(State.PENDING, Instant.now().minusSeconds(1));
+        EmailTestMail mail = EmailTestMail.mail().from("other@partner.com").header("In-Reply-To: " + reference);
+        IntegrationContext ctx = context(sendOutControl(), Map.of(), EmailInboundProcessorTest.target("intake", AGENT));
+
+        processor.process(ctx, once(mail), Instant.now());
+
+        assertEquals(State.PENDING, ledger.findById("row-so").orElseThrow().state());
+        assertEquals(State.REFUSED, row(mail).state());
+    }
+
+    @Test
+    @DisplayName("a send-out recorded as FAILED admits nobody")
+    void failedSendOutRowAdmitsNobody() throws Exception {
+        EmailTestMail mail = answerToSendOut(State.FAILED, null);
+        IntegrationContext ctx = context(sendOutControl(), Map.of(), EmailInboundProcessorTest.target("intake", AGENT));
+
+        processor.process(ctx, once(mail), Instant.now());
+
+        assertEquals(State.REFUSED, row(mail).state());
+        assertEquals("blocked:not_allowlisted", row(mail).lastError());
+    }
+
+    @Test
+    @DisplayName("a target's allowedSenders do not apply to the recipient's answer: the recipient is a third party")
+    void answerIsNotBoundByTargetAllowedSenders() throws Exception {
+        EmailTestMail mail = answerToSendOut(State.SENT, null);
+        ChannelTarget restricted = EmailInboundProcessorTest.target("intake", AGENT);
+        restricted.setAllowedSenders(List.of("*@supplier.com"));
+
+        processor.process(context(sendOutControl(), Map.of(), restricted), once(mail), Instant.now());
+
+        assertTrue(startUserId().startsWith(EmailUserIdentity.SENDOUT_PREFIX), startUserId());
     }
 
     @Test

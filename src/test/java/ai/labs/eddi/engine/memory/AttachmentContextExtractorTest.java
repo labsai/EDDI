@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.mongodb.MongoTimeoutException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -369,7 +370,7 @@ class AttachmentContextExtractorTest {
             when(memory.getConversationId()).thenReturn("conv-1");
             AttachmentsFromPreviousTurns.withhold(memory, 0);
 
-            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldFiles(memory, store).refs());
         }
 
         @Test
@@ -396,6 +397,22 @@ class AttachmentContextExtractorTest {
             assertTrue(result.attachments().isEmpty());
             assertEquals(1, result.errors().size());
             assertTrue(result.errors().get(0).contains("no attachment store"));
+        }
+
+        @Test
+        void aStoreThatIsAwayIsNotAMissingFile() throws Exception {
+            var stored = new Attachment();
+            stored.setStorageRef("ref-1");
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(any(), any())).thenThrow(new MongoTimeoutException("db:27017"))
+                    .thenThrow(new IAttachmentStore.AttachmentNotFoundException("not found"))
+                    .thenThrow(new IAttachmentStore.AttachmentAccessDeniedException("another conversation's"));
+            assertEquals(List.of("Stored attachment 'ref-1' could not be resolved: the file cannot be read at the moment; try again later."),
+                    AttachmentContextExtractor.resolveAndGuard(List.of(stored), store, "conv-1", 5).errors());
+            for (int i = 0; i < 2; i++) {
+                assertEquals(List.of("Stored attachment 'ref-1' could not be resolved: it does not exist or is not part of this conversation."),
+                        AttachmentContextExtractor.resolveAndGuard(List.of(stored), store, "conv-1", 5).errors());
+            }
         }
 
         @Test
@@ -857,7 +874,7 @@ class AttachmentContextExtractorTest {
             withhold(memory, 0);
             IAttachmentStore store = storeWhere(Map.of("ref-slice", "ref-root"), Set.of("ref-slice"));
 
-            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldFiles(memory, store).refs());
         }
 
         @Test
@@ -867,7 +884,7 @@ class AttachmentContextExtractorTest {
             withhold(memory, 0);
             IAttachmentStore store = storeWhere(Map.of("ref-slice", "ref-root", "ref-root", "ref-root"), Set.of("ref-slice"));
 
-            assertEquals(Set.of("ref-slice"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+            assertEquals(Set.of("ref-slice"), AttachmentContextExtractor.withheldFiles(memory, store).refs());
         }
 
         @Test
@@ -877,7 +894,7 @@ class AttachmentContextExtractorTest {
             withhold(memory, 0);
             IAttachmentStore store = storeWhere(Map.of("ref-slice", "ref-root", "ref-root", "ref-root"), Set.of("ref-slice"));
 
-            assertEquals(Set.of("ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+            assertEquals(Set.of("ref-root"), AttachmentContextExtractor.withheldFiles(memory, store).refs());
         }
 
         @Test
@@ -886,7 +903,7 @@ class AttachmentContextExtractorTest {
             withhold(memory, 0);
             IAttachmentStore store = storeWhere(Map.of("REF-A", "ref-a"), Set.of());
 
-            assertEquals(Set.of("REF-A", "ref-a"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+            assertEquals(Set.of("REF-A", "ref-a"), AttachmentContextExtractor.withheldFiles(memory, store).refs());
         }
 
         @Test
@@ -895,7 +912,7 @@ class AttachmentContextExtractorTest {
             withhold(memory, 0);
             IAttachmentStore store = storeWhere(Map.of("REF-A", "ref-a", "ref-a", "ref-a"), Set.of());
 
-            assertTrue(AttachmentContextExtractor.withheldStorageRefs(memory, store).isEmpty());
+            assertTrue(AttachmentContextExtractor.withheldFiles(memory, store).refs().isEmpty());
         }
 
         private static Attachment taken(String ref, String storeRoot, boolean view) {
@@ -915,7 +932,7 @@ class AttachmentContextExtractorTest {
             withhold(memory, 0);
             IAttachmentStore store = mock(IAttachmentStore.class);
 
-            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+            assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldFiles(memory, store).refs());
             assertEquals(Set.of("ref-slice", "ref-root"), AttachmentContextExtractor.withheldStorageRefs(memory),
                     "the record is enough: a slice the store no longer holds still withholds its root");
             verifyNoInteractions(store);
@@ -936,7 +953,7 @@ class AttachmentContextExtractorTest {
             IConversationMemory memory = memoryWithSteps(List.of(stored("ref-ok", "a.pdf")));
             IAttachmentStore store = mock(IAttachmentStore.class);
 
-            assertTrue(AttachmentContextExtractor.withheldStorageRefs(memory, store).isEmpty());
+            assertTrue(AttachmentContextExtractor.withheldFiles(memory, store).refs().isEmpty());
             verifyNoInteractions(store);
         }
 
@@ -947,7 +964,7 @@ class AttachmentContextExtractorTest {
             IAttachmentStore store = mock(IAttachmentStore.class);
             when(store.rootOf(any(), any())).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
 
-            assertEquals(Set.of("ref-blocked"), AttachmentContextExtractor.withheldStorageRefs(memory, store));
+            assertEquals(Set.of("ref-blocked"), AttachmentContextExtractor.withheldFiles(memory, store).refs());
         }
 
         @Test

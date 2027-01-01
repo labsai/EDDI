@@ -18,10 +18,15 @@ import java.util.regex.Pattern;
  * ids are also only unique per workspace, so two workspaces on one deployment
  * could collide with each other.
  * <p>
- * The EDDI user id is now {@code slack:<team_id>:<user_id>}: prefixed so no
- * other identity source can produce it, and qualified by workspace. (Without a
- * team id — Slack always sends one on {@code event_callback} — it degrades to
- * {@code slack:<user_id>}, still out of the shared namespace.)
+ * The EDDI user id is {@code slack:<team_id>:<user_id>}: prefixed so no other
+ * identity source can produce it, and qualified by workspace. The workspace is
+ * the one Slack vouches for: an integration's declared
+ * {@code platformConfig.teamId} once Slack confirms its bot token belongs to
+ * it, and otherwise the workspace Slack names for that token
+ * ({@link SlackWorkspaceVerifier}). An id is never built without one. Up to 6.7
+ * an integration that declared none produced {@code slack:<user_id>}; ids of
+ * that form are no longer produced and no new conversation reads their memories
+ * (an administrator can copy them, see {@code docs/slack-integration.md}).
  * <p>
  * <b>Compatibility with data stored under the raw id.</b> Handled in
  * {@link SlackEventHandler} and it is <b>adopt-only</b>: a thread whose
@@ -55,11 +60,14 @@ public final class SlackUserIdentity {
      * The EDDI user id for a Slack user.
      *
      * @param teamId
-     *            the workspace ({@code team_id}); may be {@code null}
+     *            the workspace: the one the integration declares and Slack confirms
+     *            for its bot token, or the one Slack names for that token when none
+     *            is declared — never the event's own {@code team_id}
      * @param slackUserId
      *            the raw Slack user id
-     * @return {@code slack:<team_id>:<user_id>}, or {@code slack:<user_id>} without
-     *         a team
+     * @return {@code slack:<team_id>:<user_id>}
+     * @throws IllegalArgumentException
+     *             when either part is missing or malformed
      */
     public static String eddiUserId(String teamId, String slackUserId) {
         if (!isValidSlackUserId(slackUserId)) {
@@ -69,8 +77,10 @@ public final class SlackUserIdentity {
             // victim - because the components are joined with ':'.
             throw new IllegalArgumentException("Not a Slack user id");
         }
-        if (teamId == null || teamId.isBlank()) {
-            return PREFIX + slackUserId;
+        if (teamId == null || teamId.isBlank() || teamId.indexOf(':') >= 0) {
+            // No id without its workspace: a team-less slack:<user> would be one
+            // namespace shared by every integration that declares none.
+            throw new IllegalArgumentException("A Slack user id needs the workspace it belongs to");
         }
         return PREFIX + teamId + ":" + slackUserId;
     }
@@ -91,6 +101,19 @@ public final class SlackUserIdentity {
      */
     public static boolean isValidSlackUserId(String slackUserId) {
         return slackUserId != null && SLACK_USER_ID.matcher(slackUserId).matches();
+    }
+
+    /**
+     * The team-less id an integration without a declared workspace produced up to
+     * 6.7, {@code slack:<user_id>}: only for finding what was stored under it (a
+     * thread mapping to adopt, memories an administrator copies). Never the owner
+     * of a new conversation.
+     */
+    public static String teamlessUserId(String slackUserId) {
+        if (!isValidSlackUserId(slackUserId)) {
+            throw new IllegalArgumentException("Not a Slack user id");
+        }
+        return PREFIX + slackUserId;
     }
 
     /**

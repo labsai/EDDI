@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.agents.AgentConfigurationCache;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.crypto.SignedEnvelope;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.AgentIdentity;
@@ -42,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
 /**
@@ -49,7 +51,8 @@ import java.util.function.Predicate;
  * {@code security.signInterAgentMessages}, and decides which entries an agent
  * with {@code security.requirePeerVerification} may see.
  * <p>
- * <b>What a signature covers.</b> The Ed25519 signature is over the canonical
+ * <b>What a signature covers.</b> The signature, made with the speaker's newest
+ * key under that key's own algorithm (Ed25519 or ML-DSA), is over the canonical
  * form of a {@link SignedEnvelope} whose sender is the speaking agent, whose
  * recipient is the group, and whose payload binds the entry to this
  * conversation and to its place in it: the group conversation id, the round,
@@ -66,11 +69,12 @@ import java.util.function.Predicate;
  * logged: it is shown the transcript as stored. For a receiver that requires
  * peer verification, {@link #visibleTo} replaces every entry that another agent
  * authored and that does not verify (unsigned, tampered, copied, moved to
- * another round, duplicated, signed with an unknown or revoked key or with a
- * key outside its validity window) by a {@code [withheld: ...]} placeholder,
- * before the receiver's prompt and context are built. Every prompt the engine
- * composes for an agent from the transcript reads it through a {@link View}
- * from here: a phase turn ({@code GroupContextBuilder.buildPhaseInput}) and its
+ * another round, duplicated, signed with an unknown, revoked or superseded key,
+ * with a key outside its validity window, or with a key weaker than its agent's
+ * minimum signature algorithm) by a {@code [withheld: ...]} placeholder, before
+ * the receiver's prompt and context are built. Every prompt the engine composes
+ * for an agent from the transcript reads it through a {@link View} from here: a
+ * phase turn ({@code GroupContextBuilder.buildPhaseInput}) and its
  * {@code groupTranscript} context ({@code MemberTurnExecutor}), a role turn
  * (convergence judge, dissenter, facilitator briefing, task executor, verifier,
  * bidder), a follow-up and a nested group's question; so do the task records it
@@ -89,8 +93,19 @@ import java.util.function.Predicate;
  * only for a receiver with the setting; for every other reader (a member
  * without it, the Manager, API readers) it is shown as stored.
  * <p>
+ * <b>Retired keys and the minimum algorithm.</b> Both are read from the
+ * speaker's <em>current</em> agent version, the same one its revocations are
+ * read from, and never from anything an entry says about itself. A superseded
+ * key is refused whatever time the entry claims, once
+ * {@code eddi.agents.signing.retired-key-grace} has passed on this node's clock
+ * since the time that version records: an entry's own timestamp is its signer's
+ * choice, so an expiry alone would only invite backdating. A key weaker than
+ * the stricter of the agent's {@code security.minimumSignatureAlgorithm} and
+ * the deployment's {@code eddi.agents.signing.minimum-algorithm} is refused
+ * like a missing signature. Its strength is read from the key itself.
+ * <p>
  * Holds only caches: agent configurations by version (immutable), the outcome
- * of each Ed25519 check (a pure function of key, signature and signed bytes),
+ * of each signature check (a pure function of key, signature and signed bytes),
  * each receiver's last-read verification setting, and which withheld entries
  * were already logged. None of them changes a verdict's rules.
  *
@@ -129,7 +144,13 @@ public class GroupSigningGuard {
     private final IAgentGroupStore groupStore;
 
     /**
-     * Outcome of an Ed25519 check by the SHA-256 of what was checked (public key,
+     * This node's wall clock, which the grace after a supersession is measured on.
+     * Package-private so tests can move time instead of sleeping.
+     */
+    LongSupplier clock = System::currentTimeMillis;
+
+    /**
+     * Outcome of a signature check by the SHA-256 of what was checked (public key,
      * signature, signed bytes), so each entry is verified once, not on every turn
      * of every verifying member.
      */
@@ -187,6 +208,10 @@ public class GroupSigningGuard {
         UNKNOWN_KEY("the speaker declares no readable key of the version it was signed with"),
         /** Signed with a revoked key, whatever time it claims: withheld. */
         REVOKED("the key it was signed with has been revoked"),
+        /** Validly signed, with a key its agent has superseded since (past the grace), whatever time it claims: withheld. */
+        SUPERSEDED("the key it was signed with has been superseded"),
+        /** Validly signed, with a key weaker than its agent's minimum signature algorithm: withheld. */
+        BELOW_MINIMUM("the key it was signed with is weaker than its agent's minimum signature algorithm"),
         /** Signed outside its key's window or before the conversation began: withheld. */
         OUT_OF_WINDOW("it was signed outside its key's validity window or before this conversation began"),
         /** The signature does not match the entry, this conversation or its position: withheld. */
@@ -356,11 +381,11 @@ public class GroupSigningGuard {
      * nonce, timestamp, key version and round set. Unpaired UTF-16 surrogates in
      * its text fields become U+FFFD first, so the stored entry is exactly what was
      * signed on every store. Returns {@code entry} unchanged when the speaker does
-     * not sign, and also when it should but cannot (no usable key, the key revoked
-     * or outside its validity window, a vault failure, a signature that does not
-     * verify against the declared public key). That case is logged at ERROR: the
-     * entry then goes out unsigned, and peers that require verification withhold
-     * it.
+     * not sign, and also when it should but cannot (no usable key, the key revoked,
+     * superseded, outside its validity window or weaker than the agent's minimum
+     * signature algorithm, a vault failure, a signature that does not verify
+     * against the declared public key). That case is logged at ERROR: the entry
+     * then goes out unsigned, and peers that require verification withhold it.
      */
     public TranscriptEntry sign(GroupConversation gc, TranscriptEntry entry) {
         if (agentStore == null || agentSigningService == null || entry.content() == null || entry.speakerAgentId() == null) {
@@ -391,6 +416,16 @@ public class GroupSigningGuard {
             }
             if (isRevoked(identity, keyVersion)) {
                 return unsignedBecause(entry, "its newest key, version " + keyVersion + ", has been revoked");
+            }
+            // No grace here: the grace lets readers finish with what was already signed,
+            // and a superseded key signs nothing new.
+            if (identity.supersededAtMs(keyVersion) != null) {
+                return unsignedBecause(entry, "its newest key, version " + keyVersion + ", has been superseded");
+            }
+            SignatureAlgorithm floor = agentSigningService.effectiveFloor(config);
+            if (!meetsFloor(publicKey, floor)) {
+                return unsignedBecause(entry, "its newest key, version " + keyVersion + ", is weaker than its minimum signature algorithm "
+                        + floor.id());
             }
             var wellFormed = new TranscriptEntry(agentId, wellFormed(entry.speakerDisplayName()), wellFormed(entry.content()),
                     entry.phaseIndex(), wellFormed(entry.phaseName()), entry.type(), entry.timestamp(), wellFormed(entry.errorReason()),
@@ -746,9 +781,10 @@ public class GroupSigningGuard {
     /**
      * One verdict per entry of {@code transcript}, in order, as the agent
      * {@code receiverAgentId} is to see them. Every entry is checked on every call
-     * (the Ed25519 check itself is remembered): a key revoked mid-discussion takes
-     * effect on the next prompt built. What a receiver was already shown stays in
-     * its own member conversation, whose history its model sees again.
+     * (the signature check itself is remembered): a key revoked or superseded
+     * mid-discussion, or a minimum algorithm raised, takes effect on the next
+     * prompt built. What a receiver was already shown stays in its own member
+     * conversation, whose history its model sees again.
      */
     List<Verdict> verify(GroupConversation gc, List<TranscriptEntry> transcript, String receiverAgentId) {
         var pass = new Pass();
@@ -802,7 +838,7 @@ public class GroupSigningGuard {
         }
         int keyVersion = entry.signatureKeyVersion();
         String publicKey = speaker.identity() != null ? speaker.identity().getKeyForVersion(keyVersion) : null;
-        if (publicKey == null || gc.getId() == null) {
+        if (publicKey == null || gc.getId() == null || !legacyKeyIsEd25519(keyVersion, publicKey)) {
             return Verdict.UNKNOWN_KEY;
         }
         // Whatever time the entry claims: that time is the signer's own choice, so a
@@ -820,6 +856,16 @@ public class GroupSigningGuard {
                 signedPayload(gc.getId(), entry, keyVersion, round), entry.signatureNonce(), signedAt, entry.signature(), keyVersion),
                 publicKey)) {
             return Verdict.BAD_SIGNATURE;
+        }
+        // After the signature itself, so a forgery under a retired key is still
+        // reported as a forgery; before anything that counts the entry as verified.
+        // Whatever time the entry claims, as for a revoked key: only the speaker's
+        // current version and this node's clock decide.
+        if (supersededNow(speaker.identity(), keyVersion)) {
+            return Verdict.SUPERSEDED;
+        }
+        if (!meetsFloor(publicKey, floorOf(speaker))) {
+            return Verdict.BELOW_MINIMUM;
         }
         // Rounds only grow along the transcript, and the current round's entries start
         // at roundStartTranscriptIndex: an entry shown in another round's place is
@@ -840,8 +886,10 @@ public class GroupSigningGuard {
     /**
      * Whether {@code publicKey} vouches for {@code envelope}. The outcome is
      * remembered by the SHA-256 of everything it depends on, so a verifying member
-     * does not re-run Ed25519 over the whole transcript on every turn. Text that is
-     * not well-formed UTF-16 never verifies: its UTF-8 bytes would be ambiguous.
+     * does not re-run the signature check over the whole transcript on every turn.
+     * Only this pure check is remembered; whether the key is revoked, superseded or
+     * strong enough is decided afresh on every pass. Text that is not well-formed
+     * UTF-16 never verifies: its UTF-8 bytes would be ambiguous.
      */
     private boolean signatureMatches(SignedEnvelope envelope, String publicKey) {
         String canonical;
@@ -879,17 +927,34 @@ public class GroupSigningGuard {
             }
             AgentConfiguration config = agentConfigs.read(speakerId, resourceId.getVersion());
             var security = config.getSecurity();
-            return new Speaker(true, config.getIdentity(), security != null && security.isSignInterAgentMessages());
+            return new Speaker(true, config.getIdentity(), security != null && security.isSignInterAgentMessages(), config);
         } catch (ResourceNotFoundException e) {
             return Speaker.NO_LIVE_AGENT;
         } catch (Exception e) {
             LOGGER.warnf("Could not read agent '%s' to verify its group messages: %s", LogSanitizer.sanitize(speakerId), e.getMessage());
-            return new Speaker(true, null, true);
+            return new Speaker(true, null, true, null);
         }
     }
 
-    private record Speaker(boolean isAgent, AgentIdentity identity, boolean signs) {
-        static final Speaker NO_LIVE_AGENT = new Speaker(false, null, false);
+    /**
+     * @param config
+     *            the agent's current version, which its minimum signature algorithm
+     *            is read from ({@link #floorOf}); {@code null} for an id that names
+     *            no live agent, and for an agent whose configuration cannot be read
+     *            (it has no identity either, so its entries are withheld anyway)
+     */
+    private record Speaker(boolean isAgent, AgentIdentity identity, boolean signs, AgentConfiguration config) {
+        static final Speaker NO_LIVE_AGENT = new Speaker(false, null, false, null);
+    }
+
+    /**
+     * The minimum signature algorithm in force for {@code speaker}: the stricter of
+     * its current version's and the deployment's, or {@code null} for none. Asked
+     * only for an entry whose signature has verified, so a transcript nobody signed
+     * costs nothing here.
+     */
+    private SignatureAlgorithm floorOf(Speaker speaker) {
+        return speaker.config() != null ? agentSigningService.effectiveFloor(speaker.config()) : null;
     }
 
     /**
@@ -910,7 +975,8 @@ public class GroupSigningGuard {
 
     /**
      * Whether {@code agentId} is an agent that signs with a key that would sign
-     * now: declared, not revoked and inside its validity window. An agent whose
+     * now: declared, not revoked, not superseded, inside its validity window and at
+     * least as strong as the agent's minimum signature algorithm. An agent whose
      * configuration cannot be read does not.
      */
     private boolean signsVerifiably(String agentId) {
@@ -920,21 +986,29 @@ public class GroupSigningGuard {
             return false;
         }
         int keyVersion = identity.signingKeyVersion();
-        return identity.getKeyForVersion(keyVersion) != null && !isRevoked(identity, keyVersion)
-                && keyValidAt(identity, keyVersion, System.currentTimeMillis());
+        String publicKey = identity.getKeyForVersion(keyVersion);
+        return publicKey != null && !isRevoked(identity, keyVersion) && identity.supersededAtMs(keyVersion) == null
+                && legacyKeyIsEd25519(keyVersion, publicKey) && meetsFloor(publicKey, floorOf(speaker))
+                && keyValidAt(identity, keyVersion, clock.getAsLong());
     }
 
     /**
      * Whether {@code agentId} is an agent that still signs and key
      * {@code keyVersion}, the one that verified some text of it earlier, is still
-     * declared and not revoked. The window is not re-checked: it limits when a key
-     * may sign, and was checked when the text verified.
+     * declared, neither revoked nor superseded (past the grace), and still at least
+     * as strong as the agent's minimum signature algorithm. The window is not
+     * re-checked: it limits when a key may sign, and was checked when the text
+     * verified.
      */
     private boolean keyStillVouches(String agentId, int keyVersion) {
         Speaker speaker = lookUpSpeaker(agentId);
         AgentIdentity identity = speaker.identity();
-        return speaker.isAgent() && speaker.signs() && identity != null && identity.getKeyForVersion(keyVersion) != null
-                && !isRevoked(identity, keyVersion);
+        if (!speaker.isAgent() || !speaker.signs() || identity == null) {
+            return false;
+        }
+        String publicKey = identity.getKeyForVersion(keyVersion);
+        return publicKey != null && !isRevoked(identity, keyVersion) && !supersededNow(identity, keyVersion)
+                && legacyKeyIsEd25519(keyVersion, publicKey) && meetsFloor(publicKey, floorOf(speaker));
     }
 
     private Requirement requirementOf(String receiverAgentId) {
@@ -1036,6 +1110,54 @@ public class GroupSigningGuard {
      */
     private static boolean isRevoked(AgentIdentity identity, int version) {
         return identity.getKeys() != null && identity.getKeys().stream().anyMatch(key -> key.version() == version && key.revoked());
+    }
+
+    /**
+     * Whether the speaker's current version has superseded key {@code version} and
+     * the grace has passed. The grace is measured on this node's clock from the
+     * time the agent version records, never from a time an entry claims. A recorded
+     * time that is not a real one (zero or negative) counts as long ago. One ahead
+     * of this node's clock gets no grace at all: counting the grace from it would
+     * let a fast clock on the node that superseded the key, or a value a store
+     * writer put far ahead, keep the key accepted until that time plus the grace. A
+     * node whose clock runs slightly behind therefore refuses the key for as long
+     * as its clock lags, and then grants what is left of the grace.
+     */
+    private boolean supersededNow(AgentIdentity identity, int version) {
+        Long supersededAt = identity.supersededAtMs(version);
+        if (supersededAt == null) {
+            return false;
+        }
+        long now = clock.getAsLong();
+        return supersededAt <= 0 || supersededAt > now || now - supersededAt > agentSigningService.retiredKeyGraceMs();
+    }
+
+    /**
+     * Whether {@code publicKey} is at least as strong as {@code floor}, its
+     * strength read from the key itself. No floor is met by any key; under a floor,
+     * a key whose algorithm cannot be read meets none.
+     */
+    private boolean meetsFloor(String publicKey, SignatureAlgorithm floor) {
+        if (floor == null) {
+            return true;
+        }
+        SignatureAlgorithm algorithm = agentSigningService.algorithmOf(publicKey);
+        return algorithm != null && algorithm.atLeast(floor);
+    }
+
+    /**
+     * Whether {@code publicKey} may stand for key {@code version}: the legacy
+     * unversioned key (version 0) is Ed25519 by definition, so anything else
+     * declared in its place is not that key. Versioned keys carry their own
+     * algorithm.
+     */
+    private boolean legacyKeyIsEd25519(int version, String publicKey) {
+        if (version != 0) {
+            return true;
+        }
+        SignatureAlgorithm algorithm = agentSigningService.algorithmOf(publicKey);
+        // Unreadable is left to the signature check, which then fails.
+        return algorithm == null || algorithm == SignatureAlgorithm.ED25519;
     }
 
     /**

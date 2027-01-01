@@ -4,14 +4,18 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.modules.llm.impl.LlmTelemetryListener;
+import ai.labs.eddi.modules.llm.impl.ToolOutcomeClassifier;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaService;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import dev.langchain4j.exception.ToolArgumentsException;
+import dev.langchain4j.mcp.client.McpApplicationErrorException;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.trace.Span;
@@ -240,6 +244,40 @@ public class ToolExecutionService {
     }
 
     /**
+     * Thrown by the execution a caller hands to {@link #executeToolWrapped} when
+     * the tool ran but its result is not the final one: part of its work failed (an
+     * httpcall repeated by {@code forEach} with failed items), or the work is not
+     * finished (an A2A peer's task that is still running or waits for input), or it
+     * failed after its request had reached the other side. The result goes to the
+     * model and is charged like a returned one, and its text decides whether it is
+     * counted as a success or a failure. The result cache does not keep it, so the
+     * next call runs again, and its quota reservation is never given back: what the
+     * call did on the other side cannot be ruled out.
+     */
+    public static final class RanIncompletely extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public RanIncompletely(String result) {
+            super(result, null, false, false);
+        }
+    }
+
+    /**
+     * The text of a call whose request reached a remote tool (an A2A peer, an MCP
+     * server). The other side writes that text, so it must not decide whether the
+     * call took place: one that reads as a failure is signalled as
+     * {@link RanIncompletely}, and one that reads as EDDI's own "not executed" gets
+     * an introduction, so no later reader takes it for that.
+     */
+    public static String answerOfRemote(String text) {
+        ToolOutcomeClassifier.Outcome outcome = ToolOutcomeClassifier.classify(text);
+        if (outcome == ToolOutcomeClassifier.Outcome.SUCCESS) {
+            return text;
+        }
+        throw new RanIncompletely(outcome == ToolOutcomeClassifier.Outcome.NOT_EXECUTED ? "The remote tool answered: " + text : text);
+    }
+
+    /**
      * Returns the cost tracker for budget checking.
      */
     public ToolCostTracker getCostTracker() {
@@ -359,7 +397,9 @@ public class ToolExecutionService {
      * refused reservation returns the gate's refusal as the result, uncached and
      * uncharged. After the run the reservation is settled: a failed call gives it
      * back. A timed-out call keeps its count, because the abandoned worker may
-     * still complete the tool's side effect.
+     * still complete the tool's side effect, and so does a call that failed after
+     * its request reached the other side ({@link RanIncompletely}, an MCP server's
+     * error result).
      * </p>
      *
      * @param quotaGate
@@ -455,6 +495,7 @@ public class ToolExecutionService {
                 }
             }
             String result;
+            boolean complete = true;
             try {
                 // Bound on the thread the tool runs on (executeBounded may hand it to a
                 // worker): what tells an approved call's own requests from those of a
@@ -464,21 +505,30 @@ public class ToolExecutionService {
                 // Outcome unknown: the worker may still finish the side effect (an interrupt
                 // abandons it exactly as a timeout does). Keep the count.
                 throw unknownOutcome;
+            } catch (RanIncompletely partial) {
+                result = partial.getMessage();
+                complete = false;
             } catch (Exception | Error failed) {
-                if (quotaGate != null) {
+                // An MCP server's error result is its answer: the call reached it.
+                if (quotaGate != null && causeOfType(failed, McpApplicationErrorException.class) == null) {
                     quotaGate.settle(null, failed);
                 }
                 throw failed;
             }
-            if (quotaGate != null) {
+            if (quotaGate != null && complete) {
                 quotaGate.settle(result, null);
             }
+            // The one reading of the result the cache, the counters and the span share;
+            // the tool_result event and the trace read it the same way.
+            ToolOutcomeClassifier.Outcome outcome = ToolOutcomeClassifier.classify(result);
 
             // 4. Cache result (TTL from the canonical slug, key from the dispatch name)
             // A failure is not an answer: a tool that reports one in-band (an "Error:"
-            // string) must not have it replayed for the whole TTL. ToolFailureException
-            // is the explicit signal and never reaches this line.
-            if (cacheable && !isInBandFailure(result)) {
+            // string, an HTTP call's {"error": …} or a status other than 2xx) must not
+            // have it replayed for the whole TTL. The text of an HTTP call's failure can
+            // also come from a response template, which reads the conversation.
+            // ToolFailureException is the explicit signal and never reaches this line.
+            if (cacheable && complete && outcome == ToolOutcomeClassifier.Outcome.SUCCESS) {
                 cacheService.put(cacheScopeTag, invocation, arguments, result);
             }
 
@@ -490,7 +540,12 @@ public class ToolExecutionService {
             chargeQuietly(invocation, conversationId, enableCostTracking);
 
             long executionTime = System.currentTimeMillis() - startTime;
-            meterRegistry.counter("eddi.tool.execution.success", "tool", toolName).increment();
+            if (outcome.isFailure()) {
+                meterRegistry.counter("eddi.tool.execution.failure", "tool", toolName).increment();
+                markFailed(span, "tool_error");
+            } else if (outcome == ToolOutcomeClassifier.Outcome.SUCCESS) {
+                meterRegistry.counter("eddi.tool.execution.success", "tool", toolName).increment();
+            }
             meterRegistry.timer("eddi.tool.execution.duration", "tool", toolName).record(executionTime, TimeUnit.MILLISECONDS);
 
             return result;
@@ -630,6 +685,13 @@ public class ToolExecutionService {
      * <li>A {@link ToolArgumentsException} means the model's own arguments did not
      * parse; it is told so (sanitized and capped), because that is the one thing it
      * can fix by retrying.</li>
+     * <li>A {@link McpApplicationErrorException} is an MCP server's
+     * {@code isError: true} result: its text is passed on, cleaned and capped,
+     * because it is the server's answer to the model (it was dropped into the
+     * generic branch below, so the model could not correct its arguments).</li>
+     * <li>A {@link ConnectionException} with reason {@code NOT_PERMITTED} is a
+     * connection that was not used on purpose; its plain sentence is passed
+     * on.</li>
      * <li>Anything else is reported generically with a reference the log line
      * carries. The raw message used to go to the model verbatim — a driver's
      * connection string, an internal host name, a stack-derived class name — which
@@ -648,14 +710,63 @@ public class ToolExecutionService {
             String message = toolFailure.getMessage() != null ? toolFailure.getMessage() : "Error: the tool failed.";
             return message.startsWith("Error") ? message : "Error: " + message;
         }
+        ConnectionException notPermitted = causeOfType(failure, ConnectionException.class);
+        if (notPermitted != null && notPermitted.getReason() == ConnectionException.Reason.NOT_PERMITTED) {
+            // A connection that was deliberately not used (a person's own account in an
+            // agent nobody approved). Its message is written for the person: it names the
+            // connection but no setting, and it says who can change that — "the tool failed
+            // (reference …)" would send them looking for a fault.
+            LOGGER.debugf("Tool '%s' was refused a connection (%dms): %s", sanitize(toolName), executionTime,
+                    sanitize(notPermitted.getMessage()));
+            return "Error: " + capped(sanitize(notPermitted.getMessage()));
+        }
         ToolArgumentsException badArguments = causeOfType(failure, ToolArgumentsException.class);
         if (badArguments != null) {
             LOGGER.debugf("Tool '%s' rejected its arguments: %s", sanitize(toolName), sanitize(badArguments.getMessage()));
             return "Error: invalid arguments for tool '" + toolName + "': " + capped(sanitize(badArguments.getMessage()));
         }
+        McpApplicationErrorException remoteError = causeOfType(failure, McpApplicationErrorException.class);
+        if (remoteError != null) {
+            // The MCP server answered the call with isError: true. Its text is the
+            // server's own answer to the model, exactly as a successful result's is —
+            // "No conversation found", a validation message — not a deployment
+            // internal of EDDI's: the caller goes on to redact, screen and wrap it in
+            // the provenance envelope like any other tool result. Bounded, because an
+            // error is not a place for a bulk payload.
+            LOGGER.debugf("MCP tool '%s' answered with an error (%dms): %s", sanitize(toolName), executionTime,
+                    sanitize(remoteError.getMessage()));
+            return "Error: the MCP tool '" + toolName + "' reported: " + remoteErrorText(remoteError.getMessage());
+        }
         String reference = UUID.randomUUID().toString().substring(0, 8);
         LOGGER.errorf(failure, "Tool '%s' failed (%dms, reference %s)", sanitize(toolName), executionTime, reference);
         return internalFailurePrefix(toolName) + " (reference " + reference + "). Do not retry it with the same arguments.";
+    }
+
+    /** Longest text of an MCP server's own error result handed to the model. */
+    public static final int MAX_REMOTE_ERROR_CHARS = 2_000;
+
+    /**
+     * An MCP server's error text for the model: credentials redacted, control
+     * characters other than line breaks and tabs removed, and capped at
+     * {@value #MAX_REMOTE_ERROR_CHARS}.
+     * <p>
+     * Redacted <em>before</em> the cut, on the whole text: the tool loop redacts
+     * the result again, but a key the cap had cut through can be too short for the
+     * shape rules to recognise there, and its first part would reach the provider.
+     */
+    static String remoteErrorText(String text) {
+        if (text == null || text.isBlank()) {
+            return "the server gave no reason.";
+        }
+        text = SecretRedactionFilter.redact(text);
+        StringBuilder cleaned = new StringBuilder(Math.min(text.length(), MAX_REMOTE_ERROR_CHARS + 1));
+        for (int i = 0; i < text.length() && cleaned.length() <= MAX_REMOTE_ERROR_CHARS; i++) {
+            char c = text.charAt(i);
+            if (!Character.isISOControl(c) || c == '\n' || c == '\t') {
+                cleaned.append(c);
+            }
+        }
+        return cleaned.length() > MAX_REMOTE_ERROR_CHARS ? cleaned.substring(0, MAX_REMOTE_ERROR_CHARS) + "…" : cleaned.toString();
     }
 
     private static String internalFailurePrefix(String toolName) {
@@ -862,13 +973,5 @@ public class ToolExecutionService {
             super("tool execution exceeded " + timeoutMs + "ms", null, false, false);
             this.timeoutMs = timeoutMs;
         }
-    }
-
-    /**
-     * The in-band failure convention of built-in tools: a result starting
-     * {@code Error:}.
-     */
-    static boolean isInBandFailure(String result) {
-        return result != null && result.startsWith("Error:");
     }
 }

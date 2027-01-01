@@ -54,8 +54,10 @@ import java.util.Set;
  *            whether recognised quoted history was stripped from
  *            {@link #text()}
  * @param textTruncated
- *            whether {@link #text()} was cut at
- *            {@link MailLimits#maxOutputCharacters()}
+ *            whether {@link #text()} is not all of the mail's text: it was cut
+ *            at {@link MailLimits#maxOutputCharacters()}, or its source was cut
+ *            before that ({@link MailAnomaly#TEXT_TRUNCATED},
+ *            {@link MailAnomaly#HTML_TRUNCATED})
  * @param attachments
  *            attachment metadata, with content unless skipped
  * @param loopSignals

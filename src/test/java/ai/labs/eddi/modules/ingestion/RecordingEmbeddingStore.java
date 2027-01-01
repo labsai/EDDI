@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
@@ -39,8 +40,12 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
 
     private final List<TextSegment> segments = new ArrayList<>();
     private final List<Filter> removeFilters = new ArrayList<>();
+    /** Runs inside {@code removeAll(Filter)}, before anything is removed. */
+    Runnable beforeRemoval;
     private boolean removalSupported = true;
     private boolean removalFails;
+    private boolean removalRefused;
+    private int removalsToFail;
     private boolean metadataUpdatesSupported = true;
     private int metadataUpdates;
     private int metadataFailuresLeft;
@@ -51,15 +56,34 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
+    /** Ends {@link #withoutRemovalSupport}. */
+    public RecordingEmbeddingStore withRemovalSupport() {
+        this.removalSupported = true;
+        return this;
+    }
+
     /** Simulates a store that accepts deletes and fails them — a sick backend. */
     public RecordingEmbeddingStore withFailingRemoval() {
         this.removalFails = true;
         return this;
     }
 
+    /** Fails the next {@code count} removals only. */
+    public RecordingEmbeddingStore withFailingRemovals(int count) {
+        this.removalsToFail = count;
+        return this;
+    }
+
     /** Ends {@link #withFailingRemoval}: the backend is well again. */
     public RecordingEmbeddingStore withWorkingRemoval() {
         this.removalFails = false;
+        this.removalRefused = false;
+        return this;
+    }
+
+    /** Simulates a vault grant that refuses the store key when a delete runs. */
+    public RecordingEmbeddingStore withGrantRefusedOnRemoval() {
+        this.removalRefused = true;
         return this;
     }
 
@@ -83,6 +107,39 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
      */
     public RecordingEmbeddingStore failAfterNextMetadataUpdate() {
         this.failAfterNextMetadataUpdate = true;
+        return this;
+    }
+
+    private Runnable beforeNextRemoval;
+
+    /**
+     * Runs {@code action} once the next removal has been sent and before it takes
+     * effect, as when the store answers slowly and somebody else goes on meanwhile.
+     */
+    public RecordingEmbeddingStore beforeNextRemoval(Runnable action) {
+        this.beforeNextRemoval = action;
+        return this;
+    }
+
+    private Runnable beforeNextAdd;
+
+    /** Runs {@code action} before the next document's chunks reach the store. */
+    public RecordingEmbeddingStore beforeNextAdd(Runnable action) {
+        this.beforeNextAdd = action;
+        return this;
+    }
+
+    private Runnable afterNextAdd;
+
+    /** Runs {@code action} once the next document's chunks are in the store. */
+    public RecordingEmbeddingStore afterNextAdd(Runnable action) {
+        this.afterNextAdd = action;
+        return this;
+    }
+
+    /** Simulates a vault grant narrowed between a run's start and its delete. */
+    public RecordingEmbeddingStore withRefusedRemoval() {
+        this.removalRefused = true;
         return this;
     }
 
@@ -188,19 +245,44 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
 
     @Override
     public List<String> addAll(List<Embedding> embeddings, List<TextSegment> textSegments) {
+        if (beforeNextAdd != null) {
+            Runnable action = beforeNextAdd;
+            beforeNextAdd = null;
+            action.run();
+        }
         segments.addAll(textSegments);
+        if (afterNextAdd != null) {
+            Runnable action = afterNextAdd;
+            afterNextAdd = null;
+            action.run();
+        }
         return textSegments.stream().map(segment -> UUID.randomUUID().toString()).toList();
     }
 
     @Override
     public void removeAll(Filter filter) {
+        if (beforeNextRemoval != null) {
+            Runnable action = beforeNextRemoval;
+            beforeNextRemoval = null;
+            action.run();
+        }
         if (!removalSupported) {
             throw new UnsupportedFeatureException("Not supported yet.");
+        }
+        if (removalRefused) {
+            throw new SecretResolver.SecretNotGrantedException("not granted");
+        }
+        if (removalsToFail > 0) {
+            removalsToFail--;
+            throw new IllegalStateException("vector store is unwell");
         }
         if (removalFails) {
             throw new IllegalStateException("vector store is unwell");
         }
         removeFilters.add(filter);
+        if (beforeRemoval != null) {
+            beforeRemoval.run();
+        }
         // Evaluate the filter itself rather than pattern-matching one shape of it.
         // Matching only IsEqualTo made every compound filter a silent no-op here,
         // while the real stores honoured it — so the double disagreed with

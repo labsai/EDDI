@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -178,11 +179,13 @@ class BoundedListingMcpTransportTest {
         transport.setModernProtocol(true);
         transport.setProtocolVersion("2025-06-18");
         transport.checkHealth();
+        transport.stop();
         transport.close();
 
         verify(delegate).setModernProtocol(true);
         verify(delegate).setProtocolVersion("2025-06-18");
         verify(delegate).checkHealth();
+        verify(delegate).stop();
         verify(delegate).close();
         assertTrue(transport.requiresCancellationNotification());
         assertSame(delegate, transport.delegate());
@@ -288,5 +291,16 @@ class BoundedListingMcpTransportTest {
         assertEquals("resourceTemplates", BoundedListingMcpTransport.itemsField(McpClientMethod.RESOURCES_TEMPLATES_LIST));
         assertNull(BoundedListingMcpTransport.itemsField(McpClientMethod.TOOLS_CALL));
         assertFalse(BoundedListingMcpTransport.itemsField(McpClientMethod.PROMPTS_LIST).isEmpty());
+    }
+
+    @Test
+    @DisplayName("the client's reconnect loop is never armed: a failure action does not reach the delegate")
+    void failureActionIsNotRegistered() {
+        McpTransport delegate = mock(McpTransport.class);
+
+        new BoundedListingMcpTransport(delegate, LIMITS, null).onFailure(() -> {
+        });
+
+        verify(delegate, never()).onFailure(any());
     }
 }

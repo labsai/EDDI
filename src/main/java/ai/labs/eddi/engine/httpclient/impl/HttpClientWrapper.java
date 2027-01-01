@@ -45,6 +45,7 @@ public class HttpClientWrapper implements IHttpClient {
     private static final String KEY_QUERY_PARAMS = IRequest.KEY_QUERY_PARAMS;
     private static final String KEY_BODY = IRequest.KEY_BODY;
     private static final String KEY_USER_AGENT = IRequest.KEY_USER_AGENT;
+    private static final String HEADER_USER_AGENT = "User-Agent";
     private static final String KEY_LOGICAL_AND = "&";
     private static final String KEY_EQUALS = "=";
     private static final String KEY_MAX_LENGTH = "maxLength";
@@ -77,7 +78,7 @@ public class HttpClientWrapper implements IHttpClient {
         HttpMethod vertxMethod = HttpMethod.valueOf(method.name());
         // WebClient's requestAbs handles absolute URIs
         HttpRequest<Buffer> request = webClient.requestAbs(vertxMethod, uri.toString());
-        request.putHeader("User-Agent", userAgent);
+        request.putHeader(HEADER_USER_AGENT, userAgent);
 
         return new RequestWrapper(uri, request, vertxMethod);
     }
@@ -150,6 +151,8 @@ public class HttpClientWrapper implements IHttpClient {
         private String requestBody;
         private String requestEncoding;
         private long currentTimeout = 60000; // Default timeout fallback
+        /** Set once a caller put a User-Agent of its own on the request. */
+        private boolean userAgentConfigured;
         private final Map<String, List<String>> queryParamsMap = new HashMap<>();
 
         RequestWrapper(URI uri, HttpRequest<Buffer> request, HttpMethod method) {
@@ -213,6 +216,9 @@ public class HttpClientWrapper implements IHttpClient {
 
         public IRequest setHttpHeader(String headerName, String value) {
             request.putHeader(headerName, value);
+            if (HEADER_USER_AGENT.equalsIgnoreCase(headerName)) {
+                userAgentConfigured = true;
+            }
             return this;
         }
 
@@ -225,8 +231,14 @@ public class HttpClientWrapper implements IHttpClient {
 
         @Override
         public IRequest setUserAgent(String userAgent) {
-            request.putHeader("User-Agent", userAgent);
+            request.putHeader(HEADER_USER_AGENT, userAgent);
+            userAgentConfigured = true;
             return this;
+        }
+
+        @Override
+        public String getDefaultUserAgent() {
+            return userAgentConfigured ? null : userAgent;
         }
 
         @Override
@@ -382,7 +394,7 @@ public class HttpClientWrapper implements IHttpClient {
             }
 
             // Add user agent
-            String userAgent = request.headers().get("User-Agent");
+            String userAgent = request.headers().get(HEADER_USER_AGENT);
             if (userAgent != null) {
                 map.put(KEY_USER_AGENT, userAgent);
             }
@@ -403,11 +415,15 @@ public class HttpClientWrapper implements IHttpClient {
                         log.error(e.getLocalizedMessage(), e);
                     }
                 } else {
-                    log.error(ar.cause().getLocalizedMessage(), ar.cause());
+                    // By type and address only: the client's own message quotes the request
+                    // line, query string included, and a query parameter can hold a resolved
+                    // secret.
+                    String failure = ar.cause().getClass().getSimpleName();
+                    log.errorf("Asynchronous request failed: %s for %s %s", failure, method, originOf(uri));
                     // Notify listener of failure via a synthetic 503 response.
                     ResponseWrapper errorResponse = new ResponseWrapper();
                     errorResponse.setHttpCode(503);
-                    errorResponse.setHttpCodeMessage("Service Unavailable: " + ar.cause().getLocalizedMessage());
+                    errorResponse.setHttpCodeMessage("Service Unavailable: " + failure);
                     errorResponse.setContentAsString("");
                     errorResponse.setHttpHeader(Collections.emptyMap());
                     try {
@@ -417,6 +433,11 @@ public class HttpClientWrapper implements IHttpClient {
                     }
                 }
             });
+        }
+
+        /** Scheme, host and port of {@code uri}; a path can hold a secret as well. */
+        private static String originOf(URI uri) {
+            return uri == null ? "" : uri.getScheme() + "://" + uri.getHost() + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
         }
 
         @Override

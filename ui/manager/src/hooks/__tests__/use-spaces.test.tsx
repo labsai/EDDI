@@ -81,7 +81,7 @@ describe("useSpaces", () => {
     // Otherwise a preference saved before an operator turned the feature off
     // keeps sending ?space= to a backend that ignores it — the filter appears to
     // work and quietly does nothing.
-    localStorage.setItem("eddi.workspace.space", TEAM.id);
+    localStorage.setItem("eddi.workspace.space:anonymous", TEAM.id);
     vi.spyOn(workspacesApi, "getWorkspaceInfo").mockResolvedValue(info({ enabled: false }));
 
     const { result } = render();
@@ -93,7 +93,7 @@ describe("useSpaces", () => {
   it("forgets a remembered space the user can no longer reach", async () => {
     // They left the group. Keeping the filter would show an empty list with no
     // visible cause.
-    localStorage.setItem("eddi.workspace.space", "team:finance");
+    localStorage.setItem("eddi.workspace.space:anonymous", "team:finance");
     vi.spyOn(workspacesApi, "getWorkspaceInfo").mockResolvedValue(info());
 
     const { result } = render();
@@ -101,12 +101,12 @@ describe("useSpaces", () => {
     // Assert on the stored value, not the returned one: the getter also reports
     // ALL_SPACES while the answer is still in flight, so waiting on it alone
     // would pass before the reset had happened at all.
-    await waitFor(() => expect(localStorage.getItem("eddi.workspace.space")).toBeNull());
+    await waitFor(() => expect(localStorage.getItem("eddi.workspace.space:anonymous")).toBeNull());
     expect(result.current.activeSpace).toBe(ALL_SPACES);
   });
 
   it("keeps a remembered space that is still reachable", async () => {
-    localStorage.setItem("eddi.workspace.space", TEAM.id);
+    localStorage.setItem("eddi.workspace.space:anonymous", TEAM.id);
     vi.spyOn(workspacesApi, "getWorkspaceInfo").mockResolvedValue(info());
 
     const { result } = render();
@@ -119,7 +119,7 @@ describe("useSpaces", () => {
   it("does not clear the remembered space before the answer arrives", async () => {
     // A pending query has no spaces yet. Resetting on that would drop the user's
     // choice on every page load, which reads as the setting not sticking.
-    localStorage.setItem("eddi.workspace.space", TEAM.id);
+    localStorage.setItem("eddi.workspace.space:anonymous", TEAM.id);
     vi.spyOn(workspacesApi, "getWorkspaceInfo").mockImplementation(
       () => new Promise(() => {}) as Promise<WorkspaceInfo>
     );
@@ -127,7 +127,7 @@ describe("useSpaces", () => {
     const { result } = render();
 
     expect(result.current.isLoading).toBe(true);
-    expect(localStorage.getItem("eddi.workspace.space")).toBe(TEAM.id);
+    expect(localStorage.getItem("eddi.workspace.space:anonymous")).toBe(TEAM.id);
   });
 
   it("remembers a chosen space across mounts", async () => {
@@ -139,7 +139,7 @@ describe("useSpaces", () => {
     act(() => result.current.setActiveSpace(TEAM.id));
 
     expect(result.current.activeSpace).toBe(TEAM.id);
-    expect(localStorage.getItem("eddi.workspace.space")).toBe(TEAM.id);
+    expect(localStorage.getItem("eddi.workspace.space:anonymous")).toBe(TEAM.id);
   });
 
   it("shares the chosen space with every other consumer of the hook", async () => {
@@ -171,13 +171,13 @@ describe("useSpaces", () => {
     // `getWorkspaceInfo` rethrows non-404s precisely so a real problem is not
     // mistaken for "workspaces are off"; this must not then make that mistake
     // itself, let alone destroy state doing it.
-    localStorage.setItem("eddi.workspace.space", TEAM.id);
+    localStorage.setItem("eddi.workspace.space:anonymous", TEAM.id);
     vi.spyOn(workspacesApi, "getWorkspaceInfo").mockRejectedValue(new Error("boom"));
 
     const { result } = render();
 
     await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(localStorage.getItem("eddi.workspace.space")).toBe(TEAM.id);
+    expect(localStorage.getItem("eddi.workspace.space:anonymous")).toBe(TEAM.id);
   });
 
   it("stops applying the narrowing once the request has settled into failure", async () => {
@@ -186,18 +186,18 @@ describe("useSpaces", () => {
     // — but once the query has settled with no answer, this hook reports
     // `enabled: false` and hides the switcher, so continuing to send `?space=`
     // would leave an invisible filter with no control anywhere to clear it.
-    localStorage.setItem("eddi.workspace.space", TEAM.id);
+    localStorage.setItem("eddi.workspace.space:anonymous", TEAM.id);
     vi.spyOn(workspacesApi, "getWorkspaceInfo").mockRejectedValue(new Error("boom"));
 
     const { result } = render();
 
     await waitFor(() => expect(result.current.activeSpace).toBe(ALL_SPACES));
     // The preference itself survives — only its application is suspended.
-    expect(localStorage.getItem("eddi.workspace.space")).toBe(TEAM.id);
+    expect(localStorage.getItem("eddi.workspace.space:anonymous")).toBe(TEAM.id);
   });
 
   it("keeps applying the narrowing while the answer is still in flight", async () => {
-    localStorage.setItem("eddi.workspace.space", TEAM.id);
+    localStorage.setItem("eddi.workspace.space:anonymous", TEAM.id);
     vi.spyOn(workspacesApi, "getWorkspaceInfo").mockImplementation(
       () => new Promise(() => {}) as Promise<WorkspaceInfo>
     );
@@ -212,14 +212,14 @@ describe("useSpaces", () => {
     // The narrowing is already not applied in that state, so forgetting it as
     // well only means an operator toggling the flag silently resets everyone's
     // view preference.
-    localStorage.setItem("eddi.workspace.space", TEAM.id);
+    localStorage.setItem("eddi.workspace.space:anonymous", TEAM.id);
     vi.spyOn(workspacesApi, "getWorkspaceInfo").mockResolvedValue(info({ enabled: false, spaces: [] }));
 
     const { result } = render();
 
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.activeSpace).toBe(ALL_SPACES);
-    expect(localStorage.getItem("eddi.workspace.space")).toBe(TEAM.id);
+    expect(localStorage.getItem("eddi.workspace.space:anonymous")).toBe(TEAM.id);
   });
 
   it("still switches when localStorage is unavailable", async () => {

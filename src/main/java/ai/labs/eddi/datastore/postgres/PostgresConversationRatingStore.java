@@ -5,6 +5,8 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.RatingConfig.Scale;
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.engine.ratings.IConversationRatingStore;
 import ai.labs.eddi.engine.ratings.RatingStoreSupport;
 import ai.labs.eddi.engine.ratings.RatingStoreSupport.BucketTagCount;
@@ -105,16 +107,19 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
     private static final String COLUMNS = "id, conversation_id, step_index, agent_id, agent_version, environment, channel, user_id, "
             + "scale, score, normalized_score, tags, comment, created_at, updated_at, review_status, reviewed_by, reviewed_at, review_note";
 
-    private static final String UPSERT = "INSERT INTO conversation_ratings (" + COLUMNS + ") "
-            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', NULL, NULL, NULL) "
+    /**
+     * The conflict guard goes between the update list and {@link #RETURNING_ROW}.
+     */
+    private static final String UPSERT = "INSERT INTO conversation_ratings (" + COLUMNS + ", org_id) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', NULL, NULL, NULL, ?) "
             + "ON CONFLICT (conversation_id, step_index) DO UPDATE SET "
             + "agent_id = EXCLUDED.agent_id, agent_version = EXCLUDED.agent_version, environment = EXCLUDED.environment, "
             + "channel = EXCLUDED.channel, user_id = EXCLUDED.user_id, scale = EXCLUDED.scale, score = EXCLUDED.score, "
             + "normalized_score = EXCLUDED.normalized_score, tags = EXCLUDED.tags, comment = EXCLUDED.comment, "
             + "updated_at = EXCLUDED.updated_at, "
             // A re-rating is a new opinion: back to the triage queue.
-            + "review_status = 'NEW', reviewed_by = NULL, reviewed_at = NULL, review_note = NULL "
-            + "RETURNING " + COLUMNS;
+            + "review_status = 'NEW', reviewed_by = NULL, reviewed_at = NULL, review_note = NULL";
+    private static final String RETURNING_ROW = " RETURNING " + COLUMNS;
 
     private static final String NEWEST_ORDER = " ORDER BY created_at DESC, id DESC";
     private static final String LOWEST_ORDER = " ORDER BY normalized_score ASC, created_at DESC, id DESC";
@@ -132,11 +137,12 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             return;
         }
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationRatingStore", stmt -> {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationRatingStore", (conn, stmt) -> {
                 stmt.execute(CREATE_TABLE);
                 for (String index : CREATE_INDEXES) {
-                    stmt.execute(index);
+                    PostgresSchema.ensureIndex(conn, stmt, TABLE, index);
                 }
+                OrgSql.ensureOrgColumn(conn, TABLE);
             });
             schemaInitialized = true;
             LOGGER.info("PostgresConversationRatingStore schema initialized");
@@ -149,7 +155,9 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
     public ConversationRating upsert(ConversationRating rating) {
         ensureSchema();
         Instant now = Instant.now();
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(UPSERT)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(UPSERT + org.conflictGuard(TABLE) + RETURNING_ROW)) {
             ps.setString(1, UUID.randomUUID().toString());
             ps.setString(2, rating.conversationId());
             ps.setInt(3, rating.stepIndex());
@@ -165,8 +173,14 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             ps.setString(13, rating.comment());
             ps.setObject(14, OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
             ps.setObject(15, OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
+            ps.setString(16, OrgSql.stampValue());
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
+                    // An insert or an update always returns the row; only the conflict
+                    // guard returns none, when the rated step's row is another org's.
+                    if (org.active()) {
+                        throw OrgCollisionException.refused("rating of conversation " + rating.conversationId() + " step " + rating.stepIndex());
+                    }
                     throw new IllegalStateException("upsert returned no row");
                 }
                 return toRating(rs);
@@ -180,10 +194,13 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
     @Override
     public boolean delete(String conversationId, int stepIndex) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("DELETE FROM conversation_ratings WHERE conversation_id = ? AND step_index = ?")) {
+                PreparedStatement ps = conn
+                        .prepareStatement("DELETE FROM conversation_ratings WHERE conversation_id = ? AND step_index = ?" + org.sql())) {
             ps.setString(1, conversationId);
             ps.setInt(2, stepIndex);
+            org.bind(ps, 3);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete conversation rating", e);
@@ -193,28 +210,32 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
     @Override
     public List<ConversationRating> readByConversation(String conversationId) {
         ensureSchema();
-        return select("SELECT " + COLUMNS + " FROM conversation_ratings WHERE conversation_id = ? ORDER BY step_index ASC",
-                List.of(conversationId));
+        OrgSql.Predicate org = OrgSql.predicate();
+        Where where = new Where(" WHERE conversation_id = ?", List.of(conversationId));
+        return select("SELECT " + COLUMNS + " FROM conversation_ratings" + scoped(where, org) + " ORDER BY step_index ASC", org,
+                where.params());
     }
 
     @Override
     public List<ConversationRating> query(RatingFilter filter, RatingSort sort, int index, int limit) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         Where where = where(filter);
         List<Object> params = new ArrayList<>(where.params());
         params.add(Math.max(0, limit));
         params.add(Math.max(0, index));
-        return select("SELECT " + COLUMNS + " FROM conversation_ratings" + where.sql()
-                + (sort == RatingSort.LOWEST ? LOWEST_ORDER : NEWEST_ORDER) + " LIMIT ? OFFSET ?", params);
+        return select("SELECT " + COLUMNS + " FROM conversation_ratings" + scoped(where, org)
+                + (sort == RatingSort.LOWEST ? LOWEST_ORDER : NEWEST_ORDER) + " LIMIT ? OFFSET ?", org, params);
     }
 
     @Override
     public long count(RatingFilter filter) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         Where where = where(filter);
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM conversation_ratings" + where.sql())) {
-            bind(ps, where.params());
+                PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM conversation_ratings" + scoped(where, org))) {
+            bind(ps, org.bind(ps, 1), where.params());
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -229,10 +250,11 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             return;
         }
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         Where where = where(filter);
         List<Object> params = new ArrayList<>(where.params());
         params.add(maxRows);
-        String sql = "SELECT " + COLUMNS + " FROM conversation_ratings" + where.sql() + NEWEST_ORDER + " LIMIT ?";
+        String sql = "SELECT " + COLUMNS + " FROM conversation_ratings" + scoped(where, org) + NEWEST_ORDER + " LIMIT ?";
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             boolean autoCommit = conn.getAutoCommit();
             // A server-side cursor needs a transaction; without one the driver
@@ -240,7 +262,7 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             conn.setAutoCommit(false);
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setFetchSize(1000);
-                bind(ps, params);
+                bind(ps, org.bind(ps, 1), params);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         sink.accept(toRating(rs));
@@ -258,6 +280,7 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
     @Override
     public List<RatingSummary> summarize(RatingFilter filter, RatingGroupBy groupBy) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         Where where = where(filter);
         String bucket = bucketExpression(groupBy);
         StringBuilder sql = new StringBuilder("SELECT ").append(bucket).append(" AS bucket, count(*) AS cnt, avg(normalized_score) AS avg_n, ")
@@ -266,15 +289,15 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
         for (int star = 1; star <= 5; star++) {
             sql.append(countIf("scale = 'FIVE_STAR' AND score = " + star)).append(" AS s").append(star).append(", ");
         }
-        sql.append(countIf("comment IS NOT NULL AND comment <> ''")).append(" AS comments FROM conversation_ratings").append(where.sql());
+        sql.append(countIf("comment IS NOT NULL AND comment <> ''")).append(" AS comments FROM conversation_ratings").append(scoped(where, org));
         if (groupBy != RatingGroupBy.NONE) {
             sql.append(" GROUP BY ").append(bucket);
         }
 
-        Map<String, List<TagCount>> tags = topTags(where, groupBy, bucket);
+        Map<String, List<TagCount>> tags = topTags(where, org, groupBy, bucket);
         List<RatingSummary> buckets = new ArrayList<>();
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-            bind(ps, where.params());
+            bind(ps, org.bind(ps, 1), where.params());
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String key = groupBy == RatingGroupBy.NONE ? RatingGroupBy.ALL_BUCKET : rs.getString("bucket");
@@ -294,13 +317,13 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
         return RatingStoreSupport.finish(buckets, groupBy);
     }
 
-    private Map<String, List<TagCount>> topTags(Where where, RatingGroupBy groupBy, String bucket) {
+    private Map<String, List<TagCount>> topTags(Where where, OrgSql.Predicate org, RatingGroupBy groupBy, String bucket) {
         String sql = "SELECT " + bucket
                 + " AS bucket, t.tag AS tag, count(*) AS n FROM conversation_ratings CROSS JOIN LATERAL unnest(tags) AS t(tag)"
-                + where.sql() + " GROUP BY " + (groupBy == RatingGroupBy.NONE ? "t.tag" : bucket + ", t.tag");
+                + scoped(where, org) + " GROUP BY " + (groupBy == RatingGroupBy.NONE ? "t.tag" : bucket + ", t.tag");
         List<BucketTagCount> rows = new ArrayList<>();
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            bind(ps, where.params());
+            bind(ps, org.bind(ps, 1), where.params());
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String key = groupBy == RatingGroupBy.NONE ? RatingGroupBy.ALL_BUCKET : rs.getString("bucket");
@@ -319,7 +342,9 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             return List.of();
         }
         ensureSchema();
-        return select("SELECT " + COLUMNS + " FROM conversation_ratings WHERE user_id = ?" + NEWEST_ORDER + " LIMIT ?",
+        OrgSql.Predicate org = OrgSql.predicate();
+        Where where = new Where(" WHERE user_id = ?", List.of(userId));
+        return select("SELECT " + COLUMNS + " FROM conversation_ratings" + scoped(where, org) + NEWEST_ORDER + " LIMIT ?", org,
                 List.of(userId, maxRows));
     }
 
@@ -329,9 +354,11 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             return 0;
         }
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("DELETE FROM conversation_ratings WHERE user_id = ?")) {
+                PreparedStatement ps = conn.prepareStatement("DELETE FROM conversation_ratings WHERE user_id = ?" + org.sql())) {
             ps.setString(1, userId);
+            org.bind(ps, 2);
             return ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete conversation ratings of a user", e);
@@ -344,7 +371,9 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             return Optional.empty();
         }
         ensureSchema();
-        List<ConversationRating> found = select("SELECT " + COLUMNS + " FROM conversation_ratings WHERE id = ?", List.of(id));
+        OrgSql.Predicate org = OrgSql.predicate();
+        Where where = new Where(" WHERE id = ?", List.of(id));
+        List<ConversationRating> found = select("SELECT " + COLUMNS + " FROM conversation_ratings" + scoped(where, org), org, where.params());
         return found.isEmpty() ? Optional.empty() : Optional.of(found.get(0));
     }
 
@@ -355,8 +384,9 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             return Optional.empty();
         }
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "UPDATE conversation_ratings SET review_status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ? "
-                + "WHERE id = ? AND updated_at = ? RETURNING " + COLUMNS;
+                + "WHERE id = ? AND updated_at = ?" + org.sql() + RETURNING_ROW;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, status.name());
             ps.setString(2, reviewedBy);
@@ -364,6 +394,7 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             ps.setString(4, reviewNote);
             ps.setString(5, id);
             ps.setObject(6, OffsetDateTime.ofInstant(expectedUpdatedAt, ZoneOffset.UTC));
+            org.bind(ps, 7);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(toRating(rs)) : Optional.empty();
             }
@@ -375,15 +406,16 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
     @Override
     public long markReviewed(RatingFilter filter, String reviewedBy, Instant reviewedAt) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         Where where = where(filter);
-        List<Object> params = new ArrayList<>();
-        params.add(reviewedBy);
-        params.add(OffsetDateTime.ofInstant(reviewedAt, ZoneOffset.UTC));
-        params.addAll(where.params());
+        List<Object> set = new ArrayList<>();
+        set.add(reviewedBy);
+        set.add(OffsetDateTime.ofInstant(reviewedAt, ZoneOffset.UTC));
+        String condition = scoped(where, org);
         String sql = "UPDATE conversation_ratings SET review_status = 'REVIEWED', reviewed_by = ?, reviewed_at = ?"
-                + (where.sql().isEmpty() ? " WHERE " : where.sql() + " AND ") + "review_status = 'NEW'";
+                + (condition.isEmpty() ? " WHERE " : condition + " AND ") + "review_status = 'NEW'";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            bind(ps, params);
+            bind(ps, org.bind(ps, bind(ps, 1, set)), where.params());
             return ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to mark conversation ratings reviewed", e);
@@ -396,9 +428,12 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
             return 0;
         }
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("UPDATE conversation_ratings SET reviewed_by = NULL WHERE reviewed_by = ?")) {
+                PreparedStatement ps = conn
+                        .prepareStatement("UPDATE conversation_ratings SET reviewed_by = NULL WHERE reviewed_by = ?" + org.sql())) {
             ps.setString(1, reviewer);
+            org.bind(ps, 2);
             return ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to clear a reviewer from conversation ratings", e);
@@ -412,6 +447,18 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
      * fragments; every value is a bound parameter.
      */
     record Where(String sql, List<Object> params) {
+    }
+
+    /**
+     * {@code where}'s clause with the org condition first, so the org binds at the
+     * first index of the clause, ahead of the filter's own parameters. Before the
+     * marker it is {@code where}'s clause unchanged.
+     */
+    static String scoped(Where where, OrgSql.Predicate org) {
+        if (!org.active()) {
+            return where.sql();
+        }
+        return where.sql().isEmpty() ? org.where() : org.where() + " AND" + where.sql().substring(" WHERE".length());
     }
 
     static Where where(RatingFilter filter) {
@@ -468,9 +515,13 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
         return "count(*) FILTER (WHERE " + condition + ")";
     }
 
-    private List<ConversationRating> select(String sql, List<Object> params) {
+    /**
+     * For a statement whose WHERE clause came from {@link #scoped}: the org binds
+     * first.
+     */
+    private List<ConversationRating> select(String sql, OrgSql.Predicate org, List<Object> params) {
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            bind(ps, params);
+            bind(ps, org.bind(ps, 1), params);
             List<ConversationRating> ratings = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -483,10 +534,13 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
         }
     }
 
-    private static void bind(PreparedStatement ps, List<Object> params) throws SQLException {
+    /**
+     * Binds {@code params} from {@code start} on and returns the next free index.
+     */
+    private static int bind(PreparedStatement ps, int start, List<Object> params) throws SQLException {
         for (int i = 0; i < params.size(); i++) {
             Object value = params.get(i);
-            int position = i + 1;
+            int position = start + i;
             if (value instanceof String s) {
                 ps.setString(position, s);
             } else if (value instanceof Integer n) {
@@ -497,6 +551,7 @@ public class PostgresConversationRatingStore implements IConversationRatingStore
                 ps.setObject(position, value);
             }
         }
+        return start + params.size();
     }
 
     private static void setNullableInt(PreparedStatement ps, int position, Integer value) throws SQLException {

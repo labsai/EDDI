@@ -5,6 +5,9 @@
 package ai.labs.eddi.integrations.teams;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.integrations.teams.TeamsGroupDiscussionListener.AgentContext;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -37,7 +40,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * does: a follow-up that reaches another node, or arrives after a restart, is
  * routed as an ordinary message (an observer may answer it).
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsGroupDiscussions {
@@ -52,7 +55,7 @@ public class TeamsGroupDiscussions {
     static final String START_FAILED = "⚠️ Sorry, I couldn't start the group discussion. Please try again.";
 
     /** A member post a follow-up can address. */
-    public record FollowUp(String integrationName, String agentId, TeamsGroupDiscussionListener listener) {
+    public record FollowUp(String integrationName, String groupId, String agentId, TeamsGroupDiscussionListener listener) {
 
         /** What the member said, or {@code null} when it is gone. */
         public AgentContext context() {
@@ -61,6 +64,7 @@ public class TeamsGroupDiscussions {
     }
 
     private final IGroupConversationService groupConversationService;
+    private final IAgentGroupStore groupStore;
     private final TeamsConnectorClient connector;
     private final TeamsMetrics metrics;
     private final Cache<String, FollowUp> followUps = Caffeine.newBuilder()
@@ -69,8 +73,10 @@ public class TeamsGroupDiscussions {
             .build();
 
     @Inject
-    public TeamsGroupDiscussions(IGroupConversationService groupConversationService, TeamsConnectorClient connector, TeamsMetrics metrics) {
+    public TeamsGroupDiscussions(IGroupConversationService groupConversationService, IAgentGroupStore groupStore, TeamsConnectorClient connector,
+            TeamsMetrics metrics) {
         this.groupConversationService = groupConversationService;
+        this.groupStore = groupStore;
         this.connector = connector;
         this.metrics = metrics != null ? metrics : TeamsMetrics.none();
     }
@@ -92,7 +98,7 @@ public class TeamsGroupDiscussions {
         // constructed: hence the holder.
         var holder = new TeamsGroupDiscussionListener[1];
         holder[0] = new TeamsGroupDiscussionListener(connector, integration, serviceUrl, channelId, userRootId,
-                (root, agentId) -> followUps.put(key(appId, channelId, root), new FollowUp(integration.getName(), agentId, holder[0])));
+                (root, agentId) -> followUps.put(key(appId, channelId, root), new FollowUp(integration.getName(), groupId, agentId, holder[0])));
         try {
             LOGGER.infof("[TEAMS] Starting group discussion %s in channel %s (question_len=%d)", sanitize(groupId), sanitize(channelId),
                     question.length());
@@ -118,6 +124,24 @@ public class TeamsGroupDiscussions {
             return Optional.empty();
         }
         return Optional.ofNullable(followUps.getIfPresent(key(appId, channelId, rootMessageId))).filter(f -> f.context() != null);
+    }
+
+    /**
+     * Whether {@code agentId} is a member of the group as it is stored now. Unlike
+     * {@link #followUp}, it holds on every node and after a restart.
+     */
+    public boolean isMember(String groupId, String agentId) {
+        try {
+            IResourceStore.IResourceId current = groupStore.getCurrentResourceId(groupId);
+            AgentGroupConfiguration group = current == null ? null : groupStore.read(groupId, current.getVersion());
+            return group != null && group.getMembers() != null
+                    && group.getMembers().stream().anyMatch(m -> m != null && agentId.equals(m.agentId()));
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("[TEAMS] Could not read the members of group %s: %s", sanitize(groupId), sanitize(e.getMessage()));
+            return false;
+        }
     }
 
     /**

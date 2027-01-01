@@ -73,7 +73,7 @@ describe("CreateGroupDialog", () => {
   it("renders template selection step initially", () => {
     renderWithProviders(<CreateGroupDialog open={true} onClose={mockOnClose} />);
 
-    expect(screen.getByText("Create Group")).toBeInTheDocument();
+    expect(screen.getByTestId("create-group-title")).toHaveTextContent(/^New agent team$/);
     expect(screen.getByText("Template")).toHaveClass("bg-primary");
     expect(screen.getByText("Start from Scratch")).toBeInTheDocument();
     expect(screen.getByText("Advisory Board")).toBeInTheDocument();
@@ -146,7 +146,7 @@ describe("CreateGroupDialog", () => {
     // Add second member and toggle type to Group
     await user.click(screen.getByRole("button", { name: /Add Member/i }));
     
-    const memberCards = screen.getAllByRole("button", { name: "Group" });
+    const memberCards = screen.getAllByTestId(/^member-type-group-/);
     expect(memberCards).toHaveLength(2);
     // Click 'Group' button on the second member card to toggle type
     await user.click(memberCards[1]!);
@@ -215,7 +215,7 @@ describe("CreateGroupDialog", () => {
     expect(screen.getByText("Advisory Board")).toBeInTheDocument();
     
     // Create group
-    const createBtn = screen.getByRole("button", { name: "Create Group" });
+    const createBtn = screen.getByTestId("create-group-submit");
     await user.click(createBtn);
 
     await waitFor(() => {
@@ -328,7 +328,7 @@ describe("CreateGroupDialog", () => {
       await user.selectOptions(selects[i]!, id);
     }
     await user.click(screen.getByRole("button", { name: /Next/i }));
-    await user.click(screen.getByRole("button", { name: "Create Group" }));
+    await user.click(screen.getByTestId("create-group-submit"));
 
     const error = await screen.findByTestId("create-group-server-error");
     expect(error).toHaveAttribute("role", "alert");

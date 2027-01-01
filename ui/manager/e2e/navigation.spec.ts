@@ -25,21 +25,21 @@ import { waitForApp } from "./e2e-helpers";
 const DESTINATIONS = [
   {
     label: "Agents",
-    link: /agents/i,
+    // Exact match: "Agent teams" and "Agent health" sit in the same sidebar.
+    link: "Agents",
+    exact: true,
     url: /\/manage\/agents/,
     heading: /agent/i,
     testId: "agent-grid",
   },
   {
     label: "Workflows",
-    link: /workflows/i,
+    link: /building blocks/i,
     url: /\/manage\/workflows/,
     heading: /workflow/i,
     testId: "workflow-grid",
   },
   {
-    // Exact match: the sidebar also has an "Active Conversations" link, so a
-    // /conversations/i regex resolves to two elements and trips strict mode.
     label: "Conversations",
     link: "Conversations",
     exact: true,
@@ -48,9 +48,11 @@ const DESTINATIONS = [
     testId: "conversation-grid",
   },
   {
-    label: "Active Conversations",
-    link: "Active Conversations",
+    label: "Active conversations",
+    link: "Conversations",
     exact: true,
+    // A sibling tab above the page, not a sidebar entry of its own.
+    tab: "section-tab-conversations/monitoring",
     url: /\/manage\/conversations\/monitoring/,
     heading: /conversation|monitoring|active/i,
     // Everything else on this page — the list, the refresh button, the bulk bar
@@ -66,7 +68,8 @@ const DESTINATIONS = [
   },
   {
     label: "Resources",
-    link: /resources/i,
+    link: /building blocks/i,
+    tab: "section-tab-resources",
     url: /\/manage\/resources/,
     heading: /resource/i,
     testId: "resource-types-grid",
@@ -102,6 +105,9 @@ test.describe("Navigation", () => {
           : page.getByTestId("sidebar").getByRole("link", { name: dest.link });
 
       await link.click();
+      if ("tab" in dest) {
+        await page.getByTestId(dest.tab).click();
+      }
 
       await expect(page).toHaveURL(dest.url);
 
@@ -136,7 +142,7 @@ test.describe("Unsaved-changes guard on in-app navigation", () => {
     await expect(nameInput).toBeVisible({ timeout: 10_000 });
     await nameInput.fill("Renamed rules");
 
-    const agentsLink = page.getByTestId("sidebar").getByRole("link", { name: /agents/i });
+    const agentsLink = page.getByTestId("sidebar").getByRole("link", { name: "Agents", exact: true });
     await agentsLink.click();
 
     const dialog = page.getByRole("alertdialog");

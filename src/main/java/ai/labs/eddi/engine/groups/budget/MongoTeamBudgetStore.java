@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.groups.budget;
 
+import ai.labs.eddi.engine.org.OrgCollections;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoException;
 import com.mongodb.client.MongoCollection;
@@ -72,6 +73,20 @@ public class MongoTeamBudgetStore implements ITeamBudgetStore {
                 new IndexOptions().name("idx_team_budget_ttl").expireAfter(0L, TimeUnit.SECONDS).background(true));
     }
 
+    /**
+     * Every filter on this store's collection goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /** Every upsert this store runs stamps the bound org (plan §8.1). */
+    private static Bson stampedUpdate(Bson update) {
+        return OrgCollections.stampUpdate(update);
+    }
+
     static String id(String groupId, String month) {
         return groupId + ":" + month;
     }
@@ -83,13 +98,15 @@ public class MongoTeamBudgetStore implements ITeamBudgetStore {
         try {
             Document after;
             try {
-                after = months.findOneAndUpdate(filter, update, new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
+                after = months.findOneAndUpdate(scoped(filter), stampedUpdate(update),
+                        new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
             } catch (MongoException e) {
                 if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
                     throw e;
                 }
                 // Two callers created the first document of the month at once.
-                after = months.findOneAndUpdate(filter, update, new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
+                after = months.findOneAndUpdate(scoped(filter), stampedUpdate(update),
+                        new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
             }
             return number(after, F_SPENT);
         } catch (MongoException e) {
@@ -115,7 +132,7 @@ public class MongoTeamBudgetStore implements ITeamBudgetStore {
     @Override
     public Optional<TeamBudgetMonth> read(String groupId, String month) {
         try {
-            Document found = months.find(eq("_id", id(groupId, month))).first();
+            Document found = months.find(scoped(eq("_id", id(groupId, month)))).first();
             return Optional.ofNullable(found).map(MongoTeamBudgetStore::toMonth);
         } catch (MongoException e) {
             throw new TeamBudgetAccountingUnavailableException("Could not read team budget", e);
@@ -130,7 +147,7 @@ public class MongoTeamBudgetStore implements ITeamBudgetStore {
         try {
             List<String> ids = groupIds.stream().map(g -> id(g, month)).toList();
             List<TeamBudgetMonth> found = new ArrayList<>();
-            for (Document document : months.find(in("_id", ids))) {
+            for (Document document : months.find(scoped(in("_id", ids)))) {
                 found.add(toMonth(document));
             }
             return found;
@@ -143,7 +160,7 @@ public class MongoTeamBudgetStore implements ITeamBudgetStore {
     public List<TeamBudgetMonth> history(String groupId, int count) {
         try {
             List<TeamBudgetMonth> found = new ArrayList<>();
-            for (Document document : months.find(eq(F_GROUP, groupId)).sort(Sorts.descending(F_MONTH)).limit(Math.max(1, count))) {
+            for (Document document : months.find(scoped(eq(F_GROUP, groupId))).sort(Sorts.descending(F_MONTH)).limit(Math.max(1, count))) {
                 found.add(toMonth(document));
             }
             return found;
@@ -173,12 +190,12 @@ public class MongoTeamBudgetStore implements ITeamBudgetStore {
             if (transferId != null) {
                 updates.add(Updates.pushEach(F_TRANSFERS, List.of(transferId), new PushOptions().slice(-MAX_TRANSFER_IDS)));
             }
-            Document applied = months.findOneAndUpdate(and(conditions), Updates.combine(updates),
+            Document applied = months.findOneAndUpdate(scoped(and(conditions)), Updates.combine(updates),
                     new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
             if (applied != null) {
                 return AdjustOutcome.APPLIED;
             }
-            Document current = months.find(eq("_id", id)).first();
+            Document current = months.find(scoped(eq("_id", id))).first();
             if (transferId != null && current != null) {
                 List<?> done = current.getList(F_TRANSFERS, Object.class, List.of());
                 if (done.contains(transferId)) {
@@ -203,10 +220,10 @@ public class MongoTeamBudgetStore implements ITeamBudgetStore {
                     expr(new Document("$gte", List.of(new Document("$add", List.of(baseUsd, newAdjustmentUsd)), "$" + F_SPENT))));
             Bson update = Updates.combine(Updates.set(F_ADJ, newAdjustmentUsd),
                     Updates.pushEach(F_HISTORY, List.of(toDocument(entry)), new PushOptions().slice(-MAX_ADJUSTMENTS)));
-            if (months.findOneAndUpdate(filter, update, new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER)) != null) {
+            if (months.findOneAndUpdate(scoped(filter), update, new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER)) != null) {
                 return AdjustOutcome.APPLIED;
             }
-            Document current = months.find(eq("_id", id)).first();
+            Document current = months.find(scoped(eq("_id", id))).first();
             return current != null && number(current, F_ADJ) != expectedAdjustmentUsd ? AdjustOutcome.CONFLICT : AdjustOutcome.REFUSED;
         } catch (MongoException e) {
             throw new TeamBudgetAccountingUnavailableException("Could not set the team budget", e);
@@ -216,7 +233,8 @@ public class MongoTeamBudgetStore implements ITeamBudgetStore {
     /** The document must exist before a conditional update can match it. */
     private void ensureDocument(String groupId, String month, Instant expiresAt) {
         try {
-            months.updateOne(eq("_id", id(groupId, month)), initialFields(groupId, month, expiresAt, true), new UpdateOptions().upsert(true));
+            months.updateOne(scoped(eq("_id", id(groupId, month))), stampedUpdate(initialFields(groupId, month, expiresAt, true)),
+                    new UpdateOptions().upsert(true));
         } catch (MongoException e) {
             if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
                 throw e;
@@ -227,6 +245,9 @@ public class MongoTeamBudgetStore implements ITeamBudgetStore {
     @Override
     public int deleteExpired(Instant now) {
         try {
+            // A platform retention sweep: the same expiry rule for every org, nothing read
+            // back.
+            // org-scoped: deletes every org's expired months
             return (int) months.deleteMany(lt(F_EXPIRES, Date.from(now))).getDeletedCount();
         } catch (MongoException e) {
             throw new TeamBudgetAccountingUnavailableException("Could not delete expired team budgets", e);

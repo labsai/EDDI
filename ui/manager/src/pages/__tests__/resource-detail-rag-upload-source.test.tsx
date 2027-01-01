@@ -69,7 +69,7 @@ async function firstUploadedPart(request: Request): Promise<{ field?: string; ty
 
 async function openTheSource(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(screen.getByTestId("rag-editor")).toBeInTheDocument());
-  await user.click(screen.getByRole("button", { name: /ingestion sources/i }));
+  await user.click(screen.getByTestId("rag-sources-section-toggle"));
   await waitFor(() => expect(screen.getByTestId("ingestion-source-0")).toBeInTheDocument());
   await user.click(screen.getByTestId("ingestion-source-0-toggle"));
 }
@@ -241,13 +241,18 @@ describe("RAG upload source", () => {
     await openTheSource(user);
 
     await user.click(screen.getByTestId("ingestion-source-0-type-web"));
-    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    await user.click(await screen.findByTestId("alert-dialog-cancel"));
     expect(screen.getByTestId("ingestion-source-0-dropzone")).toBeInTheDocument();
 
-    // The radiogroup's arrow keys took the same unguarded path. Left from Files is
-    // Website; right is Google Drive since that type exists.
-    fireEvent.keyDown(screen.getByRole("radiogroup", { name: "Source" }), { key: "ArrowLeft" });
-    expect(await screen.findByText("Turn this into a website source?")).toBeInTheDocument();
+    // The radiogroup's arrow keys took the same unguarded path. From Files, the
+    // next type is Sitemap, so the question is the general one.
+    fireEvent.keyDown(screen.getByTestId("ingestion-source-0-type-group"), { key: "ArrowRight" });
+    expect(await screen.findByTestId("ingestion-source-0-switch-type-sitemap")).toBeInTheDocument();
+    expect(screen.getByTestId("ingestion-source-0-dropzone")).toBeInTheDocument();
+    await user.click(screen.getByTestId("alert-dialog-cancel"));
+
+    fireEvent.keyDown(screen.getByTestId("ingestion-source-0-type-group"), { key: "ArrowLeft" });
+    expect(await screen.findByTestId("ingestion-source-0-switch-type-web")).toBeInTheDocument();
     expect(screen.getByTestId("ingestion-source-0-dropzone")).toBeInTheDocument();
   });
 
@@ -532,7 +537,7 @@ describe("RAG upload source", () => {
     const user = userEvent.setup();
     renderRagPage();
     await waitFor(() => expect(screen.getByTestId("rag-editor")).toBeInTheDocument());
-    await user.click(screen.getByRole("button", { name: /ingestion sources/i }));
+    await user.click(screen.getByTestId("rag-sources-section-toggle"));
 
     await user.click(await screen.findByTestId("ingestion-source-0-remove"));
 

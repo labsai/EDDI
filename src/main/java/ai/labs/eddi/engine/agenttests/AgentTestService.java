@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.api.IRestAgentAdministration;
 import ai.labs.eddi.engine.cluster.ClusterConfig;
 import ai.labs.eddi.engine.cluster.NodeIdentity;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -161,6 +162,12 @@ public class AgentTestService {
                 spaceReferenceGuard.requireMayUse(secretContexts, "agent test suite");
             }
         }
+        // After the space check, so nobody learns anything about a secret of a space
+        // they do not belong to.
+        String refusedSecret = runner.refusedSecretContext(suite);
+        if (refusedSecret != null) {
+            throw new BadRequestException(refusedSecret);
+        }
         RunAuthority authority = new RunAuthority(principal(), mayApprove());
 
         int resolvedAgentVersion = agentVersion != null ? agentVersion : currentVersion(agentStore, agentId, "Agent");
@@ -192,7 +199,8 @@ public class AgentTestService {
         // conversations tainted (email plan v3 §5.3).
         final String origin = TurnOrigin.current();
         try {
-            Thread.ofVirtual().name("agent-test-run-" + started.id()).start(() -> {
+            // the run belongs to the requester's org, on its own thread too (plan §6.3)
+            Thread.ofVirtual().name("agent-test-run-" + started.id()).start(OrgPropagation.wrap(() -> {
                 try {
                     TurnOrigin.callWith(origin, () -> runner.run(started, suite, authority));
                 } catch (Exception e) {
@@ -201,7 +209,7 @@ public class AgentTestService {
                 } finally {
                     concurrentRuns.release();
                 }
-            });
+            }));
         } catch (RuntimeException e) {
             concurrentRuns.release();
             throw e;

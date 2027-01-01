@@ -8,12 +8,14 @@ import {
   filesFromClipboard,
   useAttachmentStaging,
   useFileDrop,
+  toSentAttachment,
   type AttachmentStaging,
-  type ReadyAttachment,
 } from "@eddi/app-kit/hooks/use-attachment-staging";
 import { ChatMessage } from "@eddi/app-kit/components/chat/chat-message";
 import { GuardrailActivity } from "@eddi/app-kit/components/chat/guardrail-activity";
 import { ChatActivity } from "@eddi/app-kit/components/chat/chat-activity";
+import { AttachByLink } from "@eddi/app-kit/components/chat/attach-by-link";
+import { composerRowClasses } from "@eddi/app-kit/lib/composer-row";
 import { FileDropOverlay, PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { StreamingToggle } from "@eddi/app-kit/components/chat/streaming-toggle";
 import { DebugDrawer as DebugPanel } from "@eddi/app-kit/components/debugger/debug-drawer";
@@ -448,6 +450,7 @@ function DrawerChatInput({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sendMessage = useSendMessage();
   const { pendingAttachments, isUploading, hasReadyAttachment } = staging;
+  const rowClasses = composerRowClasses(staging);
 
   const handleSend = useCallback(() => {
     const trimmed = value.trim();
@@ -456,14 +459,7 @@ function DrawerChatInput({
     if ((!trimmed && !hasReadyAttachment) || disabled || isProcessing || isUploading) return;
     // Live, like the secret field: keep the draft and the staged files.
     if (useChatStore.getState().loadingConversationId) return;
-    const sent: SentAttachment[] = staging.takeForSend().map((a: ReadyAttachment) => ({
-      storageRef: a.result.storageRef,
-      fileName: a.result.fileName || a.file.name,
-      mimeType: a.result.mimeType || a.file.type || "application/octet-stream",
-      sizeBytes: a.result.sizeBytes ?? a.file.size,
-      forwardableInline: a.result.forwardableInline,
-      previewUrl: a.previewUrl,
-    }));
+    const sent: SentAttachment[] = staging.takeForSend().map(toSentAttachment);
     sendMessage.mutate({ message: trimmed, attachments: sent.length ? sent : undefined });
     setValue("");
     if (textareaRef.current) {
@@ -483,7 +479,7 @@ function DrawerChatInput({
     (value.trim().length > 0 || hasReadyAttachment) && !disabled && !isProcessing && !isUploading;
 
   return (
-    <div className="border-t border-border bg-background p-3 shrink-0">
+    <div className="@container border-t border-border bg-background p-3 shrink-0">
       <input
         ref={fileInputRef}
         type="file"
@@ -495,11 +491,16 @@ function DrawerChatInput({
       {pendingAttachments.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2" data-testid="drawer-pending-attachments">
           {pendingAttachments.map((att) => (
-            <PendingAttachmentChip key={att.id} att={att} onRemove={() => staging.removeAttachment(att.id)} />
+            <PendingAttachmentChip
+              key={att.id}
+              att={att}
+              onRemove={() => staging.removeAttachment(att.id)}
+              onRetry={() => staging.retryAttachment(att.id)}
+            />
           ))}
         </div>
       )}
-      <div className="flex items-end gap-2">
+      <div className={cn("relative flex items-end gap-2", rowClasses.row)}>
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
@@ -517,6 +518,7 @@ function DrawerChatInput({
         >
           {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
         </button>
+        <AttachByLink staging={staging} disabled={disabled || isUploading} />
         <textarea
           ref={textareaRef}
           data-testid="drawer-chat-input"
@@ -547,7 +549,8 @@ function DrawerChatInput({
             "placeholder:text-muted-foreground",
             "focus:outline-none focus:ring-2 focus:ring-ring",
             "disabled:cursor-not-allowed disabled:opacity-50",
-            "max-h-[120px] min-h-[40px]"
+            "max-h-[120px] min-h-[40px]",
+            rowClasses.field,
           )}
         />
         <button
@@ -557,7 +560,8 @@ function DrawerChatInput({
             "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors",
             canSend
               ? "bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
-              : "bg-muted text-muted-foreground cursor-not-allowed"
+              : "bg-muted text-muted-foreground cursor-not-allowed",
+            rowClasses.send,
           )}
           aria-label={t("chat.send")}
           data-testid="drawer-chat-send"

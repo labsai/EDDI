@@ -484,6 +484,24 @@ class McpGroupToolsTest {
         assertTrue(result.contains("error"));
     }
 
+    /**
+     * rt681 library F4: a documentSplit cost refusal is a CONFLICT with its numbers
+     * and the id.
+     */
+    @Test
+    void discussWithGroup_discussionRefused_isConflictWithTheId() throws Exception {
+        when(groupConversationService.discuss(any(), any(), any(), anyInt())).thenThrow(new IGroupConversationService.DiscussionRefusedException(
+                "gc-42",
+                "Document split refused before any model call: the 4 chapter tasks are estimated at $6.28, above protocol.maxCostPerDiscussion of $5.00"));
+
+        String result = tools.discuss_with_group("g1", "Q?", null, null);
+
+        assertTrue(result.contains("\"errorCode\":\"CONFLICT\""), result);
+        assertTrue(result.contains("$6.28") && result.contains("$5.00"), result);
+        assertTrue(result.contains("\"groupConversationId\":\"gc-42\""), result);
+        assertFalse(result.contains("INTERNAL"), result);
+    }
+
     // --- read_group_conversation ---
 
     @Test
@@ -953,6 +971,18 @@ class McpGroupToolsTest {
     }
 
     @Test
+    void lostEmailGate_isReportedWithItsReason() throws Exception {
+        stubConversation("gc1");
+        when(groupConversationService.continueDiscussion(eq("gc1"), any(), any()))
+                .thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+        when(groupConversationService.followUpWithMember(eq("gc1"), any(), any()))
+                .thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+
+        assertTrue(tools.continue_group_discussion("gc1", "next?").contains("EMAIL_GATE_LOST"));
+        assertTrue(tools.followup_with_member("gc1", "Analyst", "why?").contains("EMAIL_GATE_LOST"));
+    }
+
+    @Test
     void continueGroupDiscussion_genericFailure_returnsCuratedErrorNotRawMessage() throws Exception {
         stubConversation("gc1");
         when(groupConversationService.continueDiscussion(eq("gc1"), any(), any()))
@@ -966,6 +996,21 @@ class McpGroupToolsTest {
                 "a stable curated message is returned instead");
         assertTrue(result.contains("\"errorCode\":\"INTERNAL\""),
                 "the curated error carries an INTERNAL errorCode");
+    }
+
+    @Test
+    void continueGroupDiscussion_discussionRefused_isConflictWithTheId() throws Exception {
+        stubConversation("gc1");
+        when(groupConversationService.continueDiscussion(eq("gc1"), any(), any()))
+                .thenThrow(new IGroupConversationService.DiscussionRefusedException("gc1",
+                        "Document split refused before any model call: estimated at $6.28, above protocol.maxCostPerDiscussion of $5.00"));
+
+        String result = tools.continue_group_discussion("gc1", "next?");
+
+        assertTrue(result.contains("\"errorCode\":\"CONFLICT\""), result);
+        assertTrue(result.contains("$6.28") && result.contains("$5.00"), result);
+        assertTrue(result.contains("\"groupConversationId\":\"gc1\""), result);
+        assertFalse(result.contains("INTERNAL"), result);
     }
 
     @Test

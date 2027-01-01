@@ -68,7 +68,7 @@ import java.util.Map;
  * @param hmac
  *            HMAC-SHA256 integrity hash of all fields above
  * @param agentSignature
- *            The agent's Ed25519 signature over {@code hmac}, stored as
+ *            The agent's signature over {@code hmac}, stored as
  *            {@code v<keyVersion>:<Base64 signature>}; null when the agent
  *            version does not sign (see {@code AuditAgentSigner})
  * @param sequence

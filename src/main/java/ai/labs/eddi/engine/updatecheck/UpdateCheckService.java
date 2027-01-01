@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
 import ai.labs.eddi.engine.httpclient.outbound.Profile;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.security.spaces.notifications.WorkspaceNotifications;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -153,6 +154,10 @@ public class UpdateCheckService {
     @Scheduled(every = "${eddi.update-check.interval:24h}", delayed = "${eddi.update-check.initial-delay:1m}", identity = "update-check",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledCheck() {
+        OrgJobs.run("job:UpdateCheckService.scheduledCheck", () -> scheduledCheckBound());
+    }
+
+    private void scheduledCheckBound() {
         if (!propertyEnabled) {
             // Before any store access: with the property off nothing at all happens.
             return;

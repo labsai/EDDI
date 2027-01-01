@@ -179,7 +179,11 @@ public class TeamHandoffIntake {
                 Intake decided = edited.isEmpty() ? Intake.APPROVED : Intake.APPROVED_EDITED;
                 // The reviewer's accept does not clear the taint of the turn that filed
                 // the handoff (email plan v3 §5.3): the text is still the mail's.
-                TaskItem task = backlog.addTask(new TaskItem(subject, description, priority, item.bet())
+                // The documents that went with the handoff are named in the task whatever the
+                // reviewer did to the description: the receiving team's run reads the task.
+                String taskDescription = WorkspaceHandoffs.withDocuments(description,
+                        item.origin() == null ? List.of() : item.origin().documents());
+                TaskItem task = backlog.addTask(new TaskItem(subject, taskDescription, priority, item.bet())
                         .taintedBy(item.origin() == null ? null : item.origin().turnOrigin()));
                 HandoffOrigin origin = item.origin().reviewed(decided, now);
                 handoffs.putOrigin(task.id(), origin);

@@ -12,6 +12,8 @@ import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService.Refusal;
 import ai.labs.eddi.engine.attachments.ShareResult;
+import ai.labs.eddi.engine.a2a.A2AConversations;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
@@ -22,12 +24,15 @@ import ai.labs.eddi.engine.memory.model.PendingToolCallBatch.PendingToolCall;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
+import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -93,6 +98,14 @@ public class ConverseWithAgentTool {
     public static final String CONTEXT_DELEGATION_DEPTH_MAX = "delegationDepthMax";
 
     /**
+     * Context key marking a consultation a mail asked for: its conversation is
+     * ended once it has answered. A group member's delegation does not carry it.
+     * Inside the reserved {@code delegationDepth*} namespace
+     * ({@code ClientContextGuard}), so a client cannot set it.
+     */
+    public static final String CONTEXT_CONSULTATION = CONTEXT_DELEGATION_DEPTH + "Consultation";
+
+    /**
      * Context key carrying how many hops the files shared on this turn have
      * travelled ({@code documents.sharing.maxDepth}). Reserved
      * ({@code ClientContextGuard}), so a client cannot set it.
@@ -154,6 +167,83 @@ public class ConverseWithAgentTool {
     private final DelegationBudget budget;
     /** The files side of the turn, or {@code null} — see the widest constructor. */
     private final AttachmentShareBinding shareBinding;
+    /**
+     * Whether the delegating conversation is one an A2A peer reached: the peer mark
+     * rides on every delegated start and turn, so a child conversation gets no
+     * document library either (the peer's principal is not a verified user).
+     */
+    private volatile BooleanSupplier peerOrigin = () -> false;
+
+    /**
+     * How this tool learns whether an A2A peer reached the conversation it acts
+     * for; asked at each delegation, so a mark stored mid-turn counts.
+     */
+    public ConverseWithAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
+        this.peerOrigin = peerOrigin;
+        return this;
+    }
+
+    private Map<String, Context> handOverContext = Map.of();
+
+    /**
+     * Engine-owned context every conversation this tool starts or continues is
+     * given, on the start and on the message turn: what the callee inherits from
+     * the delegating turn (the discussion whose participants read the answer, the
+     * check-back chain it runs in).
+     */
+    public ConverseWithAgentTool withHandOverContext(Map<String, Context> handOverContext) {
+        this.handOverContext = handOverContext == null ? Map.of() : Map.copyOf(handOverContext);
+        return this;
+    }
+
+    /**
+     * What the answer starts with when other people take part in the discussion
+     * this turn answers into and the conversation named holds a turn that is not
+     * for them ({@link DiscussionAudience#everyTurnSharedWith}). It says only that
+     * the call uses a new conversation: at that point nothing has been sent yet,
+     * and the text after it reports the outcome (the answer with the new
+     * conversation's id, or why it failed).
+     */
+    static final String PRIVATE_CONVERSATION_NOTE = "ℹ️ Conversation '%s' is not continued from here: other people take part in this "
+            + "discussion, and that conversation holds turns that are not for them: from outside the discussion, or from before they took "
+            + "part. This call uses a new conversation with the agent instead; what follows says how it went.\n";
+
+    /**
+     * The same for a conversation this call started itself: a person joined between
+     * its start and the message.
+     */
+    static final String JOINED_WHILE_STARTING_NOTE = "ℹ️ Another person joined this discussion while the conversation with the agent was "
+            + "being started. This call uses a further new conversation instead; what follows says how it went.\n";
+
+    private static final String NOT_DELIVERED_ROSTER_CHANGED = "⚠️ The message was not delivered: who takes part in this discussion changed "
+            + "while the conversation with the agent was being started. Try again shortly, without a conversationId.";
+
+    private BooleanSupplier sharedDiscussion = () -> false;
+    private Supplier<Set<String>> discussionChain = () -> Set.of();
+
+    /**
+     * In a discussion other people take part in, a conversation is continued by id
+     * only when <em>every</em> turn stored in it was handed over from that
+     * discussion or one further up the chain it was started from, and ran while
+     * other people took part. What counts is who the history that would be reused
+     * was written for: a conversation the user started themselves, one handed over
+     * from here that they later wrote into directly, and one that began while they
+     * were the only human in the discussion hold what is theirs alone, and the
+     * model would answer from it into the discussion. The message then goes to a
+     * new conversation, and the answer says so.
+     *
+     * @param sharedDiscussion
+     *            asked at each continuation: whether somebody other than the user
+     *            reads what this turn produces
+     * @param discussionChain
+     *            the ids of the discussion this turn answers into and of those it
+     *            was started from
+     */
+    public ConverseWithAgentTool continueOnlyHandedOverWhen(BooleanSupplier sharedDiscussion, Supplier<Set<String>> discussionChain) {
+        this.sharedDiscussion = sharedDiscussion != null ? sharedDiscussion : () -> false;
+        this.discussionChain = discussionChain != null ? discussionChain : () -> Set.of();
+        return this;
+    }
 
     public ConverseWithAgentTool(IConversationService conversationService, String userId) {
         this(conversationService, userId, permissiveDefault(), 0);
@@ -229,7 +319,7 @@ public class ConverseWithAgentTool {
      */
     public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
             BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount) {
-        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, null, null);
+        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, null, null, null);
     }
 
     /**
@@ -244,7 +334,7 @@ public class ConverseWithAgentTool {
     public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
             BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount,
             AttachmentShareBinding shareBinding) {
-        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, null, shareBinding);
+        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, null, shareBinding, null);
     }
 
     /**
@@ -265,6 +355,67 @@ public class ConverseWithAgentTool {
     public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
             BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount, DelegationBudget budget,
             AttachmentShareBinding shareBinding) {
+        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, budget, shareBinding, null);
+    }
+
+    /**
+     * Who a delegation runs as when the caller's own identity must not be used for
+     * it — an email turn (email v2 plan §10.3).
+     *
+     * @param delegateUserId
+     *            the user id a new delegate conversation starts as
+     * @param accessPrincipal
+     *            the principal the USE check asks about
+     * @param onlyTargets
+     *            the only agent ids this turn may talk to; {@code null} narrows
+     *            nothing (the {@code allowedDelegationTargets} guardrail still
+     *            applies)
+     * @param newConversationsOnly
+     *            whether a model-supplied {@code conversationId} is refused: a
+     *            delegate conversation of another identity can never be this
+     *            caller's to continue
+     */
+    public record CallerScope(String delegateUserId, String accessPrincipal, Set<String> onlyTargets, boolean newConversationsOnly,
+            Map<String, Map<String, Context>> startContextByAgent) {
+        public CallerScope {
+            onlyTargets = onlyTargets == null ? null : Set.copyOf(onlyTargets);
+            startContextByAgent = startContextByAgent == null ? Map.of() : Map.copyOf(startContextByAgent);
+        }
+
+        public CallerScope(String delegateUserId, String accessPrincipal, Set<String> onlyTargets, boolean newConversationsOnly) {
+            this(delegateUserId, accessPrincipal, onlyTargets, newConversationsOnly, null);
+        }
+
+        /**
+         * Whether the conversation is one the caller's mail asked for (a consultation
+         * of a target the processor named), as opposed to a group member's delegation.
+         */
+        boolean isConsultation() {
+            return onlyTargets != null;
+        }
+    }
+
+    /**
+     * The scope this tool runs under; {@code null} when the caller's own identity
+     * serves every purpose.
+     */
+    private final CallerScope scope;
+
+    /**
+     * @param delegationCount
+     *            see the seven-argument constructor taking it
+     * @param budget
+     *            see the nine-argument constructor
+     * @param shareBinding
+     *            see the nine-argument constructor
+     * @param scope
+     *            who the delegation runs as and whom it may reach, or {@code null}
+     *            for the caller itself
+     */
+    public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
+            BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount, DelegationBudget budget,
+            AttachmentShareBinding shareBinding, CallerScope scope) {
+        this.scope = scope;
         this.shareBinding = shareBinding;
         this.delegationCount = delegationCount != null ? delegationCount : TurnCounter.local();
         this.budget = budget != null ? budget : DelegationBudget.UNLIMITED;
@@ -296,12 +447,57 @@ public class ConverseWithAgentTool {
      */
     String converse(String agentId, String message, String conversationId, List<String> attachments) {
         StringBuilder filesNote = new StringBuilder();
-        String result = converseAndShare(agentId, message, conversationId, attachments, filesNote);
+        // The stored files the first attempt granted, one entry per grant.
+        List<String> granted = new ArrayList<>();
+        String result = converseAndShare(agentId, message, conversationId, attachments, filesNote, false, granted);
+        if (result == CONTINUE_IN_NEW_CONVERSATION) {
+            // Between this call's check and its own turn the conversation took a turn from
+            // outside the discussion, or somebody joined it: nothing ran there. The same
+            // call again, without the conversation.
+            boolean named = conversationId != null && !conversationId.isBlank();
+            filesNote = new StringBuilder(named ? PRIVATE_CONVERSATION_NOTE.formatted(conversationId) : JOINED_WHILE_STARTING_NOTE);
+            if (!granted.isEmpty()) {
+                // A grant cannot be taken back and stays counted. The second attempt may
+                // grant the same files once more even with the turn's allowance used up;
+                // the calling agent is told where else they are readable.
+                filesNote.append(
+                        FILES_STAY_READABLE_NOTE.formatted(named ? "conversation '" + conversationId + "'" : "the conversation started first"));
+            }
+            result = converseAndShare(agentId, message, null, attachments, filesNote, true, granted);
+            if (result == CONTINUE_IN_NEW_CONVERSATION) {
+                result = NOT_DELIVERED_ROSTER_CHANGED;
+            }
+        }
         return filesNote.isEmpty() ? result : filesNote + result;
     }
 
+    /**
+     * Only about the grants already made: written before the second attempt, whose
+     * own sharing result says what the new conversation received.
+     */
+    static final String FILES_STAY_READABLE_NOTE = "ℹ️ Files shared for this call were already made readable in %s "
+            + "(the same user's conversation with the agent) and stay readable there.\n";
+
+    /**
+     * What {@link #converseAndShare} answers, by identity, when the conversation it
+     * was to continue, or had just started, turned out to hold a turn that is not
+     * for the people in the discussion once its own turn came up: nothing ran, and
+     * the call is made again without it.
+     */
+    private static final String CONTINUE_IN_NEW_CONVERSATION = new String("continue in a new conversation");
+
+    /**
+     * @param retried
+     *            whether this is the second attempt of one call
+     *            ({@link #CONTINUE_IN_NEW_CONVERSATION}): it is one delegation, and
+     *            counted once
+     * @param granted
+     *            the stored files granted for this call, one entry per grant: added
+     *            to by the first attempt, read by the second as what it may grant
+     *            again
+     */
     private String converseAndShare(String agentId, String message, String conversationId, List<String> attachments,
-                                    StringBuilder filesNote) {
+                                    StringBuilder filesNote, boolean retried, List<String> granted) {
         // Whether the model named a conversation to continue, before the start branch
         // below fills conversationId in.
         boolean continuation = conversationId != null && !conversationId.isBlank();
@@ -340,11 +536,26 @@ public class ConverseWithAgentTool {
                 return "⚠️ Agent '%s' is not an allowed delegation target. Allowed: %s".formatted(agentId, allowedTargets);
             }
 
+            // --- Guardrail: the caller's scope (email v2 plan §10) ---
+            // A turn a mail started may reach only the agents the mail asked for and the
+            // integration allows; the set is decided before the turn, not by the model.
+            if (scope != null && scope.onlyTargets() != null && !scope.onlyTargets().contains(agentId)) {
+                LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: not a consultation this turn may make", sanitize(agentId));
+                return ("⚠️ Agent '%s' cannot be consulted from this conversation: only an agent the sender named and the "
+                        + "integration lists as consultable can be.").formatted(agentId);
+            }
+            if (scope != null && scope.newConversationsOnly() && conversationId != null && !conversationId.isBlank()) {
+                LOGGER.warnf("[CONVERSE] Continuation of conversation '%s' refused: this caller always consults in a new conversation",
+                        sanitize(conversationId));
+                return "⚠️ A consultation from this conversation always starts a new conversation; call again without conversationId.";
+            }
+
             // --- Guardrail: the user may use the target (M-A1) ---
             // For a continuation too: the ownership check below admits any conversation
             // of this user's, which says nothing about whether the user may still use the
             // agent behind it. Before the per-task counter, so a refusal burns no slot.
-            if (useCheck != null && !useCheck.test(agentId, userId)) {
+            String accessPrincipal = scope != null ? scope.accessPrincipal() : userId;
+            if (useCheck != null && !useCheck.test(agentId, accessPrincipal)) {
                 LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: the user has no access to it", sanitize(agentId));
                 return "⚠️ Agent '%s' is not available to this user, so it cannot be consulted.".formatted(agentId);
             }
@@ -367,13 +578,17 @@ public class ConverseWithAgentTool {
             // per-task counter, so a refusal burns no slot.
             hold = budget.admit();
             OptionalDouble remaining = hold.allowance();
+            if (hold.storeUnavailable()) {
+                LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: its allowance could not be stored", sanitize(agentId));
+                return "⚠️ No other agent can be consulted right now: the delegation's budget could not be recorded. Try again later.";
+            }
             if (remaining.isPresent() && !(remaining.getAsDouble() > 0.0)) {
                 LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: the conversation's cost ceiling is reached", sanitize(agentId));
                 return "⚠️ This conversation's cost ceiling is reached, so no other agent can be consulted. Answer directly.";
             }
 
             // --- Guardrail: delegations per task (finding I4) ---
-            if (delegationCount.increment() > config.getMaxDelegationsPerTask()) {
+            if (!retried && delegationCount.increment() > config.getMaxDelegationsPerTask()) {
                 LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: maxDelegationsPerTask=%d exhausted",
                         agentId, config.getMaxDelegationsPerTask());
                 return "⚠️ Maximum delegations for this task (%d) reached.".formatted(config.getMaxDelegationsPerTask());
@@ -392,11 +607,25 @@ public class ConverseWithAgentTool {
             // What the callee's conversation had spent before this turn — the base the
             // charge-back below is measured from. Zero for a conversation started here.
             if (conversationId != null && !conversationId.isBlank()) {
-                OwnershipCheck ownership = checkOwnedByBoundUser(conversationId);
+                OwnershipCheck ownership = checkOwnedByBoundUser(conversationId, agentId);
                 if (ownership.refusal() != null) {
                     return ownership.refusal();
                 }
                 costBefore = ownership.costBefore();
+                if (ownership.startFresh()) {
+                    // Not an error for the people in the discussion: the work goes on in
+                    // a conversation of its own, and the model is told which.
+                    filesNote.append(PRIVATE_CONVERSATION_NOTE.formatted(conversationId));
+                    conversationId = null;
+                    continuation = false;
+                }
+                // Before the message: without the callee on the allowance, a turn that
+                // outlives this one would be counted at nothing when it expires.
+                if (conversationId != null && !hold.started(conversationId)) {
+                    LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: its callee could not be recorded", sanitize(agentId));
+                    return "⚠️ Agent '%s' was not consulted: the delegation's budget could not be recorded. Try again later."
+                            .formatted(agentId);
+                }
             }
 
             // Propagate the hop count so the callee's own converse_with_agent knows how
@@ -415,17 +644,37 @@ public class ConverseWithAgentTool {
             // The caller's remaining allowance rides the same way, on both the start and
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
+            hold.mark(delegationContext);
+            // What the callee inherits from this turn, on both turns too: who reads the
+            // answer does not change because the work changed hands.
+            handOverContext.forEach(delegationContext::putIfAbsent);
+            boolean fromPeer = peerOrigin.getAsBoolean();
+            if (fromPeer) {
+                delegationContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
+            }
+            if (scope != null && scope.isConsultation()) {
+                delegationContext.put(CONTEXT_CONSULTATION, new Context(Context.ContextType.string, "true"));
+            }
+            // A consulted target runs under its own email approval gate, as direct mail to
+            // it
+            // would: the caller's policy authorizes the delegation call, not what the child
+            // does.
+            if (scope != null && scope.startContextByAgent().containsKey(agentId)) {
+                delegationContext.putAll(scope.startContextByAgent().get(agentId));
+            }
 
             // --- Start new conversation if no conversationId provided ---
             boolean startedHere = false;
+            boolean calleeRecorded = true;
             messageAllowance = remaining;
             delegatedAllowance = remaining;
             if (conversationId == null || conversationId.isBlank()) {
                 try {
                     ConversationResult convResult = conversationService.startConversation(
-                            DEFAULT_ENV, agentId, userId, delegationContext);
+                            DEFAULT_ENV, agentId, scope != null ? scope.delegateUserId() : userId, delegationContext);
                     conversationId = convResult.conversationId();
                     startedHere = true;
+                    calleeRecorded = hold.started(conversationId);
                     // Recorded before anything else can fail: this conversation started
                     // it, so it — and only it — may receive this conversation's files.
                     if (shareBinding != null) {
@@ -455,6 +704,9 @@ public class ConverseWithAgentTool {
                         // turn instead, as for a delegation that timed out.
                         hold.keep(remaining.getAsDouble());
                         settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            endQuietly(conversationId, "consult_start_unreadable");
+                        }
                         return "⚠️ What agent '%s' spent starting could not be read, so the message was not sent. Try again later."
                                 .formatted(agentId);
                     }
@@ -466,13 +718,31 @@ public class ConverseWithAgentTool {
                         // be resumed, so the rest of its allowance stays held.
                         DelegationBudget.settlePaused(budget, hold, startCost, remaining);
                         settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            return refuseScopedPause(agentId, conversationId, startCost, hold);
+                        }
                         return pausedForApprovalMessage(conversationId, null);
+                    }
+                    if (!calleeRecorded) {
+                        // As for a continued conversation, the message is not sent. The start turn
+                        // ran: its spend is charged.
+                        hold.charge(budget, startCost);
+                        hold.finish(startCost);
+                        settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            endQuietly(conversationId, "consult_budget_unrecorded");
+                        }
+                        return "⚠️ Agent '%s' was started but not sent the message: the delegation's budget could not be recorded. Try again later."
+                                .formatted(agentId);
                     }
                     messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                     if (!(messageAllowance.getAsDouble() > 0.0)) {
-                        budget.charge(startCost);
-                        hold.release();
+                        hold.charge(budget, startCost);
+                        hold.finish(startCost);
                         settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            endQuietly(conversationId, "consult_budget_exhausted");
+                        }
                         return "⚠️ This conversation's cost ceiling was reached while agent '%s' started, so the message was not sent."
                                 .formatted(agentId);
                     }
@@ -490,6 +760,14 @@ public class ConverseWithAgentTool {
             // downstream turn processing may add context entries of its own.
             inputData.setContext(new HashMap<>(delegationContext));
             DelegationBudget.addCeiling(inputData.getContext(), messageAllowance);
+            // From a discussion, every message turn carries the condition, whether or not
+            // other people take part now and for a conversation started just above too: the
+            // turn is checked again when it starts, on the history it runs on and with the
+            // people who take part by then.
+            Set<String> discussions = discussionChain.get();
+            if (!discussions.isEmpty()) {
+                inputData.setHistoryAudience(discussions);
+            }
 
             // Settled against this conversation from here on only if it was started here
             // (its start turn is this delegation's spend) or once the message has been
@@ -501,8 +779,20 @@ public class ConverseWithAgentTool {
                 delegatedConversation = conversationId;
             }
 
+            // A continued conversation is marked as an A2A peer's in the store before the
+            // files and the message, as A2ATaskHandler does: the turn's own mark is lost
+            // with a turn that is cancelled or never stored. A started one carries it
+            // from its start context. A mark that cannot be stored sends nothing.
+            if (fromPeer && !startedHere) {
+                conversationService.markA2aPeer(conversationId);
+            }
+
             // --- Files: shared after every guardrail, before the message is sent ---
-            shareFiles(agentId, conversationId, continuation, attachments, inputData.getContext(), filesNote);
+            if (!shareFiles(agentId, conversationId, continuation, attachments, inputData.getContext(), filesNote, retried, granted)) {
+                // The conversation took a turn from outside the discussion since the check
+                // above: nothing was granted and nothing is sent there.
+                return CONTINUE_IN_NEW_CONVERSATION;
+            }
 
             CompletableFuture<SimpleConversationMemorySnapshot> responseFuture = new CompletableFuture<>();
             final AtomicBoolean skipped = new AtomicBoolean();
@@ -512,6 +802,7 @@ public class ConverseWithAgentTool {
             // treated as a fresh response — the default onSkipped→onComplete would
             // return the PREVIOUS turn's output as if it answered this message.
             // Flag the skip and discriminate below (busy vs paused vs not-active).
+            hold.messageSent();
             conversationService.say(DEFAULT_ENV, agentId, convId,
                     false, true, null, inputData, false,
                     new IConversationService.ConversationResponseHandler() {
@@ -552,8 +843,8 @@ public class ConverseWithAgentTool {
                 // paused, so it is settled as a pause would be.
                 DelegationBudget.settlePaused(budget, hold, spent, delegatedAllowance);
             } else {
-                budget.charge(spent);
-                hold.release();
+                hold.charge(budget, spent);
+                hold.finish(spent);
             }
             settled = true;
 
@@ -561,6 +852,45 @@ public class ConverseWithAgentTool {
             // this turn. Return a structured, actionable result so the delegating
             // LLM can inform its user, rather than reporting "[no response]" and
             // silently losing the eventual approved output.
+            if (scope != null && scope.newConversationsOnly()) {
+                // A scoped consultation is one question in a conversation nobody can
+                // continue: end it now, so it holds nothing open. One that paused for an
+                // approval could never deliver its answer to this caller (the delegate
+                // conversation is another identity's, and the asking turn is over by the
+                // time anyone decides), so it is ended undecided and refused — approval of
+                // a consultation belongs on the caller's converseWithAgent.
+                boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
+                if (paused) {
+                    return refuseScopedPause(agentId, convId, spent, hold);
+                }
+                // Only a consultation the mail asked for is ended: a group member's delegation
+                // keeps
+                // its conversation open, since the delegate may have armed a next phase of
+                // work.
+                if (scope.isConsultation() && !endQuietly(convId, "consult_answered") && !endQuietly(convId, "consult_answered_retry")) {
+                    LOGGER.warnf("[CONVERSE] Consultation conversation '%s' of agent '%s' answered but could not be ended; "
+                            + "its answer is still returned", sanitize(convId), sanitize(agentId));
+                }
+            }
+            // Not run because its user wrote into the conversation while this turn
+            // waited: the message goes to a new conversation instead. Before the answers
+            // about a pause or an ended conversation below: when that state comes from a
+            // turn outside the discussion, it is not this caller's to be told about.
+            if (skipped.get()) {
+                // Refused by the check on the history itself: that answer needs no second
+                // look at whose turns the conversation holds.
+                if (snapshot != null && snapshot.getError() != null
+                        && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code())) {
+                    return CONTINUE_IN_NEW_CONVERSATION;
+                }
+                OutsideTurn outside = turnFromOutside(convId, agentId);
+                if (outside == OutsideTurn.YES) {
+                    return CONTINUE_IN_NEW_CONVERSATION;
+                }
+                if (outside == OutsideTurn.UNKNOWN) {
+                    return NOT_DELIVERED_UNCHECKED.formatted(convId) + notDelivered(filesNote);
+                }
+            }
             if (snapshot != null
                     && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
                 // Skipped because the conversation had paused before this message's turn
@@ -607,6 +937,25 @@ public class ConverseWithAgentTool {
             // delegation watchdog or surfacing a generic error.
             LOGGER.debugf("[CONVERSE] Conversation '%s' with agent '%s' is awaiting approval",
                     conversationId, agentId);
+            // Paused by a turn from outside the discussion: that approval is not this
+            // caller's to be told about, and the message goes to a new conversation.
+            OutsideTurn outside = turnFromOutside(conversationId, agentId);
+            if (outside == OutsideTurn.YES) {
+                return CONTINUE_IN_NEW_CONVERSATION;
+            }
+            if (outside == OutsideTurn.UNKNOWN) {
+                return NOT_DELIVERED_UNCHECKED.formatted(conversationId) + notDelivered(filesNote);
+            }
+            // Never a continuation (refused above), so the conversation ended here is
+            // always one this call started.
+            if (scope != null && scope.newConversationsOnly() && conversationId != null) {
+                // A consultation paused while it started: nobody can continue it by id, so it
+                // is ended and refused like one that paused on its message turn.
+                double spent = DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost,
+                        delegatedAllowance, true);
+                settled = true;
+                return refuseScopedPause(agentId, conversationId, spent, hold);
+            }
             // Already-paused at submit — no snapshot available here, so we cannot
             // determine the pause type; report the base (RULE-shaped) message.
             return pausedForApprovalMessage(conversationId, null) + notDelivered(filesNote);
@@ -615,8 +964,12 @@ public class ConverseWithAgentTool {
             // be running, exactly as on a timeout below.
             LOGGER.warnf("[CONVERSE] Interrupted waiting for agent '%s' response", agentId);
             try {
-                DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost,
-                        delegatedAllowance, true);
+                // This conversation's step may be stored before a charge made here, so the
+                // stored allowance accounts for the delegation when there is one.
+                if (delegatedConversation == null || hold == null || !hold.abandon()) {
+                    DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost,
+                            delegatedAllowance, true);
+                }
                 settled = true;
             } finally {
                 // Restored only after the settlement read: with the flag set, the store
@@ -641,11 +994,25 @@ public class ConverseWithAgentTool {
             // a stale "(60s limit)" survived the timeout becoming configurable.
             return "⚠️ Timeout waiting for agent '%s' to respond (%ds limit).".formatted(agentId,
                     config.getDelegationTimeoutSeconds());
+        } catch (IConversationService.ConversationHistoryAudienceException e) {
+            // The conversation holds a turn that is not for the discussion: nothing ran.
+            return CONTINUE_IN_NEW_CONVERSATION;
         } catch (Exception e) {
+            // Ended by a turn from outside the discussion: the same, a new conversation.
+            if (e instanceof IConversationService.ConversationEndedException) {
+                OutsideTurn outside = turnFromOutside(conversationId, agentId);
+                if (outside == OutsideTurn.YES) {
+                    return CONTINUE_IN_NEW_CONVERSATION;
+                }
+                if (outside == OutsideTurn.UNKNOWN) {
+                    return NOT_DELIVERED_UNCHECKED.formatted(conversationId) + notDelivered(filesNote);
+                }
+            }
             LOGGER.errorf("[CONVERSE] Error conversing with agent '%s': %s", agentId, e.getMessage());
             return "❌ Error conversing with agent '%s': %s".formatted(agentId, e.getMessage());
         } finally {
-            if (!settled && hold != null) {
+            boolean cutOff = !settled && hold != null && delegatedConversation != null && Thread.currentThread().isInterrupted();
+            if (!settled && hold != null && !(cutOff && hold.abandon())) {
                 // Every other exit — a refusal, a failed start, say() throwing after the
                 // start spent, an approval pause: charge what the delegated conversation
                 // recorded (nothing when there is none) and stop holding.
@@ -672,15 +1039,19 @@ public class ConverseWithAgentTool {
      * and forwards it exactly as if a user had attached it — plus the share depth
      * the delegate's own shares are counted from. On the message turn, not the
      * start context: the start context reaches step 0 only.
+     *
+     * @return {@code false} when nothing was granted because the conversation to
+     *         use holds a turn that is not for the people in the discussion: the
+     *         call goes to a new conversation
      */
-    private void shareFiles(String agentId, String targetConversationId, boolean continuation, List<String> attachments,
-                            Map<String, Context> turnContext, StringBuilder filesNote) {
+    private boolean shareFiles(String agentId, String targetConversationId, boolean continuation, List<String> attachments,
+                               Map<String, Context> turnContext, StringBuilder filesNote, boolean retried, List<String> granted) {
         if (attachments == null || attachments.stream().allMatch(a -> a == null || a.isBlank())) {
-            return;
+            return true;
         }
         if (shareBinding == null) {
             filesNote.append("⚠️ Files not shared: ").append(Refusal.UNAVAILABLE.text()).append(".\n");
-            return;
+            return true;
         }
         // A continued conversation must also still run the agent the model names: the
         // engine refuses the message otherwise, and the grant would be made — and
@@ -688,8 +1059,14 @@ public class ConverseWithAgentTool {
         // to take the turn now: a grant into a busy, paused or ended conversation
         // would be readable there without the turn that carries the file.
         ShareResult result;
+        boolean othersTakePart = sharedDiscussion.getAsBoolean();
+        ConversationMemorySnapshot target = continuation || othersTakePart ? targetSnapshot(targetConversationId) : null;
+        // Read just now, so asked once more before anything is granted: a turn that is
+        // not for the people in the discussion means no grant there at all.
+        if (target != null && othersTakePart && !DiscussionAudience.everyTurnSharedWith(target, discussionChain.get())) {
+            return false;
+        }
         if (continuation) {
-            ConversationMemorySnapshot target = targetSnapshot(targetConversationId);
             if (target == null || !agentId.equals(target.getAgentId())) {
                 result = shareBinding.refuseAll(attachments, Refusal.TARGET);
             } else if (target.getConversationState() != null && NOT_RECEIVING.contains(target.getConversationState())) {
@@ -700,7 +1077,10 @@ public class ConverseWithAgentTool {
                 result = shareBinding.shareTo(targetConversationId, agentId, attachments);
             }
         } else {
-            result = shareBinding.shareTo(targetConversationId, agentId, attachments);
+            result = shareBinding.shareTo(targetConversationId, agentId, attachments, retried ? granted : List.of());
+        }
+        if (!retried) {
+            result.shared().forEach(shared -> granted.add(shared.selector().storageRef()));
         }
         int index = 0;
         for (ShareResult.Shared shared : result.shared()) {
@@ -743,6 +1123,42 @@ public class ConverseWithAgentTool {
         }
         LOGGER.debugf("[CONVERSE] Shared %d file(s) with agent '%s' (%d refused)", (Object) result.shared().size(), sanitize(agentId),
                 result.refused().size());
+        return true;
+    }
+
+    /** The answer of {@link #turnFromOutside}. */
+    private enum OutsideTurn {
+        NO, YES, UNKNOWN
+    }
+
+    /**
+     * The answer for {@link OutsideTurn#UNKNOWN}: nothing about the conversation's
+     * state, which may come from a turn outside the discussion.
+     */
+    private static final String NOT_DELIVERED_UNCHECKED = "⚠️ The message was not delivered to agent conversation %s: whether that conversation "
+            + "can be continued from this discussion could not be checked just now. Try again shortly, or leave out the conversationId to "
+            + "use a new conversation.";
+
+    /**
+     * Whether a conversation this call used from a discussion other people take
+     * part in holds a turn that is not for them. Asked when the conversation did
+     * not take the message, before its state is reported. Decided on one read;
+     * {@link OutsideTurn#UNKNOWN} when that read fails or does not show the bound
+     * user's conversation with this agent.
+     */
+    private OutsideTurn turnFromOutside(String conversationId, String agentId) {
+        // A scoped consultation answers into no discussion and ends what it started.
+        if (conversationId == null || (scope != null && scope.newConversationsOnly()) || !sharedDiscussion.getAsBoolean()) {
+            return OutsideTurn.NO;
+        }
+        ConversationMemorySnapshot current = targetSnapshot(conversationId);
+        if (current == null || userId == null || userId.isBlank() || !userId.equals(current.getUserId())
+                || !agentId.equals(current.getAgentId())) {
+            LOGGER.warnf("[CONVERSE] Conversation '%s' did not take the message, and whether it can be continued from this discussion "
+                    + "could not be checked", sanitize(conversationId));
+            return OutsideTurn.UNKNOWN;
+        }
+        return DiscussionAudience.everyTurnSharedWith(current, discussionChain.get()) ? OutsideTurn.NO : OutsideTurn.YES;
     }
 
     /**
@@ -817,9 +1233,49 @@ public class ConverseWithAgentTool {
                 .toList();
     }
 
-    private record OwnershipCheck(String refusal, double costBefore) {
+    /**
+     * Ends a scoped consultation's conversation; a failure only costs retention.
+     */
+    private boolean endQuietly(String conversationId, String reason) {
+        try {
+            conversationService.endConversation(conversationId, "system:consult", reason);
+            return true;
+        } catch (Exception e) {
+            LOGGER.debugf("[CONVERSE] Consultation conversation '%s' could not be ended: %s", sanitize(conversationId), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * A scoped consultation that paused for an approval — on its start turn or on
+     * its message turn — can never deliver its answer to this caller (the delegate
+     * conversation is another identity's, and the asking turn is over by the time
+     * anyone decides): it is ended undecided and refused. Once the end is confirmed
+     * nothing can resume it, so only {@code spent}, which is already charged,
+     * counts; an end that failed keeps the rest of the allowance held.
+     */
+    private String refuseScopedPause(String agentId, String conversationId, double spent, DelegationBudget.Hold hold) {
+        boolean ended = endQuietly(conversationId, "consult_needs_approval");
+        if (ended && hold != null) {
+            hold.finish(spent);
+        }
+        LOGGER.warnf("[CONVERSE] Consultation of agent '%s' paused for approval; ended without an answer", sanitize(agentId));
+        return ("⚠️ Agent '%s' needs a human approval to answer, which a consultation from this conversation cannot "
+                + "wait for; its conversation was ended. Answer without it.").formatted(agentId);
+    }
+
+    private record OwnershipCheck(String refusal, double costBefore, boolean startFresh) {
+        OwnershipCheck(String refusal, double costBefore) {
+            this(refusal, costBefore, false);
+        }
+
         static OwnershipCheck refused(String refusal) {
             return new OwnershipCheck(refusal, 0.0);
+        }
+
+        /** The user's own conversation, but not one to continue from here. */
+        static OwnershipCheck fresh() {
+            return new OwnershipCheck(null, 0.0, true);
         }
     }
 
@@ -841,7 +1297,7 @@ public class ConverseWithAgentTool {
      * @return a user-facing refusal (null when the conversation may be driven), and
      *         the conversation's spend so far — the base of the charge-back
      */
-    private OwnershipCheck checkOwnedByBoundUser(String conversationId) {
+    private OwnershipCheck checkOwnedByBoundUser(String conversationId, String agentId) {
         if (userId == null || userId.isBlank()) {
             // Fail closed: with no bound identity there is nothing to compare the
             // owner against, and the agent-id say(...) overload checks only the agent
@@ -865,6 +1321,19 @@ public class ConverseWithAgentTool {
             if (!owner.equals(userId)) {
                 LOGGER.warnf("[CONVERSE] Refused continuation of conversation '%s' owned by another user", conversationId);
                 return OwnershipCheck.refused("⚠️ Conversation '%s' does not belong to you and cannot be continued.".formatted(conversationId));
+            }
+            // say(...) refuses another agent's conversation too, but only after the A2A
+            // peer mark would have been stored on it for good.
+            if (!agentId.equals(snapshot.getAgentId())) {
+                LOGGER.warnf("[CONVERSE] Refused continuation of conversation '%s': it is not a conversation with agent '%s'",
+                        sanitize(conversationId), sanitize(agentId));
+                return OwnershipCheck.refused("⚠️ Conversation '%s' is not a conversation with agent '%s' and cannot be continued."
+                        .formatted(conversationId, agentId));
+            }
+            if (sharedDiscussion.getAsBoolean() && !DiscussionAudience.everyTurnSharedWith(snapshot, discussionChain.get())) {
+                LOGGER.infof("[CONVERSE] Conversation '%s' is not continued: it holds a turn that is not for the other people in the "
+                        + "discussion this turn answers into; a new conversation is started", sanitize(conversationId));
+                return OwnershipCheck.fresh();
             }
             return new OwnershipCheck(null, ConversationMemoryUtilities.totalCost(snapshot));
         } catch (IResourceStore.ResourceNotFoundException e) {

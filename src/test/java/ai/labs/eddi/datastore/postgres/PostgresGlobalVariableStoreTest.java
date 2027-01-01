@@ -41,6 +41,7 @@ class PostgresGlobalVariableStoreTest {
         // Schema creation statement
         Statement stmt = mock(Statement.class);
         when(connection.createStatement()).thenReturn(stmt);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
 
         Instance<DataSource> instance = mock(Instance.class);
         when(instance.get()).thenReturn(dataSource);
@@ -209,6 +210,7 @@ class PostgresGlobalVariableStoreTest {
     void getAllSqlException() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         when(connection.prepareStatement(anyString())).thenReturn(ps);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
         when(ps.executeQuery()).thenThrow(new SQLException("test error"));
 
         RuntimeException ex = assertThrows(RuntimeException.class, () -> store.getAll(DEFAULT));
@@ -221,6 +223,7 @@ class PostgresGlobalVariableStoreTest {
     void getSqlException() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         when(connection.prepareStatement(anyString())).thenReturn(ps);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
         when(ps.executeQuery()).thenThrow(new SQLException("test error"));
 
         RuntimeException ex = assertThrows(RuntimeException.class, () -> store.get(DEFAULT, "key"));
@@ -232,6 +235,7 @@ class PostgresGlobalVariableStoreTest {
     void upsertSqlException() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         when(connection.prepareStatement(anyString())).thenReturn(ps);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
         when(ps.executeUpdate()).thenThrow(new SQLException("test error"));
 
         RuntimeException ex = assertThrows(RuntimeException.class,
@@ -244,6 +248,7 @@ class PostgresGlobalVariableStoreTest {
     void deleteSqlException() throws Exception {
         PreparedStatement ps = mock(PreparedStatement.class);
         when(connection.prepareStatement(anyString())).thenReturn(ps);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
         when(ps.executeUpdate()).thenThrow(new SQLException("test error"));
 
         RuntimeException ex = assertThrows(RuntimeException.class,
@@ -257,6 +262,7 @@ class PostgresGlobalVariableStoreTest {
         PreparedStatement ps = mock(PreparedStatement.class);
         ResultSet rs = mock(ResultSet.class);
         when(connection.prepareStatement(anyString())).thenReturn(ps);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
         when(ps.executeQuery()).thenReturn(rs);
         when(rs.next()).thenReturn(false);
 

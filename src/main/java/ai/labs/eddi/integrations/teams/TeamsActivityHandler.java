@@ -39,7 +39,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -75,7 +74,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * is used only if that integration still serves it.</li>
  * </ol>
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsActivityHandler {
@@ -85,19 +84,16 @@ public class TeamsActivityHandler {
     static final String HELP_TEXT = "Hi! Send me a message and I'll pass it to the agent. In a channel, @mention me.";
     static final String WELCOME_TEXT = "Hi! I'm connected. Send me a message to get started.";
     static final String DELIVERY_FAILED_TEXT = "⚠️ I have an answer but could not post it here. Please try again, or ask for a shorter reply.";
+    /**
+     * Posted when the connection broke during the post, so the answer may be there.
+     */
+    static final String DELIVERY_UNKNOWN_TEXT = "⚠️ The connection to Teams broke while I was posting the answer. If you don't see all of it above, please ask again.";
     static final String ERROR_TEXT = "⚠️ Sorry, I encountered an error processing your message. Please try again.";
     /**
      * Posted when a finished turn's only text renders blank, so the user is not
      * left in silence.
      */
     static final String NO_TEXT_REPLY = "ℹ️ The agent finished without a text reply.";
-
-    /**
-     * What {@code SlackHitlSupport.extractSlackResponseText} returns for a turn
-     * without text.
-     */
-    static final Set<String> NO_OUTPUT_PLACEHOLDERS = Set.of("_No response from agent._",
-            "_Agent completed but produced no text output._");
 
     private static final SimpleConversationMemorySnapshot SKIPPED_STILL_AWAITING = new SimpleConversationMemorySnapshot();
     private static final SimpleConversationMemorySnapshot SKIPPED_NOT_ACTIVE = new SimpleConversationMemorySnapshot();
@@ -208,10 +204,8 @@ public class TeamsActivityHandler {
             String fromId, String fromAadObjectId, String fromName, String recipientId, boolean targeted, String text, String replyChainId,
             JsonNode raw) {
 
-        /** The conversation without a channel thread's {@code ;messageid=} part. */
         String baseConversationId() {
-            int semicolon = conversationId.indexOf(';');
-            return semicolon < 0 ? conversationId : conversationId.substring(0, semicolon);
+            return TeamsActivityHandler.baseConversationId(conversationId);
         }
 
         /**
@@ -238,6 +232,12 @@ public class TeamsActivityHandler {
         boolean multiParty() {
             return "channel".equals(conversationType) || "groupChat".equals(conversationType);
         }
+    }
+
+    /** The conversation without a channel thread's {@code ;messageid=} part. */
+    static String baseConversationId(String conversationId) {
+        int semicolon = conversationId.indexOf(';');
+        return semicolon < 0 ? conversationId : conversationId.substring(0, semicolon);
     }
 
     /**
@@ -402,7 +402,7 @@ public class TeamsActivityHandler {
             LOGGER.debugf("[TEAMS] Message without an Entra object id — ignoring");
             return;
         }
-        String userId = TeamsUserIdentity.eddiUserId(tenantId, activity.fromAadObjectId());
+        String userId = TeamsUserIdentity.eddiUserId(appId, tenantId, activity.fromAadObjectId());
         String text = stripBotMentions(activity.text(), activity.raw(), activity.recipientId());
         boolean addressed = !activity.multiParty() || mentionsBot(activity.raw(), activity.recipientId());
         boolean channelBound = activity.baseConversationId().equals(integration.getPlatformConfig().get(TeamsChannelType.KEY_CONVERSATION_ID));
@@ -412,7 +412,7 @@ public class TeamsActivityHandler {
         // @mention there would start the discussion again.
         Optional<TeamsGroupDiscussions.FollowUp> followUp = "channel".equals(activity.conversationType())
                 ? groups.followUp(appId, activity.baseConversationId(), activity.replyChainId())
-                        .filter(f -> f.integrationName().equals(integration.getName()))
+                        .filter(f -> f.integrationName().equals(integration.getName()) && servesGroup(integration, f.groupId()))
                 : Optional.empty();
         if (followUp.isPresent()) {
             if (!text.isBlank()) {
@@ -523,7 +523,10 @@ public class TeamsActivityHandler {
         ResolvedTarget locked = activity.replyChainId() == null
                 ? null
                 : router.resolveThreadTarget(TeamsChannelType.ID, activity.baseConversationId(), threadKey(appId, activity));
-        if (locked != null && sameIntegration(locked.integration(), integration) && locked.target().getType() == ChannelTarget.TargetType.AGENT) {
+        // As for an addressed message: a target removed from the integration no longer
+        // answers in the chains it was bound to.
+        if (locked != null && sameIntegration(locked.integration(), integration) && serves(integration, locked.target())
+                && locked.target().getType() == ChannelTarget.TargetType.AGENT) {
             rememberConversation(appId, tenantId, activity);
             converse(integration, activity, appId, userId, locked.target().getTargetId(), text);
             return;
@@ -565,11 +568,12 @@ public class TeamsActivityHandler {
     private void observe(ChannelIntegrationConfiguration integration, Activity activity, String appId, String userId, ChannelTarget target,
                          String text) {
         String agentId = target.getTargetId();
-        String intent = "channel:teams:" + appId + ":" + activity.chainConversationId() + ":" + agentId;
+        String intent = TeamsHitlResumeObserver.intent(appId, activity.chainConversationId(), agentId);
         // The same single budget as an addressed turn (see converse).
         long givesUpAt = clock.getAsLong() + TimeUnit.SECONDS.toMillis(requestTimeoutSeconds);
         String conversationId = null;
         OptionalDouble costBefore = OptionalDouble.empty();
+        CompletableFuture<SimpleConversationMemorySnapshot> stillRunning = null;
         try {
             ThreadConversation thread = threads.open(agentId, userId, intent);
             conversationId = thread.conversationId();
@@ -594,17 +598,34 @@ public class TeamsActivityHandler {
             if (answered && activity.replyChainId() != null) {
                 router.lockThreadTarget(TeamsChannelType.ID, activity.baseConversationId(), threadKey(appId, activity), target);
             }
+        } catch (TimeoutException e) {
+            stillRunning = e instanceof TurnTimeoutException running ? running.pending : null;
+            LOGGER.warnf("[OBSERVE] Target '%s' took too long in Teams conversation %s — nothing posted", sanitize(target.getName()),
+                    sanitize(activity.baseConversationId()));
+        } catch (IConversationService.ConversationAwaitingApprovalException e) {
+            LOGGER.debugf("[OBSERVE] Target '%s' is waiting for an approval in Teams conversation %s — nothing posted",
+                    sanitize(target.getName()), sanitize(activity.baseConversationId()));
         } catch (Exception e) {
             LOGGER.errorf(e, "[OBSERVE] Target '%s' could not answer in Teams conversation %s", sanitize(target.getName()),
                     sanitize(activity.baseConversationId()));
         } finally {
             OptionalDouble costAfter = conversationCost(conversationId);
-            if (costBefore.isPresent() && costAfter.isPresent()) {
-                double spent = costAfter.getAsDouble() - costBefore.getAsDouble();
-                if (spent > 0) {
-                    observeGate.addCost(TeamsChannelType.ID, activity.baseConversationId(), target, spent);
-                }
+            chargeObserver(activity, target, costBefore, costAfter);
+            if (stillRunning != null) {
+                // The rest, once the turn really ends, from the figure just charged.
+                String running = conversationId;
+                stillRunning.whenComplete((snapshot, error) -> chargeObserver(activity, target, costAfter, conversationCost(running)));
             }
+        }
+    }
+
+    /**
+     * Charges an observer what was spent between two readings: both or neither, or
+     * one turn would be charged the conversation's whole history.
+     */
+    private void chargeObserver(Activity activity, ChannelTarget target, OptionalDouble before, OptionalDouble after) {
+        if (before.isPresent() && after.isPresent() && after.getAsDouble() > before.getAsDouble()) {
+            observeGate.addCost(TeamsChannelType.ID, activity.baseConversationId(), target, after.getAsDouble() - before.getAsDouble());
         }
     }
 
@@ -626,7 +647,7 @@ public class TeamsActivityHandler {
         boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
         // The extractor fills an empty turn with an italic placeholder ("_No response
         // from agent._"); an observer nobody asked does not post it.
-        if (!paused && (response == null || response.isBlank() || NO_OUTPUT_PLACEHOLDERS.contains(response))) {
+        if (!paused && (response == null || response.isBlank() || SlackHitlSupport.producedNoText(response))) {
             return false;
         }
         deliver(integration, activity, appId, agentId, conversationId, snapshot);
@@ -690,6 +711,36 @@ public class TeamsActivityHandler {
                         && Objects.equals(t.getTargetId(), target.getTargetId()));
     }
 
+    /** Whether the group {@code groupId} is still a target of the integration. */
+    private static boolean servesGroup(ChannelIntegrationConfiguration integration, String groupId) {
+        return groupId != null && integration.getTargets() != null && integration.getTargets().stream()
+                .anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.GROUP && groupId.equals(t.getTargetId()));
+    }
+
+    /**
+     * Whether {@code agentId}'s answer after an approval may still be posted into a
+     * conversation: it is an agent target of the integration or, in a reply chain,
+     * a member of one of its groups (a follow-up to a discussion). The follow-up
+     * record also knows members the stored group does not list, such as those of a
+     * nested group, but only on the node that ran the discussion.
+     */
+    boolean stillAnswers(ChannelIntegrationConfiguration integration, String appId, String conversationId, String agentId) {
+        if (ChannelTargetRouter.targetsAgent(integration, agentId)) {
+            return true;
+        }
+        int root = conversationId.indexOf(";messageid=");
+        if (root < 0 || integration.getTargets() == null) {
+            return false;
+        }
+        boolean remembered = groups
+                .followUp(appId, baseConversationId(conversationId), conversationId.substring(root + ";messageid=".length()))
+                .filter(f -> f.integrationName().equals(integration.getName()) && servesGroup(integration, f.groupId())
+                        && f.agentId().equals(agentId))
+                .isPresent();
+        return remembered || integration.getTargets().stream()
+                .anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.GROUP && groups.isMember(t.getTargetId(), agentId));
+    }
+
     private static boolean sameIntegration(ChannelIntegrationConfiguration a, ChannelIntegrationConfiguration b) {
         return a != null && b != null && a.getName() != null && a.getName().equals(b.getName());
     }
@@ -697,7 +748,7 @@ public class TeamsActivityHandler {
     private void converse(ChannelIntegrationConfiguration integration, Activity activity, String appId, String userId, String agentId,
                           String message)
             throws Exception {
-        String intent = "channel:teams:" + appId + ":" + activity.chainConversationId() + ":" + agentId;
+        String intent = TeamsHitlResumeObserver.intent(appId, activity.chainConversationId(), agentId);
         // One budget for the whole activity: a conversation that turns out to have
         // ended is replaced within it, not given a fresh one, so an answer can never
         // arrive later than eddi.teams.request-timeout-seconds after the start.
@@ -733,7 +784,7 @@ public class TeamsActivityHandler {
             LOGGER.warnf("[TEAMS] Could not deliver the answer for integration '%s': %s", sanitize(integration.getName()),
                     e.getMessage());
             try {
-                reply(integration, activity, DELIVERY_FAILED_TEXT);
+                reply(integration, activity, e.isOutcomeUnknown() ? DELIVERY_UNKNOWN_TEXT : DELIVERY_FAILED_TEXT);
             } catch (TeamsDeliveryException again) {
                 LOGGER.debugf("[TEAMS] The delivery-failure notice could not be posted either: %s", again.getMessage());
             }
@@ -765,7 +816,7 @@ public class TeamsActivityHandler {
             // A text template that rendered empty: the connector posts nothing for blank
             // text, so say that the turn finished rather than leave the user waiting.
             reply(integration, activity, hasText ? response : NO_TEXT_REPLY);
-        } else if (hasText && !response.startsWith("_")) {
+        } else if (hasText && !SlackHitlSupport.producedNoText(response)) {
             reply(integration, activity, response);
         }
         if (paused) {
@@ -774,6 +825,18 @@ public class TeamsActivityHandler {
             ConversationMemorySnapshot bookmark = hitl.loadBookmark(conversationId);
             reply(integration, activity, ChatHitlNotices.pauseNotice(bookmark, TeamsMarkdown::quote));
             hitl.notifyApprovers(integration, appId, conversationId, agentId, bookmark);
+        }
+    }
+
+    /** The wait ran out while the turn goes on; {@link #pending} ends with it. */
+    private static final class TurnTimeoutException extends TimeoutException {
+        private static final long serialVersionUID = 1L;
+
+        private final transient CompletableFuture<SimpleConversationMemorySnapshot> pending;
+
+        TurnTimeoutException(CompletableFuture<SimpleConversationMemorySnapshot> pending) {
+            super("The turn did not finish in time");
+            this.pending = pending;
         }
     }
 
@@ -816,6 +879,8 @@ public class TeamsActivityHandler {
             // Only the time left until the stamped deadline: say() itself can take a
             // while, and a turn that finishes after the deadline is not posted.
             return future.get(Math.max(0, givesUpAt - clock.getAsLong()), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new TurnTimeoutException(future);
         } catch (ExecutionException e) {
             // A turn dropped at the deadline completes the future with a timeout; it
             // must reach the caller as one, not as a generic failure.
@@ -835,7 +900,7 @@ public class TeamsActivityHandler {
      * {@code baseConversationId}, if any.
      */
     Optional<ChannelIntegrationConfiguration> approvalOwner(String appId, String baseConversationId) {
-        return router.integrationsOfApplication(TeamsChannelType.ID, appId).stream()
+        return router.integrationsDeclaringApplication(TeamsChannelType.ID, appId).stream()
                 .filter(cfg -> baseConversationId.equals(cfg.getPlatformConfig().get(TeamsChannelType.KEY_HITL_CONVERSATION_ID)))
                 .findFirst();
     }
@@ -894,7 +959,7 @@ public class TeamsActivityHandler {
         }
         boolean personal = "personal".equals(activity.conversationType());
         String userId = personal && TeamsChannelType.isGuid(activity.fromAadObjectId())
-                ? TeamsUserIdentity.eddiUserId(tenantId, activity.fromAadObjectId())
+                ? TeamsUserIdentity.eddiUserId(appId, tenantId, activity.fromAadObjectId())
                 : null;
         try {
             references.upsert(new TeamsConversationReference(appId, activity.chainConversationId(), activity.conversationType(),

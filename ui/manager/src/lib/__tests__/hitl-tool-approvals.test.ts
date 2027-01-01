@@ -187,6 +187,8 @@ describe("validateToolPattern — endpoint patterns (mirrors ToolApprovalPattern
   it.each([
     "http.post:*",
     "http.post:/agentstore/agents",
+    "mcp.readonly:*",
+    "mcp.readonly:list_*",
     "http.put:/llmstore/llms/{id}",
     "http.delete:/schedulestore/schedules/{scheduleId}",
     "http.*:/agentstore/agents",

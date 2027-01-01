@@ -20,6 +20,13 @@ export interface SecretMetadata {
    * than the field.
    */
   allowedHosts?: string[];
+  /**
+   * `true` when the stored grant (allowed agents or allowed hosts) was changed
+   * outside EDDI, so the vault does not hand the secret out until an
+   * administrator has confirmed it ({@link acceptStoredGrant}). Only on the
+   * tenant listing, and absent otherwise.
+   */
+  grantUnverified?: boolean;
 }
 
 export interface SecretStoreRequest {
@@ -196,15 +203,26 @@ export interface SecretGrantRequest {
    * someone revoked meanwhile.
    */
   expectedAllowedAgents?: string[];
+  /**
+   * The host list the editor loaded. Sent with `allowedHosts`, the backend writes
+   * the hosts only if the stored list is still this one, and answers 409 with the
+   * current list otherwise ({@link hostsConflictOf}), instead of putting back a
+   * host someone removed meanwhile.
+   */
+  expectedAllowedHosts?: string[];
 }
 
-/** The body of the 409 a stale grant write is refused with. Nothing was written. */
+/** The body of the 409 a stale grant write is refused with. The agent list was not written. */
 export interface GrantConflict {
   error: string;
   reference?: string;
   /** The grant as it is stored now. */
   allowedAgents: string[];
+  /** The host list of the same request was written before the refusal. */
+  hostsWritten: boolean;
   action?: string;
+  /** The audit ledger did not take the entry of that host write. */
+  warning?: string;
 }
 
 /** The current grant from a refused (409) grant write, or null for any other error. */
@@ -212,7 +230,22 @@ export function grantConflictOf(err: unknown): GrantConflict | null {
   if (!(err instanceof ApiClientError) || err.status !== 409) return null;
   const body = err.body as Partial<GrantConflict> | undefined;
   if (!body || !Array.isArray(body.allowedAgents)) return null;
-  return { error: body.error ?? "", allowedAgents: body.allowedAgents, reference: body.reference, action: body.action };
+  return {
+    error: body.error ?? "",
+    allowedAgents: body.allowedAgents,
+    reference: body.reference,
+    hostsWritten: body.hostsWritten === true,
+    action: body.action,
+    warning: body.warning,
+  };
+}
+
+/** The stored host list from a host write refused (409) because the list moved, or null for any other error. */
+export function hostsConflictOf(err: unknown): string[] | null {
+  if (!(err instanceof ApiClientError) || err.status !== 409) return null;
+  const body = err.body as { conflict?: string; allowedHosts?: unknown } | undefined;
+  if (!body || body.conflict !== "allowedHosts" || !Array.isArray(body.allowedHosts)) return null;
+  return body.allowedHosts as string[];
 }
 
 export interface SecretGrantResponse {
@@ -239,7 +272,7 @@ export interface SecretGrantResponse {
   agentsLosingAccessComplete?: boolean;
   /** Which node's deployments the list covers. */
   agentsLosingAccessScope?: string;
-  /** Only present when `agentsLosingAccess` is non-empty. */
+  /** Deployed agents lose access, or the audit ledger did not take the entry. */
   warning?: string;
 }
 
@@ -369,6 +402,57 @@ export async function listSecrets(
   return res.json();
 }
 
+/**
+ * Whether an agent author can use a key as it is (`SecretKeyView.State`):
+ * `AGENT_NOT_GRANTED` and `NO_HOST_LIMIT` both need an administrator first.
+ */
+export type SecretKeyState = "AVAILABLE" | "AGENT_NOT_GRANTED" | "NO_HOST_LIMIT";
+
+/** One vault key as an agent author sees it: no agents, no hosts, no value. */
+export interface SecretKeyView {
+  keyName: string;
+  state: SecretKeyState;
+  /** Only on an `AVAILABLE` key. */
+  description?: string | null;
+}
+
+export interface SecretKeyListing {
+  keys: SecretKeyView[];
+  /** Keys may exist that are not listed, so an unlisted key is not a missing one. */
+  incomplete: boolean;
+  /** Members can store keys of their own on the Workspaces page. */
+  workspacesEnforced?: boolean;
+}
+
+/**
+ * What a key is wanted for; each use has its own checks on the server.
+ *
+ * - `agent`: the agent must be granted, and the hosts limited
+ * - `knowledge-base`: runs outside an agent, so the key must be open to all
+ * - `channel`: agent grants do not apply
+ * - `signing`: the same, and the secret is never sent anywhere
+ */
+export type SecretKeyUsage = "agent" | "knowledge-base" | "channel" | "signing";
+
+/**
+ * The key names of the shared vault, for whoever builds agents (admin and editor).
+ * With `agentId`, a key granted to that agent counts as available.
+ */
+export async function listSecretKeys(agentId?: string, usage: SecretKeyUsage = "agent"): Promise<SecretKeyListing | null> {
+  const query = new URLSearchParams({ usage });
+  if (agentId) query.set("agentId", agentId);
+  const res = await api.authorizedFetch(`${api.getBaseUrl()}/secretstore/keys?${query}`, {
+    headers: api.getAuthHeader(),
+  });
+  // A refusal is an answer, not a failed load: as data it replaces the names
+  // fetched before, and a later failed refresh cannot bring them back.
+  if (res.status === 403) return null;
+  if (!res.ok) {
+    await throwVaultError(res, "list vault keys");
+  }
+  return res.json();
+}
+
 /** Store (create or update) a secret. */
 export async function storeSecret(
   tenantId: string,
@@ -423,11 +507,14 @@ export async function updateSecretGrant(args: {
   allowedHosts?: string[];
   /** The grant the editor loaded: a write is then refused (409) if it changed meanwhile. */
   expectedAllowedAgents?: string[];
+  /** The host list the editor loaded: the host write is then refused (409) if it changed meanwhile. */
+  expectedAllowedHosts?: string[];
   dryRun?: boolean;
 }): Promise<SecretGrantResponse> {
   const body: SecretGrantRequest = { allowedAgents: args.allowedAgents };
   if (args.allowedHosts !== undefined) body.allowedHosts = args.allowedHosts;
   if (args.expectedAllowedAgents !== undefined) body.expectedAllowedAgents = args.expectedAllowedAgents;
+  if (args.allowedHosts !== undefined && args.expectedAllowedHosts !== undefined) body.expectedAllowedHosts = args.expectedAllowedHosts;
   // Undefined means "keep the existing description"; an empty string clears it,
   // so `!== undefined` rather than a truthiness check.
   if (args.description !== undefined) body.description = args.description;
@@ -575,6 +662,43 @@ export async function findSecret(
 }
 
 /* ─── Key lifecycle (crypto-key operations) ─── */
+
+/**
+ * Confirm a secret's grant, for a secret the listing marks `grantUnverified`.
+ * Maps to `POST /{tenantId}/{keyName}/grant/accept`.
+ *
+ * `shown` is what the administrator was looking at. The backend confirms only
+ * if the stored lists still mean the same; when they changed meanwhile it
+ * confirms nothing and this resolves `"changed"`, so the caller reloads the row
+ * instead of approving lists nobody saw.
+ */
+export async function acceptStoredGrant(
+  tenantId: string,
+  keyName: string,
+  shown: { allowedAgents: string[]; allowedHosts: string[] },
+): Promise<"accepted" | "changed"> {
+  const res = await api.authorizedFetch(
+    `${api.getBaseUrl()}${secretPath(tenantId, keyName)}/grant/accept`,
+    {
+      method: "POST",
+      headers: { ...api.getAuthHeader(), "Content-Type": "application/json" },
+      body: JSON.stringify(shown),
+    },
+  );
+  if (res.status === 409) {
+    // Two different refusals share the status. Only "the lists are no longer the
+    // ones shown" asks for another look; anything else (the vault cannot confirm
+    // any grant right now) carries its own instruction and is shown as it is.
+    const body = (await res.clone().json().catch(() => ({}))) as { conflict?: string };
+    if (body.conflict === "grantChanged") {
+      return "changed";
+    }
+  }
+  if (!res.ok) {
+    await throwVaultError(res, "confirm the grant");
+  }
+  return "accepted";
+}
 
 /**
  * Rotate the Data Encryption Key (DEK) for a tenant.

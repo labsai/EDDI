@@ -11,7 +11,7 @@ describe("AgentWizardPage", () => {
     renderWithProviders(<AgentWizardPage />, {
       initialRoute: "/manage/agents/wizard",
     });
-    expect(screen.getByText("Agent Setup Wizard")).toBeInTheDocument();
+    expect(screen.getByText("New agent")).toBeInTheDocument();
   });
 
   it("renders step progress indicator", () => {

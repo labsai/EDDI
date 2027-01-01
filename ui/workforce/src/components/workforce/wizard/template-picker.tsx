@@ -32,7 +32,7 @@ function TemplatePicker({ selected, onSelect }: TemplatePickerProps) {
             aria-pressed={isSelected}
             onClick={() => onSelect(tpl.key)}
             className={cn(
-              "relative rounded-xl border p-5 text-start transition-all duration-150",
+              "relative flex flex-col items-start rounded-xl border p-5 text-start transition-all duration-150",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               isSelected
                 ? "scale-[1.02] border-primary bg-primary/10 ring-2 ring-ring/30"
@@ -54,7 +54,7 @@ function TemplatePicker({ selected, onSelect }: TemplatePickerProps) {
               {tpl.description}
             </p>
             <p className="mt-2 text-xs text-muted-foreground">
-              {t("Workforce.wizard.advisorCount", "{{count}} advisors", {
+              {t("Workforce.wizard.advisorCount", "{{count}} members", {
                 count: tpl.roles.length,
               })}
             </p>
@@ -68,7 +68,7 @@ function TemplatePicker({ selected, onSelect }: TemplatePickerProps) {
         aria-pressed={selected === "custom"}
         onClick={() => onSelect("custom")}
         className={cn(
-          "relative rounded-xl border p-5 text-start transition-all duration-150",
+          "relative flex flex-col items-start rounded-xl border p-5 text-start transition-all duration-150",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           selected === "custom"
             ? "scale-[1.02] border-primary bg-primary/10 ring-2 ring-ring/30"

@@ -8,6 +8,7 @@ import { ThemeProvider } from "@eddi/ui";
 import { AgentDetailPage } from "@/pages/agent-detail";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { http, HttpResponse } from "msw";
+import { openTab } from "./open-tab";
 
 function renderPage(agentId = "agent1") {
   const queryClient = new QueryClient({
@@ -47,13 +48,15 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("renders Security & Identity section header", async () => {
     renderPage();
+    await openTab("safety");
     await waitFor(() => {
-      expect(screen.getByText(/Security & Identity/i)).toBeInTheDocument();
+      expect(screen.getByText(/Identity & signing/i)).toBeInTheDocument();
     });
   });
 
   it("renders Capabilities section header", async () => {
     renderPage();
+    await openTab("publishing");
     await waitFor(() => {
       expect(screen.getByText(/Capabilities/i)).toBeInTheDocument();
     });
@@ -61,16 +64,18 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("renders User Memory section header", async () => {
     renderPage();
+    await openTab("memory");
     await waitFor(() => {
-      expect(screen.getByText(/User Memory/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /User Memory/i })).toBeInTheDocument();
     });
   });
 
   // Security section auto-opens because agent.identity.agentDid is set in mock data
   it("renders security toggles (section auto-opens)", async () => {
     renderPage();
+    await openTab("safety");
     await waitFor(() => {
-      expect(screen.getByText("Sign group-conversation messages")).toBeInTheDocument();
+      expect(screen.getByText("Sign team discussion messages")).toBeInTheDocument();
     });
   });
 
@@ -78,8 +83,9 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
   // the section must not offer a toggle for it.
   it("shows both security toggles and no MCP-signing toggle", async () => {
     renderPage();
+    await openTab("safety");
     await waitFor(() => {
-      expect(screen.getByText("Sign group-conversation messages")).toBeInTheDocument();
+      expect(screen.getByText("Sign team discussion messages")).toBeInTheDocument();
       expect(screen.getByText("Require peer verification")).toBeInTheDocument();
     });
     expect(screen.queryByText(/Sign MCP invocations/i)).not.toBeInTheDocument();
@@ -87,6 +93,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("shows identity fields (section auto-opens)", async () => {
     renderPage();
+    await openTab("safety");
     await waitFor(() => {
       expect(screen.getByTestId("identity-section")).toBeInTheDocument();
     });
@@ -95,6 +102,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
   it("renders capabilities section content when expanded", async () => {
     const user = userEvent.setup();
     renderPage();
+    await openTab("publishing");
     await waitFor(() => {
       expect(screen.getByText(/Capabilities/i)).toBeInTheDocument();
     });
@@ -107,13 +115,11 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
   });
 
   it("renders user memory section content when expanded", async () => {
-    const user = userEvent.setup();
     renderPage();
+    await openTab("memory");
     await waitFor(() => {
-      expect(screen.getByText(/User Memory/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /User Memory/i })).toBeInTheDocument();
     });
-
-    await user.click(screen.getByText(/User Memory/i));
 
     await waitFor(() => {
       expect(screen.getByTestId("user-memory-section")).toBeInTheDocument();
@@ -125,13 +131,15 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
 
   it("renders Session Management section header", async () => {
     renderPage();
+    await openTab("memory");
     await waitFor(() => {
-      expect(screen.getByText(/Session Management/i)).toBeInTheDocument();
+      expect(screen.getByText("Checkpoints")).toBeInTheDocument();
     });
   });
 
   it("renders auto-snapshot toggle from mock data (enabled)", async () => {
     renderPage();
+    await openTab("memory");
     // Session Management auto-opens because autoSnapshot.enabled is true
     await waitFor(() => {
       expect(screen.getByTestId("auto-snapshot-enabled")).toBeInTheDocument();
@@ -140,17 +148,33 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
     expect(toggle.checked).toBe(true);
   });
 
-  it("renders forking toggle as disabled (coming soon)", async () => {
+  it("keeps a stored forking value untouched when another setting is saved", async () => {
+    const saved: Record<string, unknown>[] = [];
+    server.use(
+      http.get("*/agentstore/agents/:id", () =>
+        HttpResponse.json({
+          workflows: [],
+          sessionManagement: { forkingEnabled: true, maxForksPerConversation: 3, autoSnapshot: { enabled: true } },
+        }),
+      ),
+      http.put("*/agentstore/agents/:id", async ({ request }) => {
+        saved.push((await request.json()) as Record<string, unknown>);
+        return new HttpResponse(null, { status: 200, headers: { Location: "/agentstore/agents/agent1?version=2" } });
+      }),
+    );
+    const user = userEvent.setup();
     renderPage();
-    await waitFor(() => {
-      expect(screen.getByTestId("forking-enabled")).toBeInTheDocument();
-    });
-    const toggle = screen.getByTestId("forking-enabled") as HTMLInputElement;
-    expect(toggle.disabled).toBe(true);
+    await openTab("memory");
+    await user.click(await screen.findByTestId("auto-snapshot-enabled"));
+    expect(screen.queryByTestId("forking-enabled")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]!.sessionManagement).toMatchObject({ forkingEnabled: true, maxForksPerConversation: 3 });
   });
 
   it("shows identity section with agentDid from mock data", async () => {
     renderPage();
+    await openTab("safety");
     await waitFor(() => {
       // Mock data has identity.agentDid = "did:eddi:agent-1"
       expect(screen.getByDisplayValue("did:eddi:agent-1")).toBeInTheDocument();
@@ -174,6 +198,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
     );
 
     renderPage("agent-a2a");
+    await openTab("publishing");
 
     await waitFor(() => {
       expect(screen.getByText(/Agent-to-Agent \(A2A\)/i)).toBeInTheDocument();
@@ -228,6 +253,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
     );
 
     renderPage("agent-a2a-toggle");
+    await openTab("publishing");
 
     // Expand A2A section
     await waitFor(() => {
@@ -271,6 +297,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
     );
 
     renderPage("agent-hitl");
+    await openTab("safety");
 
     const field = await screen.findByTestId("hitl-notify-email-recipients");
     // A valid edit enters the draft; the invalid one after it does not.
@@ -298,6 +325,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
       ),
     );
     renderPage("agent-hitl");
+    await openTab("safety");
 
     const field = await screen.findByTestId("hitl-notify-slack-integration");
     await user.clear(field);
@@ -324,6 +352,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
       ),
     );
     renderPage("agent-hitl");
+    await openTab("safety");
 
     const field = await screen.findByTestId("hitl-notify-slack-integration");
     expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument();
@@ -351,6 +380,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
       ),
     );
     renderPage("agent-hitl");
+    await openTab("safety");
 
     fireEvent.change(await screen.findByTestId("hitl-notify-slack-integration"), { target: { value: "ops|slack" } });
     await user.click(await screen.findByTestId("review-changes-btn"));
@@ -373,6 +403,7 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
       ),
     );
     renderPage("agent-hitl");
+    await openTab("safety");
 
     const field = await screen.findByTestId("hitl-notify-slack-integration");
     await user.clear(field);

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security.spaces.rest;
 
+import ai.labs.eddi.configs.changes.ChangeNotePolicy;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.CallerSpaces;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -50,27 +51,29 @@ public class RestWorkspaces implements IRestWorkspaces {
     private final UserDirectory directory;
     private final IWorkspaceSettingsStore settingsStore;
     private final WorkspaceNotifications notifications;
+    private final ChangeNotePolicy notePolicy;
 
     @Inject
     public RestWorkspaces(SpaceContext spaceContext, WorkspaceSettings settings, ResourceAccessGuard accessGuard, UserDirectory directory,
-            IWorkspaceSettingsStore settingsStore, WorkspaceNotifications notifications) {
+            IWorkspaceSettingsStore settingsStore, WorkspaceNotifications notifications, ChangeNotePolicy notePolicy) {
         this.spaceContext = spaceContext;
         this.settings = settings;
         this.accessGuard = accessGuard;
         this.directory = directory;
         this.settingsStore = settingsStore;
         this.notifications = notifications;
+        this.notePolicy = notePolicy;
     }
 
     /** With a settings store and no notifications. Test seam. */
     public RestWorkspaces(SpaceContext spaceContext, WorkspaceSettings settings, ResourceAccessGuard accessGuard, UserDirectory directory,
             IWorkspaceSettingsStore settingsStore) {
-        this(spaceContext, settings, accessGuard, directory, settingsStore, null);
+        this(spaceContext, settings, accessGuard, directory, settingsStore, null, null);
     }
 
     /** Without a settings store: the settings are read-only. Test seam. */
     public RestWorkspaces(SpaceContext spaceContext, WorkspaceSettings settings, ResourceAccessGuard accessGuard, UserDirectory directory) {
-        this(spaceContext, settings, accessGuard, directory, null, null);
+        this(spaceContext, settings, accessGuard, directory, null, null, null);
     }
 
     @Override
@@ -235,7 +238,10 @@ public class RestWorkspaces implements IRestWorkspaces {
                 spaceContext.currentPrincipal(),
                 spaceContext.defaultWriteSpace(),
                 describe(caller),
-                accessGuard.seesEverything());
+                accessGuard.seesEverything(),
+                notePolicy == null
+                        ? null
+                        : new WorkspaceInfo.ChangeNotes(notePolicy.mode().name().toLowerCase(Locale.ROOT), notePolicy.maxLength()));
     }
 
     /**

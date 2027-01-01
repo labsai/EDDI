@@ -255,7 +255,7 @@ class AgentOrchestratorBranchTest {
         }
 
         @Test
-        @DisplayName("documents.structure ON_DEMAND: the document tools come just before readAttachment, built-ins on or off")
+        @DisplayName("documents.structure ON_DEMAND: the document tools (and exportTable, tables being on by default) come just before readAttachment, built-ins on or off")
         void documentToolsComeJustBeforeReadAttachment() {
             orchestrator.setAttachmentServices(mock(IAttachmentStore.class), new AttachmentTextExtractor(10_000));
             orchestrator.documentStructureService = mock(DocumentStructureService.class);
@@ -270,7 +270,8 @@ class AgentOrchestratorBranchTest {
 
                 List<Object> tools = orchestrator.collectEnabledTools(task, memory);
 
-                assertInstanceOf(DocumentTools.class, tools.get(tools.size() - 2), tools.toString());
+                assertInstanceOf(DocumentTools.class, tools.get(tools.size() - 3), tools.toString());
+                assertInstanceOf(DocumentTableTools.class, tools.get(tools.size() - 2), tools.toString());
                 assertInstanceOf(ReadAttachmentTool.class, tools.get(tools.size() - 1), tools.toString());
             }
         }

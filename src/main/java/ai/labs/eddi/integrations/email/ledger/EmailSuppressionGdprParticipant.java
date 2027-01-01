@@ -10,9 +10,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Erases and exports the email suppression entries of a person (email plan §17,
@@ -57,8 +59,12 @@ public class EmailSuppressionGdprParticipant implements IGdprParticipant {
     @Override
     public Object export(String userId) {
         List<Map<String, Object>> entries = new ArrayList<>();
+        Set<Suppression> exported = new HashSet<>();
         for (String address : addresses.addressesOf(userId)) {
             for (Suppression suppression : store.findByAddress(address)) {
+                if (!exported.add(suppression)) {
+                    continue;
+                }
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("address", address);
                 entry.put("integrationId", suppression.integrationId());

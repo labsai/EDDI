@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
@@ -35,12 +37,16 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -58,6 +64,7 @@ class LibraryToolsTest {
     private static final String BOB_CONV = "64b7f0c2a1d3e4f5a6b7c8db";
     private static final String BOOK = "6560a1b2c3d4e5f6a7b8c9d0";
     private static final String BOB_FILE = "6560a1b2c3d4e5f6a7b8c9d5";
+    private static final String SLICE = "6560a1b2c3d4e5f6a7b8c9ef";
     private static final String AGENT = "6560a1b2c3d4e5f6a7b8ca01";
 
     private InMemoryAttachmentStore store;
@@ -85,7 +92,7 @@ class LibraryToolsTest {
     }
 
     private LibraryTools tools(ConversationMemory memory, int maxChanges, int maxOpens) {
-        return new LibraryTools(memory, library, caller(memory), TurnCounter.onStep(memory, LibraryTools.KEY_CHANGES), maxChanges,
+        return new LibraryTools(memory, store, library, caller(memory), TurnCounter.onStep(memory, LibraryTools.KEY_CHANGES), maxChanges,
                 TurnCounter.onStep(memory, LibraryTools.KEY_OPENS), maxOpens);
     }
 
@@ -221,6 +228,60 @@ class LibraryToolsTest {
         String result = saveTool(first, Set.of(Scope.SELF), 3).saveToLibrary("book.pdf", null, null);
         assertTrue(result.startsWith("Not saved: no file named 'book.pdf'"), result);
         assertTrue(store.libraryEntries().isEmpty());
+    }
+
+    /**
+     * A refused turn that named a stored view of the book by its bare reference.
+     */
+    private void refuseAViewOfTheBook(ConversationMemory memory) {
+        store.putDerived(SLICE, "slice.pdf", "application/pdf", BOOK, Derivation.Kind.TEXT_PART);
+        attach(memory, "application/pdf", "slice.pdf", SLICE);
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+        memory.startNextStep();
+    }
+
+    @Test
+    @DisplayName("the root of a refused view is not saved, nor any file while the store cannot say what the view is of")
+    void saveResolvesARefusedView() throws Exception {
+        String notes = "6560a1b2c3d4e5f6a7b8c9d7";
+        store.put(notes, "notes.txt", "text/plain", "meeting notes".getBytes(StandardCharsets.UTF_8), CONV_1);
+        ConversationMemory first = memory(CONV_1, "alice");
+        refuseAViewOfTheBook(first);
+        doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(SLICE), any());
+
+        for (String name : List.of("book.pdf", "notes.txt")) {
+            String result = saveTool(first, Set.of(Scope.SELF), 9).saveToLibrary(name, null, null);
+            assertTrue(result.startsWith("Not saved: whether this file may be saved could not be checked"), result);
+        }
+        assertTrue(store.libraryEntries().isEmpty());
+
+        doReturn(BOOK).when(store).rootOf(eq(SLICE), any());
+        String book = saveTool(first, Set.of(Scope.SELF), 9).saveToLibrary("book.pdf", null, null);
+        assertTrue(book.startsWith("Not saved: no file named 'book.pdf'"), book);
+        String other = saveTool(first, Set.of(Scope.SELF), 9).saveToLibrary("notes.txt", null, null);
+        assertTrue(other.startsWith("Saved 'notes.txt'"), other);
+    }
+
+    @Test
+    @DisplayName("the root of a refused view is not opened here, nor any document while the store cannot say what the view is of")
+    void openResolvesARefusedView() throws Exception {
+        ConversationMemory first = memory(CONV_1, "alice");
+        attach(first, "application/pdf", "book.pdf", BOOK);
+        saveTool(first, Set.of(Scope.GLOBAL), 3).saveToLibrary("book.pdf", null, null);
+        ConversationMemory second = memory(CONV_2, "alice");
+        refuseAViewOfTheBook(second);
+        doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(SLICE), any());
+
+        String unresolved = tools(second, 3, 5).openLibraryDocument("mine/book");
+        assertTrue(unresolved.startsWith("Not opened: whether this document may be opened here could not be checked"), unresolved);
+        assertFalse(store.isGranted(BOOK, CONV_2));
+
+        doReturn(BOOK).when(store).rootOf(eq(SLICE), any());
+        doReturn(Optional.of(new Derivation(BOOK, null, Derivation.Kind.TEXT_PART, "u1", null, null)))
+                .when(store).getDerivation(eq(SLICE), any());
+        String resolved = tools(second, 3, 5).openLibraryDocument("mine/book");
+        assertTrue(resolved.contains("cannot be opened in this conversation"), resolved);
+        assertFalse(store.isGranted(BOOK, CONV_2));
     }
 
     @Test

@@ -11,7 +11,7 @@ package ai.labs.eddi.integrations.teams;
  * {@code **}, a {@code [link](…)} or an {@code <at>} mention in such text must
  * stay literal.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 public final class TeamsMarkdown {
 

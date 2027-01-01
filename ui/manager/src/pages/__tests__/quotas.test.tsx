@@ -48,7 +48,7 @@ describe("QuotasPage", () => {
 
   it("renders the page header and description", async () => {
     renderQuotas();
-    expect(screen.getByText("Tenant Quotas")).toBeInTheDocument();
+    expect(screen.getByText("Quotas")).toBeInTheDocument();
     expect(
       screen.getByText(
         "Configure rate limits, usage caps, and cost budgets per tenant.",
@@ -784,7 +784,7 @@ describe("QuotasPage", () => {
     );
     renderQuotas();
     await waitFor(() => expect(screen.getByTestId("cost-budget-state")).toHaveTextContent("$0.00 of $0.00004 used this month"));
-    expect(screen.getByTestId("usage-cost")).toHaveTextContent("$0.00/ $0.00004");
+    await waitFor(() => expect(screen.getByTestId("usage-cost")).toHaveTextContent("$0.00/ $0.00004"));
   });
 
   it("keeps the decimals that tell spend and budget apart above a dollar", async () => {
@@ -819,7 +819,7 @@ describe("QuotasPage", () => {
   it("describes the saved quota, not an unsaved edit of the form", async () => {
     renderQuotas();
     await waitFor(() => expect(screen.getByTestId("cost-budget-state")).toHaveTextContent("$2500.00"));
-    fireEvent.change(screen.getByTestId("quota-max-cost"), { target: { value: "100" } });
+    fireEvent.change(await screen.findByTestId("quota-max-cost"), { target: { value: "100" } });
     // Saved limit is still 2500; the edit only applies once it is saved.
     expect(screen.getByTestId("cost-budget-state")).toHaveTextContent("$2500.00");
     expect(screen.getByTestId("cost-budget-state")).not.toHaveTextContent("$100.00");

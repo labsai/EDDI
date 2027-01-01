@@ -12,7 +12,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -210,6 +212,22 @@ public interface IAttachmentStore {
     void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException;
 
     /**
+     * {@link #grantAccess}, only while the root is still owned by
+     * {@code expectedOwnerKey} — for a caller that was admitted to a document
+     * because of who owns it (a library open). Checking and granting are one step
+     * against {@link #moveOwner}, so a document that left that library between the
+     * caller's lookup and the grant is not granted under its new owner. <b>Trusted
+     * callers only</b>, like {@code grantAccess}.
+     * <p>
+     * A grant already written is not taken back by a later move or a lost
+     * membership.
+     *
+     * @throws AttachmentNotFoundException
+     *             if there is no such blob or its root has another owner
+     */
+    void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException;
+
+    /**
      * Delete a single attachment. Restricted to the owning conversation — a grantee
      * cannot delete another conversation's blob. Deleting a root deletes its whole
      * lineage and its grants, then fires one {@link AttachmentRootDeleted};
@@ -375,6 +393,18 @@ public interface IAttachmentStore {
      *             if it does not exist or the caller cannot read its root
      */
     OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException;
+
+    /**
+     * Who owns each of these roots now, read from the primary. For reconciliation
+     * only: it checks no requester.
+     *
+     * @return per given reference that names an existing root, its owner (the scope
+     *         {@code null} when it is one this release does not know); a reference
+     *         that is missing has no root
+     * @throws RuntimeException
+     *             when the store cannot answer
+     */
+    Map<String, OwnerRef> currentOwners(Collection<String> rootRefs);
 
     /**
      * A root's page count, as recorded by {@link #setPageCount}; {@code null} when
@@ -617,7 +647,8 @@ public interface IAttachmentStore {
      * more is deleted from its backend, and the tombstone with it; one a blob
      * references (an upload that did complete, a delete that did not) is kept and
      * only the tombstone goes. The stores also sweep a few after every delete and
-     * streamed upload, so nothing has to schedule this.
+     * streamed upload, and the hourly document-library reaper sweeps a bounded
+     * number, so an idle deployment finishes them too.
      *
      * @return the tombstones cleared
      */
@@ -651,7 +682,7 @@ public interface IAttachmentStore {
      * <p>
      * <b>Precondition the store cannot check:</b> the caller must refuse a root
      * that is withheld in the owning conversation
-     * ({@code AttachmentContextExtractor.withheldStorageRefs(memory)}). "Withheld"
+     * ({@code AttachmentContextExtractor.withheldFiles(memory, store)}). "Withheld"
      * is conversation-memory state; the store never sees it.
      * <p>
      * Fires {@link AttachmentOwnerChanged} once, after the change committed.
@@ -675,25 +706,44 @@ public interface IAttachmentStore {
      *             with scope {@code library} if the library is full; nothing is
      *             moved then
      * @throws IllegalArgumentException
-     *             for a conversation or team owner (team libraries are not
-     *             available in this version)
+     *             for a conversation owner, or a team owner without the user who
+     *             adds (the team add of WP-5b.2 decides consent and admission)
      */
     LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta) throws AttachmentStoreException;
+
+    /**
+     * The file of a team {@link #promote} that moved the root into {@code newOwner}
+     * and then failed before it was done — present only for the same conversation,
+     * team and adding user, and only while the document is still that team's and
+     * has been neither removed nor moved since (a restore or a move back does not
+     * reopen it). The same {@code promote} call finishes such an add; every other
+     * call on a file that is in a library is refused as before.
+     * <p>
+     * Empty by default: a store that promotes in one transaction has no half-done
+     * add.
+     */
+    default Optional<Attachment> unfinishedTeamAdd(String storageRef, String conversationId, OwnerRef newOwner) {
+        return Optional.empty();
+    }
 
     /**
      * Moves a library document — the root and its lineage — from one library to
      * another, re-keyed like {@link #promote}: the new library's quota applies, the
      * slug is kept unless the new library has it already (then it is suffixed),
-     * grants are kept. Fires {@link AttachmentOwnerChanged}. <b>Trusted callers
-     * only</b>; meant for the team library, which is not available in this version,
-     * so the only target accepted today is a {@link OwnerScope#USER} library.
+     * grants are kept, and so is the contributor. Fires
+     * {@link AttachmentOwnerChanged}. A {@link OwnerScope#TEAM} target counts
+     * against the team's quota ({@code eddi.documents.team-library.max-per-team},
+     * {@code .max-total-bytes-per-team}, tightened by the team's settings).
+     * <b>Trusted callers only</b>: the store checks no membership; REST moves only
+     * a team document, between teams, for its contributor or an administrator
+     * (WP-5b.1).
      *
      * @throws AttachmentNotFoundException
      *             if {@code oldOwnerKey} has no such document
      * @throws AttachmentQuotaExceededException
      *             with scope {@code library} if the new library is full
      * @throws IllegalArgumentException
-     *             for a conversation or team target, or the same owner key
+     *             for a conversation target, or the same owner key
      */
     LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) throws AttachmentStoreException;
 
@@ -712,10 +762,30 @@ public interface IAttachmentStore {
     List<LibraryEntry> listByOwner(String ownerKey, String agentScopeOrNull, boolean includeRemoved, int offset, int limit);
 
     /**
+     * A page of a whole library, soft-removed documents included, in an order that
+     * no access changes: a walk with it sees every document that is there
+     * throughout exactly once, whatever is opened meanwhile.
+     *
+     * @param afterStorageRefOrNull
+     *            the {@code storageRef} of the last document of the page before;
+     *            {@code null} for the first page
+     * @param limit
+     *            as for {@link #listByOwner}
+     * @return the next documents; empty after the last
+     */
+    List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit);
+
+    /**
      * One document of a library, soft-removed or not; empty when {@code ownerKey}
      * has no such document (whoever else may own it).
      */
     Optional<LibraryEntry> getLibraryEntry(String ownerKey, String storageRef);
+
+    /**
+     * The team library document {@code storageRef}, whichever team holds it now,
+     * soft-removed or not. Not authorized: for the system's own bookkeeping only.
+     */
+    Optional<LibraryEntry> teamDocument(String storageRef);
 
     /**
      * Records that a library document was opened: its retention counts from now.
@@ -760,17 +830,135 @@ public interface IAttachmentStore {
     boolean deleteLibraryDocument(String ownerKey, String storageRef);
 
     /**
-     * Library documents whose retention has run out by {@code now}: their own
-     * {@code retentionDays} (or the deployment default when they have none) after
-     * their last access. A retention of zero never runs out. Oldest access first.
+     * {@link #deleteLibraryDocument}, but only a document that entered this library
+     * ({@link LibraryEntry#savedAt}, set by {@link #promote} and
+     * {@link #moveOwner}) no later than {@code savedNotAfter}. The condition is
+     * part of the delete itself, so a document put in since — also one moved in
+     * since it was listed — is kept. For the purge of a team that is gone.
+     *
+     * @return whether it was deleted
      */
-    List<LibraryEntry> expired(Instant now, int limit);
+    boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter);
+
+    /**
+     * <b>User-owned</b> library documents whose retention has run out by
+     * {@code now}: their own {@code retentionDays} (or the deployment default when
+     * they have none) after their last access. A retention of zero never runs out.
+     * Oldest access first. A soft-removed document is never listed: it is purged by
+     * {@link #removedBefore} after its grace period, so it stays restorable for all
+     * of it. A team's document is never listed, whatever its own or the
+     * deployment's retention: {@link #expiredOfTeam} lists those, with the team's
+     * retention, which the store does not know. The first {@code offset} are left
+     * out.
+     */
+    List<LibraryEntry> expired(Instant now, int offset, int limit);
+
+    /**
+     * The active documents of one <b>team</b> library whose retention has run out
+     * by {@code now}: the shorter of the document's own {@code retentionDays} and
+     * {@code teamRetentionDays} after their last access, where zero (or less, or
+     * none) on either side sets no bound. Otherwise as {@link #expired}: oldest
+     * access first, never a soft-removed one, the first {@code offset} left out. An
+     * owner key that is not a team's lists nothing.
+     */
+    List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit);
+
+    /**
+     * Every document {@code contributor} added to <b>any</b> team's library,
+     * soft-removed ones included, in a stable order; the first {@code offset} are
+     * left out. For erasure (WP-5b.3): the contributor is a user id, or the
+     * pseudonym {@link #pseudonymizeTeamReferences} left in its place.
+     */
+    List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit);
+
+    /**
+     * Replaces {@code userId} by {@code pseudonym} wherever a team's document names
+     * the person — who approved it, on whose behalf it was added, and with
+     * {@code contributions} who contributed it — on documents of anyone,
+     * soft-removed ones included. The uploader recorded on the file and on its
+     * views is cleared rather than replaced: it decides whose quota and model spend
+     * a reading counts against, which no pseudonym should.
+     *
+     * @param contributions
+     *            {@code false} leaves the contributor (and only that) as it is, so
+     *            that documents still to be deleted are found again
+     * @return how many documents had {@code userId} as their contributor and no
+     *         longer do
+     */
+    long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions);
+
+    /**
+     * Withdraws the grants {@code conversationId} holds on team documents, except
+     * on those of the teams in {@code keptOwnerKeys} — the teams its user is still
+     * a member of. Grants on personal documents and on other conversations' files
+     * are left alone.
+     *
+     * @return on how many documents a grant was withdrawn
+     */
+    long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys);
+
+    /**
+     * Withdraws every conversation's grant on every document of the team library
+     * {@code ownerKey}; the documents stay. An owner key that is not a team's
+     * changes nothing.
+     *
+     * @return the number of documents a grant was withdrawn from
+     */
+    long revokeGrantsOfTeam(String ownerKey);
 
     /**
      * Soft-removed library documents removed before {@code cutoff}, longest removed
-     * first.
+     * first. The first {@code offset} are left out.
      */
-    List<LibraryEntry> removedBefore(Instant cutoff, int limit);
+    List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit);
+
+    /**
+     * Opens {@code length} bytes from {@code offset} of a library document <b>for
+     * its owner</b>, with no conversation involved — what the library's REST
+     * download serves (WP-5a.5). Range semantics as {@link #openRange}: clipped at
+     * the end, empty from the end on. The caller closes the stream.
+     * <p>
+     * Authorized in the lookup itself: only a <b>root</b> whose owner key is
+     * {@code ownerKey} and whose owner is a library (not a conversation) is read,
+     * soft-removed or not (the caller decides whether to serve a removed one). A
+     * conversation id given as owner key reads nothing, not even that
+     * conversation's own files; a derived view is never read this way. Nothing is
+     * touched: a download is not an opening.
+     * <p>
+     * <b>Trusted callers only</b>: {@code ownerKey} must be computed from the
+     * authenticated principal ({@code LibraryIdentity.ownerKeyOf}), never taken
+     * from a client.
+     *
+     * @throws AttachmentNotFoundException
+     *             for anything else — a missing document, another owner's, a
+     *             conversation's file, a derived view; never "access denied", so
+     *             the answer is no oracle
+     * @throws IllegalArgumentException
+     *             if {@code offset} or {@code length} is negative
+     */
+    InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException;
+
+    /**
+     * What is stored of one library document beside the file itself — its derived
+     * views, as one summary per kind, without any reference — for the user-data
+     * export (WP-5a.4). Works by owner key alone, like {@link #deleteByOwner}: no
+     * conversation is needed. A soft-removed document answers like any other.
+     *
+     * @return the kinds of its views, by kind name, with how many there are and
+     *         their bytes; empty when {@code ownerKey} has no such document (or it
+     *         has no views)
+     */
+    List<ViewSummary> libraryViews(String ownerKey, String storageRef);
+
+    /**
+     * The views of one kind of a library document ({@link #libraryViews}).
+     *
+     * @param kind
+     *            the {@link Derivation.Kind} name as stored ({@code UNKNOWN} when
+     *            it has none)
+     */
+    record ViewSummary(String kind, long count, long totalBytes) {
+    }
 
     /**
      * The owner of a lineage.
@@ -811,6 +999,27 @@ public interface IAttachmentStore {
 
         public AttachmentStoreException(String message, Throwable cause) {
             super(message, cause);
+        }
+    }
+
+    /**
+     * Thrown when another writer held what this write needs, for longer than the
+     * store waits (its quota lock, or a file whose owner was changing): the same
+     * call works a moment later.
+     */
+    class AttachmentBusyException extends AttachmentStoreException {
+        public AttachmentBusyException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Thrown when a stored file is there but cannot be used: its bytes, or a part
+     * of them, are gone or cannot be decoded. Reading it again changes nothing.
+     */
+    class AttachmentDamagedException extends AttachmentStoreException {
+        public AttachmentDamagedException(String message) {
+            super(message);
         }
     }
 

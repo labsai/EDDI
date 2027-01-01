@@ -15,10 +15,16 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -289,6 +295,49 @@ class ImageNormalizerTest {
                 assertEquals(Reason.UNSUPPORTED_FORMAT, assertInstanceOf(Refused.class, result).reason(), filter);
                 verify(decoder, never()).decode(any(), anyInt());
             }
+        }
+
+        @Test
+        @DisplayName("a progressive JPEG whose decoder would keep too much is refused undecoded; a baseline one of that size is decoded")
+        void progressiveJpegOverTheLimit() throws IOException {
+            for (boolean progressive : List.of(true, false)) {
+                Decoder decoder = mock(Decoder.class);
+                when(decoder.decode(any(), anyInt())).thenReturn(new BufferedImage(400, 400, BufferedImage.TYPE_INT_RGB));
+                var normalizer = new ImageNormalizer(decoder::decode);
+                byte[] pdf = PdfFixtures.singleImage("/Width 7000 /Height 7000 /BitsPerComponent 8 /ColorSpace /DeviceRGB",
+                        jpegDeclaring(7000, progressive), "/DCTDecode");
+
+                Result result = normalizeAll(pdf, 1L << 30, placement -> normalizer.normalize(placement,
+                        new ImageLimits(100_000_000, 400, 0, 0, 0), Instant.now().plusSeconds(60))).getFirst();
+
+                if (progressive) {
+                    assertEquals(Reason.OVER_BUDGET, assertInstanceOf(Refused.class, result).reason());
+                    verify(decoder, never()).decode(any(), anyInt());
+                } else {
+                    assertInstanceOf(Encoded.class, result);
+                    verify(decoder).decode(any(), anyInt());
+                }
+            }
+        }
+
+        /** A small JPEG whose frame header declares {@code edge} × {@code edge}. */
+        private static byte[] jpegDeclaring(int edge, boolean progressive) throws IOException {
+            ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+            var out = new ByteArrayOutputStream();
+            try (var stream = new MemoryCacheImageOutputStream(out)) {
+                ImageWriteParam param = writer.getDefaultWriteParam();
+                if (progressive) {
+                    param.setProgressiveMode(ImageWriteParam.MODE_DEFAULT);
+                }
+                writer.setOutput(stream);
+                writer.write(null, new IIOImage(new BufferedImage(16, 16, BufferedImage.TYPE_3BYTE_BGR), null, null), param);
+            } finally {
+                writer.dispose();
+            }
+            byte[] jpeg = out.toByteArray();
+            int frame = new String(jpeg, StandardCharsets.ISO_8859_1).indexOf(progressive ? "\u00FF\u00C2" : "\u00FF\u00C0");
+            ByteBuffer.wrap(jpeg).putShort(frame + 5, (short) edge).putShort(frame + 7, (short) edge);
+            return jpeg;
         }
 
         @Test

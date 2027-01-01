@@ -30,6 +30,9 @@ import {
 import { ChatPanel } from "@eddi/app-kit/components/chat/chat-panel";
 import { useChatStore } from "@eddi/app-kit/hooks/use-chat";
 import { AgentDetailsPanel } from "@/components/workforce/agent-details-panel";
+import { AttachmentSaveAction, ChatFilesButton } from "@/components/workforce/chat-library-actions";
+import { conversationFilesKey, useLibraryAvailable } from "@eddi/app-kit/hooks/use-document-library";
+import type { MessageAttachment } from "@eddi/app-kit/lib/api/chat";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
 
@@ -77,7 +80,20 @@ export function WorkforceChat() {
   useEffect(() => {
     if (!conversationId || isProcessing) return;
     void queryClient.invalidateQueries({ queryKey: workforceKeys.chats });
+    // A turn may have brought files: they can be saved to the library now.
+    void queryClient.invalidateQueries({ queryKey: conversationFilesKey(conversationId) });
   }, [conversationId, isProcessing, queryClient]);
+
+  // ─── Save a chat's file to the document library ─────────
+  // The API takes files of the person's own chats only; there is no upload.
+  const canSaveFiles = useLibraryAvailable();
+  const renderAttachmentAction = useCallback(
+    (attachment: MessageAttachment) =>
+      canSaveFiles && conversationId ? (
+        <AttachmentSaveAction conversationId={conversationId} attachment={attachment} agentName={selectedAgentName} />
+      ) : null,
+    [canSaveFiles, conversationId, selectedAgentName],
+  );
 
   // ─── @mention hand-off (T2.2) ───────────────────────────
   // Who may be mentioned: the catalog's agents and teams, which list only what
@@ -170,6 +186,8 @@ export function WorkforceChat() {
           {t("Workforce.chat.title", "Chat")}
         </h2>
 
+        {canSaveFiles && conversationId && <ChatFilesButton conversationId={conversationId} agentName={selectedAgentName} />}
+
         {/* Details panel toggle */}
         {canAuthor && (
         <button
@@ -215,6 +233,7 @@ export function WorkforceChat() {
             onInitialConversationStarted={linkHandoff}
             mention={mention}
             transcriptMarkers={transcriptMarkers}
+            renderAttachmentAction={renderAttachmentAction}
           />
         </div>
 

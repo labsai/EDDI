@@ -217,8 +217,13 @@ class RestAgentEngineResumeReplyTest {
     }
 
     private Response skippedWith(ConversationState state) throws Exception {
+        return skippedWith(state, null);
+    }
+
+    private Response skippedWith(ConversationState state, TurnError error) throws Exception {
         var snapshot = new SimpleConversationMemorySnapshot();
         snapshot.setConversationState(state);
+        snapshot.setError(error);
         var target = mock(AsyncResponse.class);
         doAnswer(inv -> {
             ((ConversationResponseHandler) inv.getArgument(2)).onSkipped(snapshot);
@@ -246,6 +251,17 @@ class RestAgentEngineResumeReplyTest {
         assertEquals(409, busy.getStatus());
         assertEquals("2", String.valueOf(busy.getHeaders().getFirst("Retry-After")));
         assertEquals(409, skippedWith(ConversationState.READY).getStatus());
+    }
+
+    @Test
+    @DisplayName("a turn that ended because other people joined its discussion is 409 and says so, without a retry hint")
+    void skippedForTheReadersSaysSo() throws Exception {
+        Response response = skippedWith(ConversationState.EXECUTION_INTERRUPTED,
+                new TurnError(TurnError.HISTORY_NOT_FOR_AUDIENCE, false, null, "other people take part by now"));
+
+        assertEquals(409, response.getStatus());
+        assertTrue(String.valueOf(response.getEntity()).contains("other people take part by now"));
+        assertNull(response.getHeaders().getFirst("Retry-After"));
     }
 
     @Test

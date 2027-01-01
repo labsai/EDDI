@@ -44,7 +44,7 @@ member in its chain, and observe mode through RSC.
 - **Metrics:** `eddi_teams_activities_total` adds `group_started`, `group_refused`, `follow_up`, `observed` and
   `unaddressed_ignored`.
 - Docs: [Teams integration](../teams-integration.md) (group discussions, observe mode, the mention rule, the RSC
-  package), [metrics](../metrics.md). Operator prompt updated, revision 84.
+  package), [metrics](../metrics.md). Operator prompt updated, with a revision note.
 
 ### Decisions
 
@@ -99,6 +99,19 @@ posted the `_No response from agent._` placeholder.
   the two adapters disagree.
 - Moved to the T1 follow-up on main: reference rows per reply chain are not deleted when the bot is removed (T1 already
   stores channel references under `;messageid=`), fixed there together with the other reference clean-up.
+
+### Updated to `main` (2027-01-01)
+
+- **A removed target stops answering everywhere.** `main` no longer lets a target that was removed from an integration
+  answer in the threads bound to it. The same now holds for an unaddressed reply in a bound chain and for follow-ups to
+  the members of a group that is no longer a target.
+- **A member's answer after an approval is posted.** `main` posts an answer after an approval only while the agent is a
+  target of the integration. A discussion member is not one itself, so being a member of one of the integration's groups
+  counts too. The stored group is asked, so it works on every node and after a restart.
+- **An observer that outlives the wait is charged in full.** Its spend was read once, when the wait ran out, so a slow
+  observer could pass its daily cost cap. The rest is now charged when the turn ends, as in Slack. A timeout or a pending
+  approval is no longer logged as an error.
+- User ids carry the app id, as on `main`.
 
 ### Next
 

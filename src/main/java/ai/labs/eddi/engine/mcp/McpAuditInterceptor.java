@@ -168,7 +168,8 @@ public class McpAuditInterceptor {
             return 400;
         }
         return switch (code) {
-            case "FORBIDDEN" -> 403;
+            // AGENT_ORIGINATED: the status REST answers for the same refusal
+            case "FORBIDDEN", "AGENT_ORIGINATED" -> 403;
             case "NOT_FOUND" -> 404;
             case "CONFLICT", "ALREADY_DECIDED", "STALE" -> 409;
             case "TOO_MANY_PENDING" -> 429;

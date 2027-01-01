@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.llm.model.DocumentsConfigValidator;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentImageTools;
+import ai.labs.eddi.modules.llm.tools.impl.DocumentTableTools;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentTools;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -34,7 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
@@ -86,18 +89,22 @@ class DocumentToolsProviderGateTest {
     }
 
     @Test
-    @DisplayName("ON_DEMAND and a PDF on this turn: both tools, under the built-in source tag, without touching the store")
+    @DisplayName("ON_DEMAND and a PDF on this turn: the document tools and exportTable, under the built-in source tag, without touching the store")
     void onDemandWithAPdf() {
         attach("application/pdf", "book.pdf", BOOK);
 
         ToolContribution contribution = provider(DocumentSettings.none())
                 .contribute(new ToolAssemblyContext(memory, task("ON_DEMAND"), null, null, "user-1", "agent-a", null));
 
-        assertEquals(List.of("describeDocument", "readDocumentUnit"),
+        assertEquals(List.of("describeDocument", "exportTable", "readDocumentUnit", "searchDocument"),
                 contribution.specs().stream().map(ToolSpecification::name).sorted().toList());
-        assertEquals(Map.of("describeDocument", "builtin", "readDocumentUnit", "builtin"), contribution.toolSources());
+        assertEquals(Map.of("describeDocument", "builtin", "exportTable", "builtin", "readDocumentUnit", "builtin", "searchDocument", "builtin"),
+                contribution.toolSources());
         ToolSpecification read = contribution.specs().stream().filter(s -> s.name().equals("readDocumentUnit")).findFirst().orElseThrow();
         assertEquals(List.of("file", "unit"), new ArrayList<>(read.parameters().properties().keySet()));
+        ToolSpecification search = contribution.specs().stream().filter(s -> s.name().equals("searchDocument")).findFirst().orElseThrow();
+        assertEquals(List.of("file", "query", "maxResults"), new ArrayList<>(search.parameters().properties().keySet()));
+        assertEquals(List.of("file", "query"), search.parameters().required(), "maxResults is optional");
         verifyNoInteractions(store, structure);
     }
 
@@ -109,8 +116,9 @@ class DocumentToolsProviderGateTest {
 
         List<Object> tools = assemble(provider(DocumentSettings.none()), task("ON_DEMAND"));
 
-        assertEquals(1, tools.size());
+        assertEquals(2, tools.size());
         assertInstanceOf(DocumentTools.class, tools.get(0));
+        assertInstanceOf(DocumentTableTools.class, tools.get(1));
         verifyNoInteractions(store, structure);
     }
 
@@ -136,7 +144,7 @@ class DocumentToolsProviderGateTest {
 
         List<Object> tools = assemble(provider(DocumentSettings.none()), task("AUTO_EXPAND"));
 
-        assertEquals(1, tools.size());
+        assertEquals(2, tools.size());
         assertInstanceOf(DocumentTools.class, tools.get(0));
         var expand = new DocumentsConfig();
         expand.setStructure("AUTO_EXPAND");
@@ -166,12 +174,12 @@ class DocumentToolsProviderGateTest {
         ToolContribution contribution = provider(DocumentSettings.none())
                 .contribute(new ToolAssemblyContext(memory, withImages, null, null, "user-1", "agent-a", null));
 
-        assertEquals(List.of("describeDocument", "extractDocumentImages", "readDocumentUnit"),
+        assertEquals(List.of("describeDocument", "exportTable", "extractDocumentImages", "readDocumentUnit", "searchDocument"),
                 contribution.specs().stream().map(ToolSpecification::name).sorted().toList());
         assertEquals("builtin", contribution.toolSources().get("extractDocumentImages"));
         List<Object> tools = assemble(provider(DocumentSettings.none()), withImages);
         assertInstanceOf(DocumentImageTools.class, tools.get(1));
-        assertEquals(1, assemble(provider(DocumentSettings.none()), task("ON_DEMAND")).size(), "no image tool without images.mode");
+        assertEquals(2, assemble(provider(DocumentSettings.none()), task("ON_DEMAND")).size(), "no image tool without images.mode");
         verifyNoInteractions(store, structure);
     }
 
@@ -210,7 +218,20 @@ class DocumentToolsProviderGateTest {
         attach("application/pdf", "book.pdf", BOOK);
         var settings = DocumentSettings.of(Map.of("structure", "ON_DEMAND"), DocumentBounds.none());
 
-        assertEquals(1, assemble(provider(settings), task(null)).size());
+        assertEquals(2, assemble(provider(settings), task(null)).size());
+    }
+
+    @Test
+    @DisplayName("eddi.documents.tables.enabled=false: no exportTable; the other document tools stay")
+    void tablesOff() {
+        attach("application/pdf", "book.pdf", BOOK);
+        var settings = spy(DocumentSettings.none());
+        doReturn(false).when(settings).tablesEnabled();
+
+        List<Object> tools = assemble(provider(settings), task("ON_DEMAND"));
+
+        assertEquals(1, tools.size());
+        assertInstanceOf(DocumentTools.class, tools.get(0));
     }
 
     @Test

@@ -204,7 +204,7 @@ class LlmTaskConfigureTest {
 
                 assertSame(config, result);
                 statics.verify(() -> LlmTask.warnOnDocumentsConfig(argThat(c -> c == config && c.tasks().get(0).getDocuments() != null),
-                        same(settings)));
+                        same(settings), eq("eddi://ai.labs.llm/llmstore/llms/abc123")));
             }
         }
 

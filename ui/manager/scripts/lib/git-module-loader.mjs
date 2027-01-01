@@ -1,6 +1,6 @@
 /**
  * Module-loader hooks that serve a historical module graph straight out of git,
- * for scripts/gen-operator-prompt-lineage.mjs.
+ * for scripts/gen-operator-prompt-lineage.mjs and scripts/check-operator-revision.mjs.
  *
  * A URL `gitsrc:///<sha>/<repo path>` loads `git show <sha>:<repo path>`. Inside
  * such a module, relative imports and the Manager's two aliases (`@/` →
@@ -33,13 +33,24 @@ function parse(url) {
   return { sha: rest.slice(0, slash), file: rest.slice(slash + 1) };
 }
 
+// One `git ls-tree` per commit instead of one `git cat-file` per candidate
+// extension: resolving a module graph tries up to eight names per import, and a
+// process spawn per try made a single render take minutes on Windows.
+const treeCache = new Map();
+
 function exists(sha, file) {
-  try {
-    execFileSync("git", ["cat-file", "-e", `${sha}:${file}`], { cwd: repoRoot, stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
+  let tree = treeCache.get(sha);
+  if (!tree) {
+    // -z: unquoted paths (core.quotePath quotes non-ASCII names).
+    const listing = execFileSync("git", ["ls-tree", "-r", "-z", "--name-only", sha, "--", "ui/"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    tree = new Set(listing.split("\0").filter(Boolean));
+    treeCache.set(sha, tree);
   }
+  return tree.has(file);
 }
 
 export async function resolve(specifier, context, nextResolve) {

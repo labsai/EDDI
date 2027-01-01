@@ -6,10 +6,6 @@ package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
-import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
-import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
-import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
-import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.ForbiddenException;
@@ -111,26 +107,6 @@ public class GroupMemoryAccessGuard {
     }
 
     private boolean isHumanMember(String groupId, String caller) {
-        try {
-            var current = agentGroupStore.getCurrentResourceId(groupId);
-            if (current == null) {
-                return false;
-            }
-            AgentGroupConfiguration group = agentGroupStore.read(groupId, current.getVersion());
-            if (group == null || group.getMembers() == null) {
-                return false;
-            }
-            for (GroupMember member : group.getMembers()) {
-                if (member != null && member.memberType() == MemberType.HUMAN && caller.equals(member.agentId())) {
-                    return true;
-                }
-            }
-            return false;
-        } catch (ResourceNotFoundException e) {
-            return false;
-        } catch (ResourceStoreException | RuntimeException e) {
-            LOGGER.warnf("Could not read group %s for a memory recall: %s", sanitize(groupId), e.getMessage());
-            return false;
-        }
+        return GroupHumanMembers.isHumanMember(agentGroupStore, groupId, caller);
     }
 }

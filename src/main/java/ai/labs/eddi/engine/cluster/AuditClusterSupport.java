@@ -18,7 +18,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -168,6 +168,12 @@ public class AuditClusterSupport implements IAuditClusterSupport {
             return true;
         } catch (ClusterUnavailableException e) {
             return false;
+        } catch (RuntimeException e) {
+            // Any other failure of the NATS client (an argument or state it rejects) is
+            // just as much "not published": the caller then writes the local file. Thrown
+            // instead, it escaped the audit writer's flush and stopped every later flush
+            // (m01-1).
+            return false;
         }
     }
 
@@ -201,12 +207,13 @@ public class AuditClusterSupport implements IAuditClusterSupport {
     }
 
     @Override
-    public void onUserErased(Consumer<String> userIdHashHandler) {
+    public void onUserErased(BiConsumer<String, String> userIdHashAndEventIdHandler) {
         if (isClustered()) {
-            events.get().subscribe(ClusterEvent.GDPR_USER_ERASED, event -> {
+            // Idempotent: it marks the user as erased, and no resync would do that later.
+            events.get().subscribeIdempotent(ClusterEvent.GDPR_USER_ERASED, event -> {
                 String hash = userIdHashOf(event);
                 if (hash != null) {
-                    userIdHashHandler.accept(hash);
+                    userIdHashAndEventIdHandler.accept(hash, event.id());
                 }
             });
         }

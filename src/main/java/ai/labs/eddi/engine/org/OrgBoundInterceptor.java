@@ -18,11 +18,11 @@ import org.jboss.logging.Logger;
  * <p>
  * It runs at {@code PLATFORM_BEFORE}, outermost, so every other interceptor and
  * the method itself already see the binding. When an org is already bound, it
- * is kept and nothing is resolved ({@link OrgRequest#callBound}). A method that
- * carries {@link PlatformPlane} itself, a {@code @Scheduled} job on an
- * org-plane resource, runs without a binding. Only that method: ArC intercepts
- * self-invocation, so a non-private method of the same bean that the job calls
- * is bound as usual.
+ * is kept and nothing is resolved ({@link OrgRequest#callBound}). That is how
+ * background code calls an org-plane bean: it binds first, through
+ * {@link OrgJobs} or {@link OrgContext#runAs}. An {@code OrgBound} class
+ * carries no {@code @Scheduled} method, because a scheduler thread has no
+ * request to resolve from; the job lives in its own bean.
  * <p>
  * The binding ends when the method returns. Work that outlives it
  * ({@code AsyncResponse}, {@code StreamingOutput}, SSE, LLM streaming
@@ -64,10 +64,6 @@ public class OrgBoundInterceptor {
 
     @AroundInvoke
     Object bind(InvocationContext context) throws Exception {
-        if (context.getMethod().isAnnotationPresent(PlatformPlane.class)) {
-            // not request work, such as a @Scheduled job
-            return context.proceed();
-        }
         try {
             return orgRequest.callBound(() -> {
                 if (LOGGER.isDebugEnabled()) {

@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.engine.lifecycle.ResourceUris;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
@@ -17,6 +18,7 @@ import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.ExtensionDescriptor;
 import ai.labs.eddi.engine.health.model.HealthFailure;
@@ -48,6 +50,7 @@ import ai.labs.eddi.modules.llm.guardrails.Reprompter;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProvider;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProviders;
+import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.AnswerToolConfigValidator;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.CascadeStep;
@@ -60,6 +63,7 @@ import ai.labs.eddi.modules.llm.tools.impl.*;
 import ai.labs.eddi.modules.output.model.types.TextOutputItem;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.utils.EndpointParameters;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionRequest;
@@ -206,12 +210,26 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     AttachmentForwarder attachmentForwarder;
 
     /**
+     * Asked when a resume ends before its tool loop, which otherwise owns every use
+     * of it (see {@link ToolLoopResumer#withoutLoop}).
+     */
+    @Inject
+    IHitlToolJournalStore hitlToolJournal;
+
+    /**
      * Operator defaults and bounds for the {@code documents} block. Field-injected
      * like its neighbours so that the many hand-built test instances need no
      * change; {@code null} there means "no operator setting".
      */
     @Inject
     DocumentSettings documentSettings;
+
+    /**
+     * Withdraws the conversation's grants on documents of teams its user has left
+     * (WP-5b.3); {@code null} under direct construction: nothing is withdrawn.
+     */
+    @Inject
+    TeamGrantPruner teamGrantPruner;
 
     /**
      * Input/output guardrails (WS4). Field-injected for the same reason as
@@ -381,6 +399,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 return;
             }
 
+            // Before anything of this task reads a file.
+            if (teamGrantPruner != null && !teamGrantPruner.beforeTurn(memory.getConversationId(), memory.getUserId())) {
+                throw new LifecycleException("Access to team documents could not be checked. Please try again.");
+            }
+
             // === HITL tool-pause resume detection ===
             // A tool pause froze THIS task mid-LLM-loop. On resume, both the pending
             // batch and the human decision are present on memory (set by
@@ -438,9 +461,46 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // ceiling and its total. Recorded here and only here, for the live path and
             // a resume that pauses again alike.
             recordPrePauseSpend(memory.getCurrentStep(), pause);
+            screenNarration(memory, llmConfig, pause.getBatch());
             throw pause;
         } catch (ITemplatingEngine.TemplateEngineException | ChatModelRegistry.UnsupportedLlmTaskException | IOException | LifecycleException e) {
             throw new LifecycleException(e.getLocalizedMessage(), e);
+        }
+    }
+
+    /**
+     * Runs the task's output guardrails over what the model wrote beside its gated
+     * calls, as over any other text of an answer: a redaction rewrites it, anything
+     * that would withhold an answer drops it (there is nobody to ask again without
+     * repeating the tool request), and the pause then shows its own message alone.
+     * Never throws: whatever happens here, the pause must happen.
+     */
+    private void screenNarration(IConversationMemory memory, LlmConfiguration llmConfig, PendingToolCallBatch batch) {
+        if (batch == null || batch.getUnscreenedNarration() == null) {
+            return;
+        }
+        String narration = batch.getUnscreenedNarration();
+        batch.setUnscreenedNarration(null);
+        batch.setInterimText(null);
+        try {
+            int index = batch.getLlmTaskIndex();
+            Task task = index >= 0 && index < llmConfig.tasks().size() ? llmConfig.tasks().get(index) : null;
+            if (guardrailService == null || task == null || !Objects.equals(task.getId(), batch.getLlmTaskId())
+                    || isNullOrEmpty(task.getOutputGuardrails())) {
+                LOGGER.warnf("The text beside a tool call that waits for approval could not be screened in conversation '%s'; it is not shown.",
+                        sanitize(memory.getConversationId()));
+                return;
+            }
+            IWritableConversationStep currentStep = memory.getCurrentStep();
+            var screened = guardrailService.runOutput(task.getOutputGuardrails(), narration, null,
+                    guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory)),
+                    outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
+            accumulateCost(currentStep, screened.costUsd());
+            batch.setInterimText(screened.isBlocked() ? null : ToolApprovalGateSupport.cappedNarration(screened.text()));
+        } catch (Exception e) {
+            batch.setInterimText(null);
+            LOGGER.warnf("Screening the text beside a tool call that waits for approval failed in conversation '%s' (%s); it is not shown.",
+                    sanitize(memory.getConversationId()), e.getClass().getSimpleName());
         }
     }
 
@@ -648,7 +708,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             effectiveToolApprovals = AutonomyOverlayService.resolveEffective(autonomyOverlay, memory, task.getToolApprovals());
         }
 
-        var processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
+        var processedParams = runTemplateEngineOnParams(task, templateDataObjects, memory);
 
         // Parse history parameters
         String systemMessage = processedParams.getOrDefault(KEY_SYSTEM_MESSAGE, "");
@@ -713,7 +773,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     systemMessage += "\n\n## Search Results:\n" + markRetrievedContext(task, "httpcall:" + httpCallRag, httpCallContext);
                     LOGGER.debugf("httpCall RAG context injected for task '%s': %d chars", taskId, httpCallContext.length());
                     var traceData = dataFactory.createData("rag:httpcall:trace:" + taskId,
-                            Map.of("httpCall", httpCallRag, "contextLength", httpCallContext.length()));
+                            Map.of("httpCall", httpCallRag, "personal", false, "contextLength", httpCallContext.length()));
                     currentStep.storeData(traceData);
                 }
             } catch (Exception e) {
@@ -724,7 +784,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Vector store RAG: retrieve from knowledge bases in the workflow
         if (spendRefusal == null && userInput != null) {
             try {
-                String ragContext = capRagContext(ragContextProvider.retrieveContext(memory, task, userInput), maxRagContextChars,
+                String ragContext = capRagContext(ragContextProvider.retrieveContext(memory, task, userInput, templateDataObjects),
+                        maxRagContextChars,
                         "vector RAG for task '" + taskId + "'");
                 if (ragContext != null) {
                     if (!retrievedContext.isEmpty()) {
@@ -775,6 +836,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         + "Do NOT include ANY text before or after the JSON. " + "Do NOT wrap in markdown code fences. "
                         + "Output ONLY the raw JSON object starting with '{'.";
             }
+        }
+
+        // A turn in a discussion other people read is told what it does not have there
+        // (the user's own library and memories) and what to suggest instead.
+        String sharedDiscussionNotice = agentOrchestrator.sharedDiscussionNotice(task, memory);
+        if (sharedDiscussionNotice != null && !sharedDiscussionNotice.isEmpty()) {
+            systemMessage += sharedDiscussionNotice;
         }
 
         // Finding F7: last line of defence — the assembled prompt has now absorbed RAG
@@ -1572,14 +1640,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Not after a spend refusal: the summarizer is a model call too.
         if (summaryConfig != null && summaryConfig.isEnabled() && spendRefusal == null) {
             try {
-                String propertiesContext = null;
-                if (summaryConfig.isExcludePropertiesFromSummary()) {
-                    var props = memory.getConversationProperties();
-                    if (props != null && !props.isEmpty()) {
-                        propertiesContext = props.entrySet().stream().filter(e -> !e.getKey().startsWith("conversation:"))
-                                .map(e -> e.getKey() + " = " + e.getValue().getValueString()).reduce((a, b) -> a + "\n" + b).orElse(null);
-                    }
-                }
+                UnaryOperator<String> historicInputScreen = historicInputScreen(memory, task);
+                String propertiesContext = summaryConfig.isExcludePropertiesFromSummary()
+                        ? ConversationSummarizer.storedFacts(memory.getConversationProperties(), historicInputScreen)
+                        : null;
                 // Finding F13: the summarizer used to be pinned to a hardcoded
                 // vendor/model default (anthropic/claude-sonnet-4-6) that had no way to
                 // reach the parent task's credentials. Resolve an effective config that
@@ -1605,7 +1669,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         effectiveSummaryConfig.getLlmProvider(), effectiveSummaryConfig.getLlmModel());
                 Map<String, Object> summaryUsage = conversationSummarizer.updateIfNeeded(memory, effectiveSummaryConfig, propertiesContext,
                         resolveInheritedSummaryParameters(processedParams, resolvedType, effectiveSummaryConfig.getLlmProvider()),
-                        historicInputScreen(memory, task), summaryAdmission(memory, summaryPrices));
+                        historicInputScreen, summaryAdmission(memory, summaryPrices));
                 // Recorded once, both calls of a retry_once update together: the
                 // admission only priced the first call's usage into its check.
                 recordSpend(currentStep, summaryUsage, summaryPrices.cost(summaryUsage), summaryPrices);
@@ -1627,7 +1691,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (guardrailService == null || isNullOrEmpty(task.getInputGuardrails())) {
             return null;
         }
-        var context = guardrailContext(memory, task, List.of());
+        var context = guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory));
         return text -> guardrailService.screenHistoricInput(task.getInputGuardrails(), text, context);
     }
 
@@ -2021,7 +2085,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * The parameters an {@code openai-compatible} endpoint's capability flags are
      * read from: the rendered task parameters with {@code ${vars:...}} references
      * in the flags resolved, which otherwise happens only inside
-     * {@code ChatModelRegistry}. Any other type gets the map back unchanged.
+     * {@code ChatModelRegistry}. For any other type only {@code modelName} is
+     * resolved.
      */
     private Map<String, String> capabilityParams(String resolvedType, Map<String, String> processedParams) {
         return OpenAiCompatibleEndpoint.withResolvedFlags(resolvedType, processedParams,
@@ -2211,6 +2276,28 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         Map<String, Object> toolCalls = new LinkedHashMap<>();
         toolCalls.put("calls", calls);
         currentStep.storeData(dataFactory.createData(MemoryKeys.AUDIT_TOOL_CALLS, toolCalls));
+    }
+
+    /**
+     * Says in the conversation what became of the decided calls of a resume the
+     * spending limit stopped before its tool loop. The fallback answer that follows
+     * is the agent designer's text and knows nothing of them.
+     */
+    private void reportCallsWithoutLoop(IConversationMemory memory, IWritableConversationStep currentStep, Task task,
+                                        ToolLoopResumer.CallsWithoutLoop calls, boolean outputSuppressed) {
+        String notice = calls.notice();
+        if (notice.isEmpty()) {
+            return;
+        }
+        LOGGER.warnf("hitl.tool.spend_refused: the spending limit stopped the resume of conversation '%s' (task '%s'). Approved and not "
+                + "executed: %s; executed by an earlier attempt: %s; with unknown outcome: %s", sanitize(memory.getConversationId()),
+                sanitize(task.getId()), sanitize(calls.approvedNotRun().toString()), sanitize(calls.alreadyRan().toString()),
+                sanitize(calls.outcomeUnknown().toString()));
+        String text = "The spending limit is reached. " + notice;
+        currentStep.storeData(dataFactory.createData(LANGCHAIN_OUTPUT_IDENTIFIER + ":calls", text));
+        if (!outputSuppressed) {
+            currentStep.addConversationOutputList(MEMORY_OUTPUT_IDENTIFIER, List.of(new TextOutputItem(text, 0)));
+        }
     }
 
     /**
@@ -2643,19 +2730,25 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                                IWritableConversationStep currentStep, Map<String, Object> templateDataObjects, TextObservingEventSink textObserver)
             throws ITemplatingEngine.TemplateEngineException, ChatModelRegistry.UnsupportedLlmTaskException, IOException, LifecycleException {
 
+        ToolLoopResumer.requireJournal(hitlToolJournal, memory.getConversationId(), batch);
+
         // === Task-identity binding (config-drift guard) ===
         // The batch records the task index AND id at pause time. If the workflow/llm
         // config was redeployed while awaiting approval, the task at that index may be
-        // gone or different. In that case we FAIL SAFE: the gated tools never ran, so
-        // we degrade gracefully — surface a clear message, clear the pause state, and
-        // let the rest of the pipeline continue. We never guess and execute.
+        // gone or different. In that case we FAIL SAFE: this resume runs none of the
+        // gated tools, so we degrade gracefully — surface a clear message, clear the
+        // pause state, and let the rest of the pipeline continue. We never guess and
+        // execute. An earlier attempt at the same pause may have run some of them, so
+        // the journal is asked before the message says that nothing was executed.
         int index = batch.getLlmTaskIndex();
         var tasks = llmConfig.tasks();
         Task task = (index >= 0 && index < tasks.size()) ? tasks.get(index) : null;
         if (task == null || !Objects.equals(task.getId(), batch.getLlmTaskId())) {
+            var calls = ToolLoopResumer.withoutLoop(hitlToolJournal, memory.getConversationId(), batch, resumeDecision,
+                    "the agent's configuration changed");
             clearToolPauseState(memory);
             String driftMessage = "The pending approval could not be applied because the agent's configuration changed. "
-                    + "No gated action was executed.";
+                    + (calls.anyRan() ? calls.notice() : "No gated action was executed.");
             var driftData = dataFactory.createData(LANGCHAIN_OUTPUT_IDENTIFIER + ":drift", driftMessage);
             currentStep.storeData(driftData);
             currentStep.addConversationOutputList(MEMORY_OUTPUT_IDENTIFIER, List.of(new TextOutputItem(driftMessage, 0)));
@@ -2664,8 +2757,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // HMAC context we do not have here). WARN-log with a distinctive marker so
             // operators can alert on drift; a first-class audit hook can be added later.
             LOGGER.warnf("hitl.tool.config_drift: pending tool approval discarded for conversation '%s' — recorded task id '%s' at index %d "
-                    + "no longer matches deployed config (found '%s'). No gated action executed.",
-                    sanitize(memory.getConversationId()), batch.getLlmTaskId(), index, task != null ? task.getId() : "<out-of-bounds>");
+                    + "no longer matches deployed config (found '%s'). Gated calls executed by an earlier attempt: %s, with unknown outcome: %s.",
+                    sanitize(memory.getConversationId()), batch.getLlmTaskId(), index, task != null ? task.getId() : "<out-of-bounds>",
+                    sanitize(calls.alreadyRan().toString()), sanitize(calls.outcomeUnknown().toString()));
+            return;
+        }
+
+        // The frozen transcript can hold what this turn found in a personal knowledge
+        // base. It goes to a model again only while its owner's approval covers the
+        // agent as it is now; the approval may be older than the pause.
+        List<String> notApproved = ragContextProvider.noLongerApproved(memory, templateDataObjects);
+        if (!notApproved.isEmpty()) {
+            endResumeWithoutApproval(memory, batch, resumeDecision, currentStep, task, notApproved);
             return;
         }
 
@@ -2673,7 +2776,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         final int revisionQuickRepliesMark = outputListSize(currentStep, MemoryKeys.QUICK_REPLIES_PREFIX);
 
         // === Rebuild the chat model for THIS task only (normal-path parity) ===
-        Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
+        Map<String, String> processedParams = runTemplateEngineOnParams(task, templateDataObjects, memory);
         var resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // M-L1: a pause raised inside a cascade step resumes on THAT step's model.
         // Rebuilding the task's base model continued an escalated step's tool loop
@@ -2739,7 +2842,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Spend gate: the same preflight as the live path, asked before the approved
         // tools run and before the first resumed model request. A conversation (or a
         // scheduled fire's maxCostPerFire) that was spent while the turn waited for
-        // approval gets the fallback answer; the approved calls do not run.
+        // approval gets the fallback answer; the approved calls do not run. Each of
+        // them is accounted for, in the trace and in the conversation: one that an
+        // earlier attempt at this pause already ran is not undone by the limit.
         LlmSpendGate.Refusal spendRefusal = spendGate != null ? spendGate.check(memory) : null;
         // Hard tenant ceiling (opt-in): the rest of the loop holds its maximum cost
         // too.
@@ -2749,6 +2854,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         }
 
         AgentOrchestrator.ExecutionResult result = null;
+        ToolLoopResumer.CallsWithoutLoop callsWithoutLoop = null;
         try {
             // Neither refusal reaches ToolLoopResumer, which is what restores the calls
             // completed before the pause (an ungated write among them) into the turn's
@@ -2756,7 +2862,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // stores them uncommitted, as for a resumed loop that fails (#1179). Only the
             // trace: the pre-pause spend was recorded when the pause passed through.
             if (spendRefusal != null) {
-                throw UnrecordedToolTrace.attach(new LlmSpendGate.SpendRefusedException(spendRefusal), batch.getTraceSoFar());
+                callsWithoutLoop = ToolLoopResumer.withoutLoop(hitlToolJournal, memory.getConversationId(), batch, resumeDecision,
+                        "the spending limit is reached");
+                List<Map<String, Object>> trace = new ArrayList<>(batch.getTraceSoFar() != null ? batch.getTraceSoFar() : List.of());
+                trace.addAll(callsWithoutLoop.trace());
+                throw UnrecordedToolTrace.attach(new LlmSpendGate.SpendRefusedException(spendRefusal), trace);
             }
             try {
                 chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
@@ -2765,6 +2875,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(), outputSuppressed,
                                 resolvedType, processedParams, task, memory, liveAnswer);
             } catch (SecretResolver.SecretNotGrantedException refused) {
+                throw UnrecordedToolTrace.attach(refused, batch.getTraceSoFar());
+            } catch (ChatModelRegistry.UnsupportedLlmTaskException refused) {
                 throw UnrecordedToolTrace.attach(refused, batch.getTraceSoFar());
             }
             result = agentOrchestrator.resumeToolLoop(resumeBridge != null ? resumeBridge : chatModel, task, memory, batch, resumeDecision,
@@ -2777,6 +2889,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // Not a failure of the model phase — it never started — so onError is not
             // involved: the fallback answer is served unconditionally (live-path parity).
             recordFailedPhase(currentStep, task, refused);
+            if (callsWithoutLoop != null) {
+                reportCallsWithoutLoop(memory, currentStep, task, callsWithoutLoop, outputSuppressed);
+            }
             fallbackServed = serveSpendRefusal(task, templateDataObjects, currentStep, refused.refusal(), convertObject, memory);
             result = null;
         } catch (ToolApprovalRequiredException rePause) {
@@ -2790,10 +2905,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             withdrawPreviewOfFailedTurn(liveAnswer, memory, rePause, LiveAnswerStream.CAUSE_PAUSED);
             throw rePause;
         } catch (Exception failure) {
-            // onError: fallback (R7) on the resumed model phase. The approved tools
-            // already ran exactly once (the journal), so the failure is of the final
-            // answer; a pause, a cancel or a refused approval is control flow and
-            // propagates as before.
+            // onError: fallback (R7) on the resumed model phase: the approved calls have
+            // been dealt with, so the failure is of the final answer. One that comes
+            // before that — the journal could not claim or record an approved call — is a
+            // JournalFailedException. Like a pause, a cancel or a refused approval it is
+            // control flow and propagates: a fallback answer would hide that an approved
+            // tool never ran.
             countFailure(failure, resolveModelNameOf(processedParams, resolvedType));
             // As on the live path: a failure after text reached the client fails the turn,
             // unless a live answer can be retracted for the fallback.
@@ -3005,6 +3122,31 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     /**
+     * Ends a resume whose transcript may no longer be sent: no gated call runs and
+     * no model is asked, and the conversation says why, what became of the calls
+     * and how to go on.
+     */
+    private void endResumeWithoutApproval(IConversationMemory memory, PendingToolCallBatch batch, HitlDecision resumeDecision,
+                                          IWritableConversationStep currentStep, Task task, List<String> knowledgeBases) {
+        var calls = ToolLoopResumer.withoutLoop(hitlToolJournal, memory.getConversationId(), batch, resumeDecision,
+                "a personal knowledge base is not approved for this agent");
+        clearToolPauseState(memory);
+        List<Map<String, Object>> trace = new ArrayList<>(batch.getTraceSoFar() != null ? batch.getTraceSoFar() : List.of());
+        trace.addAll(calls.trace());
+        recordUncommittedTrace(currentStep, task, trace);
+        String names = "'" + String.join("', '", knowledgeBases) + "'";
+        String text = "This question was not continued: its answer needs what was found in the personal knowledge base " + names
+                + ", and its owner's approval does not cover version " + memory.getAgentVersion() + " of this agent as it is now, or could not be "
+                + "checked. The owner can approve the agent in the Manager under the knowledge base, and then ask again. " + calls.notice();
+        currentStep.storeData(dataFactory.createData(LANGCHAIN_OUTPUT_IDENTIFIER + ":approval", text.trim()));
+        currentStep.addConversationOutputList(MEMORY_OUTPUT_IDENTIFIER, List.of(new TextOutputItem(text.trim(), 0)));
+        LOGGER.warnf("hitl.tool.knowledge_base_not_approved: the resume of conversation '%s' (task '%s') ended without a model call. Approved and "
+                + "not executed: %s; executed by an earlier attempt: %s; with unknown outcome: %s", sanitize(memory.getConversationId()),
+                sanitize(task.getId()), sanitize(calls.approvedNotRun().toString()), sanitize(calls.alreadyRan().toString()),
+                sanitize(calls.outcomeUnknown().toString()));
+    }
+
+    /**
      * The same-model re-ask (R5) of a resumed turn's final answer: one model call
      * over the resumed transcript (system, history, every tool exchange up to the
      * answer, corrective message), through
@@ -3160,11 +3302,25 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     sanitize(candidate.getLlmTaskId()), index, sanitize(memory.getConversationId()));
             return false;
         }
+        // As before an LLM task of a turn: before the revision or a later task reads a
+        // file.
+        if (teamGrantPruner != null && !teamGrantPruner.beforeTurn(memory.getConversationId(), memory.getUserId())) {
+            LOGGER.warnf("hitl.revision.failed: access to team documents could not be checked in conversation '%s' — the rejection applies as is",
+                    sanitize(memory.getConversationId()));
+            return false;
+        }
         IWritableConversationStep currentStep = memory.getCurrentStep();
         Map<String, Object> templateDataObjects;
         Revision revision;
         try {
             templateDataObjects = templateData(memory);
+            // As when a paused tool call goes on: the kept request can hold passages.
+            if (!ragContextProvider.noLongerApproved(memory, templateDataObjects).isEmpty()) {
+                LOGGER.warnf("hitl.revision.knowledge_base_not_approved: the answer in conversation '%s' is not revised — a personal knowledge "
+                        + "base it used is not approved for this agent as it is now; the rejection applies as is",
+                        sanitize(memory.getConversationId()));
+                return false;
+            }
             revision = produceRevision(memory, task, candidate, request.note(), templateDataObjects, currentStep);
         } catch (LifecycleException | RuntimeException | ChatModelRegistry.UnsupportedLlmTaskException e) {
             LOGGER.warnf("hitl.revision.failed: revising the answer of task '%s' in conversation '%s' failed (%s) — the rejection applies as is",
@@ -3256,7 +3412,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     sanitize(task.getId()), sanitize(memory.getConversationId()));
             return null;
         }
-        Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
+        Map<String, String> processedParams = runTemplateEngineOnParams(task, templateDataObjects, memory);
         String resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // The answer came from a cascade step: the revision goes to that step's model.
         Integer stepIndex = candidate.getCascadeStepIndex();
@@ -3616,9 +3772,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      *             caller or global-variable reference its configured template does
      *             not
      */
-    private HashMap<String, String> runTemplateEngineOnParams(Map<String, String> parameters, Map<String, Object> templateDataObjects,
+    private HashMap<String, String> runTemplateEngineOnParams(LlmConfiguration.Task task, Map<String, Object> templateDataObjects,
                                                               IConversationMemory memory)
             throws LifecycleException {
+        Map<String, String> parameters = task.getParameters();
+        try {
+            chatModelRegistry.requireNotSteeredByTemplate(task.getType(), parameters);
+        } catch (RestrictedProviderPointing.SteerableException e) {
+            throw new LifecycleException(e.getMessage(), e);
+        }
 
         var processedParams = new HashMap<>(parameters);
         processedParams.forEach((key, value) -> {
@@ -3802,23 +3964,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      */
     static Map<String, String> resolveInheritedSummaryParameters(Map<String, String> parentParameters, String parentProvider,
                                                                  String summaryProvider) {
-        if (parentParameters == null || parentParameters.isEmpty()) {
-            return parentParameters;
-        }
-        if (!isNullOrEmpty(parentProvider) && !isNullOrEmpty(summaryProvider)
-                && parentProvider.trim().equalsIgnoreCase(summaryProvider.trim())) {
-            return parentParameters;
-        }
-
-        var safeParameters = new LinkedHashMap<String, String>();
         var dropped = new ArrayList<String>();
-        parentParameters.forEach((key, value) -> {
-            if (key != null && (EndpointParameters.isEndpointKey(key) || PROVIDER_BOUND_PARAMETERS.stream().anyMatch(key::equalsIgnoreCase))) {
-                dropped.add(key);
-            } else {
-                safeParameters.put(key, value);
-            }
-        });
+        Map<String, String> safeParameters = inheritedSummaryParameters(parentParameters, parentProvider, summaryProvider, dropped);
 
         if (!dropped.isEmpty()) {
             LOGGER.warnf("[SUMMARY] conversationSummary runs on provider '%s' while the task runs on '%s' — not inheriting %s. "
@@ -3826,6 +3973,30 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     + "(global variable or vault-backed default), or omit llmProvider to reuse the task's model.",
                     sanitize(summaryProvider), sanitize(parentProvider), dropped, sanitize(summaryProvider));
         }
+        return safeParameters;
+    }
+
+    /**
+     * @param dropped
+     *            receives the keys that stay with the task's provider
+     */
+    static Map<String, String> inheritedSummaryParameters(Map<String, String> parentParameters, String parentProvider, String summaryProvider,
+                                                          List<String> dropped) {
+        if (parentParameters == null || parentParameters.isEmpty()) {
+            return parentParameters;
+        }
+        if (!isNullOrEmpty(parentProvider) && !isNullOrEmpty(summaryProvider)
+                && parentProvider.trim().equalsIgnoreCase(summaryProvider.trim())) {
+            return parentParameters;
+        }
+        var safeParameters = new LinkedHashMap<String, String>();
+        parentParameters.forEach((key, value) -> {
+            if (key != null && (EndpointParameters.isEndpointKey(key) || PROVIDER_BOUND_PARAMETERS.stream().anyMatch(key::equalsIgnoreCase))) {
+                dropped.add(key);
+            } else {
+                safeParameters.put(key, value);
+            }
+        });
         return safeParameters;
     }
 
@@ -4227,16 +4398,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 ? CascadingModelExecutor.toolTranscript(agentSystemMessage, chatMessagesWithoutSystem, agentResult.toolExchange())
                 : requestMessages;
         RepromptCircuit circuit = circuitBreakers == null ? RepromptCircuit.NONE : new RepromptCircuit(() -> {
-            var stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
+            // Only names the circuit; no model is built from this.
+            var stepModel = cascadingModelExecutor.mergeStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
             String modelName = globalVariableResolver.resolveValue(resolveModelName(stepModel.params(), stepModel.modelType()));
             return circuitBreakers.acquire(
                     new LlmCircuitBreakers.Key(memory.getAgentId(), memory.getAgentVersion(), stepModel.modelType(), modelName),
                     task.getCircuitBreaker());
         }, processedParams, jsonMode);
         return reprompter(base, (msgs, maxTokens) -> {
-            var stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
+            CascadingModelExecutor.StepModel stepModel;
             ChatModel stepChat;
             try {
+                stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
                 stepChat = chatModelRegistry.getOrCreate(stepModel.modelType(), stepModel.params(), secretAccessOf(memory));
             } catch (ChatModelRegistry.UnsupportedLlmTaskException | SecretResolver.SecretNotGrantedException e) {
                 // A refused key (#1179) goes through the reprompt's failure path like any
@@ -4594,6 +4767,16 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      */
     private String executeHttpCallRag(IConversationMemory memory, String httpCallName, String userInput, Map<String, Object> templateDataObjects) {
 
+        // A sender role's tool ceiling (email plan v3 §9) names the calls a turn may
+        // make. A rule-driven httpcall and an http tool are held to it by call name;
+        // this is the third way the same httpcall runs, with the mail's text as
+        // userInput, so it is held to it too: a role that may call no tool gets no
+        // retrieval call either.
+        if (!TurnToolCeiling.permits(TurnToolCeiling.current(), httpCallName)) {
+            LOGGER.warnf("httpCall RAG '%s' skipped: the sender role's tool limits of this turn do not name it", sanitize(httpCallName));
+            return null;
+        }
+
         // Discover all httpCall configs from the workflow
         var stepConfigs = WorkflowTraversal.discoverConfigs(memory, HTTPCALLS_TYPE, ApiCallsConfiguration.class, agentStore, workflowStore,
                 resourceClientLibrary);
@@ -4672,10 +4855,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 }
                 // Self-hosted endpoints: required fields and capability flags.
                 OpenAiCompatibleConfigValidator.validate(llmConfiguration);
-                validateAnswerMode(llmConfiguration);
+                validateAnswerMode(llmConfiguration, globalVariableResolver);
                 validateVaultReferencePlacement(vaultReferencePlacementGuard, llmConfiguration);
                 warnOnDeprecatedParameters(llmConfiguration);
-                warnOnDocumentsConfig(llmConfiguration, documentSettings);
+                warnOnDocumentsConfig(llmConfiguration, documentSettings, uri.toString());
                 return llmConfiguration;
             } catch (ServiceException e) {
                 LOGGER.error(e.getLocalizedMessage(), e);
@@ -4718,6 +4901,20 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      *         across a shared test JVM)
      */
     static List<String> warnOnDocumentsConfig(LlmConfiguration llmConfiguration, DocumentSettings settings) {
+        return warnOnDocumentsConfig(llmConfiguration, settings, null);
+    }
+
+    /**
+     * {@link #warnOnDocumentsConfig(LlmConfiguration, DocumentSettings)}, each line
+     * naming {@code source} — the LLM configuration's URI, its id and version — in
+     * front of the task id: a deploy runs without an agent in the log context, and
+     * a task id such as {@code openai} is shared by many agents.
+     *
+     * @param source
+     *            the configuration's URI; {@code null} names the task alone
+     */
+    static List<String> warnOnDocumentsConfig(LlmConfiguration llmConfiguration, DocumentSettings settings, String source) {
+        String where = source != null ? "LLM config " + sanitize(source) + ", task " : "LLM task ";
         List<String> logged = new ArrayList<>();
         if (llmConfiguration == null || llmConfiguration.tasks() == null) {
             return logged;
@@ -4730,10 +4927,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             try {
                 var effective = EffectiveDocumentsConfig.resolve(task.getDocuments(), settings != null ? settings : DocumentSettings.none());
                 for (String warning : effective.clampWarnings()) {
-                    logged.add(String.format("LLM task '%s': %s", taskId, warning));
+                    logged.add(String.format("%s'%s': %s", where, taskId, warning));
                 }
             } catch (RuntimeException e) {
-                logged.add(String.format("LLM task '%s': the documents block could not be resolved (%s); built-in defaults apply", taskId,
+                logged.add(String.format("%s'%s': the documents block could not be resolved (%s); built-in defaults apply", where, taskId,
                         e.getClass().getSimpleName()));
             }
         }
@@ -4746,7 +4943,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * configuration imported or stored before the check), and notes at INFO a
      * forced tool call a provider cannot honour.
      */
-    static void validateAnswerMode(LlmConfiguration llmConfiguration) throws WorkflowConfigurationException {
+    static void validateAnswerMode(LlmConfiguration llmConfiguration, GlobalVariableResolver resolver)
+            throws WorkflowConfigurationException {
         if (llmConfiguration == null || llmConfiguration.tasks() == null) {
             return;
         }
@@ -4757,7 +4955,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 throw new WorkflowConfigurationException("Invalid answerMode configuration: " + e.getMessage(), e);
             }
         }
-        AnswerTool.reportAtConfigure(llmConfiguration);
+        AnswerTool.reportAtConfigure(llmConfiguration, resolver == null ? UnaryOperator.identity() : resolver::resolveValue);
     }
 
     /**

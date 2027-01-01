@@ -15,6 +15,8 @@ export const HANDOFF_MAX_TARGET_DESCRIPTION = 300;
 export const HANDOFF_MAX_TEMPLATE_CHARS = 1000;
 export const HANDOFF_MAX_PER_DAY_CEILING = 500;
 export const HANDOFF_MAX_INBOX_CEILING = 100;
+/** `DecisionRule.topN` ceiling: ranked VOTE options one rule may hand off. */
+export const HANDOFF_MAX_TOP_N = 10;
 /** `[a-z0-9-]{1,40}` — what the model sees in the tool's `team` enum. */
 export const HANDOFF_ALIAS_PATTERN = /^[a-z0-9-]{1,40}$/;
 /** `agent:<id>` or `group:<id>`, an exact id — wildcards are refused. */
@@ -52,6 +54,8 @@ export interface DecisionRule {
   subjectTemplate: string;
   descriptionTemplate?: string | null;
   priority?: number | null;
+  /** Ranked handoff: one task per top-N VOTE option (1..10). Absent = the winner only. */
+  topN?: number | null;
 }
 
 /** `AgentGroupConfiguration.handoffConfig`. */
@@ -180,7 +184,8 @@ export type HandoffProblemCode =
   | "sourceTwice"
   | "ruleTarget"
   | "ruleTypes"
-  | "ruleSubject";
+  | "ruleSubject"
+  | "ruleTopN";
 
 /** One reason a `handoffConfig` would be refused. `n` is the 1-based row. */
 export interface HandoffProblem {
@@ -228,6 +233,26 @@ export function handoffProblems(config: GroupHandoffConfig | null | undefined): 
     if (!aliases.has(rule.target)) problems.push({ code: "ruleTarget", n });
     if (rule.decisionTypes.length === 0) problems.push({ code: "ruleTypes", n });
     if (!rule.subjectTemplate.trim()) problems.push({ code: "ruleSubject", n });
+    if (
+      rule.topN != null &&
+      (!Number.isInteger(rule.topN) || rule.topN < 1 || rule.topN > HANDOFF_MAX_TOP_N ||
+        !rule.decisionTypes.includes("VOTE") ||
+        !candidateInSubject(rule.subjectTemplate))
+    ) {
+      problems.push({ code: "ruleTopN", n });
+    }
   });
   return problems;
+}
+
+/**
+ * Mirrors HandoffConfigValidator: the receiving team dedupes open tasks by
+ * subject, so a ranked rule's subject must carry {decision.candidate} early
+ * enough to survive the 200-character cut.
+ */
+export const HANDOFF_MAX_CANDIDATE_OFFSET = 100;
+
+function candidateInSubject(subject: string): boolean {
+  const offset = subject.indexOf("{decision.candidate}");
+  return offset >= 0 && offset <= HANDOFF_MAX_CANDIDATE_OFFSET;
 }

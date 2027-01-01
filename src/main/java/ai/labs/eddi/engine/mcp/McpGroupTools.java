@@ -542,6 +542,12 @@ public class McpGroupTools {
             return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return errorJson("Access denied: you cannot start a conversation as another user");
+        } catch (IGroupConversationService.DiscussionRefusedException e) {
+            // REST's 409: the engine's own refusal text, with the discussion it stored as
+            // FAILED.
+            LOGGER.infof("discuss_with_group refused for group %s: %s", LogSanitizer.sanitize(groupId), LogSanitizer.sanitize(e.getMessage()));
+            return errorJson(e.callerMessage(), "CONFLICT",
+                    e.getGroupConversationId() == null ? null : Map.of("groupConversationId", e.getGroupConversationId()));
         } catch (IGroupConversationService.GroupAttachmentRejectedException e) {
             // The texts REST answers with: the scope, never the store's message.
             LOGGER.infof("discuss_with_group rejected (attachment %s quota) for group %s", e.getScope(), LogSanitizer.sanitize(groupId));
@@ -718,6 +724,8 @@ public class McpGroupTools {
             return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return accessDenied("followup_with_member", groupConversationId);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return errorJson(IGroupConversationService.GroupEmailGateLostException.MESSAGE, "EMAIL_GATE_LOST", null);
         } catch (Exception e) {
             // Curated payload — never echo the raw exception text to MCP callers
             // (info exposure). Full detail (with stack trace) goes to the server log.
@@ -761,6 +769,15 @@ public class McpGroupTools {
             return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return accessDenied("continue_group_discussion", groupConversationId);
+        } catch (IGroupConversationService.DiscussionRefusedException e) {
+            // The same refusal discuss_with_group reports: a continuation re-runs the
+            // PLAN phase, which can refuse on the cumulative cost.
+            LOGGER.infof("continue_group_discussion refused for %s: %s", LogSanitizer.sanitize(groupConversationId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return errorJson(e.callerMessage(), "CONFLICT",
+                    e.getGroupConversationId() == null ? null : Map.of("groupConversationId", e.getGroupConversationId()));
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return errorJson(IGroupConversationService.GroupEmailGateLostException.MESSAGE, "EMAIL_GATE_LOST", null);
         } catch (Exception e) {
             LOGGER.error("continue_group_discussion failed", e);
             return errorJson("Failed to continue group discussion", "INTERNAL", null);

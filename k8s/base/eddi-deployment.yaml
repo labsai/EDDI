@@ -55,7 +55,7 @@ spec:
         fsGroup: 185
         seccompProfile:
           type: RuntimeDefault
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 35
       volumes:
         # Secrets are mounted as files instead of being injected as env vars:
         # environ is world-readable via /proc/<pid>/environ for anything sharing

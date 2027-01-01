@@ -270,15 +270,18 @@ export function ProfileDialog({
   }, [open, refetch, queryClient, agentId]);
   return (
     <AccessibleDialog open={open} onClose={onClose} title={t("health.profile.title", "Health profile")} maxWidth="max-w-2xl" testId="health-profile-dialog">
-      {/* The draft starts from the profile as the server has it now: a reopened dialog
-          waits for its refetch, so a save cannot overwrite a newer profile with a cached one.
-          A failed refetch keeps the cached profile in `data`, so the editor needs the latest
-          fetch to have succeeded, not merely some data to show. */}
-      {opened === null && profile.isFetching && <Skeleton className="h-40 w-full" />}
-      {opened === null && profile.isError && !profile.isFetching && (
-        <p className="text-sm text-destructive" role="alert" data-testid="health-profile-load-error">{getErrorMessage(profile.error)}</p>
-      )}
-      {opened !== null && <ProfileForm agentId={agentId} initial={opened} info={info} onDone={onClose} />}
+      {/* The dialog body has no padding of its own: without this the content ran flush to the edges. */}
+      <div className="p-5">
+        {/* The draft starts from the profile as the server has it now: a reopened dialog
+            waits for its refetch, so a save cannot overwrite a newer profile with a cached one.
+            A failed refetch keeps the cached profile in `data`, so the editor needs the latest
+            fetch to have succeeded, not merely some data to show. */}
+        {opened === null && profile.isFetching && <Skeleton className="h-40 w-full" />}
+        {opened === null && profile.isError && !profile.isFetching && (
+          <p className="text-sm text-destructive" role="alert" data-testid="health-profile-load-error">{getErrorMessage(profile.error)}</p>
+        )}
+        {opened !== null && <ProfileForm agentId={agentId} initial={opened} info={info} onDone={onClose} />}
+      </div>
     </AccessibleDialog>
   );
 }

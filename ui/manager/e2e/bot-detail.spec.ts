@@ -37,6 +37,7 @@ test.describe("Agent Detail", () => {
   test("shows Agent-to-Agent section", async ({ page }) => {
     // Use heading text to avoid matching sidebar "Workflows" link
     await expect(page.locator("main").getByText("Workflows").first()).toBeVisible();
+    await page.getByRole("tab", { name: /^Publishing/ }).click();
     await expect(page.getByText(/Agent-to-Agent/i)).toBeVisible();
   });
 
@@ -46,6 +47,7 @@ test.describe("Agent Detail", () => {
   });
 
   test("shows raw configuration accordion", async ({ page }) => {
+    await page.getByRole("tab", { name: /^Advanced/ }).click();
     await expect(page.getByText(/raw configuration/i)).toBeVisible();
   });
 

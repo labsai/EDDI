@@ -209,7 +209,7 @@ final class GuardrailModelClient {
             // strict pricing mode: an unpriced guardrail call is "could not decide", so
             // failMode applies
             if (UnpricedCallPolicy.check(PriceOverride.of(price(context, PARAM_INPUT_PRICE), price(context, PARAM_OUTPUT_PRICE)), providerTag,
-                    LlmTask.resolveModelName(modelParameters, providerTag), null, false, "guardrail") != null) {
+                    LlmTask.resolveModelName(modelParameters, providerTag), null, context.spend().ceilingApplies(), "guardrail") != null) {
                 outcome = UnpricedCallPolicy.REASON;
                 throw new GuardrailUndecidedException(UnpricedCallPolicy.REASON, 0.0);
             }

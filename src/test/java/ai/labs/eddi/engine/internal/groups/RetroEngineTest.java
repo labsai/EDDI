@@ -151,6 +151,11 @@ class RetroEngineTest {
         }
 
         @Override
+        public List<UserMemoryEntry> pageOfDocumentCards(String afterEntryIdOrNull, int limit) {
+            return List.of();
+        }
+
+        @Override
         public List<UserMemoryEntry> getEntriesByCategory(String userId, String category) {
             return List.of();
         }

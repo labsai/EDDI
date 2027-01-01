@@ -29,7 +29,6 @@ import {
   useVerifyOperatorGate,
   useOperatorTrust,
   useOperatorUpgradeAssessment,
-  seedConfig,
   runPostActivationProbes,
   operatorKeys,
   useOperatorAgentPresence,
@@ -47,7 +46,12 @@ import { buildOperationIdIndex, reconstructEndpoint } from "@/lib/operator/recon
 import { findBlockedCalls } from "@/lib/operator/blocked-calls";
 import { RequestPreview } from "@/components/operator/request-preview";
 import { OperatorUpgradeNotice } from "@/components/operator/operator-upgrade";
-import { buildUpgradeRequest, type InstructionsChoice } from "@/lib/operator/operator-revision";
+import {
+  buildUpgradeRequest,
+  instructionsState,
+  seedConfig,
+  type InstructionsChoice,
+} from "@/lib/operator/operator-instructions";
 import { defaultOperatorPromptBody } from "@/lib/operator/system-prompt";
 import type { PendingToolCallView } from "@eddi/app-kit/lib/api/hitl";
 
@@ -114,13 +118,16 @@ export function OperatorPage() {
   const queryClient = useQueryClient();
   const status = useOperatorStatus(config);
   const gate = useVerifyOperatorGate(config);
-  // `platform.operator` is editor-writable: chat, history and the conversation
+  // The saved id is not taken on trust: chat, history and the conversation
   // restore stay off until the agent it names carries the operator marker and a
   // verified approval gate (see operator-trust.ts). Shares the gate query above.
   // Checked for a paused operator too: the paused view can redeploy, replace or
   // delete the agent, and none of that may happen to one that is not verified.
   const trust = useOperatorTrust(config, true, { includePaused: true });
   const trusted = trust.state === "trusted";
+  // Set up before the marker existed: not chatted with, but it may be replaced —
+  // which hands its grants to the new agent and retires it, like any upgrade.
+  const replaceable = trusted || trust.preMarker === true;
   const chat = useOperatorChat(config);
   const upgrade = useOperatorUpgradeAssessment(config);
   const presence = useOperatorAgentPresence(config);
@@ -275,7 +282,7 @@ export function OperatorPage() {
           // An agent the trust checks did not pass is left exactly as it is: it
           // may not be an operator at all, and the replacement must not become
           // the way to delete it. The outcome's supersededWarning says so.
-          retirePredecessor: trusted,
+          retirePredecessor: replaceable,
         },
         {
           onSuccess: (outcome) => {
@@ -373,7 +380,7 @@ export function OperatorPage() {
       );
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activate, chat.reset, t, keptAgent],
+    [activate, chat.reset, t, keptAgent, replaceable],
   );
 
   /**
@@ -543,9 +550,18 @@ export function OperatorPage() {
               {t("operator.paused.action", "Turn back on")}
             </Button>
           )}
-          <Button variant="outline" onClick={() => setShowActivation(true)}>
-            {t("operator.status.reconfigure", "Reconfigure")}
-          </Button>
+          {/* The one-click upgrade is only assessed for a live operator, so the
+              panel above, which asks for an upgrade, gets its action here: the
+              same form, which keeps the settings and replaces the agent. */}
+          {trust.preMarker ? (
+            <Button onClick={() => setShowActivation(true)} data-testid="operator-paused-upgrade">
+              {t("operator.upgrade.hintAction", "Upgrade")}
+            </Button>
+          ) : (
+            <Button variant="outline" onClick={() => setShowActivation(true)}>
+              {t("operator.status.reconfigure", "Reconfigure")}
+            </Button>
+          )}
           <Button
             variant="ghost"
             onClick={() => setConfirmPausedReset(true)}
@@ -630,17 +646,19 @@ export function OperatorPage() {
 
       {/* No upgrade of an unverified agent: the upgrade is a replacement that
           would carry its stored instructions over and retire it. Reconfigure in
-          the status panel is the way forward, and it leaves the agent in place. */}
-      {trusted && upgrade?.needed && (
+          the status panel is the way forward, and it leaves the agent in place.
+          The exception is an operator from before the marker (`preMarker`). */}
+      {replaceable && config && upgrade?.needed && (
         <OperatorUpgradeNotice
           assessment={upgrade}
+          instructions={instructionsState(config)}
           onUpgrade={handleUpgrade}
           onOpenForm={() => setShowActivation(true)}
           busy={activate.isPending}
           stageLabel={activate.isPending ? t(`operator.stage.${stage}`) : undefined}
           error={upgradeError}
-          storedPromptBody={config?.promptBody}
-          defaultPromptBody={config ? defaultOperatorPromptBody(config.scope) : undefined}
+          storedPromptBody={config.promptBody}
+          defaultPromptBody={defaultOperatorPromptBody(config.scope)}
         />
       )}
 
@@ -845,6 +863,7 @@ export function OperatorPage() {
           recheckPending={canary.isPending}
           busy={deactivate.isPending || reset.isPending || unregister.isPending}
           verified={trusted}
+          preMarker={trust.preMarker === true}
         />
       </div>
     </div>

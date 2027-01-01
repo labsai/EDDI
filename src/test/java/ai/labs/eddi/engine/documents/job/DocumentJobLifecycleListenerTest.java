@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,7 +44,7 @@ class DocumentJobLifecycleListenerTest {
     }
 
     @Test
-    @DisplayName("a deleted root takes its jobs with it; a running one stops at its next heartbeat")
+    @DisplayName("a deleted root's jobs are cancelled, a running one at its next heartbeat; their records stay for the index cleanup")
     void rootDeleted() {
         DocumentJob running = job("conv-1", "root-1");
         DocumentJob claimed = store.claim(running.id(), "node", Instant.now()).orElseThrow();
@@ -51,9 +52,9 @@ class DocumentJobLifecycleListenerTest {
         DocumentJob other = job("conv-1", "root-2");
 
         listener.onRootDeleted(new AttachmentRootDeleted("root-1", OwnerScope.CONVERSATION, "conv-1", "u"));
-        assertTrue(store.findByRoot("root-1", 10).isEmpty());
+        assertEquals(List.of(State.CANCELLED, State.CANCELLED), store.findByRoot("root-1", 10).stream().map(DocumentJob::state).toList());
         assertFalse(store.heartbeat(running.id(), "node", claimed.claims(), Progress.NONE, Instant.now()));
-        assertTrue(store.read(other.id()).isPresent());
+        assertEquals(State.QUEUED, store.read(other.id()).orElseThrow().state());
     }
 
     @Test

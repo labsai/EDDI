@@ -93,6 +93,9 @@ updates:
   # updated when a human remembers, while the published image's own base is
   # watched twice over (above, and weekly by base-image-check.yml).
   #
+  # Keycloak alone has a watcher: keycloak-release-check.yml opens an issue when a
+  # newer release than the pinned one exists.
+  #
   # Closing it means either a `docker-compose` ecosystem entry or teaching
   # base-image-check.yml's skopeo digest comparison to iterate the `image:`
   # lines in docker-compose*.yml. Left open deliberately rather than guessed at:
