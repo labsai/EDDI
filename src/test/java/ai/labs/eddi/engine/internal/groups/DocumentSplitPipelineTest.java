@@ -69,7 +69,7 @@ class DocumentSplitPipelineTest {
                 Executors.newVirtualThreadPerTaskExecutor(), new CallerIdentityContext(null, null), new ConcurrentHashMap<>(), 180, 5);
         engine.setTaskAttachmentResolver(new TaskAttachmentResolver(() -> service, () -> 5));
         engine.setDocumentSplitSource(new DocumentSplitSource(() -> service, DocumentSettings::none, StructureAvailability.inline(() -> service),
-                null, null, templates));
+                null, null, null, templates));
 
         var config = new AgentGroupConfiguration();
         config.setMembers(members);
@@ -121,7 +121,7 @@ class DocumentSplitPipelineTest {
     void handedDownPartIsNotSplit() throws Exception {
         var store = new InMemoryAttachmentStore().put(PDF, "report.pdf", "application/pdf", CHAPTERS, GC);
         var service = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
-        var source = new DocumentSplitSource(() -> service, DocumentSettings::none, StructureAvailability.inline(() -> service), null, null,
+        var source = new DocumentSplitSource(() -> service, DocumentSettings::none, StructureAvailability.inline(() -> service), null, null, null,
                 new TemplatingEngine(Engine.builder().addDefaults().build()));
         var config = new AgentGroupConfiguration();
         config.setMembers(List.of(new GroupMember("a", "A", 1, null)));

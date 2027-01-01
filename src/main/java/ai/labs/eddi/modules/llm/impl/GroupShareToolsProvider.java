@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.groups.AttachmentConfigValidator;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.AttachmentConfig;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.SharePolicy;
@@ -16,6 +17,7 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.GroupShareTool;
@@ -24,8 +26,6 @@ import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import org.jboss.logging.Logger;
 
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -148,38 +148,12 @@ class GroupShareToolsProvider implements ToolSourceProvider {
                 ReadTime.of(memory));
         // The HUMAN rule must see every person the files can reach, so the roster
         // includes those of nested groups; one that cannot be read withholds the tool.
-        List<AgentGroupConfiguration.GroupMember> roster = new ArrayList<>();
-        if (!collectRoster(group, groupId, roster, new HashSet<>(), 0)) {
+        List<GroupMember> roster = DiscussionPeople.roster(group, groupId, this::resolveGroup);
+        if (roster == null) {
             return null;
         }
         return new GroupShareTool(memory, shareService, attachmentStore, policy, liveDiscussionRegistry, groupConversationId, roster,
                 maxShared);
-    }
-
-    private static final int MAX_NESTING = 8;
-
-    /**
-     * Adds the members of {@code group} and of its nested groups; false if one is
-     * unreadable.
-     */
-    private boolean collectRoster(AgentGroupConfiguration group, String groupId, List<AgentGroupConfiguration.GroupMember> out,
-                                  Set<String> seen, int depth) {
-        if (group == null || depth > MAX_NESTING || !seen.add(groupId)) {
-            return group != null && depth <= MAX_NESTING;
-        }
-        if (group.getMembers() == null) {
-            return true;
-        }
-        for (AgentGroupConfiguration.GroupMember member : group.getMembers()) {
-            out.add(member);
-            if (member.memberType() == AgentGroupConfiguration.MemberType.GROUP) {
-                AgentGroupConfiguration nested = resolveGroup(member.agentId());
-                if (!collectRoster(nested, member.agentId(), out, seen, depth + 1)) {
-                    return false;
-                }
-            }
-        }
-        return true;
     }
 
     /**

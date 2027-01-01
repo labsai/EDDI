@@ -9,11 +9,17 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -48,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * WP-7.5: when {@code delegate_to_group} is assembled (I8), what its
@@ -64,6 +71,7 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
 
     private ConversationMemory memory;
     private InMemoryAttachmentStore store;
+    private final IAgentGroupStore groups = mock(IAgentGroupStore.class);
     private int maxDepth;
 
     private final GroupDiscussionLauncher launcher = new GroupDiscussionLauncher() {
@@ -92,7 +100,7 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
                 5);
         var provider = new DynamicAgentToolsProvider(mock(AgentSetupService.class), mock(CapabilityRegistryService.class),
                 mock(IConversationService.class), mock(IAgentFactory.class), mock(IAgentStore.class), mock(IDeploymentStore.class),
-                new LiveDiscussionRegistry(), mock(IAgentGroupStore.class), null, sharing);
+                new LiveDiscussionRegistry(), groups, null, sharing);
         return withLauncher ? provider.withGroupLauncher(launcher) : provider;
     }
 
@@ -253,5 +261,33 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
         config.setDelegationTimeoutSeconds(30);
         assertEquals(30_000, DynamicAgentToolsProvider.groupWaitMillis(config, 120_000));
         assertEquals(2_000, DynamicAgentToolsProvider.groupWaitMillis(config, 4_000));
+    }
+
+    private void storedGroup(String id, GroupMember... members) throws Exception {
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of(members));
+        var resourceId = mock(IResourceId.class);
+        when(resourceId.getVersion()).thenReturn(1);
+        when(groups.getCurrentResourceId(id)).thenReturn(resourceId);
+        when(groups.read(id, 1)).thenReturn(config);
+    }
+
+    @Test
+    @DisplayName("the assembled tool reads the target group, nested ones included, and keeps a library file from its outsider")
+    void libraryFileChecksTheTargetsPeople() throws Exception {
+        storedGroup(GROUP, new GroupMember("sub-1", "Sub", 1, null, MemberType.GROUP));
+        storedGroup("sub-1", new GroupMember("user-9", "Pat", 1, null, MemberType.HUMAN));
+        store.owner(REPORT, new OwnerRef(OwnerScope.USER, "space-1", "user-1"));
+        governedBy(policy(List.of(GROUP)), "0");
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        var tool = (DelegateToGroupAndFilesTool) assemble(provider(true), WHITELIST, delegation()).get(0);
+
+        String refused = tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
+        assertTrue(refused.contains("a person who is not this file's owner"), refused);
+
+        storedGroup("sub-1", new GroupMember("user-1", "Owner", 1, null, MemberType.HUMAN));
+        String handed = tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
+        assertTrue(!handed.contains("Not handed on"), handed);
     }
 }

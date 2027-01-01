@@ -16,10 +16,11 @@ import ai.labs.eddi.engine.api.IGroupConversationService.DiscussionRefusedExcept
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
-import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.SelectorException;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople.GroupLookup;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople.Ruling;
 import ai.labs.eddi.engine.internal.groups.DocumentSplitEstimator.Estimate;
 import ai.labs.eddi.engine.internal.groups.DocumentSplitEstimator.MemberPriceLookup;
 import ai.labs.eddi.engine.internal.groups.DocumentSplitEstimator.UnitCall;
@@ -52,9 +53,9 @@ import java.util.function.Supplier;
  * a note, and the split contributes nothing (the group behaves as without
  * it).</li>
  * <li>A file owned by a personal or team library is refused when the group has
- * a HUMAN member outside its owner: a USER file's HUMAN members must be its
- * owner; a TEAM file refuses any HUMAN member until team membership can be
- * verified (fail closed).</li>
+ * a HUMAN member outside its owner ({@link DiscussionPeople}): a USER file's
+ * HUMAN members must be its owner; a TEAM file refuses any HUMAN member until
+ * team membership can be verified (fail closed).</li>
  * <li>The manifest under the group's split ({@link StructureAvailability}); its
  * leaf chapters are fitted to the team ({@link DocumentSplitPlanner}).</li>
  * <li>Each task's description is the author's {@code perUnitInstruction}
@@ -139,6 +140,7 @@ public class DocumentSplitSource {
     private final Supplier<DocumentSettings> settings;
     private final StructureAvailability availability;
     private final OwnerLookup owners;
+    private final GroupLookup nestedGroups;
     private final MemberPriceLookup prices;
     private final ITemplatingEngine templatingEngine;
 
@@ -153,17 +155,22 @@ public class DocumentSplitSource {
      *            where manifests come from
      * @param owners
      *            who owns a file; {@code null} treats every owner as unknown
+     * @param nestedGroups
+     *            reads a nested group, for its HUMAN members; {@code null} reads
+     *            none
      * @param prices
      *            the members' model prices; {@code null} knows none
      * @param templatingEngine
      *            the runtime template engine the instruction is rendered on
      */
     public DocumentSplitSource(Supplier<DocumentStructureService> structure, Supplier<DocumentSettings> settings,
-            StructureAvailability availability, OwnerLookup owners, MemberPriceLookup prices, ITemplatingEngine templatingEngine) {
+            StructureAvailability availability, OwnerLookup owners, GroupLookup nestedGroups, MemberPriceLookup prices,
+            ITemplatingEngine templatingEngine) {
         this.structure = Objects.requireNonNull(structure, "structure");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.availability = Objects.requireNonNull(availability, "availability");
         this.owners = owners;
+        this.nestedGroups = nestedGroups;
         this.prices = prices != null ? prices : MemberPriceLookup.NONE;
         this.templatingEngine = templatingEngine;
     }
@@ -347,35 +354,26 @@ public class DocumentSplitSource {
      */
     private void refuseHumanOutsideOwner(GroupConversation gc, AgentGroupConfiguration config, Attachment file)
             throws GroupDiscussionException {
-        List<GroupMember> humans = config.getMembers() == null
-                ? List.of()
-                : config.getMembers().stream().filter(GroupHumanTasks::isHuman).toList();
-        if (humans.isEmpty()) {
-            return;
-        }
-        OwnerRef owner;
-        try {
-            owner = owners != null ? owners.ownerOf(file.getStorageRef(), gc.getId()) : null;
-        } catch (AttachmentStoreException | RuntimeException e) {
-            owner = null;
-        }
-        if (owner == null || owner.scope() == null) {
-            // Fail closed: without knowing the owner, a person cannot be shown to be it.
-            throw new GroupDiscussionException(
-                    "Document split refused: the owner of the document could not be determined, and the group has HUMAN members");
-        }
-        if (owner.scope() == OwnerScope.CONVERSATION) {
-            return;
-        }
-        for (GroupMember human : humans) {
-            boolean isOwner = owner.scope() == OwnerScope.USER && human.agentId() != null && human.agentId().equals(owner.ownerUserId());
-            if (!isOwner) {
-                String who = human.displayName() != null ? human.displayName() : "a HUMAN member";
-                throw new GroupDiscussionException(owner.scope() == OwnerScope.USER
-                        ? "Document split refused: the document is in a personal library, and HUMAN member '" + who + "' is not its owner"
-                        : "Document split refused: the document is in a team library, and team membership of HUMAN member '" + who
-                                + "' cannot be verified in this version");
+        Ruling ruling = DiscussionPeople.of(config, gc.getGroupId(), nestedGroups).with(gc)
+                .mayReceiveLibraryFile(() -> owners != null ? owners.ownerOf(file.getStorageRef(), gc.getId()) : null);
+        String who = ruling.person() != null && ruling.person().displayName() != null
+                ? "HUMAN member '" + ruling.person().displayName() + "'"
+                : "a HUMAN member";
+        switch (ruling.verdict()) {
+            case ALLOWED -> {
+                // Nobody outside its owner.
             }
+            case PEOPLE_UNKNOWN -> throw new GroupDiscussionException(
+                    "Document split refused: the document is in a library or its owner could not be determined, and a nested group could not be "
+                            + "read to see whether it has HUMAN members");
+            // Fail closed: without knowing the owner, a person cannot be shown to be it.
+            case OWNER_UNKNOWN -> throw new GroupDiscussionException(
+                    "Document split refused: the owner of the document could not be determined, and the group has HUMAN members");
+            case TEAM_FILE -> throw new GroupDiscussionException(
+                    "Document split refused: the document is in a team library, and team membership of " + who
+                            + " cannot be verified in this version");
+            case NOT_THE_OWNER -> throw new GroupDiscussionException(
+                    "Document split refused: the document is in a personal library, and " + who + " is not its owner");
         }
     }
 

@@ -94,6 +94,7 @@ class TaskForceEngineDocumentSplitTest {
     private final ITemplatingEngine templates = new TemplatingEngine(Engine.builder().addDefaults().build());
     private MemberTurnExecutor memberTurnExecutor;
     private TaskAttachmentResolver resolver;
+    private final Map<String, AgentGroupConfiguration> nested = new HashMap<>();
     private final AtomicReference<SplitConfig> manifestSplit = new AtomicReference<>();
 
     private TaskForceEngine engine(DocumentSplitSource source) {
@@ -124,7 +125,7 @@ class TaskForceEngineDocumentSplitTest {
             return new DocumentManifest(PDF_REF, "sha", chapters.isEmpty() ? 0 : chapters.getLast().lastPage(), SplitStrategy.OUTLINE, chapters,
                     List.of(), List.of());
         };
-        return new DocumentSplitSource(() -> null, DocumentSettings::none, availability, owners, prices, templates);
+        return new DocumentSplitSource(() -> null, DocumentSettings::none, availability, owners, nested::get, prices, templates);
     }
 
     private DocumentSplitSource source(List<DocumentUnit> chapters) {
@@ -340,7 +341,7 @@ class TaskForceEngineDocumentSplitTest {
             StructureAvailability failing = (ref, conv, split, wait) -> {
                 throw new SelectorException(SelectorException.Reason.UNREADABLE, "the PDF is encrypted");
             };
-            var source = new DocumentSplitSource(() -> null, DocumentSettings::none, failing, null, null, templates);
+            var source = new DocumentSplitSource(() -> null, DocumentSettings::none, failing, null, null, null, templates);
             var engine = engine(source);
             var gc = discussion(pdf());
 
@@ -518,6 +519,50 @@ class TaskForceEngineDocumentSplitTest {
                 throw new AttachmentStoreException("down");
             }, MemberPriceLookup.NONE));
             assertThrows(GroupDiscussionException.class, () -> plan(engine, discussion(pdf()), group(enabled(), human("alice"))));
+        }
+
+        private static GroupMember subGroup(String id) {
+            return new GroupMember(id, "Sub", 8, null, MemberType.GROUP);
+        }
+
+        private static AgentGroupConfiguration groupOf(GroupMember... members) {
+            var config = new AgentGroupConfiguration();
+            config.setMembers(List.of(members));
+            return config;
+        }
+
+        @Test
+        @DisplayName("a HUMAN member of a nested group, at any depth, counts as one of the group")
+        void nestedHuman_counts() throws Exception {
+            nested.put("sub-1", groupOf(subGroup("sub-2")));
+            nested.put("sub-2", groupOf(human("bob")));
+
+            var e = assertThrows(GroupDiscussionException.class, () -> run(new OwnerRef(OwnerScope.USER, "space-1", "alice"), subGroup("sub-1")));
+            assertTrue(e.getMessage().contains("'Person bob' is not its owner"), e.getMessage());
+            run(new OwnerRef(OwnerScope.USER, "space-1", "bob"), subGroup("sub-1"));
+            run(new OwnerRef(OwnerScope.CONVERSATION, GC_ID, null), subGroup("sub-1"));
+        }
+
+        @Test
+        @DisplayName("a nested group that cannot be read: a library file is refused, the discussion's own file is not")
+        void unreadableNestedGroup_failsClosed() throws Exception {
+            var e = assertThrows(GroupDiscussionException.class, () -> run(new OwnerRef(OwnerScope.USER, "space-1", "alice"), subGroup("gone")));
+            assertTrue(e.getMessage().contains("nested group could not be read"), e.getMessage());
+            run(new OwnerRef(OwnerScope.CONVERSATION, GC_ID, null), subGroup("gone"));
+        }
+
+        @Test
+        @DisplayName("a person the discussion recorded still counts after they were taken out of the group; the refusal names no id")
+        void recordedHuman_counts() {
+            var engine = engine(source(DocumentSplitPlannerTest.chapters(2, 1, 10), (ref, conv) -> new OwnerRef(OwnerScope.USER, "space-1", "alice"),
+                    MemberPriceLookup.NONE));
+            var gc = discussion(pdf());
+            gc.startHumanMemberRecord();
+            gc.recordHumanMember("bob");
+
+            var e = assertThrows(GroupDiscussionException.class, () -> plan(engine, gc, group(enabled())));
+            assertTrue(e.getMessage().contains("a HUMAN member is not its owner"), e.getMessage());
+            assertFalse(e.getMessage().contains("bob"), e.getMessage());
         }
 
         @Test

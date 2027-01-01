@@ -5,6 +5,8 @@
 package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDepthExceededException;
@@ -12,10 +14,13 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventLis
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.attachments.ShareResult;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -476,7 +481,7 @@ class DelegateToGroupToolTest {
         doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(slice), any());
 
         for (String name : List.of("report.pdf", "notes.txt")) {
-            ShareResult vetted = binding.vetForGroup(List.of(name));
+            ShareResult vetted = binding.vetForGroup(List.of(name), DiscussionPeople.unknown());
             assertTrue(vetted.shared().isEmpty());
             assertEquals(AttachmentShareBinding.WITHHELD_UNKNOWN, vetted.refused().getFirst().reason());
         }
@@ -485,8 +490,8 @@ class DelegateToGroupToolTest {
         assertTrue(result.contains(AttachmentShareBinding.WITHHELD_UNKNOWN), result);
 
         doReturn(REPORT).when(store).rootOf(eq(slice), any());
-        assertEquals("not found", binding.vetForGroup(List.of("report.pdf")).refused().getFirst().reason());
-        assertEquals(1, binding.vetForGroup(List.of("notes.txt")).shared().size());
+        assertEquals("not found", binding.vetForGroup(List.of("report.pdf"), DiscussionPeople.unknown()).refused().getFirst().reason());
+        assertEquals(1, binding.vetForGroup(List.of("notes.txt"), DiscussionPeople.unknown()).shared().size());
     }
 
     @Test
@@ -510,5 +515,52 @@ class DelegateToGroupToolTest {
 
         assertTrue(result.contains("Files not handed on: file sharing is not available"), result);
         assertTrue(launcher.attachments.isEmpty());
+    }
+
+    private String delegateOwnedBy(OwnerRef owner, DiscussionPeople people) {
+        launcher.attachments = null;
+        var store = new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE).owner(REPORT, owner);
+        var binding = new AttachmentShareBinding(memoryWithReport(), new AttachmentShareService(store, null, null), store, policy(5, 3, 0));
+        return tool((id, user) -> true, 0, binding).withPeople(id -> {
+            assertEquals(GROUP, id);
+            return people;
+        }).delegate(GROUP, "x", List.of("report.pdf"));
+    }
+
+    private static DiscussionPeople groupWith(String principalId) {
+        return DiscussionPeople.among(List.of(new GroupMember(principalId, "Pat", 1, null, MemberType.HUMAN)));
+    }
+
+    @Test
+    @DisplayName("a library file is not handed to a group with a HUMAN member who is not its owner, and the model is told why")
+    void libraryFileWithOutsiderRefused() {
+        String result = delegateOwnedBy(new OwnerRef(OwnerScope.USER, "space-1", USER), groupWith("user-9"));
+
+        assertTrue(launcher.attachments.isEmpty(), launcher.attachments.toString());
+        assertTrue(result.contains("report.pdf (the discussion includes a person who is not this file's owner)"), result);
+        assertFalse(result.contains("user-9"), result);
+    }
+
+    @Test
+    @DisplayName("a team file is refused with any HUMAN member; so is a file whose owner is unknown, or a group nobody can read")
+    void teamFileUnknownOwnerAndUnknownGroupRefused() {
+        assertTrue(delegateOwnedBy(new OwnerRef(OwnerScope.TEAM, "team-1", USER), groupWith(USER)).contains("this is a team file"));
+        assertTrue(launcher.attachments.isEmpty());
+        assertTrue(delegateOwnedBy(new OwnerRef(null, null, null), groupWith(USER)).contains("the owner of this file cannot be determined"));
+        assertTrue(launcher.attachments.isEmpty());
+        assertTrue(delegateOwnedBy(new OwnerRef(OwnerScope.USER, "space-1", USER), DiscussionPeople.unknown())
+                .contains("the people in this group cannot be determined"));
+        assertTrue(launcher.attachments.isEmpty());
+    }
+
+    @Test
+    @DisplayName("handed on: a library file whose owner is the only person, one for a group without people, and a conversation's own file")
+    void allowedLibraryAndConversationFiles() {
+        delegateOwnedBy(new OwnerRef(OwnerScope.USER, "space-1", USER), groupWith(USER));
+        assertEquals(1, launcher.attachments.size());
+        delegateOwnedBy(new OwnerRef(OwnerScope.TEAM, "team-1", USER), DiscussionPeople.among(List.of()));
+        assertEquals(1, launcher.attachments.size());
+        delegateOwnedBy(new OwnerRef(OwnerScope.CONVERSATION, SOURCE, USER), groupWith("user-9"));
+        assertEquals(1, launcher.attachments.size());
     }
 }

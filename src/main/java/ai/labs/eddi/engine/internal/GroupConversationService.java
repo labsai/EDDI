@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.NodeIdentity;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.configs.agents.AgentSigningService;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -674,7 +675,7 @@ public class GroupConversationService implements IGroupConversationService, User
                 StructureAvailability.inline(
                         () -> documentStructureService != null && documentStructureService.isResolvable() ? documentStructureService.get() : null),
                 (storageRef, conversationId) -> attachmentStore != null ? attachmentStore.ownerOf(storageRef, conversationId) : null,
-                this::memberModelPrice, templatingEngine));
+                DiscussionPeople.lookup(groupStore), this::memberModelPrice, templatingEngine));
         // WP 3.3: the SUMMARY cache of chapter results, on the document's root.
         this.taskForceEngine.setSummaryCache(new ChapterSummaryCache(() -> attachmentStore, this::memberProducer));
         // Constructed last, same reasoning as memberTurnExecutor above: needs `this`

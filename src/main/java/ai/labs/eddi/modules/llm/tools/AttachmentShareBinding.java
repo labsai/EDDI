@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.AttachmentShareService.Refusal;
 import ai.labs.eddi.engine.attachments.ConversationListing;
@@ -13,6 +14,7 @@ import ai.labs.eddi.engine.attachments.ShareParties;
 import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.attachments.ShareReason;
 import ai.labs.eddi.engine.attachments.ShareResult;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
@@ -201,13 +203,17 @@ public final class AttachmentShareBinding {
      * ({@code delegate_to_group}): resolves the named files of the calling
      * conversation against its listing and applies every rule of {@link #shareTo}
      * except the grant — the discussion does not exist yet, and its start grants
-     * what it receives. The model only ever names files; the references returned
-     * here are built by server code from the listing (I1).
+     * what it receives. A library file is refused when the group has a HUMAN member
+     * who is not its owner ({@link DiscussionPeople}). The model only ever names
+     * files; the references returned here are built by server code from the listing
+     * (I1).
      *
+     * @param people
+     *            the people of the group
      * @return the files that may go to the discussion (parts resolved to pages) and
      *         the ones refused, in text the model may read
      */
-    public ShareResult vetForGroup(List<String> names) {
+    public ShareResult vetForGroup(List<String> names, DiscussionPeople people) {
         List<String> requested = names == null
                 ? List.of()
                 : names.stream().filter(n -> n != null && !n.isBlank()).toList();
@@ -221,8 +227,17 @@ public final class AttachmentShareBinding {
         String source = memory.getConversationId();
         ConversationListing listing = AttachmentListings.current(memory, store, withheld.refs());
         Resolution resolution = service.resolveNames(listing, requested);
-        ShareResult vetted = service.vet(source, listing, resolution.selectors(), ShareReason.GROUP_DELEGATION, policy);
         List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
+        List<AttachmentSelector> allowed = new ArrayList<>();
+        for (ConversationListing.Entry entry : resolution.resolved()) {
+            String refusal = people.mayReceiveLibraryFile(() -> store.ownerOf(entry.rootRef(), source)).verdict().text();
+            if (refusal != null) {
+                refused.add(new ShareResult.Refused(entry.displayName(), refusal));
+            } else {
+                allowed.add(entry.selector());
+            }
+        }
+        ShareResult vetted = service.vet(source, listing, allowed, ShareReason.GROUP_DELEGATION, policy);
         refused.addAll(vetted.refused());
         return new ShareResult(vetted.shared(), refused);
     }

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.a2a.A2AConversations;
 import java.util.function.BooleanSupplier;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
@@ -39,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -73,6 +75,7 @@ public class DelegateToGroupTool {
 
     private final GroupDiscussionLauncher launcher;
     private volatile BooleanSupplier peerOrigin = () -> false;
+    private volatile Function<String, DiscussionPeople> people = groupId -> DiscussionPeople.unknown();
     private final String userId;
     private final String sourceConversationId;
     private final DynamicAgentConfig config;
@@ -129,6 +132,15 @@ public class DelegateToGroupTool {
      */
     public DelegateToGroupTool markPeerOrigin(BooleanSupplier peerOrigin) {
         this.peerOrigin = peerOrigin;
+        return this;
+    }
+
+    /**
+     * Who is in a group, asked before a file is handed to it. Without it no library
+     * file is handed on.
+     */
+    public DelegateToGroupTool withPeople(Function<String, DiscussionPeople> people) {
+        this.people = people;
         return this;
     }
 
@@ -207,7 +219,7 @@ public class DelegateToGroupTool {
 
         // --- Files: vetted against this conversation's listing; names only (I1) ---
         StringBuilder filesNote = new StringBuilder();
-        List<ShareResult.Shared> vetted = vetFiles(attachments, filesNote);
+        List<ShareResult.Shared> vetted = vetFiles(target, attachments, filesNote);
         List<Attachment> handed = new ArrayList<>(vetted.size());
         for (ShareResult.Shared shared : vetted) {
             AttachmentSelector selector = shared.selector();
@@ -262,7 +274,7 @@ public class DelegateToGroupTool {
         return filesNote.isEmpty() ? result : filesNote + result;
     }
 
-    private List<ShareResult.Shared> vetFiles(List<String> attachments, StringBuilder filesNote) {
+    private List<ShareResult.Shared> vetFiles(String groupId, List<String> attachments, StringBuilder filesNote) {
         if (attachments == null || attachments.stream().allMatch(a -> a == null || a.isBlank())) {
             return List.of();
         }
@@ -270,7 +282,7 @@ public class DelegateToGroupTool {
             filesNote.append("⚠️ Files not handed on: ").append(Refusal.UNAVAILABLE.text()).append(".\n");
             return List.of();
         }
-        ShareResult vetted = shareBinding.vetForGroup(attachments);
+        ShareResult vetted = shareBinding.vetForGroup(attachments, people.apply(groupId));
         if (!vetted.refused().isEmpty()) {
             boolean capped = false;
             List<String> reasons = new ArrayList<>();
