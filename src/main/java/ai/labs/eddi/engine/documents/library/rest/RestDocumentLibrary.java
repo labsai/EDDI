@@ -50,6 +50,9 @@ import ai.labs.eddi.utils.PageBounds;
 import ai.labs.eddi.utils.UnicodeText;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.resteasy.reactive.server.Closer;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpMethod;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -148,6 +151,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     /** Closes what it is given when the request ends; {@code null} in tests. */
     @Inject
     Closer closer;
+
+    /** Tells a HEAD from a GET; {@code null} in tests: a GET. */
+    @Inject
+    Instance<CurrentVertxRequest> currentVertxRequest;
 
     @Inject
     public RestDocumentLibrary(Instance<IAttachmentStore> attachmentStore, DocumentLibraryService library, ConversationAccessGuard guard,
@@ -595,9 +602,9 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         if (closer != null) {
             closer.add(opened);
         }
-        // Recorded once there is something to send: an unsatisfiable range and a
-        // failed read deliver nothing.
-        if (downloadTeam != null) {
+        // Recorded once there is something to send: an unsatisfiable range, a failed
+        // read and a HEAD request deliver nothing.
+        if (downloadTeam != null && !isHead()) {
             library.audit().downloaded(actor(), Surface.REST, downloadTeam.spaceId(), entry.storageRef());
         }
         StreamingOutput body = out -> {
@@ -611,6 +618,15 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
                         "bytes " + requested.first() + "-" + requested.last() + "/" + size);
         return safe(builder, disposition).type(mediaTypeOf(entry.mimeType())).header("Content-Length", String.valueOf(length))
                 .header("Accept-Ranges", "bytes").build();
+    }
+
+    /** Whether the request is a HEAD, which the GET method answers too. */
+    private boolean isHead() {
+        if (currentVertxRequest == null || !currentVertxRequest.isResolvable()) {
+            return false;
+        }
+        RoutingContext current = currentVertxRequest.get().getCurrent();
+        return current != null && HttpMethod.HEAD.equals(current.request().method());
     }
 
     /**

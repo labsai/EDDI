@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.documents.library;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -172,8 +173,7 @@ public class DocumentLibraryReaper {
         try {
             Instant cutoff = now.minus(Duration.ofDays(settings.libraryRemovalGraceDays()));
             step(store, meterRegistry, "removed", offset -> store.removedBefore(cutoff, offset, BATCH), DocumentLibraryReaper::stillRemoved, purged,
-                    new Budget(MAX_BATCHES), deleted -> {
-                    });
+                    new Budget(MAX_BATCHES), this::purged);
         } catch (RuntimeException e) {
             LOGGER.warnf("Library purge step failed; retried at the next pass: %s", e.getClass().getSimpleName());
             purged.failed++;
@@ -193,6 +193,14 @@ public class DocumentLibraryReaper {
                     result.purged(), result.orphaned(), result.skipped(), result.failed());
         }
         return result;
+    }
+
+    /** Records the purge of a team document; a personal library has no audit. */
+    private void purged(LibraryEntry deleted) {
+        TeamLibraryReaper teams = deleted.scope() == OwnerScope.TEAM ? teams() : null;
+        if (teams != null) {
+            teams.purged(deleted);
+        }
     }
 
     /**

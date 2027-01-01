@@ -212,7 +212,9 @@ public class DocumentLibraryAudit {
         /** The person who added it was erased, under {@code delete}. */
         CONTRIBUTOR_ERASED,
         /** The team's space no longer exists, and the grace period is over. */
-        ORPHANED
+        ORPHANED,
+        /** It had been removed, and the grace period for restoring it is over. */
+        REMOVED
     }
 
     /** A team document was deleted by the system, not by its retention. */

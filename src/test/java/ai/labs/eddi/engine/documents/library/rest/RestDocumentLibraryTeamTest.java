@@ -14,6 +14,11 @@ import ai.labs.eddi.engine.documents.library.team.TeamLibraryLimits;
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.ext.web.RoutingContext;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,11 +57,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * {@code /documentlibrary} with {@code team=} (WP-5b.1): the team listing and
@@ -279,6 +286,30 @@ class RestDocumentLibraryTeamTest {
                     "TEAM_LIBRARY_MOVED", "TEAM_LIBRARY_SETTINGS_CHANGED"), actions);
             assertTrue(audit.getAllValues().stream().noneMatch(e -> String.valueOf(e.output()).contains("confidential")),
                     "no query text");
+        }
+
+        @Test
+        @DisplayName("a HEAD of the content delivers nothing, so it is not audited as a download; a GET is")
+        @SuppressWarnings("unchecked")
+        void headIsNoDownload() {
+            f.as("carol", "engineering", "sales");
+            HttpServerRequest request = mock(HttpServerRequest.class);
+            RoutingContext routing = mock(RoutingContext.class);
+            CurrentVertxRequest current = mock(CurrentVertxRequest.class);
+            Instance<CurrentVertxRequest> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(current);
+            when(current.getCurrent()).thenReturn(routing);
+            when(routing.request()).thenReturn(request);
+            f.rest.currentVertxRequest = instance;
+
+            when(request.method()).thenReturn(HttpMethod.HEAD);
+            assertEquals(200, f.rest.downloadDocument(ENG_DOC, null, "engineering").getStatus());
+            verify(f.ledger, never()).submit(any());
+
+            when(request.method()).thenReturn(HttpMethod.GET);
+            f.rest.downloadDocument(ENG_DOC, null, "engineering");
+            verify(f.ledger).submit(any());
         }
 
         @Test
