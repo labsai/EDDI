@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -81,10 +82,23 @@ class VaultDataPlacementTest {
     }
 
     @Test
-    @DisplayName("a secret without a host list needs the permission as well")
-    void hostlessSecretIsRefusedToo() throws Exception {
-        given("open", null, false);
-        assertThrows(DataPlacementException.class, () -> body(enforce, "${vault:open}"));
+    @DisplayName("the rule starts with the host list: open it passes, pinned it is refused, with the permission it passes again")
+    void onlyRestrictedSecretsAreHeldToIt() throws Exception {
+        var reference = new SecretReference("default", "k");
+        for (List<String> open : Arrays.<List<String>>asList(null, List.of())) {
+            given("k", open, false);
+            assertDoesNotThrow(() -> body(enforce, "${vault:k}"));
+            assertFalse(enforce.isKnownUnsendable(reference));
+        }
+
+        given("k", ONE_HOST, false);
+        var refusal = assertThrows(DataPlacementException.class, () -> body(enforce, "${vault:k}"));
+        assertTrue(refusal.getMessage().contains("restricted to certain hosts (allowedHosts)"), refusal.getMessage());
+        assertTrue(enforce.isKnownUnsendable(reference));
+
+        given("k", ONE_HOST, true);
+        assertDoesNotThrow(() -> body(enforce, "${vault:k}"));
+        assertFalse(enforce.isKnownUnsendable(reference));
     }
 
     @Test

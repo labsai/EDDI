@@ -222,6 +222,19 @@ class ApiCallExecutorDataPlacementTest {
     }
 
     @Test
+    @DisplayName("a secret that is not restricted to hosts is posted without the permission, until it gets a host list")
+    void unrestrictedSecretInBody() throws Exception {
+        when(secretProvider.getMetadata(new SecretReference("default", "provider-key"))).thenReturn(
+                new SecretMetadata("default", "provider-key", Instant.now(), null, null, null, "", List.of("*")));
+        execute(post("/token", "client_secret=${vault:provider-key}"));
+        verify(request).setBodyEntity(eq("client_secret=" + VALUE), any(), any());
+
+        given("provider-key", false, "api.example.com");
+        assertThrows(Exception.class, () -> execute(post("/token", "client_secret=${vault:provider-key}")));
+        verify(request).send(); // still the one from before
+    }
+
+    @Test
     @DisplayName("a password the user typed, auto-vaulted in this conversation, is still posted by a login call")
     void autoVaultedPropertyInBody() throws Exception {
         String reference = "${vault:" + AutoVaultedSecrets.newSlotName("agent1", "user-1", "pw") + "}";

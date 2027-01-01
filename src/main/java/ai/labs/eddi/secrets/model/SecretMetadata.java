@@ -58,12 +58,13 @@ import java.util.List;
  *            {@link ai.labs.eddi.secrets.VaultHostAllowlist}, because the
  *            destination is only known at that moment.
  * @param sendAsData
- *            whether an httpcall may send the secret as <em>data</em>, in the
- *            request body or the URL path, and not only in a header or a query
- *            parameter. {@code false} unless an administrator said otherwise: a
- *            host that is allowed to receive the secret may hand back what it
- *            was sent as data in another spelling, and the author of the call
- *            reads the answer. Enforced by
+ *            whether, although {@code allowedHosts} restricts it, an httpcall
+ *            may send the secret as <em>data</em>, in the request body or the
+ *            URL path, and not only in a header or a query parameter.
+ *            {@code false} unless an administrator said otherwise: a host that
+ *            is allowed to receive the secret may hand back what it was sent as
+ *            data in another spelling, and the author of the call reads the
+ *            answer. Enforced by
  *            {@link ai.labs.eddi.secrets.VaultDataPlacement}
  *
  * @author ginccc

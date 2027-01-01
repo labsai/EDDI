@@ -773,17 +773,18 @@ non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; 
 apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
 startup continues: check the migration log, fix the cause and restart to retry.
 
-### A vault secret in an httpcall's body or URL path is refused unless the secret allows it
+### A host-restricted vault secret in an httpcall's body or URL path is refused unless it allows it
 
 An httpcall resolves `${vault:…}` in a header or a query parameter as before. In the **request body** and in the
-**URL path** (also through a `${vars:…}`) it is now refused before anything is sent, because an allowed host can
-return the secret in another form to whoever wrote the call
+**URL path** (also through a `${vars:…}`) a secret **restricted by `allowedHosts`** is now refused before anything is
+sent, because an allowed host can return the secret in another form to whoever wrote the call
 ([Where in an httpcall a secret may go](secrets-vault.md#where-in-an-httpcall-a-secret-may-go-sendasdata)).
 
-- **What breaks:** calls that send an OAuth `client_secret`, a password or an API key in the body, and calls with a
+- **What does not change:** a secret without `allowedHosts`, which includes what a user types into a conversation
+  (`scope: secret`). It comes under the rule once you give it a host list; the grant response then names the stored calls.
+- **What breaks:** for host-restricted secrets, calls that send an OAuth `client_secret`, a password or an API key in the body, and calls with a
   token in the URL path (webhook URLs, `/bot<token>/…`). The turn fails with an error naming the call, the field and
-  the secret, and saving or importing such a configuration answers `400`. Values a user types into a conversation
-  (`scope: secret`) still work, except those stored by a release before 6.5.
+  the secret, and saving or importing such a configuration answers `400`.
 - **Find them:** the first start logs one `[SECURITY]` warning that names every stored httpcalls configuration concerned.
 - **Fix them:** move the reference to a header where the API takes one. Where it does not, allow that secret with
   `PUT /secretstore/secrets/{tenantId}/{keyName}/grant` and `{"allowedAgents": [the current list], "sendAsData": true}`.

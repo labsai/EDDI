@@ -1,4 +1,4 @@
-## 🔒 fix(secrets): a vault secret goes into an httpcall's body or path only when the secret allows it (2027-01-01)
+## 🔒 fix(secrets): a host-restricted vault secret goes into an httpcall's body or path only when it allows it (2027-01-01)
 
 **Repo:** EDDI (`fix/vault-reference-placement`)
 
@@ -15,7 +15,8 @@
 ### What changed
 
 - New permission `sendAsData` on a secret, set by an administrator with `PUT …/grant` or when the secret is created. Absent
-  means no. `VaultDataPlacement` refuses a reference in the request body or the URL path of an httpcall without it, after
+  means no. For a secret restricted by `allowedHosts`, `VaultDataPlacement` refuses a reference in the request body or the
+  URL path of an httpcall without it, after
   `${vars:…}` expansion and before the vault is asked for the value. Headers and query parameters work as before.
 - Saving, patching, duplicating or importing an httpcalls configuration with such a literal reference is a `400` naming the
   call, the field, the secret and the call that allows it (`ApiCallVaultPlacementGuard`).
@@ -31,8 +32,10 @@
   can write the database could otherwise open them; a plain boolean next to them would have been the weaker neighbour.
 - **Query parameters are treated like headers.** `?key=…` is the only way many APIs take a key. An API that takes its input
   in the query could still return one in another form; the docs name that as the residual risk.
-- **Values typed by a chat user** (auto-vaulted, without `allowedHosts`) may still be posted, otherwise every login form would
-  break. Nobody could allow a slot that is created per conversation, and without a host list the rule would protect nothing.
+- **A secret without `allowedHosts` is not held to the rule.** Whoever may use it can send it to any host in a header, so
+  refusing it in a body would protect nothing. This keeps the upgrade breakage to secrets an administrator pinned to
+  hosts, and login forms that post what a chat user typed keep working. Pinning a secret later brings it under the
+  rule, so the grant response (and its dry run) names the stored httpcalls that are refused from then on.
 - **A secret that does not exist yet does not fail a save**, so a configuration can be imported before its secrets are stored.
   Nor does a reference into another tenant: the answer would tell any editor which secrets a space holds.
 - **The setup wizard does not reuse an entry with `sendAsData`** when it looks for a key the vault already holds.

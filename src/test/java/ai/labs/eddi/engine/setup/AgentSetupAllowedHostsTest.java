@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.setup;
 import ai.labs.eddi.engine.api.IRestAgentAdministration;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
 import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.crypto.VaultChecksum;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -28,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -100,6 +102,21 @@ class AgentSetupAllowedHostsTest {
             vaultApiKey(null, derived("openai", null));
 
             assertEquals(List.of("api.openai.com"), storedHosts());
+        }
+
+        @Test
+        @DisplayName("so a provider key the wizard stored is refused in an httpcall's body, also towards its own host")
+        void wizardKeyIsNotSentAsData() throws Exception {
+            String reference = vaultApiKey(null, derived("openai", null));
+            SecretReference stored = SecretReference.parse(reference);
+            List<String> hosts = storedHosts();
+            when(secretProvider.getMetadata(stored)).thenReturn(new SecretMetadata(stored.tenantId(), stored.keyName(), null, null, null, null, "",
+                    List.of("*"), hosts));
+            verify(secretProvider, never()).updateSendAsData(any(), anyBoolean());
+
+            var placement = new VaultDataPlacement(secretProvider, "enforce");
+            assertThrows(VaultDataPlacement.DataPlacementException.class, () -> placement.requireSendable(reference, reference.length(),
+                    VaultDataPlacement.BODY_FIELD, "API call 'x'", "https://api.openai.com"));
         }
 
         @Test

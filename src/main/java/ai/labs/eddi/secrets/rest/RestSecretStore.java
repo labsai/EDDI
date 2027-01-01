@@ -5,6 +5,7 @@
 package ai.labs.eddi.secrets.rest;
 
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -13,6 +14,7 @@ import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultGrantImpactAnalyzer;
 import ai.labs.eddi.secrets.VaultGrantRequests;
 import ai.labs.eddi.secrets.VaultGrantService;
+import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.impl.VaultSecretProvider;
 import ai.labs.eddi.secrets.model.SecretMetadata;
@@ -102,6 +104,13 @@ public class RestSecretStore implements IRestSecretStore {
      */
     @Inject
     UnrestrictedSecretsCheck unrestrictedSecretsCheck;
+
+    /**
+     * Names the httpcalls a grant edit cuts off because the secret may no longer be
+     * sent in a body or a path; null in tests built by hand, where none is named.
+     */
+    @Inject
+    ApiCallVaultPlacementGuard apiCallPlacementGuard;
 
     @Inject
     public RestSecretStore(ISecretProvider secretProvider, SecretResolver secretResolver, VaultGrantImpactAnalyzer grantImpactAnalyzer,
@@ -341,6 +350,7 @@ public class RestSecretStore implements IRestSecretStore {
             // As stored, not as verified: replacing a grant that is not believed is how an
             // administrator repairs it, so the edit must not be refused for that reason.
             SecretMetadata before = secretProvider.getStoredMetadata(ref);
+            boolean wasSendableAsData = VaultDataPlacement.isSendable(before);
 
             var impact = grantImpactAnalyzer.agentsLosingAccess(ref, grant);
 
@@ -446,6 +456,9 @@ public class RestSecretStore implements IRestSecretStore {
                 response.merge("warning", "The grant was stored, but sendAsData could not be set. Send the request again.",
                         (first, second) -> first + " " + second);
             }
+            if (wasSendableAsData && !VaultDataPlacement.isSendable(after)) {
+                addCallsCutOff(response, ref, dryRun);
+            }
             addAuditWarning(response, recorded);
             // A save confirms the lists it carries and no other. If the list this
             // request did not send still awaits confirmation, the secret is still not
@@ -485,6 +498,35 @@ public class RestSecretStore implements IRestSecretStore {
             }
             addAuditWarning(failed, recorded);
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(failed).build();
+        }
+    }
+
+    /**
+     * After this edit the secret is restricted to hosts and not allowed as data,
+     * and before it was not: names the stored httpcalls that put it in a body or a
+     * path. Never fails the answer, whose edit is stored.
+     */
+    private void addCallsCutOff(Map<String, Object> response, SecretReference ref, boolean dryRun) {
+        if (apiCallPlacementGuard == null) {
+            return;
+        }
+        try {
+            var placing = apiCallPlacementGuard.callsPlacing(ref);
+            response.put("httpcallsSendingAsData", placing.calls());
+            response.put("httpcallsSendingAsDataComplete", placing.complete());
+            if (!placing.calls().isEmpty()) {
+                String warning = placing.calls().size() + " stored httpcall(s) send this secret in a request body or URL path, which a secret "
+                        + "restricted to hosts does not allow without sendAsData. Under eddi.vault.data-placement=enforce they "
+                        + (dryRun ? "would be" : "are now") + " refused. Move the reference to a header, or send \"sendAsData\": true.";
+                response.merge("warning", warning, (first, second) -> first + " " + second);
+                if (!dryRun) {
+                    LOGGER.warnf("[SECURITY] %s: %s %s", sanitize(ref.toReferenceString()), warning, sanitize(String.join("; ", placing.calls())));
+                }
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The httpcalls that send %s as data could not be listed: %s", sanitize(ref.toReferenceString()),
+                    sanitize(e.getMessage()));
+            response.put("httpcallsSendingAsDataComplete", false);
         }
     }
 

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.secrets.rest;
 
+import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -264,6 +265,36 @@ class RestSecretStoreTest {
         assertEquals(200, resp.getStatus());
         assertEquals(Boolean.FALSE, entityOf(resp).get("sendAsData"));
         assertTrue(String.valueOf(entityOf(resp).get("warning")).contains("sendAsData could not be set"));
+    }
+
+    @Test
+    @DisplayName("pinning a secret to hosts names the httpcalls that send it as data and are refused from then on")
+    void updateGrant_namesCallsCutOff() throws Exception {
+        givenSecretGrantedTo(List.of("agentOne"));
+        var pinned = withSendAsData(false);
+        when(secretProvider.updateAllowedHosts(any(), any())).thenReturn(new ISecretProvider.GrantWrite(existing(List.of("agentOne")), pinned));
+        when(secretProvider.updateGrant(any(SecretReference.class), any(), any())).thenReturn(new ISecretProvider.GrantWrite(pinned, pinned));
+        givenSendAsData(false);
+        rest.apiCallPlacementGuard = mock(ApiCallVaultPlacementGuard.class);
+        when(rest.apiCallPlacementGuard.callsPlacing(any()))
+                .thenReturn(new ApiCallVaultPlacementGuard.PlacingCalls(List.of("eddi://x call 'login' in the request body"), true));
+
+        for (boolean dryRun : new boolean[]{true, false}) {
+            Map<String, Object> body = entityOf(rest.updateGrant("default", "llm-api-key", dryRun, sendAsData(null)));
+            assertEquals(List.of("eddi://x call 'login' in the request body"), body.get("httpcallsSendingAsData"));
+            assertTrue(String.valueOf(body.get("warning")).contains(dryRun ? "would be refused" : "are now refused"), String.valueOf(body));
+        }
+
+        // Allowed in the same request, or restricted already: nothing is cut off.
+        assertFalse(entityOf(rest.updateGrant("default", "llm-api-key", false, sendAsData(true))).containsKey("httpcallsSendingAsData"));
+        when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenReturn(pinned);
+        assertFalse(entityOf(rest.updateGrant("default", "llm-api-key", false, sendAsData(null))).containsKey("httpcallsSendingAsData"));
+
+        when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenReturn(existing(List.of("agentOne")));
+        when(rest.apiCallPlacementGuard.callsPlacing(any())).thenThrow(new IllegalStateException("down"));
+        Response stored = rest.updateGrant("default", "llm-api-key", false, sendAsData(null));
+        assertEquals(200, stored.getStatus());
+        assertEquals(Boolean.FALSE, entityOf(stored).get("httpcallsSendingAsDataComplete"));
     }
 
     @Test

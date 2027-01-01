@@ -36,6 +36,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -104,8 +105,9 @@ public class ApiCallVaultPlacementGuard {
         if (!(document instanceof ApiCallsConfiguration configuration) || placement.mode() != Mode.ENFORCE) {
             return;
         }
-        List<String> problems = refused(configuration, UnaryOperator.identity()).stream()
+        List<String> problems = placements(configuration, UnaryOperator.identity()).stream().distinct()
                 .filter(found -> SecretReference.DEFAULT_TENANT.equals(found.secret().tenantId()))
+                .filter(found -> placement.isKnownUnsendable(found.secret()))
                 .map(found -> VaultDataPlacement.describe(found.secret(), found.field(), "http call '" + found.callName() + "'")).toList();
         if (problems.isEmpty()) {
             return;
@@ -153,6 +155,45 @@ public class ApiCallVaultPlacementGuard {
      */
     Map<String, Set<Placement>> scan() {
         Map<String, Set<Placement>> found = new LinkedHashMap<>();
+        if (!collectStored(placed -> placement.isKnownUnsendable(placed.secret()), found)) {
+            LOGGER.warn("[SECURITY] Not every httpcalls configuration could be read while looking for vault secrets in a request body or path "
+                    + "(the debug log names them), so a list of them may be incomplete.");
+        }
+        return found;
+    }
+
+    /**
+     * The stored calls that put one secret in a body or a path.
+     *
+     * @param calls
+     *            one line per place, at most {@link #MAX_LISTED}
+     * @param complete
+     *            false when a configuration could not be read or the list was cut
+     */
+    public record PlacingCalls(List<String> calls, boolean complete) {
+    }
+
+    /**
+     * Which stored calls (current versions, variables expanded) put {@code secret}
+     * in a body or a path: for an edit of its grant after which they are refused.
+     * Empty when the rule is {@code off}.
+     */
+    public PlacingCalls callsPlacing(SecretReference secret) {
+        if (placement.mode() == Mode.OFF) {
+            return new PlacingCalls(List.of(), true);
+        }
+        Map<String, Set<Placement>> found = new LinkedHashMap<>();
+        boolean complete = collectStored(placed -> placed.secret().equals(secret), found);
+        List<String> calls = new ArrayList<>();
+        found.forEach((resource, placed) -> placed
+                .forEach(place -> calls.add(resource + " call '" + place.callName() + "' in " + place.field())));
+        return calls.size() > MAX_LISTED
+                ? new PlacingCalls(List.copyOf(calls.subList(0, MAX_LISTED)), false)
+                : new PlacingCalls(List.copyOf(calls), complete);
+    }
+
+    /** Whether every configuration was listed and read. */
+    private boolean collectStored(Predicate<Placement> wanted, Map<String, Set<Placement>> sink) {
         boolean complete = true;
         for (int page = 0; page < MAX_PAGES; page++) {
             List<DocumentDescriptor> descriptors;
@@ -160,24 +201,19 @@ public class ApiCallVaultPlacementGuard {
                 descriptors = descriptorStore.readDescriptors(DESCRIPTOR_TYPE, "", page, IDescriptorStore.NO_LIMIT, false);
             } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
                 LOGGER.debugf("Could not list the httpcalls configurations: %s", sanitize(e.getMessage()));
-                complete = false;
-                break;
+                return false;
             }
             if (descriptors == null || descriptors.isEmpty()) {
                 break;
             }
             for (DocumentDescriptor descriptor : descriptors) {
-                complete &= scanOne(descriptor, found);
+                complete &= scanOne(descriptor, wanted, sink);
             }
         }
-        if (!complete) {
-            LOGGER.warn("[SECURITY] Not every httpcalls configuration could be read while looking for vault secrets in a request body or path "
-                    + "(the debug log names them), so a list of them may be incomplete.");
-        }
-        return found;
+        return complete;
     }
 
-    private boolean scanOne(DocumentDescriptor descriptor, Map<String, Set<Placement>> sink) {
+    private boolean scanOne(DocumentDescriptor descriptor, Predicate<Placement> wanted, Map<String, Set<Placement>> sink) {
         if (descriptor == null || descriptor.getResource() == null) {
             return true;
         }
@@ -187,9 +223,10 @@ public class ApiCallVaultPlacementGuard {
             if (id == null || id.getId() == null) {
                 return true;
             }
-            Set<Placement> refused = refused(apiCallsStore.read(id.getId(), id.getVersion()), this::expanded);
-            if (!refused.isEmpty()) {
-                sink.put(resource, refused);
+            Set<Placement> found = new LinkedHashSet<>(placements(apiCallsStore.read(id.getId(), id.getVersion()), this::expanded));
+            found.removeIf(wanted.negate());
+            if (!found.isEmpty()) {
+                sink.put(resource, found);
             }
             return true;
         } catch (Exception e) {
@@ -207,8 +244,8 @@ public class ApiCallVaultPlacementGuard {
     }
 
     static String warning(Map<String, Set<Placement>> found, Mode mode) {
-        var text = new StringBuilder("[SECURITY] ").append(found.size()).append(" httpcalls configuration(s) put a vault secret in a request body "
-                + "or URL path, and the secret does not allow it (sendAsData). ");
+        var text = new StringBuilder("[SECURITY] ").append(found.size()).append(" httpcalls configuration(s) put a vault secret that is "
+                + "restricted to hosts in a request body or URL path, and the secret does not allow it (sendAsData). ");
         text.append(mode == Mode.ENFORCE
                 ? "These calls are REFUSED (" + VaultDataPlacement.MODE_PROPERTY + "=enforce):"
                 : "These calls are still sent (" + VaultDataPlacement.MODE_PROPERTY + "=warn) and would be refused under enforce:");
@@ -234,17 +271,6 @@ public class ApiCallVaultPlacementGuard {
     }
 
     // ─── Finding them ───
-
-    /** The placements of {@code configuration} that are known to be refused. */
-    private Set<Placement> refused(ApiCallsConfiguration configuration, UnaryOperator<String> expand) {
-        Set<Placement> refused = new LinkedHashSet<>();
-        for (Placement found : placements(configuration, expand)) {
-            if (placement.isKnownUnsendable(found.secret())) {
-                refused.add(found);
-            }
-        }
-        return refused;
-    }
 
     static List<Placement> placements(ApiCallsConfiguration configuration, UnaryOperator<String> expand) {
         List<Placement> found = new ArrayList<>();

@@ -63,6 +63,8 @@ class ApiCallVaultPlacementGuardTest {
         when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("none"));
         given("strict", false);
         given("sendable", true);
+        doReturn(new SecretMetadata("default", "open", Instant.now(), null, null, null, "", List.of("*"))).when(secretProvider)
+                .getMetadata(new SecretReference("default", "open"));
 
         store = mock(IApiCallsStore.class);
         descriptors = mock(IDocumentDescriptorStore.class);
@@ -118,6 +120,7 @@ class ApiCallVaultPlacementGuardTest {
     void saveAccepted() {
         assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a?k=${vault:strict}", "{}")));
         assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a", "k=${vault:sendable}")));
+        assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a", "k=${vault:open}")));
         assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a", "k=${vault:not-stored-yet}")));
         assertDoesNotThrow(() -> guard("enforce").requireNone("another document"));
     }
@@ -132,7 +135,7 @@ class ApiCallVaultPlacementGuardTest {
     @Test
     @DisplayName("startup: names the stored configurations whose calls are refused, also through a variable")
     void inventory() throws Exception {
-        when(store.read(ID, 3)).thenReturn(config("https://h", "/a", "a=${vars:indirect}&b=${vault:sendable}"));
+        when(store.read(ID, 3)).thenReturn(config("https://h", "/a", "a=${vars:indirect}&b=${vault:sendable}&c=${vault:open}"));
 
         var found = guard("enforce").scan();
 
@@ -142,6 +145,20 @@ class ApiCallVaultPlacementGuardTest {
         assertTrue(enforced.contains(RESOURCE + " call 'login': default/strict in the request body"), enforced);
         assertTrue(enforced.contains("REFUSED"), enforced);
         assertFalse(ApiCallVaultPlacementGuard.warning(found, Mode.WARN).contains("REFUSED"));
+    }
+
+    @Test
+    @DisplayName("grant edit: names the stored calls that send one secret as data, whatever its grant says now")
+    void callsPlacingOneSecret() throws Exception {
+        when(store.read(ID, 3)).thenReturn(config("https://h", "/a", "a=${vault:strict}&c=${vault:open}"));
+
+        var placing = guard("enforce").callsPlacing(new SecretReference("default", "open"));
+        assertEquals(List.of(RESOURCE + " call 'login' in the request body"), placing.calls());
+        assertTrue(placing.complete());
+        assertTrue(guard("off").callsPlacing(new SecretReference("default", "open")).calls().isEmpty());
+
+        when(store.read(ID, 3)).thenThrow(new IllegalStateException("unreadable"));
+        assertFalse(guard("enforce").callsPlacing(new SecretReference("default", "open")).complete());
     }
 
     @Test

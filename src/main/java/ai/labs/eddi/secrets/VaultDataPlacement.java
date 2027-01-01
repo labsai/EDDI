@@ -22,7 +22,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 /**
  * Where in an httpcall a {@code ${vault:…}} reference may sit: in a header or a
  * query parameter, and in the request body or the URL path only when the secret
- * says so ({@link SecretMetadata#sendAsData}).
+ * says so ({@link SecretMetadata#sendAsData}) or is not restricted to hosts.
  *
  * <h2>Why</h2> {@code allowedHosts} decides which host may <em>receive</em> a
  * secret. It says nothing about what that host sends back. What travels in a
@@ -40,11 +40,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * query (a search, a translation) can echo one the same way; that is the
  * residual risk {@code docs/secrets-vault.md} names.
  * <p>
- * <b>Auto-vaulted conversation secrets</b> ({@link AutoVaultedSecrets}) may be
- * sent as data while they have no {@code allowedHosts}. A login form posts the
- * password the user just typed, the slot is created per conversation so no
- * administrator could allow it beforehand, and a secret without a host list can
- * be sent to any host in a header, so refusing it here would protect nothing.
+ * <b>A secret without {@code allowedHosts}</b> is not held to this rule.
+ * Whoever may use it can send it to a host of their own in a header, so
+ * refusing it in a body would protect nothing. That includes the values a chat
+ * user typed ({@link AutoVaultedSecrets}), which a login call posts. The rule
+ * starts to apply when an administrator gives the secret a host list.
  * <p>
  * The check runs on the value as it is about to be resolved, after the
  * {@code ${vars:…}} references in it were expanded, and before the vault is
@@ -168,7 +168,7 @@ public class VaultDataPlacement {
             return null; // The resolver refuses both, and says why.
         }
         try {
-            return isSendable(reference, secretProvider.getMetadata(reference))
+            return isSendable(secretProvider.getMetadata(reference))
                     ? null
                     : new DataPlacementRefusedException(describe(reference, field, usedFor));
         } catch (ISecretProvider.SecretNotFoundException e) {
@@ -194,15 +194,18 @@ public class VaultDataPlacement {
             return false;
         }
         try {
-            return !isSendable(reference, secretProvider.getMetadata(reference));
+            return !isSendable(secretProvider.getMetadata(reference));
         } catch (ISecretProvider.SecretNotFoundException | ISecretProvider.SecretProviderException e) {
             return false;
         }
     }
 
-    private static boolean isSendable(SecretReference reference, SecretMetadata metadata) {
-        return metadata.sendAsData()
-                || AutoVaultedSecrets.isReservedName(reference.keyName()) && !SecretMetadata.restrictsHosts(metadata.allowedHosts());
+    /**
+     * Whether a secret may be sent in a request body or a URL path. The one
+     * definition of it, for a call, a save, the startup inventory and a grant edit.
+     */
+    public static boolean isSendable(SecretMetadata metadata) {
+        return metadata.sendAsData() || !SecretMetadata.restrictsHosts(metadata.allowedHosts());
     }
 
     /**
@@ -210,8 +213,8 @@ public class VaultDataPlacement {
      * it.
      */
     public static String describe(SecretReference reference, String field, String usedFor) {
-        return usedFor + " puts " + reference.toReferenceString() + " in " + field + ", but that secret may only be sent in a header or a query "
-                + "parameter. A host can return what it receives as data in another form, which whoever wrote the call can then read. Move the "
+        return usedFor + " puts " + reference.toReferenceString() + " in " + field + ", but that secret is restricted to certain hosts "
+                + "(allowedHosts), and a restricted secret is sent only in a header or a query parameter. An allowed host can return what it receives as data in another form, which whoever wrote the call can then read. Move the "
                 + "reference to a header, or, if this API takes its credential nowhere else, have an administrator allow it with "
                 + grantCall(reference) + " (an eddi-admin call that needs no secret value).";
     }
