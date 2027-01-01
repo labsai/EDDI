@@ -91,6 +91,8 @@ public class NearCopyGuardrail implements ContentGuardrail {
     static final int OVERLAP_GRAM = 5;
     static final int MAX_TEXT_CHARS = 200_000;
     static final int MAX_ALLOW_CHARS = 20_000;
+    /** Distinct window lengths a run check works through before it gives up. */
+    static final int MAX_WINDOW_LENGTHS = 128;
 
     private static final Set<String> KINDS = Set.of(SourceText.KIND_RETRIEVED, SourceText.KIND_TOOLS, SourceText.KIND_CONTRIBUTED);
     private static final long HASH_BASE = 1_000_003L;
@@ -367,6 +369,12 @@ public class NearCopyGuardrail implements ContentGuardrail {
         }
         if (windows.isEmpty()) {
             return 0;
+        }
+        // Each length reads every source once. Allow-listed words make windows longer
+        // by differing amounts, and a text built from them would make the work
+        // quadratic.
+        if (windows.size() > MAX_WINDOW_LENGTHS) {
+            throw new GuardrailUndecidedException(REASON_TEXT_TOO_LARGE, 0.0);
         }
         Map<Integer, long[]> textGrams = new HashMap<>();
         windows.keySet().forEach(length -> textGrams.put(length, grams(ids, length)));

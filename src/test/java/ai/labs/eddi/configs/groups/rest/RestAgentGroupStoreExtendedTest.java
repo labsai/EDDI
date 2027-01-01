@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import jakarta.ws.rs.InternalServerErrorException;
+import jakarta.ws.rs.WebApplicationException;
 import java.net.URI;
 import java.util.Date;
 import java.util.List;
@@ -83,6 +84,25 @@ class RestAgentGroupStoreExtendedTest {
         reset(evidence);
         restStore.deleteGroup("group1", 1, true);
         verify(groupStore).deleteAllPermanently("group1");
+    }
+
+    @Test
+    void aRefusedPermanentDeleteLeavesTheEvidenceSheetsAlone() throws Exception {
+        var evidence = mock(IEvidenceSheetStore.class);
+        when(groupStore.getCurrentResourceId("group1")).thenReturn(createResourceId("group1", 2));
+        var guard = mock(ResourceAccessGuard.class);
+        var notOwner = new RestAgentGroupStore(groupStore, documentDescriptorStore, jsonSchemaCreator, mock(IGroupWorkspaceStore.class),
+                mock(IScheduleStore.class), guard);
+        notOwner.evidenceSheetStore = evidence;
+        doThrow(new ForbiddenException("not yours")).when(guard).requireAccess(eq("group1"), any(), any());
+        restStore.evidenceSheetStore = evidence;
+
+        assertThrows(ForbiddenException.class, () -> notOwner.deleteGroup("group1", 2, true));
+        // A stale version.
+        assertThrows(WebApplicationException.class, () -> restStore.deleteGroup("group1", 1, true));
+
+        verify(evidence, never()).deleteByOwnerGroupId(any());
+        verify(groupStore, never()).deleteAllPermanently(any());
     }
 
     // ==================== updateGroup ====================

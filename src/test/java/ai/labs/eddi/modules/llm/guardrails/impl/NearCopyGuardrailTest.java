@@ -142,6 +142,19 @@ class NearCopyGuardrailTest {
         }
 
         @Test
+        @DisplayName("a text whose allow-listed words would take too much work is not decided")
+        void tooManyWindowLengths() {
+            StringBuilder text = new StringBuilder();
+            for (int i = 1; i <= 200; i++) {
+                text.append("w").append(i).append(" very".repeat(i)).append(' ');
+            }
+
+            var thrown = assertThrows(GuardrailUndecidedException.class,
+                    () -> check(text.toString(), SOURCE, "maxSharedWords", "3", "allow", "very"));
+            assertEquals(NearCopyGuardrail.REASON_TEXT_TOO_LARGE, thrown.reason());
+        }
+
+        @Test
         @DisplayName("the source kinds and excluded tools are honoured")
         void selection() {
             var retrieved = sources(new SourceText(SourceText.KIND_RETRIEVED, "", SOURCE), tool("unrelated words only here"));
