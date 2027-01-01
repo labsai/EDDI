@@ -72,6 +72,12 @@ public class WatchCostSettlement {
      */
     private final Map<TurnRef, Reported> unbooked = new ConcurrentHashMap<>();
 
+    private record Started(CostKind kind, Instant at) {
+    }
+
+    /** Started work whose cost row could not be written yet; in memory as well. */
+    private final Map<TurnRef, Started> untracked = new ConcurrentHashMap<>();
+
     private final IWatchStateStore stateStore;
     private final IConversationMemoryStore conversationStore;
     private final IGroupConversationStore groupStore;
@@ -90,12 +96,29 @@ public class WatchCostSettlement {
         if (refId == null) {
             return;
         }
+        track(new TurnRef(integrationId, refId), new Started(kind, clock.instant()));
+    }
+
+    private void track(TurnRef ref, Started started) {
         try {
-            stateStore.trackCost(integrationId, refId, kind, clock.instant());
+            stateStore.trackCost(ref.integrationId(), ref.conversationId(), started.kind(), started.at());
+            untracked.remove(ref);
         } catch (RuntimeException e) {
-            LOGGER.warnf("Watch %s: the cost of %s will not be counted: %s", sanitize(integrationId), sanitize(refId),
-                    sanitize(e.getMessage()));
+            boolean kept = untracked.containsKey(ref) || untracked.size() < MAX_UNBOOKED;
+            if (kept) {
+                untracked.putIfAbsent(ref, started);
+            }
+            LOGGER.warnf("Watch %s: the cost of %s %s: %s", sanitize(ref.integrationId()), sanitize(ref.conversationId()),
+                    kept ? "cannot be counted yet" : "will not be counted", sanitize(e.getMessage()));
         }
+    }
+
+    private void trackUntracked(String integrationId) {
+        untracked.forEach((ref, started) -> {
+            if (ref.integrationId().equals(integrationId)) {
+                track(ref, started);
+            }
+        });
     }
 
     /**
@@ -151,6 +174,7 @@ public class WatchCostSettlement {
         try {
             Instant now = clock.instant();
             LocalDate today = today();
+            trackUntracked(integrationId);
             bookUnbooked(integrationId);
             for (TrackedCost row : stateStore.openCosts(integrationId, BATCH)) {
                 if (Thread.currentThread().isInterrupted()) {
@@ -173,6 +197,7 @@ public class WatchCostSettlement {
         // Those of a watch that no longer polls are never booked.
         LocalDate oldest = today().minusDays(MAX_AGE.toDays());
         unbooked.values().removeIf(reported -> reported.day().isBefore(oldest));
+        untracked.values().removeIf(started -> started.at().isBefore(clock.instant().minus(MAX_AGE)));
         try {
             stateStore.purgeCosts(clock.instant().minus(MAX_AGE).minus(Duration.ofDays(1)), today());
         } catch (RuntimeException e) {
