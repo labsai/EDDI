@@ -1250,7 +1250,7 @@ public class RestScheduleStore implements IRestScheduleStore {
         if (WatchPollSchedules.isWatchPollSchedule(md)) {
             return Response.status(Response.Status.CONFLICT)
                     .entity("This schedule is managed by watch channel integration '" + WatchPollSchedules.integrationId(md)
-                            + "'. Change watch.pollSeconds or watch.cron on the integration instead; it re-creates this schedule when saved.")
+                            + "'. Change watch.pollSeconds or watch.cron on the integration instead; saving it updates this schedule.")
                     .build();
         }
         // A continuation schedule is the engine's own next turn of a conversation:

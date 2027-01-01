@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.watch;
 
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.engine.runtime.internal.CronParser;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -18,8 +19,11 @@ import org.mockito.ArgumentCaptor;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -109,6 +113,7 @@ class WatchPollSchedulerTest {
         when(scheduleStore.readScheduleByName("watch-poll:w1"))
                 .thenReturn(Optional.of(WatchPollScheduler.build("w1", settings(900), "UTC")));
         assertTrue(scheduler.sync("w1", cron("0 7 * * *", "UTC")));
+        verify(scheduleStore, never()).deleteSchedulesByName(anyString());
     }
 
     @Test
@@ -119,6 +124,40 @@ class WatchPollSchedulerTest {
         assertThrows(IllegalArgumentException.class, () -> scheduler.sync("w1", cron("* * * * *", "UTC")));
 
         verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+    }
+
+    @Test
+    void aChangeNeverDropsTheRowARunningPollHolds() throws Exception {
+        var running = WatchPollScheduler.build("w1", settings(900), "UTC");
+        running.setId("watch-poll:w1");
+        running.setFireStatus(ScheduleConfiguration.FireStatus.CLAIMED);
+        when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.of(running));
+
+        assertTrue(scheduler.sync("w1", settings(600)));
+
+        var changed = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("watch-poll:w1"), changed.capture());
+        assertEquals(600L, changed.getValue().getHeartbeatIntervalSeconds());
+        verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+        verify(scheduleStore, never()).createScheduleIfAbsent(any());
+    }
+
+    @Test
+    void aRowDeletedMeanwhileIsCreated() throws Exception {
+        var existing = WatchPollScheduler.build("w1", settings(900), "UTC");
+        existing.setId("watch-poll:w1");
+        when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.of(existing));
+        // As the MongoDB store does: it marks its argument before it finds no row.
+        doAnswer(a -> {
+            a.getArgument(1, ScheduleConfiguration.class).setMetadata(Map.of("turnOrigin", "email"));
+            throw new IResourceStore.ResourceNotFoundException("gone");
+        }).when(scheduleStore).updateSchedule(anyString(), any());
+
+        assertTrue(scheduler.sync("w1", settings(600)));
+
+        var created = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).createScheduleIfAbsent(created.capture());
+        assertEquals(WatchPollSchedules.metadata("w1"), created.getValue().getMetadata());
     }
 
     @Test

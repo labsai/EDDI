@@ -59,10 +59,14 @@ public class WatchPollScheduler {
     }
 
     /**
-     * Creates the schedule, or replaces it when its type, interval, cron or time
-     * zone differ from {@code settings}. An unchanged one is left alone: a new row
-     * could be claimed while the running poll still writes, and a save would
-     * restart the interval.
+     * Creates the schedule, or changes it when its type, interval, cron or time
+     * zone differ from {@code settings}. An unchanged one is left alone: a save
+     * would restart the interval.
+     * <p>
+     * A schedule that still fires is changed in place. Deleting and creating it
+     * would drop the claim of a running poll, and another node could poll the watch
+     * beside it. The store keeps the claim, and the running poll takes its next
+     * time from the new timing.
      *
      * @return whether a schedule was written
      */
@@ -72,16 +76,20 @@ public class WatchPollScheduler {
         // Built before anything is deleted: an unusable cron leaves the old schedule.
         ScheduleConfiguration wanted = build(integrationId, settings, defaultTimeZone);
         // A dead-lettered schedule never fires again, so it is made anew.
-        if (existing.isPresent() && sameTiming(existing.get(), wanted)
-                && existing.get().getFireStatus() != ScheduleConfiguration.FireStatus.DEAD_LETTERED) {
+        boolean dead = existing.isPresent() && existing.get().getFireStatus() == ScheduleConfiguration.FireStatus.DEAD_LETTERED;
+        if (existing.isPresent() && !dead && sameTiming(existing.get(), wanted)) {
             return false;
         }
-        scheduleStore.deleteSchedulesByName(name);
-        // One id per watch, so that nodes syncing at once cannot make two schedules. A
-        // fire of the replaced row completes nothing: completion is fenced by fire id.
-        wanted.setId(name);
-        if (!scheduleStore.createScheduleIfAbsent(wanted)) {
-            return false;
+        boolean changed = existing.isPresent() && !dead && existing.get().isEnabled() && update(existing.get().getId(), wanted);
+        if (!changed) {
+            scheduleStore.deleteSchedulesByName(name);
+            // Built again: an update that found no row can have stamped its argument.
+            ScheduleConfiguration created = build(integrationId, settings, defaultTimeZone);
+            // One id per watch, so that nodes syncing at once cannot make two schedules.
+            created.setId(name);
+            if (!scheduleStore.createScheduleIfAbsent(created)) {
+                return false;
+            }
         }
         if (settings.usesCron()) {
             LOGGER.infof("Watch %s: polling on cron '%s' (%s)", sanitize(integrationId), sanitize(wanted.getCronExpression()),
@@ -90,6 +98,17 @@ public class WatchPollScheduler {
             LOGGER.infof("Watch %s: polling every %d s", sanitize(integrationId), wanted.getHeartbeatIntervalSeconds());
         }
         return true;
+    }
+
+    /** @return false when the row is gone meanwhile */
+    private boolean update(String scheduleId, ScheduleConfiguration wanted) throws IResourceStore.ResourceStoreException {
+        wanted.setId(scheduleId);
+        try {
+            scheduleStore.updateSchedule(scheduleId, wanted);
+            return true;
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        }
     }
 
     private static boolean sameTiming(ScheduleConfiguration stored, ScheduleConfiguration wanted) {
