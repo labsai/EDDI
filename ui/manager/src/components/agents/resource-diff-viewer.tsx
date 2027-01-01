@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { diffLines, diffWordsWithSpace, type ChangeObject } from "diff";
 import { Equal, AlertTriangle } from "lucide-react";
 import { parseRedactedJson } from "@/lib/redacted-json";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
 import { jsonKeyOrder, reindentJsonText } from "@/lib/reindent-json";
 
 interface ResourceDiffViewerProps {
@@ -256,21 +257,21 @@ export function ResourceDiffViewer({
                 {entry.line.segments
                   ? entry.line.segments.map((segment, s) =>
                       !segment.changed ? (
-                        segment.text
+                        showHiddenCharacters(segment.text)
                       ) : entry.line.kind === "added" ? (
                         // <ins>/<del> rather than a styled span, so the markup
                         // says which words changed and not only the colour —
                         // wherever that is exposed, and to the tests.
                         <ins key={s} className="rounded-sm bg-emerald-500/30 no-underline" data-testid="diff-changed-words">
-                          {segment.text}
+                          {showHiddenCharacters(segment.text)}
                         </ins>
                       ) : (
                         <del key={s} className="rounded-sm bg-red-500/30 no-underline" data-testid="diff-changed-words">
-                          {segment.text}
+                          {showHiddenCharacters(segment.text)}
                         </del>
                       ),
                     )
-                  : entry.line.text || " "}
+                  : showHiddenCharacters(entry.line.text) || " "}
               </span>
             </div>
           ),

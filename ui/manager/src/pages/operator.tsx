@@ -650,6 +650,7 @@ export function OperatorPage() {
           The exception is an operator from before the marker (`preMarker`). */}
       {replaceable && config && upgrade?.needed && (
         <OperatorUpgradeNotice
+          config={config}
           assessment={upgrade}
           instructions={instructionsState(config)}
           onUpgrade={handleUpgrade}

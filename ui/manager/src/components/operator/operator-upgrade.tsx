@@ -8,8 +8,12 @@ import type { OperatorUpgradeAssessment } from "@/lib/operator/operator-revision
 import { diffLines, summarizeDiff } from "@/lib/operator/prompt-diff";
 import { classifyInstructions } from "@/lib/operator/prompt-lineage";
 import { cn } from "@eddi/app-kit/lib/utils";
+import { OperatorSettingsList } from "@/components/operator/operator-settings-list";
+import type { OperatorConfig } from "@/lib/api/operator";
 
 interface OperatorUpgradeNoticeProps {
+  /** The registered configuration. Its settings go to the new operator, so the confirmation lists them. */
+  config: OperatorConfig;
   assessment: OperatorUpgradeAssessment;
   /** Whether the stored instructions are an untouched default, an edit, or unknowable. */
   instructions: InstructionsState;
@@ -43,6 +47,7 @@ interface OperatorUpgradeNoticeProps {
  * open operator chat ends with it. None of that should be a surprise.
  */
 export function OperatorUpgradeNotice({
+  config,
   assessment,
   instructions,
   onUpgrade,
@@ -205,6 +210,10 @@ export function OperatorUpgradeNotice({
           onUpgrade(choice);
         }}
       >
+        <section className="mb-4 space-y-1">
+          <h3 className="text-sm font-medium">{t("operator.upgrade.keptSettings", "Settings carried over")}</h3>
+          <OperatorSettingsList config={config} testId="operator-upgrade-settings" />
+        </section>
         {instructions !== "default" && (
           <fieldset className="space-y-2 text-sm" data-testid="operator-upgrade-instructions">
             <legend className="mb-1 font-medium">

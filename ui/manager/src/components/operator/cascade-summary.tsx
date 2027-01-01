@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { parseCascadePreview } from "@/lib/operator/cascade-preview";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
 import type { ResolvedRequestPreview } from "@eddi/app-kit/lib/api/hitl";
 
 /**
@@ -24,7 +25,7 @@ export function CascadeSummary({ preview, callId }: { preview: ResolvedRequestPr
     >
       <p className="text-[11px] font-medium text-foreground">
         {t("operator.approval.cascade.heading", "Resource changes wired into agent {{agentId}} (from version {{version}})", {
-          agentId: cascade.agentId,
+          agentId: showHiddenCharacters(cascade.agentId),
           version: cascade.agentVersion ?? "?",
         })}
       </p>
@@ -33,15 +34,15 @@ export function CascadeSummary({ preview, callId }: { preview: ResolvedRequestPr
           <li
             key={`${mapping.oldUri}-${index}`}
             className="flex flex-wrap items-baseline gap-x-1.5 font-mono text-[11px] text-foreground"
-            title={`${mapping.oldUri} → ${mapping.newUri}`}
+            title={showHiddenCharacters(`${mapping.oldUri} → ${mapping.newUri}`)}
           >
-            <span className="rounded bg-muted px-1 font-sans text-[10px] text-muted-foreground">{mapping.kind}</span>
-            <span className="break-all">{mapping.id}</span>
+            <span className="rounded bg-muted px-1 font-sans text-[10px] text-muted-foreground">{showHiddenCharacters(mapping.kind)}</span>
+            <span className="break-all">{showHiddenCharacters(mapping.id)}</span>
             <span>
-              {mapping.fromVersion != null ? `v${mapping.fromVersion}` : mapping.oldUri}
+              {mapping.fromVersion != null ? `v${mapping.fromVersion}` : showHiddenCharacters(mapping.oldUri)}
               {" → "}
-              {mapping.newId != null ? `${mapping.newId} ` : ""}
-              {mapping.toVersion != null ? `v${mapping.toVersion}` : mapping.newUri}
+              {mapping.newId != null ? `${showHiddenCharacters(mapping.newId)} ` : ""}
+              {mapping.toVersion != null ? `v${mapping.toVersion}` : showHiddenCharacters(mapping.newUri)}
             </span>
           </li>
         ))}
@@ -51,7 +52,7 @@ export function CascadeSummary({ preview, callId }: { preview: ResolvedRequestPr
           ? t(
               "operator.approval.cascade.redeploy",
               "Will redeploy to {{environment}} and wait for the result. The version it replaces stays deployed.",
-              { environment: cascade.environment },
+              { environment: showHiddenCharacters(cascade.environment) },
             )
           : t(
               "operator.approval.cascade.noRedeploy",

@@ -4812,7 +4812,10 @@
     "argsViewJson": "JSON",
     "argsViewRaw": "Bruto",
     "amendRedactedMarker": "Os argumentos alterados ainda contêm <REDACTED>. Substitua pelo valor real ou aprove sem alterar: uma alteração é enviada exatamente como escrita.",
-    "sendOutTruncated": "O texto do e-mail é mais longo do que a pré-visualização mostra; não pode ser aprovado sem ser visto."
+    "sendOutTruncated": "O texto do e-mail é mais longo do que a pré-visualização mostra; não pode ser aprovado sem ser visto.",
+    "conversationUser": "Utilizador: {{user}}",
+    "sentWithYourCredentials": "Ao aprovar, este pedido é enviado com as suas credenciais.",
+    "maybeSentWithYourCredentials": "Ao aprovar, este pedido pode ser enviado com as suas credenciais: o cabeçalho de início de sessão está oculto."
   },
   "hitlReview": {
     "approveEdited": "Aprovar com alterações",
@@ -5273,7 +5276,10 @@
       "llmEndpoint": "Endpoint do modelo",
       "promptBodyDiffers": "Estas instruções diferem da predefinição atual — foram editadas ou escritas por uma versão anterior do Manager.",
       "promptBodyReset": "Repor a predefinição",
-      "keyRestricted": "\"{{key}}\" está restrita a agentes específicos. O operador será adicionado à autorização de {{key}} — será pedida a sua confirmação antes da implantação."
+      "keyRestricted": "\"{{key}}\" está restrita a agentes específicos. O operador será adicionado à autorização de {{key}} — será pedida a sua confirmação antes da implantação.",
+      "adoptedNotice": "Estas definições foram lidas do agente que adotou; não foram introduzidas aqui. Verifique o endpoint do modelo e a chave antes de escolher como o operador se autentica.",
+      "endpointHint": "Opcional. Deixe vazio para usar o endereço do próprio fornecedor.",
+      "endpointClear": "Usar a predefinição do fornecedor"
     },
     "authMode": {
       "none": {
@@ -5510,7 +5516,8 @@
       "confirm": "Atualizar agora",
       "hintAction": "Atualizar",
       "keepCurrent": "Manter o texto atual (não aprenderá o que a nova predefinição acrescenta)",
-      "title": "Há uma atualização disponível para o Platform Operator"
+      "title": "Há uma atualização disponível para o Platform Operator",
+      "keptSettings": "Definições mantidas"
     },
     "unregistered": {
       "title": "Agentes operadores que este ecrã não gere",
@@ -5527,7 +5534,10 @@
         "IN_PROGRESS": "A implantar",
         "ERROR": "Erro",
         "NOT_FOUND": "Não implantado"
-      }
+      },
+      "notByAdmin": "Não guardado por um administrador",
+      "reviewAdopt": "Rever e adotar",
+      "details": "Detalhes"
     },
     "health": {
       "missing": "A configuração do operador aponta para o agente {{id}}, que já não existe.",
@@ -5535,6 +5545,25 @@
       "clear": "Limpar a configuração",
       "notDeployed": "O operador está ligado, mas o seu agente não está implantado.",
       "deploy": "Implantar novamente"
+    },
+    "settings": {
+      "endpointDefault": "Predefinição do fornecedor",
+      "endpointUnusual": "{{provider}} normalmente não precisa de um endpoint. Cada mensagem, e tudo o que o operador lê, é enviado para este endereço.",
+      "modelKey": "Chave do modelo",
+      "noKey": "Nenhuma guardada",
+      "keyEntered": "Introduzida neste formulário"
+    },
+    "adopt": {
+      "title": "Adotar este agente operador?",
+      "description": "Estas definições foram lidas do próprio agente. Qualquer pessoa que possa editar um agente pode escrevê-las, por isso verifique cada uma: passam a ser a configuração do operador.",
+      "otherEndpoints": "Este agente também envia mensagens para: {{endpoints}}",
+      "owner": "Proprietário",
+      "notRecorded": "Não registado",
+      "savedBy": "Guardado pela última vez por",
+      "savedByAdmin": "Um administrador",
+      "savedByOther": "Alguém que não é administrador",
+      "refused": "Este agente, ou um fluxo de trabalho que executa, não foi guardado por um administrador, por isso não pode ser adotado. Ative antes um novo operador.",
+      "confirmUnknown": "O servidor não consegue dizer quem guardou este agente. Conheço-o, e o endpoint do modelo acima está correto."
     }
   },
   "groupWorkspace": {

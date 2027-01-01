@@ -28,9 +28,9 @@
  * ## What is deliberately NOT here
  *
  * `src/lib/operator/vault-ref.ts` keeps its own parser. It answers a different
- * question — "what key *name* should the operator config store?" — deliberately
- * tolerates sloppy input, and returns null for anything else. It is also under
- * the mutation-testing gate. Merging the two would trade a clear, separately
+ * question — "what key *name* should the operator config store?" — and returns
+ * null for anything but a braced vault reference. It is also under the
+ * mutation-testing gate. Merging the two would trade a clear, separately
  * guaranteed contract for one shared regex serving two different callers.
  */
 

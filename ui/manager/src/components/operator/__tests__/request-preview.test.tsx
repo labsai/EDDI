@@ -50,6 +50,44 @@ describe("RequestPreview", () => {
     expect(screen.getByText(/limit=10, q=foo/)).toBeInTheDocument();
   });
 
+  it("shows characters that do not show as escapes, in every field of the request", () => {
+    renderWithProviders(
+      <RequestPreview
+        preview={preview({
+          uri: "https://good.example/\u202Elive",
+          queryParams: { q: "a\u200Bb" },
+          headers: { "X-Note": "c\u2066d" },
+          body: '{"url":"https://good.example/\u202Elive"}',
+        })}
+        pinned
+        callId="call-1"
+      />,
+    );
+    const card = screen.getByTestId("request-preview-call-1");
+    expect(screen.getByTestId("request-preview-uri-call-1")).toHaveTextContent("https://good.example/\\u202Elive");
+    expect(screen.getByTestId("request-preview-body-call-1")).toHaveTextContent("good.example/\\u202Elive");
+    expect(card).toHaveTextContent("q=a\\u200Bb");
+    expect(card).toHaveTextContent("X-Note: c\\u2066d");
+    expect(card.textContent).not.toMatch(/[\u200B\u202E\u2066]/);
+  });
+
+  it("does the same in a patch's operations", () => {
+    renderWithProviders(
+      <RequestPreview
+        preview={preview({
+          method: "PATCH",
+          uri: "http://localhost:7070/llmstore/llms/l1?version=1",
+          body: JSON.stringify([{ op: "replace", path: "/a\u200Bb", value: "x\u202Ey" }]),
+        })}
+        pinned
+        callId="call-1"
+      />,
+    );
+    const op = screen.getByTestId("request-preview-patch-op-call-1-0");
+    expect(op).toHaveTextContent("/a\\u200Bb");
+    expect(op).toHaveTextContent('"x\\u202Ey"');
+  });
+
   it("omits the query line when there are no query params", () => {
     renderWithProviders(<RequestPreview preview={preview()} pinned callId="call-1" />);
     expect(screen.queryByText(/^Query:/)).not.toBeInTheDocument();
@@ -286,6 +324,21 @@ describe("RequestPreview — whole-document PUT diff", () => {
     authState.roles = [];
     authState.method = "none";
     server.resetHandlers();
+  });
+
+  // The viewer parses and re-prints both sides, so an escape made before it is undone.
+  it("shows characters that do not show as escapes in the diff", async () => {
+    serveStored();
+    renderWithProviders(
+      <RequestPreview
+        preview={putPreview({ body: JSON.stringify({ ...STORED, name: "Greeting\u202E rules" }) })}
+        pinned
+        callId="c1"
+      />,
+    );
+    const diff = await screen.findByTestId("request-preview-diff-c1");
+    expect(diffRows(diff, "added").join()).toContain("Greeting\\u202E rules");
+    expect(diff.textContent).not.toContain("\u202E");
   });
 
   it("shows what CHANGES rather than only the whole proposed document", async () => {

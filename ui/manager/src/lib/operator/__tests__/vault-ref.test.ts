@@ -26,10 +26,7 @@ describe("toVaultRef", () => {
 describe("extractVaultKeyName", () => {
   it.each([
     ["the canonical form", "${vault:MY_KEY}"],
-    ["a bare reference", "vault:MY_KEY"],
-    ["the legacy spelling", "eddivault:MY_KEY"],
-    ["the legacy spelling, braced", "${eddivault:MY_KEY}"],
-    ["braces without the dollar", "{vault:MY_KEY}"],
+    ["the legacy spelling", "${eddivault:MY_KEY}"],
     ["surrounding whitespace", "  ${vault:MY_KEY}  "],
   ])("reads the key name from %s", (_label, value) => {
     expect(extractVaultKeyName(value)).toBe("MY_KEY");
@@ -37,6 +34,19 @@ describe("extractVaultKeyName", () => {
 
   it("trims the extracted name, not just the input", () => {
     expect(extractVaultKeyName("${vault: MY_KEY }")).toBe("MY_KEY");
+  });
+
+  // The backend stores these as the literal text they are, with no grant check.
+  // Read as a reference, one planted in an agent named a key for the operator.
+  it.each([
+    ["no braces", "vault:MY_KEY"],
+    ["no braces, legacy spelling", "eddivault:MY_KEY"],
+    ["no dollar", "{vault:MY_KEY}"],
+    ["a dollar but no braces", "$vault:MY_KEY"],
+    ["an unclosed brace", "${vault:MY_KEY"],
+    ["another scheme", "${vars:MY_KEY}"],
+  ])("returns null for a spelling the backend does not resolve: %s", (_label, value) => {
+    expect(extractVaultKeyName(value)).toBeNull();
   });
 
   it.each([

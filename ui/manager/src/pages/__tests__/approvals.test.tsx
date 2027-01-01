@@ -5,6 +5,7 @@ import { http, HttpResponse } from "msw";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { ApprovalsPage } from "@/pages/approvals";
+import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
 import type { PendingApprovalSummary } from "@eddi/app-kit/lib/api/hitl";
 
 function mockInbox(regular: PendingApprovalSummary[]) {
@@ -265,6 +266,62 @@ describe("ApprovalsPage — deciding a TOOL_CALL pause inline", () => {
     expect(await screen.findByTestId("request-preview-call-1")).toHaveTextContent(
       /POST https:\/\/eddi\.example\.com\/agentstore\/agents/,
     );
+  });
+
+  it("names the conversation's user on the row and on the card", async () => {
+    const user = userEvent.setup();
+    mockInbox([{ ...toolPause, userId: "erin" }]);
+    mockApprovalStatus();
+    renderWithProviders(<ApprovalsPage />);
+
+    expect(await screen.findByTestId("user-conv-tool-1")).toHaveTextContent("erin");
+    await user.click(screen.getByTestId("review-conv-tool-1"));
+    expect(await screen.findByTestId("approval-conversation-user")).toHaveTextContent("erin");
+  });
+
+  it("warns that another user's call goes out with the approver's credentials", async () => {
+    const user = userEvent.setup();
+    mockInbox([{ ...toolPause, userId: "erin" }]);
+    mockApprovalStatus({
+      pauseDetails: {
+        type: "TOOL_CALL",
+        calls: [
+          {
+            callId: "call-1",
+            toolName: "deployAgent",
+            source: "http",
+            arguments: "{}",
+            argsTruncated: false,
+            requestPinned: true,
+            requestPreview: {
+              method: "POST",
+              uri: "http://127.0.0.1:7070/administration/production/deploy/a1",
+              queryParams: {},
+              headers: { Authorization: "<REDACTED>" },
+              body: null,
+              bodyTruncated: false,
+            },
+          },
+        ],
+        executedUngatedCalls: [],
+        outcomeUnknown: [],
+      },
+    });
+    renderWithProviders(
+      <AuthContext.Provider
+        value={{
+          ...GUEST_CONTEXT,
+          method: "keycloak",
+          roles: ["eddi-admin"],
+          user: { username: "admin", firstName: "", lastName: "", email: "", fullName: "" },
+        }}
+      >
+        <ApprovalsPage />
+      </AuthContext.Provider>,
+    );
+
+    await user.click(await screen.findByTestId("review-conv-tool-1"));
+    expect(await screen.findByTestId("approval-your-credentials")).toBeInTheDocument();
   });
 });
 

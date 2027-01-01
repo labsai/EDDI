@@ -19,6 +19,8 @@ import { Badge } from "@eddi/ui";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import type { OperatorConfig, GateVerificationResult } from "@/lib/api/operator";
+import { UnusualEndpointNote } from "@/components/operator/operator-settings-list";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
 import type { DeploymentStatus } from "@eddi/app-kit/lib/api/agents";
 
 interface OperatorStatusPanelProps {
@@ -101,6 +103,29 @@ export function OperatorStatusPanel({
 
         <div className="space-y-1 text-sm">
           <Row label={t("operator.status.provider", "Provider")} value={config.provider} />
+          {/* Where everything the operator reads is sent, and with which key. Neither
+              was on this panel, so an address somebody else chose went unnoticed. */}
+          <Row
+            label={t("operator.activation.llmEndpoint", "Model endpoint")}
+            value={
+              config.llmBaseUrl?.trim()
+                ? showHiddenCharacters(config.llmBaseUrl.trim())
+                : t("operator.settings.endpointDefault", "Provider's default")
+            }
+            testId="operator-status-llm-endpoint"
+            mono={Boolean(config.llmBaseUrl?.trim())}
+          />
+          <UnusualEndpointNote config={config} testId="operator-status-endpoint-unusual" />
+          <Row
+            label={t("operator.settings.modelKey", "Model key")}
+            value={
+              config.credentialKey
+                ? showHiddenCharacters(config.credentialKey)
+                : t("operator.settings.noKey", "None stored")
+            }
+            testId="operator-status-model-key"
+            mono={Boolean(config.credentialKey)}
+          />
           <Row label={t("operator.status.environment", "Environment")} value={config.environment} />
           <Row
             label={t("operator.status.authMode", "Authenticates as")}

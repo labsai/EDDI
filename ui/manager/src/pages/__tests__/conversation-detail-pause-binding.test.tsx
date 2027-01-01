@@ -4,6 +4,7 @@ import { http, HttpResponse } from "msw";
 import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
 import { ConversationDetailPage } from "@/pages/conversation-detail";
 import { server } from "@eddi/app-kit/test/mocks/server";
+import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
 
 /**
  * The conversation-detail banner is the approval surface an admin reaches from
@@ -26,7 +27,7 @@ beforeEach(() => {
 
 const PAUSED_AT = "2026-07-01T10:00:00.000Z";
 
-function servePausedConversation() {
+function servePausedConversation(overrides: Record<string, unknown> = {}) {
   server.use(
     http.get("*/conversationstore/conversations/simple/:id", () =>
       HttpResponse.json({
@@ -39,6 +40,7 @@ function servePausedConversation() {
         conversationSteps: [],
         conversationOutputs: [],
         conversationProperties: {},
+        ...overrides,
       }),
     ),
   );
@@ -78,6 +80,60 @@ async function decide(user: ReturnType<typeof userEvent.setup>, button: "approve
   const dialog = await screen.findByRole("dialog");
   await user.click(within(dialog).getByRole("button", { name: button === "approve-button" ? "Approve" : "Reject" }));
 }
+
+describe("conversation-detail — whose request", () => {
+  it("names the conversation's user and warns about the approver's credentials", async () => {
+    servePausedConversation({ userId: "erin", hitlPauseType: "TOOL_CALL" });
+    server.use(
+      http.get("*/agents/:conversationId/approval-status", () =>
+        HttpResponse.json(
+          ruleStatus({
+            pauseDetails: {
+              type: "TOOL_CALL",
+              calls: [
+                {
+                  callId: "c1",
+                  toolName: "deployAgent",
+                  source: "http",
+                  arguments: "{}",
+                  argsTruncated: false,
+                  requestPinned: true,
+                  requestPreview: {
+                    method: "POST",
+                    uri: "http://127.0.0.1:7070/administration/production/deploy/a1",
+                    queryParams: {},
+                    headers: { Authorization: "<REDACTED>" },
+                    body: null,
+                    bodyTruncated: false,
+                  },
+                },
+              ],
+              executedUngatedCalls: [],
+              outcomeUnknown: [],
+            },
+          }),
+        ),
+      ),
+    );
+    renderPage(
+      "/manage/conversationview/conv-paused",
+      <AuthContext.Provider
+        value={{
+          ...GUEST_CONTEXT,
+          method: "keycloak",
+          roles: ["eddi-admin"],
+          user: { username: "admin", firstName: "", lastName: "", email: "", fullName: "" },
+        }}
+      >
+        <ConversationDetailPage />
+      </AuthContext.Provider>,
+      "/manage/conversationview/:id",
+    );
+    expect(await screen.findByTestId("conversation-user")).toHaveTextContent("erin");
+    expect(await screen.findByTestId("approval-conversation-user")).toHaveTextContent("erin");
+    expect(await screen.findByTestId("approval-your-credentials")).toBeInTheDocument();
+  });
+});
 
 describe("conversation-detail approval banner binding", () => {
   it("sends the pause id of the pause the banner showed", async () => {

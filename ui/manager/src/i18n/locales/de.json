@@ -4768,7 +4768,10 @@
     "argsViewJson": "JSON",
     "argsViewRaw": "Roh",
     "amendRedactedMarker": "Die geänderten Argumente enthalten noch <REDACTED>. Ersetzen Sie es durch den echten Wert oder genehmigen Sie ohne Änderung: eine Änderung wird genau so gesendet, wie sie dasteht.",
-    "sendOutTruncated": "Der Text der Mail ist länger, als die Vorschau zeigt; er kann nicht ungesehen freigegeben werden."
+    "sendOutTruncated": "Der Text der Mail ist länger, als die Vorschau zeigt; er kann nicht ungesehen freigegeben werden.",
+    "conversationUser": "Benutzer: {{user}}",
+    "sentWithYourCredentials": "Mit der Genehmigung wird diese Anfrage mit Ihren Zugangsdaten gesendet.",
+    "maybeSentWithYourCredentials": "Mit der Genehmigung wird diese Anfrage möglicherweise mit Ihren Zugangsdaten gesendet: Der Anmelde-Header ist ausgeblendet."
   },
   "hitlReview": {
     "approveEdited": "Mit Änderungen genehmigen",
@@ -5224,7 +5227,10 @@
       "llmEndpoint": "Modell-Endpunkt",
       "promptBodyDiffers": "Diese Anweisungen weichen vom aktuellen Standard ab — sie wurden bearbeitet oder von einer älteren Version des Managers geschrieben.",
       "promptBodyReset": "Auf Standard zurücksetzen",
-      "keyRestricted": "„{{key}}“ ist auf bestimmte Agenten beschränkt. Der Operator wird zur Freigabe von {{key}} hinzugefügt — vor der Bereitstellung werden Sie um Bestätigung gebeten."
+      "keyRestricted": "„{{key}}“ ist auf bestimmte Agenten beschränkt. Der Operator wird zur Freigabe von {{key}} hinzugefügt — vor der Bereitstellung werden Sie um Bestätigung gebeten.",
+      "adoptedNotice": "Diese Einstellungen stammen aus dem übernommenen Agenten und wurden nicht hier eingegeben. Prüfen Sie den Modell-Endpunkt und den Schlüssel, bevor Sie wählen, wie sich der Operator authentifiziert.",
+      "endpointHint": "Optional. Leer lassen, um die eigene Adresse des Anbieters zu verwenden.",
+      "endpointClear": "Standard des Anbieters verwenden"
     },
     "authMode": {
       "none": {
@@ -5457,7 +5463,8 @@
       "confirm": "Jetzt aktualisieren",
       "hintAction": "Aktualisieren",
       "keepCurrent": "Aktuellen Text behalten (er lernt nicht, was der neue Standard ergänzt)",
-      "title": "Für den Platform Operator ist ein Update verfügbar"
+      "title": "Für den Platform Operator ist ein Update verfügbar",
+      "keptSettings": "Übernommene Einstellungen"
     },
     "unregistered": {
       "title": "Operator-Agenten, die diese Seite nicht verwaltet",
@@ -5474,7 +5481,10 @@
         "IN_PROGRESS": "Wird bereitgestellt",
         "ERROR": "Fehler",
         "NOT_FOUND": "Nicht bereitgestellt"
-      }
+      },
+      "notByAdmin": "Nicht von einem Administrator gespeichert",
+      "reviewAdopt": "Prüfen und übernehmen",
+      "details": "Einzelheiten"
     },
     "health": {
       "missing": "Die Operator-Konfiguration verweist auf den Agenten {{id}}, der nicht mehr existiert.",
@@ -5482,6 +5492,25 @@
       "clear": "Konfiguration löschen",
       "notDeployed": "Der Operator ist eingeschaltet, aber sein Agent ist nicht bereitgestellt.",
       "deploy": "Erneut bereitstellen"
+    },
+    "settings": {
+      "endpointDefault": "Standard des Anbieters",
+      "endpointUnusual": "{{provider}} braucht normalerweise keinen Endpunkt. Jede Nachricht und alles, was der Operator liest, geht an diese Adresse.",
+      "modelKey": "Modellschlüssel",
+      "noKey": "Keiner gespeichert",
+      "keyEntered": "In diesem Formular eingegeben"
+    },
+    "adopt": {
+      "title": "Diesen Operator-Agenten übernehmen?",
+      "description": "Diese Einstellungen stammen aus dem Agenten selbst. Jeder, der einen Agenten bearbeiten darf, kann sie schreiben. Prüfen Sie daher jede einzelne: Sie werden zur Konfiguration des Operators.",
+      "otherEndpoints": "Dieser Agent sendet Nachrichten auch an: {{endpoints}}",
+      "owner": "Eigentümer",
+      "notRecorded": "Nicht erfasst",
+      "savedBy": "Zuletzt gespeichert von",
+      "savedByAdmin": "Administrator",
+      "savedByOther": "Kein Administrator",
+      "refused": "Dieser Agent oder ein Workflow, den er ausführt, wurde nicht von einem Administrator gespeichert und kann daher nicht übernommen werden. Aktivieren Sie stattdessen einen neuen Operator.",
+      "confirmUnknown": "Der Server kann nicht sagen, wer diesen Agenten gespeichert hat. Ich kenne ihn, und der Modell-Endpunkt oben ist richtig."
     }
   },
   "groupWorkspace": {

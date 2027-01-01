@@ -12,6 +12,7 @@ import {
   Pencil,
   Hand,
   Mail,
+  User,
 } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
@@ -38,12 +39,23 @@ import {
 import { AnswerEditor, ReasonCodeSelect } from "@/components/hitl/answer-editor";
 import { ApprovalContext } from "@/components/hitl/approval-context";
 import { validateEditedAnswer } from "@/lib/hitl-edit";
+import { callerCredentialUse, isSignedInUser } from "@/lib/hitl-credentials";
+import { useAuth } from "@eddi/app-kit/hooks/use-auth";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
 
 export interface ApprovalBannerProps {
   /** What kind of surface this approval is for. */
   surface: "regular" | "group";
   /** Why the conversation/discussion paused. */
   pauseReason?: string;
+  /**
+   * Whose conversation this is, as the server records it; null when it records
+   * nobody. Shown on the card, and compared with the signed-in user: a call
+   * somebody else's conversation raised runs with the approver's credentials, and
+   * the card then says so. Left out by a surface that only ever shows the
+   * signed-in user's own conversation (the operator chat).
+   */
+  conversationUser?: string | null;
   /** ISO timestamp of when the pause started. */
   pausedAt?: string;
   /** Timeout policy name. */
@@ -190,6 +202,7 @@ interface CallState {
 export function ApprovalBanner({
   surface,
   pauseReason,
+  conversationUser,
   pausedAt,
   timeoutPolicy,
   approvalTimeout,
@@ -240,6 +253,12 @@ export function ApprovalBanner({
 
   const toolPause = pauseDetails?.type === "TOOL_CALL" ? pauseDetails : null;
   const isToolCall = !!toolPause;
+  // With sign-in off there are no credentials for a call to carry.
+  const { method: authMethod, user: signedInUser } = useAuth();
+  const credentialUse =
+    toolPause && conversationUser !== undefined && authMethod !== "none" && !isSignedInUser(conversationUser, signedInUser)
+      ? callerCredentialUse(toolPause.calls)
+      : "no";
   const rulePause = pauseDetails?.type === "RULE" ? pauseDetails : null;
   const editableAnswer = surface === "regular" ? (rulePause?.editableAnswer ?? null) : null;
   const reasonCodes = (toolPause?.reasonCodes ?? rulePause?.reasonCodes ?? []);
@@ -427,7 +446,7 @@ export function ApprovalBanner({
   // Distinct gated tool names for the Approve confirmation on a TOOL_CALL pause,
   // so the reviewer sees exactly what will execute before it runs.
   const gatedToolNames = toolPause
-    ? Array.from(new Set(toolPause.calls.map((c) => humanizeToolName(c.toolName) || c.toolName)))
+    ? Array.from(new Set(toolPause.calls.map((c) => showHiddenCharacters(humanizeToolName(c.toolName) || c.toolName))))
     : [];
 
   // Fire the pending action only after the reviewer confirms. Validation and the
@@ -552,6 +571,17 @@ export function ApprovalBanner({
 
       {/* Metadata chips */}
       <div className="mb-3 flex flex-wrap gap-2 text-xs">
+        {conversationUser && (
+          <span
+            className="inline-flex max-w-full items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-muted-foreground"
+            data-testid="approval-conversation-user"
+          >
+            <User className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-all">
+              {t("hitl.conversationUser", "User: {{user}}", { user: showHiddenCharacters(conversationUser) })}
+            </span>
+          </span>
+        )}
         {isValidDate(pausedAt) && (
           <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-muted-foreground">
             <Clock className="h-3 w-3" aria-hidden="true" />
@@ -637,6 +667,21 @@ export function ApprovalBanner({
           <p className="text-[11px] text-muted-foreground" data-testid="redaction-caveat">
             {t("hitl.redactionCaveat", "Arguments shown below are redacted — a secret value appears as \"<REDACTED>\", not omitted.")}
           </p>
+          {credentialUse !== "no" && (
+            <p
+              className="flex items-start gap-1 text-xs font-medium text-warn-700 dark:text-warn-400"
+              data-testid="approval-your-credentials"
+              data-certainty={credentialUse}
+            >
+              <ShieldAlert className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {credentialUse === "yes"
+                ? t("hitl.sentWithYourCredentials", "Approving sends this request with your credentials.")
+                : t(
+                    "hitl.maybeSentWithYourCredentials",
+                    "Approving may send this request with your credentials: its sign-in header is hidden.",
+                  )}
+            </p>
+          )}
           {toolPause.calls.map((call) => (
             <ToolCallRow
               key={call.callId}
@@ -1061,13 +1106,13 @@ function ToolCallRow({
           <div className="flex flex-wrap items-center gap-1.5">
             <Wrench className="h-3.5 w-3.5 text-warn-500" aria-hidden="true" />
             <span className="text-sm font-medium text-foreground" data-testid={`tool-label-${call.callId}`}>
-              {toolLabel}
+              {showHiddenCharacters(toolLabel)}
             </span>
             {/* The exact name stays visible: it is what the gate patterns and the
                 audit trail name, and two tools can humanise alike. */}
             {toolLabel !== call.toolName && (
               <span className="font-mono text-[11px] text-muted-foreground" data-testid={`tool-name-${call.callId}`}>
-                {call.toolName}
+                {showHiddenCharacters(call.toolName)}
               </span>
             )}
             {call.source && (
@@ -1183,7 +1228,7 @@ function ToolCallRow({
               className="max-h-96 max-w-full overflow-auto whitespace-pre-wrap break-words rounded bg-muted/60 p-2 text-[11px] leading-relaxed text-foreground [overflow-wrap:anywhere]"
               data-testid={`tool-args-${call.callId}`}
             >
-              {view === "raw" ? call.arguments : formattedArguments}
+              {showHiddenCharacters(view === "raw" ? call.arguments : formattedArguments)}
             </pre>
           )}
         </div>

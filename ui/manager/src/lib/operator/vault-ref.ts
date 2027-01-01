@@ -1,13 +1,18 @@
 /**
  * Helpers for the vault references `SecretKeyPicker` produces.
  *
- * The picker's value is either a vault reference (`vault:NAME`, `${vault:NAME}`,
- * or the legacy `eddivault:` spelling) or a plain-text secret the user pasted.
- * The operator config stores only the key *name*, never a secret, so plain text
- * must resolve to `null` rather than being persisted as if it were a name.
+ * The picker's value is either a vault reference (`${vault:NAME}`, or the legacy
+ * `${eddivault:NAME}`) or a plain-text secret the user pasted. The operator config
+ * stores only the key *name*, never a secret, so plain text must resolve to `null`
+ * rather than being persisted as if it were a name.
+ *
+ * Only the braced spelling counts, as in the backend's `SecretReference`. It
+ * stores `vault:NAME`, `{vault:NAME}` and `$vault:NAME` as the literal text they
+ * are, with no grant check. Reading a key name out of one of those turned text
+ * somebody planted in an agent into a working reference to that key.
  */
 
-const VAULT_REF = /^\$?\{?(?:eddi)?vault:([^}]+)\}?$/;
+const VAULT_REF = /^\$\{(?:eddi)?vault:([^}]+)\}$/;
 
 /**
  * Format a vault key name as the canonical reference.

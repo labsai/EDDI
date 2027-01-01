@@ -11,6 +11,7 @@ import { CascadeSummary } from "@/components/operator/cascade-summary";
 import { ResourceDiffViewer } from "@/components/agents/resource-diff-viewer";
 import { getResource } from "@eddi/app-kit/lib/api/resources";
 import { useAuth } from "@eddi/app-kit/hooks/use-auth";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
 import type { ResolvedRequestPreview } from "@eddi/app-kit/lib/api/hitl";
 
 /** Approver-facing text per escalating setting — see `escalation-flags.ts`. */
@@ -167,16 +168,18 @@ export function RequestPreview({ preview, pinned, callId }: RequestPreviewProps)
         >
           {pinned ? t("operator.approval.verified", "verified") : t("operator.approval.previewOnly", "preview")}
         </span>
-        {preview.method} {preview.uri}
+        <span className="min-w-0 break-all" data-testid={`request-preview-uri-${callId}`}>
+          {showHiddenCharacters(`${preview.method} ${preview.uri}`)}
+        </span>
       </p>
       {queryEntries.length > 0 && (
         <p className="font-mono text-[11px] text-muted-foreground">
-          {t("operator.approval.query", "Query")}: {queryEntries.map(([k, v]) => `${k}=${v}`).join(", ")}
+          {t("operator.approval.query", "Query")}: {showHiddenCharacters(queryEntries.map(([k, v]) => `${k}=${v}`).join(", "))}
         </p>
       )}
       {headerEntries.length > 0 && (
         <p className="font-mono text-[11px] text-muted-foreground">
-          {t("operator.approval.headers", "Headers")}: {headerEntries.map(([k, v]) => `${k}: ${v}`).join(", ")}
+          {t("operator.approval.headers", "Headers")}: {showHiddenCharacters(headerEntries.map(([k, v]) => `${k}: ${v}`).join(", "))}
         </p>
       )}
       <CascadeSummary preview={preview} callId={callId} />
@@ -193,7 +196,7 @@ export function RequestPreview({ preview, pinned, callId }: RequestPreviewProps)
           <ul className="mt-1 space-y-0.5">
             {escalations.map((flag) => (
               <li key={flag.id} className="text-[11px] text-destructive">
-                <span className="font-mono">{flag.path}</span>
+                <span className="font-mono">{showHiddenCharacters(flag.path)}</span>
                 {" — "}
                 {isolateReferences(t(`operator.approval.escalation.${flag.id}`, ESCALATION_TEXT[flag.id] ?? flag.path))}
               </li>
@@ -247,7 +250,7 @@ export function RequestPreview({ preview, pinned, callId }: RequestPreviewProps)
                   "Patch to {{type}} {{id}} — applied to version {{version}}, stored as version {{next}}",
                   {
                     type: patchTarget.resourceType.slug,
-                    id: patchTarget.id,
+                    id: showHiddenCharacters(patchTarget.id),
                     version: patchTarget.version,
                     next: patchTarget.version + 1,
                   },
@@ -261,17 +264,17 @@ export function RequestPreview({ preview, pinned, callId }: RequestPreviewProps)
                 className="break-all font-mono text-[11px] text-foreground"
                 data-testid={`request-preview-patch-op-${callId}-${index}`}
               >
-                <span className="font-semibold uppercase">{op.op}</span> <span>{op.path === "" ? t("operator.approval.patchWholeDocument", "(whole document)") : op.path}</span>
+                <span className="font-semibold uppercase">{op.op}</span> <span>{op.path === "" ? t("operator.approval.patchWholeDocument", "(whole document)") : showHiddenCharacters(op.path)}</span>
                 {op.from !== undefined && (
                   <>
                     {" ← "}
-                    <span>{op.from}</span>
+                    <span>{showHiddenCharacters(op.from)}</span>
                   </>
                 )}
                 {op.value !== undefined && (
                   <>
                     {" = "}
-                    <span className="text-muted-foreground">{JSON.stringify(op.value)}</span>
+                    <span className="text-muted-foreground">{showHiddenCharacters(JSON.stringify(op.value))}</span>
                   </>
                 )}
               </li>
@@ -357,7 +360,7 @@ export function RequestPreview({ preview, pinned, callId }: RequestPreviewProps)
                 className={`${showFullBody ? "max-h-[32rem]" : "max-h-32"} overflow-auto rounded bg-muted/60 p-2 text-[11px] leading-relaxed text-foreground`}
                 data-testid={`request-preview-body-${callId}`}
               >
-                {preview.body}
+                {showHiddenCharacters(preview.body)}
               </pre>
               {!structured && !showFullBody && (
                 <button

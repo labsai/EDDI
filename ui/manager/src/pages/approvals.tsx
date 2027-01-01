@@ -54,6 +54,7 @@ import type {
 import { getGroupApprovalStatus, groupCancelResult } from "@eddi/app-kit/lib/api/hitl";
 import { isPauseChanged, shownPauseOf, type ShownPause } from "@eddi/app-kit/lib/hitl-pause-binding";
 import { humanizeToolName } from "@eddi/app-kit/lib/tool-labels";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
 
 /**
  * The redacted-preview render prop shared by every `ApprovalBanner` consumer.
@@ -257,6 +258,12 @@ function ApprovalQueueRow({
               <ExternalLink className="ms-1 inline h-3 w-3" />
             </Link>
           )}
+          {/* Whose request it is: the page searched by this and never showed it. */}
+          {item.userId && (
+            <p className="break-all text-xs text-muted-foreground" data-testid={`user-${item.conversationId}`}>
+              {t("hitl.conversationUser", "User: {{user}}", { user: showHiddenCharacters(item.userId) })}
+            </p>
+          )}
         </td>
         <td className="px-4 py-3 text-muted-foreground max-w-[15rem] truncate max-xl:block max-xl:max-w-none max-xl:whitespace-normal max-xl:px-0 max-xl:py-0.5 max-xl:before:me-2 max-xl:before:text-[10px] max-xl:before:font-semibold max-xl:before:uppercase max-xl:before:text-muted-foreground max-xl:before:content-[attr(data-label)]" data-label={t("hitl.pauseReason", "Reason")}>
           {item.pauseType === "TOOL_CALL" && (
@@ -447,6 +454,7 @@ function ApprovalQueueRow({
               </div>
               <ApprovalCard
                 surface="group"
+                conversationUser={item.userId ?? null}
                 // The same card, receipt and verify-the-pause rule as every other
                 // deciding surface: until the stored discussion is the one paused
                 // for approval, there is no phase/task data to decide from.
@@ -494,6 +502,7 @@ function ApprovalQueueRow({
             <div className="w-0 min-w-full px-4 py-4">
               <ApprovalCard
                 surface="regular"
+                conversationUser={item.userId ?? null}
                 cardKey={`${item.conversationId}:${item.pausedAt}`}
                 isResolving={busy}
                 expectToolCall

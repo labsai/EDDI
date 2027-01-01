@@ -4768,7 +4768,10 @@
     "argsViewJson": "JSON",
     "argsViewRaw": "原始",
     "amendRedactedMarker": "修改后的参数仍包含 <REDACTED>。请替换为真实值，或不修改直接批准：修改内容会按原样发送。",
-    "sendOutTruncated": "邮件正文比预览显示的更长；不能在未看到全文的情况下批准。"
+    "sendOutTruncated": "邮件正文比预览显示的更长；不能在未看到全文的情况下批准。",
+    "conversationUser": "用户：{{user}}",
+    "sentWithYourCredentials": "批准后，此请求将使用你的凭据发送。",
+    "maybeSentWithYourCredentials": "批准后，此请求可能会使用你的凭据发送：其登录标头已隐藏。"
   },
   "hitlReview": {
     "approveEdited": "修改后批准",
@@ -5224,7 +5227,10 @@
       "llmEndpoint": "模型端点",
       "promptBodyDiffers": "这些说明与当前默认值不同——它们已被编辑，或由较早版本的 Manager 编写。",
       "promptBodyReset": "重置为默认值",
-      "keyRestricted": "“{{key}}”仅限特定智能体使用。操作员将被加入 {{key}} 的授权 — 部署前会请你确认。"
+      "keyRestricted": "“{{key}}”仅限特定智能体使用。操作员将被加入 {{key}} 的授权 — 部署前会请你确认。",
+      "adoptedNotice": "这些设置读取自你采用的智能体，并非在此处输入。在选择操作员的身份验证方式之前，请检查模型端点和密钥。",
+      "endpointHint": "可选。留空则使用提供商自己的地址。",
+      "endpointClear": "使用提供商默认值"
     },
     "authMode": {
       "none": {
@@ -5457,7 +5463,8 @@
       "confirm": "立即升级",
       "hintAction": "升级",
       "keepCurrent": "保留当前文本（它不会学到新默认值新增的内容）",
-      "title": "Platform Operator 有可用更新"
+      "title": "Platform Operator 有可用更新",
+      "keptSettings": "沿用的设置"
     },
     "unregistered": {
       "title": "此页面未管理的操作员智能体",
@@ -5474,7 +5481,10 @@
         "IN_PROGRESS": "部署中",
         "ERROR": "错误",
         "NOT_FOUND": "未部署"
-      }
+      },
+      "notByAdmin": "不是由管理员保存",
+      "reviewAdopt": "检查并采用",
+      "details": "详情"
     },
     "health": {
       "missing": "操作员配置指向的智能体 {{id}} 已不存在。",
@@ -5482,6 +5492,25 @@
       "clear": "清除配置",
       "notDeployed": "操作员已开启，但其智能体未部署。",
       "deploy": "重新部署"
+    },
+    "settings": {
+      "endpointDefault": "提供商默认值",
+      "endpointUnusual": "{{provider}} 通常不需要端点。每条消息以及操作员读取的所有内容都会发送到此地址。",
+      "modelKey": "模型密钥",
+      "noKey": "未存储",
+      "keyEntered": "在此表单中输入"
+    },
+    "adopt": {
+      "title": "采用此操作员智能体？",
+      "description": "这些设置读取自该智能体本身。任何能编辑智能体的人都可以写入它们，因此请逐项检查：它们将成为操作员的配置。",
+      "otherEndpoints": "此智能体还会向以下地址发送消息：{{endpoints}}",
+      "owner": "所有者",
+      "notRecorded": "未记录",
+      "savedBy": "最后保存者",
+      "savedByAdmin": "管理员",
+      "savedByOther": "非管理员",
+      "refused": "此智能体或其运行的某个工作流不是由管理员保存的，因此无法采用。请改为激活新的操作员。",
+      "confirmUnknown": "服务器无法确定是谁保存了此智能体。我了解它，并且上面的模型端点是正确的。"
     }
   },
   "groupWorkspace": {

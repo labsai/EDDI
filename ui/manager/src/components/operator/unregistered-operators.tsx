@@ -8,7 +8,6 @@ import { Badge } from "@eddi/ui";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import {
   operatorKeys,
-  useAdoptOperator,
   useOperatorAgentPresence,
   useRemoveOperatorAgent,
   useUnregisteredOperators,
@@ -19,6 +18,10 @@ import { clearOperatorConfig, type OperatorConfig } from "@/lib/api/operator";
 import type { DeploymentStatus } from "@eddi/app-kit/lib/api/agents";
 import type { DiscoveredOperator } from "@/lib/api/operator-discovery";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
+import { useAuth } from "@eddi/app-kit/hooks/use-auth";
+import { showHiddenCharacters } from "@eddi/app-kit/lib/visible-text";
+import { isAdoptable } from "@/lib/api/operator-discovery";
+import { AdoptOperatorDialog } from "@/components/operator/adopt-operator-dialog";
 
 const STATUS_VARIANT: Record<DeploymentStatus["status"], "success" | "warning" | "destructive" | "secondary"> = {
   READY: "success",
@@ -31,8 +34,13 @@ const STATUS_VARIANT: Record<DeploymentStatus["status"], "success" | "warning" |
  * Operator agents on this deployment that the operator config does not point
  * at — created through the setup API or MCP, imported, kept by an activation
  * whose vault grant was refused, or orphaned when the config variable went
- * missing. Each can be adopted (becomes THE operator), deployed through the
- * grant flow, or removed. Renders nothing while there are none.
+ * missing. Each can be adopted (becomes THE operator, after a dialog that shows
+ * what will be stored), deployed through the grant flow, or removed.
+ *
+ * Being on this list proves nothing: the marker it goes by is text any editor can
+ * put on an agent of their own. One the server says an administrator did not save
+ * is labelled, can be looked at, and is offered neither adoption nor the grant
+ * flow, which would hand it a vault key. Renders nothing while there are none.
  */
 export function UnregisteredOperators({
   config,
@@ -45,14 +53,15 @@ export function UnregisteredOperators({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data: candidates } = useUnregisteredOperators(config);
-  const adopt = useAdoptOperator();
+  const authEnabled = useAuth().method !== "none";
   const remove = useRemoveOperatorAgent();
   const { deploy, isRunning: deploying } = useDeployWithGrants();
   const [confirmRemove, setConfirmRemove] = useState<DiscoveredOperator | null>(null);
+  const [reviewing, setReviewing] = useState<DiscoveredOperator | null>(null);
   const environment = config?.environment ?? "production";
 
   if (!candidates || candidates.length === 0) return null;
-  const busy = adopt.isPending || remove.isPending || deploying;
+  const busy = remove.isPending || deploying;
 
   const handleDeploy = (candidate: DiscoveredOperator) => {
     const options = {
@@ -99,10 +108,18 @@ export function UnregisteredOperators({
           >
             <Bot className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <div className="min-w-0 flex-1">
-              <p className="truncate font-medium text-foreground">{candidate.name || candidate.agentId}</p>
+              <p className="truncate font-medium text-foreground">{showHiddenCharacters(candidate.name || candidate.agentId)}</p>
               <p className="truncate font-mono text-xs text-muted-foreground">
                 {candidate.agentId} · v{candidate.version}
               </p>
+              {!isAdoptable(candidate.savedBy, authEnabled) && (
+                <p
+                  className="mt-1 text-xs text-destructive"
+                  data-testid={`operator-unregistered-not-admin-${candidate.agentId}`}
+                >
+                  {t("operator.unregistered.notByAdmin", "Not saved by an administrator")}
+                </p>
+              )}
               {candidate.failure?.message && (
                 <p className="mt-1 text-xs text-destructive" data-testid={`operator-unregistered-failure-${candidate.agentId}`}>
                   {candidate.failure.message}
@@ -114,26 +131,29 @@ export function UnregisteredOperators({
             </Badge>
             <div className="flex flex-wrap gap-1.5">
               {!registeredHealthy && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    adopt.mutate(
-                      { candidate, environment },
-                      {
-                        onSuccess: () => toast.success(t("operator.unregistered.adopted", "Operator adopted — this screen now manages it.")),
-                        onError: (err) => toast.error(getErrorMessage(err)),
-                      },
-                    )
-                  }
-                  data-testid={`operator-unregistered-adopt-${candidate.agentId}`}
-                >
-                  {adopt.isPending && <Loader2 className="me-2 h-3 w-3 animate-spin" />}
-                  {t("operator.unregistered.adopt", "Adopt")}
-                </Button>
+                isAdoptable(candidate.savedBy, authEnabled) ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => setReviewing(candidate)}
+                    data-testid={`operator-unregistered-adopt-${candidate.agentId}`}
+                  >
+                    {t("operator.unregistered.reviewAdopt", "Review and adopt")}
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setReviewing(candidate)}
+                    data-testid={`operator-unregistered-details-${candidate.agentId}`}
+                  >
+                    {t("operator.unregistered.details", "Details")}
+                  </Button>
+                )
               )}
-              {candidate.status !== "READY" && (
+              {candidate.status !== "READY" && isAdoptable(candidate.savedBy, authEnabled) && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -157,6 +177,14 @@ export function UnregisteredOperators({
           </li>
         ))}
       </ul>
+      {reviewing && (
+        <AdoptOperatorDialog
+          candidate={reviewing}
+          environment={environment}
+          authEnabled={authEnabled}
+          onClose={() => setReviewing(null)}
+        />
+      )}
       <AlertDialog
         open={confirmRemove !== null}
         onOpenChange={(open) => {
