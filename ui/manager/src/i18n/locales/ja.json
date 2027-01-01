@@ -8000,6 +8000,8 @@
     "pollMinutesHint": "5～1440。空欄は15。",
     "cron": "cron式",
     "timeZone": "タイムゾーン",
+    "zoneDefault": "デプロイの既定",
+    "zoneDefaultHint": "デプロイの既定のタイムゾーンが適用されるため、次回の実行予定はここに表示されません。表示するにはタイムゾーンを選択してください。",
     "nextRuns": "次の実行（ローカル時刻）：{{times}}",
     "maxAttempts": "項目ごとの配信試行回数",
     "maxWaitingItems": "待機できる項目の上限",

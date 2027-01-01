@@ -44,6 +44,23 @@ describe("WATCH alert rules", () => {
     });
   });
 
+  it("offers a watch that is not on the first page of integrations", async () => {
+    const descriptor = (id: string) => ({ resource: `eddi://ai.labs.channel/channelstore/channels/${id}?version=1`, name: id, createdOn: 1, lastModifiedOn: 1 });
+    server.use(
+      http.get("*/channelstore/channels/descriptors", ({ request }) => {
+        const index = Number(new URL(request.url).searchParams.get("index"));
+        const pages = [Array.from({ length: 100 }, (_, i) => descriptor(`hook-${i}`)), [descriptor("far-watch")]];
+        return HttpResponse.json(pages[index] ?? []);
+      }),
+      http.get("*/channelstore/channels/:id", ({ params }) =>
+        HttpResponse.json({ name: String(params.id), channelType: params.id === "far-watch" ? "watch" : "webhook", platformConfig: {}, targets: [] }),
+      ),
+    );
+    renderWithProviders(<AlertRuleEditor initial={{ ...blankRule("WATCH", ""), name: "Feeds" }} isAdmin onDone={() => {}} />);
+    // A hundred and one configs are read first.
+    expect(await screen.findByTestId("alert-rule-watch-id-far-watch", {}, { timeout: 5000 })).not.toBeChecked();
+  });
+
   it("links an alert in the inbox to its watch", async () => {
     server.use(
       http.get("*/alerts/events", () =>

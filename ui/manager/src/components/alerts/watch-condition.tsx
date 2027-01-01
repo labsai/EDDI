@@ -1,12 +1,12 @@
 import { useTranslation } from "react-i18next";
 import { WATCH_ALERT_EVENTS, type AlertCondition, type WatchAlertEvent } from "@eddi/app-kit/lib/api/alerts";
-import { useEnrichedChannelDescriptors } from "@/hooks/use-channels";
+import { useAllEnrichedChannelDescriptors } from "@/hooks/use-channels";
 import { watchEventLabel } from "@/lib/watch-alert-text";
 
 /** The condition of a WATCH rule: which watches (none chosen: all) and which events. */
 export function WatchCondition({ condition, onChange }: { condition: AlertCondition; onChange: (patch: Partial<AlertCondition>) => void }) {
   const { t } = useTranslation();
-  const channels = useEnrichedChannelDescriptors(100);
+  const channels = useAllEnrichedChannelDescriptors();
   const watches = (channels.data ?? []).filter((c) => c.channelType === "watch");
   const ids = condition.watchIds ?? [];
   const events = condition.watchEvents ?? [];

@@ -740,8 +740,43 @@ export async function getEnrichedChannelDescriptors(
   index = 0,
   filter = "",
 ): Promise<EnrichedChannelDescriptor[]> {
-  const descriptors = await getChannelDescriptors(limit, index, filter);
+  return enrichChannelDescriptors(await getChannelDescriptors(limit, index, filter));
+}
 
+const ALL_PAGE_SIZE = 100;
+/** A stop for a server that never ends its pages; far past any picker. */
+const ALL_MAX_PAGES = 100;
+/** Configs read at once while enriching every integration. */
+const ENRICH_BATCH = 20;
+
+/**
+ * Every integration the caller may list, for a picker that must be able to
+ * reach all of them. Pages end at an empty page or one that repeats what was
+ * already read.
+ */
+export async function getAllEnrichedChannelDescriptors(): Promise<EnrichedChannelDescriptor[]> {
+  const all: ChannelDescriptor[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < ALL_MAX_PAGES; page++) {
+    const fresh = (await getChannelDescriptors(ALL_PAGE_SIZE, page)).filter((d) => !seen.has(d.resource));
+    if (fresh.length === 0) break;
+    for (const d of fresh) seen.add(d.resource);
+    all.push(...fresh);
+  }
+  const enriched: EnrichedChannelDescriptor[] = [];
+  for (let from = 0; from < all.length; from += ENRICH_BATCH) {
+    enriched.push(...(await enrichChannelDescriptors(all.slice(from, from + ENRICH_BATCH))));
+  }
+  // A version listed on two pages was enriched once per batch: keep the latest.
+  const latest = new Map<string, EnrichedChannelDescriptor>();
+  for (const d of enriched) {
+    const known = latest.get(d.id);
+    if (!known || d.version > known.version) latest.set(d.id, d);
+  }
+  return [...latest.values()];
+}
+
+async function enrichChannelDescriptors(descriptors: ChannelDescriptor[]): Promise<EnrichedChannelDescriptor[]> {
   // Deduplicate by ID (keep latest version)
   const grouped = new Map<
     string,

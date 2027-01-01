@@ -175,12 +175,14 @@ export function WatchSourcesFields({
 
 /** The `watch` block of a source-watch integration, with a preview of the draft. */
 export function WatchSettingsFields({
-  watch, onChange, targets = [],
+  watch, onChange, targets = [], zonelessId,
 }: {
   watch: WatchSettings;
   onChange: (next: WatchSettings) => void;
   /** The integration's targets: a `BACKLOG` one changes what delivery may be. */
   targets?: readonly { type?: string }[];
+  /** See {@link WatchScheduleFields}. */
+  zonelessId?: string;
 }) {
   const { t } = useTranslation();
   const uid = useId();
@@ -211,7 +213,7 @@ export function WatchSettingsFields({
       <WatchSourcesFields watch={watch} onChange={onChange} />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <WatchScheduleFields watch={watch} onChange={set} />
+        <WatchScheduleFields watch={watch} onChange={set} zonelessId={zonelessId} />
         <div className="space-y-1">
           <label htmlFor={`${uid}-events`} className="text-xs font-medium">{t("sourceWatch.events", "Deliver")}</label>
           <select id={`${uid}-events`} data-testid="watch-events" className={selectClass} value={deliversChanges(watch) ? "changed" : "new"} onChange={(e) => set({ events: e.target.value === "changed" ? ["NEW", "CHANGED"] : ["NEW"] })}>

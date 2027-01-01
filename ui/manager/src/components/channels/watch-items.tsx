@@ -16,16 +16,15 @@ const selectClass = "h-9 rounded-lg border border-border bg-background px-3 text
  * The history of a saved watch. Titles and URLs are text from the feed: rendered
  * as text, linked only when http(s).
  *
- * A row does not name the group of its discussion, so a discussion is linked only
- * when the watch has exactly one group target (`groupHref` answers for it).
+ * A discussion is linked through the agent team the row says ran it, never
+ * through the watch's current target, which may have changed since.
  */
 export function WatchItemsPanel({
-  integrationId, sources, canEdit, groupHref,
+  integrationId, sources, canEdit,
 }: {
   integrationId: string;
   sources: { id: string; label: string }[];
   canEdit: boolean;
-  groupHref: ((groupConversationId: string) => string) | null;
 }) {
   const { t, i18n } = useTranslation();
   const uid = useId();
@@ -95,10 +94,10 @@ export function WatchItemsPanel({
             <div className="flex flex-wrap items-start gap-2">
               <Badge variant="secondary" className="text-[10px]">{stateLabel(item.state)}</Badge>
               <span className="font-mono text-muted-foreground">{item.sourceId}</span>
-              <FeedLink url={item.url}>{item.title || item.url || t("sourceWatch.untitled", "(no title)")}</FeedLink>
+              <FeedLink url={item.url} testId={`watch-item-title-${item.itemKey}`}>{item.title || item.url || t("sourceWatch.untitled", "(no title)")}</FeedLink>
             </div>
             <p className="text-muted-foreground">{t("sourceWatch.firstSeen", "First seen {{time}}", { time: formatWatchTime(item.firstSeenAt, i18n.language) })}</p>
-            {item.lastError && <p className="text-destructive break-words">{t("sourceWatch.lastError", "Last error: {{error}}", { error: item.lastError })}</p>}
+            {item.lastError && <p className="text-destructive break-words" data-testid="watch-item-error">{t("sourceWatch.lastError", "Last error: {{error}}", { error: item.lastError })}</p>}
             <div className="flex flex-wrap items-center gap-3">
               {item.taskId && (
                 <span className="font-mono text-muted-foreground break-all" data-testid="watch-item-reference">
@@ -106,17 +105,21 @@ export function WatchItemsPanel({
                 </span>
               )}
               {item.conversationId && (
-                <Link className="text-primary hover:underline" to={`/manage/conversationview/${encodeURIComponent(item.conversationId)}`}>
+                <Link data-testid="watch-item-conversation" className="text-primary hover:underline" to={`/manage/conversationview/${encodeURIComponent(item.conversationId)}`}>
                   {t("sourceWatch.openConversation", "Open conversation")}
                 </Link>
               )}
               {item.groupConversationId &&
-                (groupHref ? (
-                  <Link className="text-primary hover:underline" to={groupHref(item.groupConversationId)}>
+                (item.groupId ? (
+                  <Link
+                    data-testid="watch-item-discussion"
+                    className="text-primary hover:underline"
+                    to={`/manage/groups/${encodeURIComponent(item.groupId)}?conversation=${encodeURIComponent(item.groupConversationId)}`}
+                  >
                     {t("sourceWatch.openDiscussion", "Open agent team discussion")}
                   </Link>
                 ) : (
-                  <span className="font-mono text-muted-foreground break-all">
+                  <span className="font-mono text-muted-foreground break-all" data-testid="watch-item-discussion-id">
                     {t("sourceWatch.discussionId", "Discussion {{id}}", { id: item.groupConversationId })}
                   </span>
                 ))}

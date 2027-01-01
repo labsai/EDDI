@@ -9,6 +9,7 @@ import { CreateChannelDialog } from "@/components/channels/create-channel-dialog
 import { WatchSettingsFields } from "@/components/channels/watch-settings";
 import { WatchStatusPanel } from "@/components/channels/watch-status";
 import { WatchItemsPanel } from "@/components/channels/watch-items";
+import { WatchScheduleFields } from "@/components/channels/watch-schedule";
 import type { WatchSettings } from "@/lib/watch-channel";
 
 function Editor({ initial, onChange }: { initial: WatchSettings; onChange: (next: WatchSettings) => void }) {
@@ -64,8 +65,10 @@ describe("watch settings editor", () => {
     await userEvent.setup().click(screen.getByTestId("watch-preview-button"));
     const result = await screen.findByTestId("watch-preview-result");
     expect(sent).toEqual(oneSource);
-    expect(within(result).getByRole("link", { name: "Council approves new tram line" })).toHaveAttribute("rel", "noopener noreferrer");
-    expect(within(result).queryByRole("link", { name: "Weekly horoscope" })).not.toBeInTheDocument();
+    const linked = within(result).getByTestId("watch-preview-title-council-0");
+    expect(linked.tagName).toBe("A");
+    expect(linked).toHaveAttribute("rel", "noopener noreferrer");
+    expect(within(result).getByTestId("watch-preview-title-council-1").tagName).toBe("SPAN");
     expect(result).toHaveTextContent("Matches an exclude term");
     server.events.removeAllListeners();
   });
@@ -83,7 +86,10 @@ describe("watch status", () => {
     renderWithProviders(<WatchStatusPanel integrationId="ch-watch" canEdit dirty={false} />);
     const panel = await screen.findByTestId("watch-status");
     expect(screen.getByTestId("watch-deliveries")).toHaveTextContent("4 of 100");
-    expect(screen.getByRole("progressbar", { name: "Starts today" })).toHaveAttribute("aria-valuenow", "4");
+    const bar = screen.getByTestId("watch-starts-bar");
+    expect(bar).toHaveAttribute("role", "progressbar");
+    expect(bar).toHaveAccessibleName();
+    expect(bar).toHaveAttribute("aria-valuenow", "4");
     expect(screen.getByTestId("watch-pending")).toHaveTextContent("2");
     const police = within(panel).getByTestId("watch-status-source-police");
     expect(police).toHaveTextContent("410");
@@ -116,7 +122,7 @@ describe("watch status", () => {
 });
 
 describe("watch items", () => {
-  const props = { integrationId: "ch-watch", sources: [{ id: "council", label: "City council" }], canEdit: true, groupHref: null };
+  const props = { integrationId: "ch-watch", sources: [{ id: "council", label: "City council" }], canEdit: true };
 
   it("renders feed text safely, pages by cursor and filters", async () => {
     const queries: string[] = [];
@@ -124,18 +130,34 @@ describe("watch items", () => {
       if (request.url.includes("/watch/items")) queries.push(new URL(request.url).search);
     });
     renderWithProviders(<WatchItemsPanel {...props} />);
-    expect(await screen.findByRole("link", { name: "tram-line" })).toHaveAttribute("href", "https://council.example.org/tram-line");
-    expect(screen.queryByRole("link", { name: "budget" })).not.toBeInTheDocument();
-    expect(screen.getByText("Last error: agent not found")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open conversation" })).toHaveAttribute("href", "/manage/conversationview/conv-1");
+    expect(await screen.findByTestId("watch-item-title-tram-line")).toHaveAttribute("href", "https://council.example.org/tram-line");
+    expect(screen.getByTestId("watch-item-title-budget").tagName).toBe("SPAN");
+    expect(screen.getByTestId("watch-item-error")).toHaveTextContent("agent not found");
+    expect(screen.getByTestId("watch-item-conversation")).toHaveAttribute("href", "/manage/conversationview/conv-1");
     const user = userEvent.setup();
     await user.click(screen.getByTestId("watch-items-more"));
-    expect(await screen.findByRole("link", { name: "older-item" })).toBeInTheDocument();
+    expect(await screen.findByTestId("watch-item-title-older-item")).toHaveAttribute("href");
     expect(queries[queries.length - 1]).toContain("after=page-2");
     await user.selectOptions(screen.getByTestId("watch-items-state"), "FAILED");
     await user.selectOptions(screen.getByTestId("watch-items-source"), "council");
     await waitFor(() => expect(queries[queries.length - 1]).toBe("?sourceId=council&state=FAILED"));
     server.events.removeAllListeners();
+  });
+
+  it("links a discussion to the team that ran it, and not at all when that is unknown", async () => {
+    server.use(
+      http.get("*/channelstore/channels/:id/watch/items", () =>
+        HttpResponse.json({
+          items: [
+            { sourceId: "council", itemKey: "known", change: "NEW", state: "DELIVERED", attempts: 0, groupConversationId: "d1", groupId: "team-a" },
+            { sourceId: "council", itemKey: "unknown", change: "NEW", state: "DELIVERED", attempts: 0, groupConversationId: "d2" },
+          ],
+        }),
+      ),
+    );
+    renderWithProviders(<WatchItemsPanel {...props} />);
+    expect(await screen.findByTestId("watch-item-discussion")).toHaveAttribute("href", "/manage/groups/team-a?conversation=d1");
+    expect(screen.getByTestId("watch-item-discussion-id")).toHaveTextContent("d2");
   });
 
   it("asks before redelivering and words a 409", async () => {
@@ -150,7 +172,10 @@ describe("watch items", () => {
     const warning = vi.spyOn(toast, "warning");
     renderWithProviders(<WatchItemsPanel {...props} />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Redeliver tram-line" }));
+    const row = (await screen.findByTestId("watch-item-title-tram-line")).closest("li")!;
+    const redeliver = within(row).getByTestId("watch-redeliver");
+    expect(redeliver).toHaveAccessibleName(/tram-line/);
+    await user.click(redeliver);
     expect(url).toBe("");
     await user.click(screen.getByTestId("alert-dialog-confirm"));
     await waitFor(() => expect(warning).toHaveBeenCalledWith(expect.stringContaining("being delivered now")));
@@ -212,6 +237,10 @@ describe("watch channel page", () => {
     expect(screen.queryByTestId("watch-settings")).not.toBeInTheDocument();
     fireEvent.change(screen.getByTestId("channel-name-input"), { target: { value: "Hooks" } });
     expect(sent).toBeNull();
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(sent).not.toBeNull());
+    expect(sent!.channelType).toBe("webhook");
+    expect(sent).not.toHaveProperty("watch");
   });
 });
 
@@ -266,7 +295,7 @@ describe("watch answers with omitted null fields", () => {
         HttpResponse.json({ items: [{ sourceId: "council", itemKey: "bare", change: "NEW", state: "BASELINE", attempts: 0 }] }),
       ),
     );
-    renderWithProviders(<WatchItemsPanel integrationId="ch-watch" sources={[]} canEdit groupHref={null} />);
+    renderWithProviders(<WatchItemsPanel integrationId="ch-watch" sources={[]} canEdit />);
     const row = await screen.findByTestId("watch-item");
     expect(row).toHaveTextContent("(no title)");
     expect(row.textContent).not.toMatch(/undefined|Last error|Reference|Open conversation|Discussion/);
@@ -275,6 +304,34 @@ describe("watch answers with omitted null fields", () => {
 });
 
 describe("watch schedule", () => {
+  it("previews a saved cron without a time zone in the zone the status names", async () => {
+    server.use(
+      http.get("*/channelstore/channels/:id/watch/status", () =>
+        HttpResponse.json({
+          integrationId: "ch-watch", pendingItems: 0, sources: [], timeZone: "Europe/Vienna",
+          today: { day: "2026-12-29", deliveries: 0, maxDeliveries: 100, spentUsd: 0 },
+        }),
+      ),
+    );
+    renderWithProviders(<WatchScheduleFields watch={{ ...oneSource, cron: "0 8 * * *" }} onChange={() => {}} zonelessId="ch-watch" />);
+    expect(await screen.findByTestId("watch-cron-next")).toBeInTheDocument();
+    expect(screen.getByTestId("watch-time-zone")).toHaveValue("");
+    expect(screen.queryByTestId("watch-cron-default-zone")).not.toBeInTheDocument();
+  });
+
+  it("does not preview runs for a cron without a time zone, which the deployment supplies", async () => {
+    const onChange = vi.fn();
+    renderWithProviders(<Editor initial={{ ...oneSource, cron: "0 8 * * *" }} onChange={onChange} />);
+    expect(screen.getByTestId("watch-time-zone")).toHaveValue("");
+    expect(screen.getByTestId("watch-cron-default-zone")).toBeInTheDocument();
+    expect(screen.queryByTestId("watch-cron-next")).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByTestId("watch-time-zone"), "UTC");
+    expect(screen.getByTestId("watch-cron-next")).toBeInTheDocument();
+    await user.selectOptions(screen.getByTestId("watch-time-zone"), "");
+    expect(onChange.mock.lastCall![0].timeZone).toBeUndefined();
+  });
+
   it("switches between an interval and fixed times, clearing the other", async () => {
     const onChange = vi.fn();
     renderWithProviders(<Editor initial={{ ...oneSource, pollSeconds: 600 }} onChange={onChange} />);

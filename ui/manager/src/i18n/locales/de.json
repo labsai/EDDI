@@ -8000,6 +8000,8 @@
     "pollMinutesHint": "5 bis 1440. Leer bedeutet 15.",
     "cron": "Cron-Ausdruck",
     "timeZone": "Zeitzone",
+    "zoneDefault": "Standard der Installation",
+    "zoneDefaultHint": "Es gilt die Standardzeitzone der Installation, daher werden die nächsten Läufe hier nicht angezeigt. Wählen Sie eine Zeitzone, um sie zu sehen.",
     "nextRuns": "Nächste Läufe (Ihre Ortszeit): {{times}}",
     "maxAttempts": "Zustellversuche je Eintrag",
     "maxWaitingItems": "Höchstzahl wartender Einträge",

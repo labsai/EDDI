@@ -337,17 +337,6 @@ function GroupTargetPicker({
   );
 }
 
-/**
- * Where a discussion started by a watch opens: only when the integration has
- * exactly one group target, because an item does not name its group.
- */
-function groupDiscussionHref(targets: ChannelTarget[]): ((conversation: string) => string) | null {
-  const groups = targets.filter((t) => t.type === "GROUP" && t.targetId);
-  if (groups.length !== 1) return null;
-  const groupId = encodeURIComponent(groups[0]!.targetId);
-  return (conversation) => `/manage/groups/${groupId}?conversation=${encodeURIComponent(conversation)}`;
-}
-
 /* ─── Main Page ───────────────────────────────────────────────── */
 
 type ChannelTab = "settings" | "mail-control";
@@ -1152,6 +1141,7 @@ export function ChannelDetailPage() {
           <WatchSettingsFields
             targets={draft.targets}
             key={id}
+            zonelessId={savedType === "watch" && savedConfig?.watch?.cron && !savedConfig.watch.timeZone ? id : undefined}
             watch={draft.watch ?? {}}
             onChange={(watch) => setDraft((prev) => (prev ? { ...prev, watch } : prev))}
           />
@@ -1298,7 +1288,6 @@ export function ChannelDetailPage() {
               integrationId={id}
               canEdit={mailAccess.canEdit}
               sources={(savedConfig?.watch?.sources ?? []).map((s) => ({ id: s.id, label: s.label || s.id }))}
-              groupHref={groupDiscussionHref(savedConfig?.targets ?? [])}
             />
           </section>
         </>

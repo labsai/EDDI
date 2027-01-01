@@ -104,7 +104,7 @@ describe("filed items", () => {
         }),
       ),
     );
-    renderWithProviders(<WatchItemsPanel integrationId="ch-watch" sources={[]} canEdit groupHref={null} />);
+    renderWithProviders(<WatchItemsPanel integrationId="ch-watch" sources={[]} canEdit />);
     expect(await screen.findByTestId("watch-item-reference")).toHaveTextContent("Reference task-7");
   });
 

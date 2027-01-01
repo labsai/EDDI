@@ -8064,6 +8064,8 @@
     "pollMinutesHint": "De 5 à 1440. Vide : 15.",
     "cron": "Expression cron",
     "timeZone": "Fuseau horaire",
+    "zoneDefault": "Valeur par défaut du déploiement",
+    "zoneDefaultHint": "Le fuseau horaire par défaut du déploiement s’applique ; les prochaines exécutions ne sont donc pas affichées ici. Choisissez un fuseau horaire pour les voir.",
     "nextRuns": "Prochaines exécutions (votre heure locale) : {{times}}",
     "maxAttempts": "Tentatives de livraison par élément",
     "maxWaitingItems": "Nombre maximal d'éléments en attente",

@@ -8064,6 +8064,8 @@
     "pollMinutesHint": "De 5 a 1440. Vacío usa 15.",
     "cron": "Expresión cron",
     "timeZone": "Zona horaria",
+    "zoneDefault": "Predeterminada del despliegue",
+    "zoneDefaultHint": "Se aplica la zona horaria predeterminada del despliegue, por lo que las próximas ejecuciones no se muestran aquí. Elija una zona horaria para verlas.",
     "nextRuns": "Próximas ejecuciones (su hora local): {{times}}",
     "maxAttempts": "Intentos de entrega por elemento",
     "maxWaitingItems": "Máximo de elementos en espera",

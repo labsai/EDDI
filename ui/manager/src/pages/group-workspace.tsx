@@ -13,7 +13,7 @@ import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { HandoffInbox } from "@/components/groups/handoff-inbox";
 import { HandoffOriginBadge } from "@/components/groups/handoff-origin-badge";
 import { OriginBadge } from "@eddi/conversation/team";
-import { useEnrichedChannelDescriptors } from "@/hooks/use-channels";
+import { useAllEnrichedChannelDescriptors } from "@/hooks/use-channels";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { cn, formatUsd } from "@eddi/app-kit/lib/utils";
@@ -166,7 +166,7 @@ export function GroupWorkspacePage() {
     (origin) => origin?.sourceKind === "WATCH",
   );
   const { canAuthor } = useWorkforceAccess();
-  const watches = useEnrichedChannelDescriptors(100, 0, "", fromWatch && canAuthor);
+  const watches = useAllEnrichedChannelDescriptors(fromWatch && canAuthor);
   const nameOf = (id: string) => watches.data?.find((channel) => channel.id === id)?.name || agentName(id);
 
   const [subject, setSubject] = useState("");

@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/
 import { useHasRole } from "@eddi/app-kit/hooks/use-auth";
 import {
   getEnrichedChannelDescriptors,
+  getAllEnrichedChannelDescriptors,
   getChannelDescriptors,
   getChannel,
   getChannelCurrentVersion,
@@ -47,6 +48,15 @@ export function useEnrichedChannelDescriptors(
   return useQuery({
     queryKey: [...CHANNELS_KEY, "enriched", { limit, index, filter }],
     queryFn: () => getEnrichedChannelDescriptors(limit, index, filter),
+    enabled,
+  });
+}
+
+/** Every integration, all pages, with its config: for a picker of one type. */
+export function useAllEnrichedChannelDescriptors(enabled = true) {
+  return useQuery({
+    queryKey: [...CHANNELS_KEY, "enriched", "all"],
+    queryFn: getAllEnrichedChannelDescriptors,
     enabled,
   });
 }

@@ -26,6 +26,8 @@ export interface WatchStatus {
   integrationId: string;
   /** Absent when the watch runs at fixed times. */
   pollSeconds?: number | null;
+  /** For a watch at fixed times: the zone its cron runs in, the deployment's default included. */
+  timeZone?: string | null;
   nextPollAt?: string | null;
   lastPollAt?: string | null;
   pendingItems: number;
@@ -51,6 +53,8 @@ export interface WatchItem {
   /** Backlog target: the task id, or the intake item's id under REVIEW intake. */
   taskId?: string | null;
   groupConversationId?: string | null;
+  /** The agent team that ran the discussion; unknown on an item without it. */
+  groupId?: string | null;
   attempts: number;
   nextAttemptAt?: string | null;
   lastError?: string | null;

@@ -8000,6 +8000,8 @@
     "pollMinutesHint": "5~1440. 비우면 15.",
     "cron": "cron 표현식",
     "timeZone": "시간대",
+    "zoneDefault": "배포 기본값",
+    "zoneDefaultHint": "배포의 기본 시간대가 적용되므로 다음 실행 시각은 여기에 표시되지 않습니다. 확인하려면 시간대를 선택하세요.",
     "nextRuns": "다음 실행(현지 시간): {{times}}",
     "maxAttempts": "항목당 전달 시도 횟수",
     "maxWaitingItems": "대기 항목 최대 수",

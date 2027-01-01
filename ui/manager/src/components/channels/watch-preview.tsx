@@ -5,14 +5,14 @@ import { safeHttpUrl } from "@eddi/app-kit/lib/safe-url";
 import { formatWatchTime } from "@/lib/watch-format";
 
 /** A feed title or URL: text, linked only when it is an http(s) address. */
-export function FeedLink({ url, children }: { url: string | null | undefined; children: React.ReactNode }) {
+export function FeedLink({ url, testId, children }: { url: string | null | undefined; testId?: string; children: React.ReactNode }) {
   const href = safeHttpUrl(url);
   return href ? (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline break-words">
+    <a data-testid={testId} href={href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline break-words">
       {children}
     </a>
   ) : (
-    <span className="break-words">{children}</span>
+    <span data-testid={testId} className="break-words">{children}</span>
   );
 }
 
@@ -55,7 +55,7 @@ export function WatchPreviewResult({ preview }: { preview: WatchPreview }) {
                   <Badge variant={item.wouldDeliver ? "default" : "secondary"} className="text-[10px]">
                     {item.wouldDeliver ? t("sourceWatch.wouldDeliver", "Would be delivered") : filteredBy(item.filteredBy)}
                   </Badge>
-                  <FeedLink url={item.url}>{item.title || item.url || t("sourceWatch.untitled", "(no title)")}</FeedLink>
+                  <FeedLink url={item.url} testId={`watch-preview-title-${source.id}-${i}`}>{item.title || item.url || t("sourceWatch.untitled", "(no title)")}</FeedLink>
                 </div>
                 {item.summary && <p className="mt-1 line-clamp-3 text-muted-foreground break-words">{item.summary}</p>}
                 {item.publishedAt && <p className="text-muted-foreground">{formatWatchTime(item.publishedAt, i18n.language)}</p>}

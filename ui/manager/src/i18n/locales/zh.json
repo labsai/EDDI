@@ -8000,6 +8000,8 @@
     "pollMinutesHint": "5 到 1440。留空则为 15。",
     "cron": "Cron 表达式",
     "timeZone": "时区",
+    "zoneDefault": "部署默认时区",
+    "zoneDefaultHint": "使用部署的默认时区，因此此处不显示下次运行时间。选择一个时区即可查看。",
     "nextRuns": "下次运行（您的本地时间）：{{times}}",
     "maxAttempts": "每个条目的投递尝试次数",
     "maxWaitingItems": "等待条目上限",

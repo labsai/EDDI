@@ -8064,6 +8064,8 @@
     "pollMinutesHint": "De 5 a 1440. Vazio usa 15.",
     "cron": "Expressão cron",
     "timeZone": "Fuso horário",
+    "zoneDefault": "Padrão da implantação",
+    "zoneDefaultHint": "Aplica-se o fuso horário padrão da implantação, por isso as próximas execuções não são mostradas aqui. Escolha um fuso horário para vê-las.",
     "nextRuns": "Próximas execuções (seu horário local): {{times}}",
     "maxAttempts": "Tentativas de entrega por item",
     "maxWaitingItems": "Máximo de itens em espera",

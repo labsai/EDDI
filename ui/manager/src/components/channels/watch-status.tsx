@@ -10,12 +10,13 @@ import { formatWatchTime } from "@/lib/watch-format";
 import { FeedLink } from "./watch-preview";
 
 /** How much of a day's limit is used, as a bar; nothing without a limit. */
-function UsageBar({ used, limit, label }: { used: number; limit?: number | null; label: string }) {
+function UsageBar({ used, limit, label, testId }: { used: number; limit?: number | null; label: string; testId: string }) {
   if (limit == null || limit <= 0) return null;
   const percent = Math.min(100, (used / limit) * 100);
   return (
     <div
       role="progressbar"
+      data-testid={testId}
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
@@ -71,14 +72,14 @@ export function WatchStatusPanel({ integrationId, canEdit, dirty }: { integratio
           <dt className="text-muted-foreground">{t("sourceWatch.startsToday", "Starts today")}</dt>
           <dd data-testid="watch-deliveries">
             {t("sourceWatch.ofLimit", "{{used}} of {{limit}}", { used: today.deliveries, limit: today.maxDeliveries })}
-            <UsageBar used={today.deliveries} limit={today.maxDeliveries} label={t("sourceWatch.startsToday", "Starts today")} />
+            <UsageBar testId="watch-starts-bar" used={today.deliveries} limit={today.maxDeliveries} label={t("sourceWatch.startsToday", "Starts today")} />
           </dd>
           <dt className="text-muted-foreground">{t("sourceWatch.spentToday", "Spent today")}</dt>
           <dd data-testid="watch-spent">
             {today.budgetUsd == null
               ? formatUsd(today.spentUsd)
               : t("sourceWatch.ofLimit", "{{used}} of {{limit}}", { used: formatUsd(today.spentUsd), limit: formatUsd(today.budgetUsd) })}
-            <UsageBar used={today.spentUsd} limit={today.budgetUsd} label={t("sourceWatch.spentToday", "Spent today")} />
+            <UsageBar testId="watch-spent-bar" used={today.spentUsd} limit={today.budgetUsd} label={t("sourceWatch.spentToday", "Spent today")} />
           </dd>
         </dl>
         <Button size="sm" variant="outline" className="gap-1" onClick={pollNow} disabled={!canEdit || poll.isPending} data-testid="watch-poll-now">

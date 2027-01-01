@@ -10,6 +10,7 @@ import {
 } from "@eddi/app-kit/lib/api/schedules";
 import { WATCH_DEFAULTS, type WatchSettings } from "@/lib/watch-channel";
 import { formatWatchTime } from "@/lib/watch-format";
+import { useWatchStatus } from "@/hooks/use-watch";
 
 const selectClass =
   "flex h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
@@ -20,19 +21,29 @@ const selectClass =
  * other. The mode is read from the value: a `cron` key, even an empty one being
  * typed, means fixed times.
  */
-export function WatchScheduleFields({ watch, onChange }: { watch: WatchSettings; onChange: (patch: Partial<WatchSettings>) => void }) {
+export function WatchScheduleFields({
+  watch, onChange, zonelessId,
+}: {
+  watch: WatchSettings;
+  onChange: (patch: Partial<WatchSettings>) => void;
+  /** A saved watch whose cron names no zone: its status says which one the deployment uses. */
+  zonelessId?: string;
+}) {
   const { t, i18n } = useTranslation();
   const uid = useId();
   const fixed = watch.cron != null;
   const cron = watch.cron ?? "";
-  const zone = watch.timeZone || DEFAULT_TIME_ZONE;
+  // Empty: the watch names none, so the deployment's default applies. It is known for a saved watch only.
+  const deploymentZone = useWatchStatus(zonelessId ?? "").data?.timeZone;
+  const zone = watch.timeZone ?? "";
+  const runsIn = zone || deploymentZone;
   const zones = useMemo(() => {
     const all = listTimeZones();
-    return all.includes(zone) ? all : [zone, ...all];
+    return !zone || all.includes(zone) ? all : [zone, ...all];
   }, [zone]);
   const valid = fixed && isValidCron(cron);
   const description = valid ? describeCron(cron, (k, d, vars) => t(k, { defaultValue: d, ...(vars ?? {}) }), i18n.language) : null;
-  const next = valid ? nextCronFires(cron, 3, new Date(), zone) : [];
+  const next = valid && runsIn ? nextCronFires(cron, 3, new Date(), runsIn) : [];
 
   return (
     <div className="space-y-2 sm:col-span-2" data-testid="watch-schedule">
@@ -88,13 +99,19 @@ export function WatchScheduleFields({ watch, onChange }: { watch: WatchSettings;
             </div>
             <div className="space-y-1">
               <label htmlFor={`${uid}-zone`} className="text-xs font-medium">{t("sourceWatch.timeZone", "Time zone")}</label>
-              <select id={`${uid}-zone`} data-testid="watch-time-zone" className={selectClass} value={zone} onChange={(e) => onChange({ timeZone: e.target.value })}>
+              <select id={`${uid}-zone`} data-testid="watch-time-zone" className={selectClass} value={zone} onChange={(e) => onChange({ timeZone: e.target.value || undefined })}>
+                <option value="">{t("sourceWatch.zoneDefault", "Deployment default")}</option>
                 {zones.map((z) => <option key={z} value={z}>{z}</option>)}
               </select>
             </div>
           </>
         )}
       </div>
+      {fixed && !runsIn && (
+        <p className="text-[10px] text-muted-foreground" data-testid="watch-cron-default-zone">
+          {t("sourceWatch.zoneDefaultHint", "The deployment's default time zone applies, so the next runs are not shown here. Choose a time zone to see them.")}
+        </p>
+      )}
       {next.length > 0 && (
         <p className="text-[10px] text-muted-foreground" data-testid="watch-cron-next">
           {t("sourceWatch.nextRuns", "Next runs (your local time): {{times}}", { times: next.map((d) => formatWatchTime(d.toISOString(), i18n.language)).join(" · ") })}

@@ -8000,6 +8000,8 @@
     "pollMinutesHint": "5 to 1440. Empty uses 15.",
     "cron": "Cron expression",
     "timeZone": "Time zone",
+    "zoneDefault": "Deployment default",
+    "zoneDefaultHint": "The deployment's default time zone applies, so the next runs are not shown here. Choose a time zone to see them.",
     "nextRuns": "Next runs (your local time): {{times}}",
     "maxAttempts": "Delivery attempts per item",
     "maxWaitingItems": "Most items waiting",
