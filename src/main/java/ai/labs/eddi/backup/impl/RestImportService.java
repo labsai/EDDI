@@ -83,6 +83,7 @@ import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.apicalls.rest.RestApiCallsStore;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
+import ai.labs.eddi.configs.llm.rest.RestLlmStore;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
@@ -1879,6 +1880,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         T existing = tracked == null ? previous : (T) tracked.original;
         var kept = ExistingCredentials.keepIn(imported, existing, jsonSerialization);
         T document = kept.document();
+        List<String> leftOut = dropUnusableReferences(document, existing);
         if (tracked == null) {
             if (llmProviderAuthorPolicy != null) {
                 // Same reasoning for restricted LLM settings: an editor may replace an
@@ -1888,7 +1890,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // needs rolling back.
                 llmProviderAuthorPolicy.requireMayAuthor(previous, document, "existing (restorable) " + localId);
             }
-            requireMayReference(previous, document);
             previousDescriptor = readCurrentDescriptorForRollback(localId);
             if (previousDescriptor == null) {
                 LOGGER.warnf("Merge updates %s '%s' without a readable descriptor; a failed import restores its content but not its name",
@@ -1902,10 +1903,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             llmProviderAuthorPolicy.requireMayAuthor(tracked.original, document, "existing (restorable) " + localId);
         }
 
-        if (tracked != null) {
-            requireMayReference(tracked.original, document);
-        }
-
         Response response = restUpdate.update(localId, localVersion, document);
         if (response == null || response.getStatus() != 200) {
             throw refusedUpdate(storeClass, localId, response);
@@ -1913,6 +1910,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // Only for a write the store took: a refused snippet update costs that snippet
         // alone and the import goes on. Without the version: one merge can update a
         // resource twice, and that is still one document to repair.
+        transaction.addFindings(leftOut);
         transaction.addFindings(UpgradeExecutor.validatorFindings(document));
         transaction.addFindings(ImportRedactedPlaceholders.labelled(kept.findings(), resourceUri + localId));
         transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri + localId));
@@ -1963,13 +1961,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     /**
-     * The configurations an LLM configuration names by id need the same access here
-     * as when it is saved through its REST store.
+     * Takes the configurations an imported LLM configuration names by id but cannot
+     * have here out of it, and returns what to tell the importer; see
+     * {@link ConfigurationReferenceAccess#dropUnusable}.
      */
-    private void requireMayReference(Object document, Object stored) {
-        if (referenceAccess != null && document instanceof LlmConfiguration llm) {
-            referenceAccess.requireMayReference(llm, stored instanceof LlmConfiguration before ? before : null, true);
-        }
+    private List<String> dropUnusableReferences(Object document, Object stored) {
+        return referenceAccess != null && document instanceof LlmConfiguration llm
+                ? referenceAccess.dropUnusable(llm, stored instanceof LlmConfiguration before ? before : null)
+                : List.of();
     }
 
     private static WebApplicationException refusedUpdate(Class<?> storeClass, String localId, Response response) {
@@ -2191,7 +2190,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // A new resource: nothing stored to carry a setting over from.
             llmProviderAuthorPolicy.requireMayAuthor(document, null, "imported");
         }
-        requireMayReference(document, null);
+        transaction.addFindings(dropUnusableReferences(document, null));
+        if (referenceAccess != null && document instanceof LlmConfiguration llm) {
+            // What is left exists and is the caller's to use, but it may run on a
+            // restricted provider.
+            referenceAccess.requireMayReference(llm, null, true);
+        }
         try {
             IResourceStore<T> store = resolveStore(storeClass);
             IResourceId resourceId = store.create(document);
@@ -2537,10 +2541,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateLangchain(LlmConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestLlmStore store = getRestResourceStore(IRestLlmStore.class);
-        // Entered inside the callback: updateTracked also calls it for the
-        // compensation.
+        // Resolved when the compensation runs: a merge that never fails never needs it.
+        RestUpdate<LlmConfiguration> restore = (id, version, previous) -> LenientConfigWrite
+                .call(() -> getRestResourceStore(RestLlmStore.class).restoreLlm(id, version, previous));
         return updateTracked(ILlmStore.class, IRestLlmStore.resourceURI, localId, localVersion, config,
-                (id, version, document) -> LenientConfigWrite.call(() -> store.updateLlm(id, version, document)), transaction);
+                (id, version, document) -> LenientConfigWrite.call(() -> store.updateLlm(id, version, document)), restore, transaction);
     }
 
     private URI updateProperty(PropertySetterConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {

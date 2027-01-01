@@ -251,7 +251,7 @@ public class LlmProviderAuthorPolicy {
         }
         List<String> refused = new ArrayList<>();
         for (String fact : wanted.privileged) {
-            if (!allowed.privileged.contains(fact)) {
+            if (!wanted.carriedOverBy(allowed, fact)) {
                 refused.add(describe(fact));
             }
         }
@@ -303,13 +303,31 @@ public class LlmProviderAuthorPolicy {
      */
     private static final class Facts {
         private final Set<String> privileged = new TreeSet<>();
+        /** How often each was found; see {@link #carriedOverBy}. */
+        private final Map<String, Integer> found = new HashMap<>();
         /** Whether some array carries the same element id twice. */
         private boolean ambiguous;
         /** The restricted chat providers, with the parameters that point them. */
         private final List<ProviderPointing> chatPointing = new ArrayList<>();
 
+        void add(String fact) {
+            privileged.add(fact);
+            found.merge(fact, 1, Integer::sum);
+        }
+
+        /**
+         * Whether {@code stored} already had {@code fact}. A workflow step has no
+         * identity of its own ({@link #stepKey}), so there the same setting must not
+         * occur more often than it did: a step that only moved keeps it, a second one
+         * is new.
+         */
+        boolean carriedOverBy(Facts stored, String fact) {
+            return stored.privileged.contains(fact)
+                    && (!fact.contains(AT + WORKFLOW_STEPS + "[") || found.get(fact) <= stored.found.get(fact));
+        }
+
         void provider(String provider, Map<String, String> pointing, String path, boolean chat) {
-            privileged.add("provider|" + provider + "|" + encode(pointing) + AT + path);
+            add("provider|" + provider + "|" + encode(pointing) + AT + path);
             if (chat) {
                 chatPointing.add(new ProviderPointing(provider, pointing));
             }
@@ -356,7 +374,7 @@ public class LlmProviderAuthorPolicy {
         } catch (Exception e) {
             // Not inspectable means not provably harmless.
             Facts unknown = new Facts();
-            unknown.privileged.add("unreadable|");
+            unknown.add("unreadable|");
             return unknown;
         }
         Facts facts = new Facts();
@@ -377,11 +395,10 @@ public class LlmProviderAuthorPolicy {
                 }
             }
             boolean workflowSteps = WORKFLOW_STEPS.equals(path);
-            Map<String, Integer> stepsOfType = new HashMap<>();
             int index = 0;
             for (JsonNode element : node) {
                 if (workflowSteps) {
-                    walk(element, path + "[" + stepKey(element, stepsOfType) + "]", facts);
+                    walk(element, path + "[" + stepKey(element) + "]", facts);
                     continue;
                 }
                 // An element keeps its identity in the path — its "id" where it has one
@@ -431,18 +448,17 @@ public class LlmProviderAuthorPolicy {
     private static final String WORKFLOW_STEPS = "/workflowSteps";
 
     /**
-     * A workflow step's identity in a fact's path: its type and how many steps of
-     * that type come before it. A step has no {@code id}, and the digest of
+     * A workflow step in a fact's path: its type. A step has no {@code id}; its
+     * place changes when another step is added before it, and the digest of
      * {@link #elementKey} would count every edit to a parser step (a dictionary
      * moved to its new version by a cascade, say) as a change of the restricted
-     * setting in its {@code semanticFallback}. The fact itself names the provider
-     * with everything that points it, so a step that takes another's place carries
-     * nothing but that same setting.
+     * setting in its {@code semanticFallback}. The fact names the provider with
+     * everything that points it, and {@link Facts#carriedOverBy} counts how often
+     * it occurs, so another step of the type can take it over but not add to it.
      */
-    private static String stepKey(JsonNode step, Map<String, Integer> stepsOfType) {
+    private static String stepKey(JsonNode step) {
         JsonNode type = step != null && step.isObject() ? step.get("type") : null;
-        String name = type != null && type.isTextual() ? type.asText().trim() : "";
-        return "step=" + URLEncoder.encode(name, StandardCharsets.UTF_8) + "#" + stepsOfType.merge(name, 1, Integer::sum);
+        return "step=" + (type != null && type.isTextual() ? URLEncoder.encode(type.asText().trim(), StandardCharsets.UTF_8) : "");
     }
 
     /**
@@ -629,7 +645,7 @@ public class LlmProviderAuthorPolicy {
             // a cascade's judge or step, which is a model specification without them.
             boolean modelSpec = !"type".equals(field) || node.has("parameters") || isModelSpecPath(path);
             if (modelSpec && value != null && value.isTextual() && isIndirect(value.asText())) {
-                facts.privileged.add("indirect|" + field + "|" + value.asText().trim() + AT + path);
+                facts.add("indirect|" + field + "|" + value.asText().trim() + AT + path);
                 indirectProvider = true;
             }
         }
@@ -647,7 +663,7 @@ public class LlmProviderAuthorPolicy {
                 // the same setting, although both count as on.
                 for (String value : Arrays.asList(settings.get(flag), settings.get(SHADOWED + flag))) {
                     if (isOn(value)) {
-                        facts.privileged.add("log|" + flag + "|" + value.trim() + AT + path);
+                        facts.add("log|" + flag + "|" + value.trim() + AT + path);
                     }
                 }
             }
@@ -687,7 +703,7 @@ public class LlmProviderAuthorPolicy {
             }
             boolean inside = jlamaBase.isPresent() && JlamaModelDirectory.confine(value, jlamaBase.get()).isPresent();
             if (!inside) {
-                facts.privileged.add("jlama-path|" + key + "|" + value.trim() + AT + path);
+                facts.add("jlama-path|" + key + "|" + value.trim() + AT + path);
             }
         }
     }

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -78,5 +79,15 @@ class RestLlmStoreReferenceAccessTest {
 
         verify(llmStore, never()).create(any());
         verify(llmStore, never()).update(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("the rollback of an import puts back what was stored without asking about its references again")
+    void restoreAsksNothing() throws Exception {
+        when(llmStore.update(ID, 1, stored)).thenReturn(2);
+
+        assertEquals(200, rest.restoreLlm(ID, 1, stored).getStatus());
+
+        verify(access, never()).requireMayReference(any(), any(), anyBoolean());
     }
 }

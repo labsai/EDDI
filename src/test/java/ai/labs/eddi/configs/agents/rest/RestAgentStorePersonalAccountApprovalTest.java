@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.engine.documents.ConfigurationReferenceNotices;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
@@ -426,5 +427,18 @@ class RestAgentStorePersonalAccountApprovalTest {
         assertEquals(KnowledgeBaseApprovals.NEEDS_APPROVAL, saved.getHeaderString("X-Eddi-Warnings"));
         assertEquals(Map.of("warnings", List.of("Approve it.")), saved.getEntity());
         assertTrue(saved.getLocation().toString().endsWith("version=4"));
+    }
+
+    @Test
+    @DisplayName("a save says which configuration named by a task will not work for the agent, next to the other notices")
+    void saveNamesUnusableConfigurations() throws Exception {
+        rest.referenceNotices = mock(ConfigurationReferenceNotices.class);
+        when(rest.referenceNotices.notices(AGENT, 4))
+                .thenReturn(List.of(new DeploymentPreflight.Notice(ConfigurationReferenceNotices.NOT_USABLE, false, "Share it.")));
+
+        Response saved = rest.updateAgent(AGENT, 3, agent, false);
+
+        assertEquals(ConfigurationReferenceNotices.NOT_USABLE, saved.getHeaderString("X-Eddi-Warnings"));
+        assertEquals(Map.of("warnings", List.of("Share it.")), saved.getEntity());
     }
 }

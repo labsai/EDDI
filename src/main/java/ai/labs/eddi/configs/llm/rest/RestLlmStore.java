@@ -171,6 +171,22 @@ public class RestLlmStore implements IRestLlmStore {
         return withSaveNotice(restVersionInfo.update(id, target, llmConfiguration), llmConfiguration);
     }
 
+    /**
+     * {@link #updateLlm} for the rollback of a failed import: {@code previous} is
+     * what this deployment stored before, so the configurations it names are not
+     * asked about again — an administrator may have set them. Everything else is
+     * checked. Not an endpoint.
+     */
+    public Response restoreLlm(String id, Integer version, LlmConfiguration previous) {
+        restVersionInfo.requireEditAccess(id);
+        final Integer target = restVersionInfo.validateParameters(id, version);
+        requireMayAuthorCallerToken(previous);
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(previous, storedOrNull(id, target), KIND);
+        }
+        return restVersionInfo.update(id, target, previous);
+    }
+
     @Override
     public Response patchLlm(String id, Integer version, String jsonPatch) {
         final Integer target = restVersionInfo.validateParameters(id, version);

@@ -15,6 +15,10 @@ Findings M12, M13, L16 and L17 of the security review of 2027-01-01.
   whether the author could even read it. The new `ConfigurationReferenceAccess` checks it on every write (create,
   update, patch, duplicate, import, sync) and again at run time, for the agent's owner. An id that does not exist and
   one you may not view get the same answer.
+- **The author hears about it before a user does.** Saving or deploying an agent, and its deployment preflight, warn with
+  `NAMED_CONFIGURATION_NOT_USABLE` when its owner may not view what a task names.
+- **An import or a sync leaves such a reference out** instead of failing: an id of another instance means nothing here. The
+  result names it. A sync update refused with a 403 now reports the store's reason.
 - **A logging flag carried over without its value.** An administrator's `"${vars:debug}"` let an editor write
   `"true"`. The value now counts.
 - **`logRequestsAndResponses` logged whole prompts at INFO.** It now behaves like the two other flags: not passed to the
@@ -25,19 +29,26 @@ Findings M12, M13, L16 and L17 of the security review of 2027-01-01.
 
 ### Design decisions
 
-- The run-time check asks for the agent's **owner** (or its team space), as the Slack notification check does. Nothing
+- The run-time check asks for the agent's **owner** (or its team space), as the Slack notification check does, with the
+  owner's teams from the user directory, as the re-check of a continuation does. With the directory off, a reference only a
+  team gives access to is refused at save, because every run would refuse it. Nothing
   stores whether an owner is an administrator, so an agent an administrator wired to a private configuration stops until
   that configuration is shared. The upgrade guide says how.
 - An editor may not point a task at a configuration on a restricted provider even when they may view it. A workflow step
   that names such a configuration is still judged by VIEW alone.
-- A workflow step is identified by its type and place among steps of that type, not by its whole content, so a cascade
-  that moves a parser step's dictionary to a new version does not count as a change of its provider.
+- Workflow steps are compared by how often a restricted setting occurs among the steps of a type, not by position or whole
+  content. Adding a step before an administrator's, or a cascade that moves a parser step's dictionary to a new version,
+  does not count as a change of its provider; a second step with the same setting does.
 - There is no second check in `EmbeddingModelFactory`: no document records that an administrator wrote it, and a check
   that guessed would break the ones they did write.
 
 ### Open
 
-- A parser an editor put on Bedrock or Vertex before the upgrade keeps running; the upgrade note says what to look for.
+- A parser an editor put on Bedrock or Vertex before the upgrade, and a task that names a configuration on a restricted
+  provider, keep running; the upgrade note says what to look for. No document records who wrote it: the marks on agents and
+  workflows say who assembled them, and an editor's cascade over an administrator's task clears them.
+- Whether an editor with VIEW may keep running a restricted provider through a workflow step is a product decision.
+- An indexing job already queued when a share is withdrawn still indexes its one document.
 - Vertex embeddings do not build at all today (`publisher` is never set). Fixing that is safe only now that the parser
   and workflow stores are checked.
 

@@ -46,6 +46,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.ForbiddenException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -854,5 +855,33 @@ class UpgradeExecutorReviewFixesTest {
             }
             return action.get();
         }
+    }
+
+    @Test
+    @DisplayName("an updated LLM config is written without the reference it cannot have here, and the result says so")
+    void unusableReferenceIsLeftOutOfAnUpdate() throws Exception {
+        var access = mock(ConfigurationReferenceAccess.class);
+        executor.useReferenceAccess(access);
+        var cleaned = new LlmConfiguration(List.of());
+        when(access.dropUnusable(any(), any())).thenReturn(List.of("left out"));
+        when(jsonSerialization.serialize(any(LlmConfiguration.class))).thenReturn("{\"cleaned\":1}");
+        when(jsonSerialization.deserialize("{\"cleaned\":1}", LlmConfiguration.class)).thenReturn(cleaned);
+
+        UpgradeResult result = upgradeMatchedWorkflow(llmWorkflow("eeff112233445566aabbccdd"), llmWorkflow(LLM_ID), DiffAction.SKIP);
+
+        assertTrue(result.failures().isEmpty(), "got: " + result.failures());
+        verify(llmStore).updateLlm(eq(LLM_ID), eq(1), same(cleaned));
+        assertTrue(result.warnings().contains("left out"), "got: " + result.warnings());
+    }
+
+    @Test
+    @DisplayName("an update the store refuses with a 403 is reported with the store's reason")
+    void refusalReasonReachesTheResult() throws Exception {
+        when(llmStore.updateLlm(eq(LLM_ID), eq(1), any())).thenThrow(new WebApplicationException("ask an administrator", 403));
+
+        UpgradeResult result = upgradeMatchedWorkflow(llmWorkflow("eeff112233445566aabbccdd"), llmWorkflow(LLM_ID), DiffAction.SKIP);
+
+        assertTrue(result.failures().stream().anyMatch(f -> f.reason().contains("the store did not accept the update: ask an administrator")),
+                "got: " + result.failures());
     }
 }

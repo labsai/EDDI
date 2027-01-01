@@ -4,6 +4,14 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration.WorkflowStep;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.agents.IAgentStore;
+import java.util.HashMap;
+import java.net.URI;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.rag.IRagStore;
@@ -27,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -73,6 +82,7 @@ class ConfigurationReferenceAccessTest {
         when(guard.hasAccess(SHARED, AccessLevel.VIEW)).thenReturn(true);
         // The legacy fallback admits VIEW on an id nothing is known about.
         when(guard.hasAccess(MISSING, AccessLevel.VIEW)).thenReturn(true);
+        when(guard.accessOutlastsRequest(any(), any())).thenReturn(true);
         llmStore = mock(ILlmStore.class);
         ragStore = mock(IRagStore.class);
         for (String id : List.of(PRIVATE, SHARED)) {
@@ -184,5 +194,99 @@ class ConfigurationReferenceAccessTest {
         assertTrue(access.agentMayUse("agent-1", SHARED));
         assertFalse(access.agentMayUse("agent-1", PRIVATE));
         assertFalse(access.agentMayUse("agent-1", MISSING));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Field.class)
+    @DisplayName("access only through a team nobody records is refused at save, because every run would be; a stored reference stays")
+    void teamAccessThatCannotOutlastTheRequest(Field field) throws Exception {
+        when(guard.accessOutlastsRequest(SHARED, AccessLevel.VIEW)).thenReturn(false);
+        var naming = naming(field, SHARED);
+
+        var refused = assertThrows(ForbiddenException.class, () -> access.requireMayReference(naming, null, false));
+
+        assertTrue(refused.getMessage().contains("eddi.workspaces.directory.enabled"), refused.getMessage());
+        assertDoesNotThrow(() -> access.requireMayReference(naming, naming, false));
+    }
+
+    private static String written(Field field, LlmConfiguration configuration) {
+        var documents = configuration.tasks().getFirst().getDocuments();
+        return field == Field.SUMMARY ? documents.getLarge().getSummary().getLlm() : documents.getIndex().getRag();
+    }
+
+    @ParameterizedTest
+    @EnumSource(Field.class)
+    @DisplayName("an import leaves out what it cannot have here, in the same words for missing and not viewable, and for an administrator too")
+    void importDropsUnusableReferences(Field field) throws Exception {
+        var foreign = naming(field, PRIVATE);
+        var missing = naming(field, MISSING);
+        var shared = naming(field, SHARED);
+
+        List<String> notViewable = access.dropUnusable(foreign, null);
+        List<String> notHere = access.dropUnusable(missing, null);
+
+        assertNull(written(field, foreign));
+        assertNull(written(field, missing));
+        assertEquals(1, notHere.size());
+        assertEquals(notHere.getFirst().replace(MISSING, PRIVATE), notViewable.getFirst(), "the finding must not tell whether the id exists");
+        assertEquals(List.of(), access.dropUnusable(shared, null));
+        assertEquals(SHARED, written(field, shared));
+        assertDoesNotThrow(() -> access.requireMayReference(foreign, null, true));
+
+        when(guard.seesEverything()).thenReturn(true);
+        assertEquals(notHere, access.dropUnusable(naming(field, MISSING), null));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Field.class)
+    @DisplayName("a merge keeps the reference set here where the incoming one means nothing here, and the save then passes")
+    void mergeKeepsTheStoredReference(Field field) throws Exception {
+        var stored = naming(field, PRIVATE);
+        var incoming = naming(field, MISSING);
+
+        assertEquals(1, access.dropUnusable(incoming, stored).size());
+
+        assertEquals(PRIVATE, written(field, incoming));
+        assertDoesNotThrow(() -> access.requireMayReference(incoming, stored, true));
+    }
+
+    @Test
+    @DisplayName("whoever saves or deploys the agent is told what will not work, with the code the clients know")
+    void noticesForTheAgent() throws Exception {
+        when(guard.settings()).thenReturn(new WorkspaceSettings(true, true, "groups", WorkspaceSettings.LEGACY_SHARED, Optional.empty()));
+        when(guard.isRecorded("agent-1")).thenReturn(true);
+        when(guard.checkOwnerLevel("agent-1", SHARED, AccessLevel.VIEW)).thenReturn(UseCheck.ALLOWED);
+        when(guard.checkOwnerLevel("agent-1", MISSING, AccessLevel.VIEW)).thenReturn(UseCheck.ALLOWED);
+        when(guard.checkOwnerLevel("agent-1", PRIVATE, AccessLevel.VIEW)).thenReturn(UseCheck.DENIED);
+        String own = "333333333333333333333333";
+        var agentStore = mock(IAgentStore.class);
+        var agent = new AgentConfiguration();
+        agent.setWorkflows(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/444444444444444444444444?version=1")));
+        when(agentStore.read("agent-1", 1)).thenReturn(agent);
+        when(agentStore.read("agent-2", 1)).thenReturn(agent);
+        var step = new WorkflowStep();
+        step.setConfig(new HashMap<>(Map.of("uri", "eddi://ai.labs.llm/llmstore/llms/" + own + "?version=2")));
+        var workflow = new WorkflowConfiguration();
+        workflow.setWorkflowSteps(List.of(step));
+        var workflowStore = mock(IWorkflowStore.class);
+        when(workflowStore.read("444444444444444444444444", 1)).thenReturn(workflow);
+        var notices = new ConfigurationReferenceNotices(access, agentStore, workflowStore, llmStore);
+
+        when(llmStore.read(own, 2)).thenReturn(naming(Field.SUMMARY, SHARED));
+        assertEquals(List.of(), notices.notices("agent-1", 1));
+        for (Field field : Field.values()) {
+            for (String id : List.of(PRIVATE, MISSING)) {
+                when(llmStore.read(own, 2)).thenReturn(naming(field, id));
+                var said = notices.notices("agent-1", 1);
+                assertEquals(1, said.size());
+                assertEquals(ConfigurationReferenceNotices.NOT_USABLE, said.getFirst().code());
+                assertFalse(said.getFirst().blocking());
+                assertTrue(said.getFirst().message().contains(field.path), said.getFirst().message());
+            }
+        }
+        // Just created: who owns it is not recorded yet, and the deploy will say it.
+        assertEquals(List.of(), notices.notices("agent-2", 1));
+        when(agentStore.read("agent-1", 1)).thenThrow(new IllegalStateException("store down"));
+        assertEquals(List.of(), notices.notices("agent-1", 1), "a notice never fails a save or a deploy");
     }
 }

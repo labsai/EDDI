@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -46,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.mockito.Mockito.inOrder;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -74,6 +76,7 @@ class RestImportServiceCallerTokenTest {
 
     private IZipArchive zipArchive;
     private ILlmStore llmStore;
+    private IRestLlmStore restLlmStore;
     private IJsonSerialization jsonSerialization;
     private IDocumentDescriptorStore documentDescriptorStore;
     private RestImportService importService;
@@ -123,10 +126,25 @@ class RestImportServiceCallerTokenTest {
         policy = mock(CallerTokenAuthorPolicy.class);
         importService.useCallerTokenAuthorPolicy(policy);
         llmStore = mock(ILlmStore.class);
+        restLlmStore = mock(IRestLlmStore.class);
         apiCallsStore = mock(IApiCallsStore.class);
         restApiCallsStore = mock(IRestApiCallsStore.class);
         workflowStore = mock(IWorkflowStore.class);
         agentStore = mock(IAgentStore.class);
+    }
+
+    /** An archive whose one workflow step names an LLM config. */
+    private void archiveWithLlm(String llmId) throws Exception {
+        doAnswer(inv -> {
+            File dir = inv.getArgument(1);
+            File workflowDir = new File(new File(dir, WORKFLOW_ID), "1");
+            workflowDir.mkdirs();
+            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(), "AGENTJSON");
+            Files.writeString(new File(workflowDir, WORKFLOW_ID + ".workflow.json").toPath(),
+                    "{\"workflowSteps\":[{\"config\":{\"uri\":\"eddi://ai.labs.llm/llmstore/llms/" + llmId + "?version=1\"}}]}");
+            Files.writeString(new File(workflowDir, llmId + ".langchain.json").toPath(), "LLMJSON");
+            return null;
+        }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
     }
 
     private void importExpectingForbidden(String strategy) throws Exception {
@@ -138,6 +156,7 @@ class RestImportServiceCallerTokenTest {
             CDI cdi = mock(CDI.class);
             cdiMock.when(CDI::current).thenReturn(cdi);
             stubBean(cdi, ILlmStore.class, llmStore);
+            stubBean(cdi, IRestLlmStore.class, restLlmStore);
             stubBean(cdi, IApiCallsStore.class, apiCallsStore);
             stubBean(cdi, IRestApiCallsStore.class, restApiCallsStore);
             stubBean(cdi, IWorkflowStore.class, workflowStore);
@@ -163,16 +182,7 @@ class RestImportServiceCallerTokenTest {
     @DisplayName("an LLM config naming a configuration the importer may not use fails the import before it is stored")
     void refusedNamedConfigurationFailsTheImport() throws Exception {
         String llmId = "dddd11112222333344446666";
-        doAnswer(inv -> {
-            File dir = inv.getArgument(1);
-            File workflowDir = new File(new File(dir, WORKFLOW_ID), "1");
-            workflowDir.mkdirs();
-            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(), "AGENTJSON");
-            Files.writeString(new File(workflowDir, WORKFLOW_ID + ".workflow.json").toPath(),
-                    "{\"workflowSteps\":[{\"config\":{\"uri\":\"eddi://ai.labs.llm/llmstore/llms/" + llmId + "?version=1\"}}]}");
-            Files.writeString(new File(workflowDir, llmId + ".langchain.json").toPath(), "LLMJSON");
-            return null;
-        }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
+        archiveWithLlm(llmId);
         var llm = new LlmConfiguration(List.of());
         when(jsonSerialization.deserialize(eq("LLMJSON"), eq(LlmConfiguration.class))).thenReturn(llm);
         var access = mock(ConfigurationReferenceAccess.class);
@@ -233,5 +243,29 @@ class RestImportServiceCallerTokenTest {
         Instance<T> instance = mock(Instance.class);
         when(cdi.select(beanClass)).thenReturn(instance);
         when(instance.get()).thenReturn(bean);
+    }
+
+    @Test
+    @DisplayName("a merge judges the references of the incoming LLM config against the stored one, before the update")
+    void mergeHandlesNamedConfigurations() throws Exception {
+        String llmId = "dddd11112222333344446666";
+        String localId = "eeee11112222333344446666";
+        archiveWithLlm(llmId);
+        var llm = new LlmConfiguration(List.of());
+        when(jsonSerialization.deserialize(eq("LLMJSON"), eq(LlmConfiguration.class))).thenReturn(llm);
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create("eddi://ai.labs.llm/llmstore/llms/" + localId + "?version=1"));
+        when(documentDescriptorStore.findByOriginId(llmId)).thenReturn(List.of(descriptor));
+        var stored = new LlmConfiguration(List.of(new LlmConfiguration.Task()));
+        when(llmStore.read(localId, 1)).thenReturn(stored);
+        var access = mock(ConfigurationReferenceAccess.class);
+        importService.useReferenceAccess(access);
+        when(restLlmStore.updateLlm(eq(localId), eq(1), any())).thenThrow(new ForbiddenException("restricted provider"));
+
+        importExpectingForbidden("merge");
+
+        var order = inOrder(access, restLlmStore);
+        order.verify(access).dropUnusable(any(), same(stored));
+        order.verify(restLlmStore).updateLlm(eq(localId), eq(1), any());
     }
 }

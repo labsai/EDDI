@@ -120,7 +120,7 @@ public class DocumentIndexing {
      * deployment's default; empty when neither names one (or it does not parse —
      * save and startup validation refuse that, so it is only logged).
      */
-    public Optional<Reference> indexFor(String taskIndexRag) {
+    private Optional<Reference> indexNamed(String taskIndexRag) {
         String reference = taskIndexRag != null && !taskIndexRag.isBlank() ? taskIndexRag : defaultIndex.get().orElse(null);
         if (reference == null) {
             return Optional.empty();
@@ -142,13 +142,13 @@ public class DocumentIndexing {
     ConfigurationReferenceAccess referenceAccess;
 
     /**
-     * {@link #indexFor(String)} for a task of {@code agentId}: an index the task
-     * names but the agent may not use (now, whatever was checked when it was saved)
-     * is not used, and search stays lexical. The deployment's default is the
-     * operator's choice and needs no access.
+     * The index a task of {@code agentId} indexes into: an index the task names but
+     * the agent may not use (now, whatever was checked when it was saved) is not
+     * used, and search stays lexical. The deployment's default is the operator's
+     * choice and needs no access.
      */
     public Optional<Reference> indexFor(String taskIndexRag, String agentId) {
-        Optional<Reference> index = indexFor(taskIndexRag);
+        Optional<Reference> index = indexNamed(taskIndexRag);
         if (index.isEmpty() || taskIndexRag == null || taskIndexRag.isBlank() || referenceAccess == null
                 || referenceAccess.agentMayUse(agentId, index.get().id())) {
             return index;

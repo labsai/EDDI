@@ -13,7 +13,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -31,6 +30,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The list is kept honest from the other end, the code that builds a model: a
  * new class that does must be added to {@link #BUILDERS} with the store of the
  * document its provider comes from, and that store has to call the policy.
+ * <p>
+ * It reads source text. A class counts when it names one of the three model
+ * services and calls, or refers to, a method of theirs that builds or runs a
+ * model, whatever the field is called. Not caught: a class that gets a built
+ * model, or a supplier of one, from a listed class; a new service beside those
+ * three; a listed class that starts reading its provider from another document;
+ * and the direct creates of an import or a sync, which their own tests cover.
  */
 class RestrictedProviderDoorsTest {
 
@@ -69,9 +75,22 @@ class RestrictedProviderDoorsTest {
             Map.entry("modules/nlp/InputParserTask.java", List.of(PARSER, WORKFLOW)),
             Map.entry("modules/rag/RagIngestionService.java", List.of(RAG)));
 
-    private static final Pattern BUILDS_A_MODEL = Pattern.compile(
-            "(?i)(?:registry|embeddingModelFactory)\\s*\\.\\s*(?:getOrCreate|getOrCreateStreaming|resolveForSideModel)\\(");
-    private static final Pattern SUMMARIZES = Pattern.compile("(?i)(?:summarizationService|summarizer)\\s*\\.\\s*summarize(?:WithUsage)?\\(");
+    /** What builds a model, or runs one it builds. */
+    private static final Pattern MODEL_SERVICE = Pattern.compile("\\b(?:ChatModelRegistry|EmbeddingModelFactory|SummarizationService)\\b");
+    private static final Pattern BUILDS_OR_RUNS = Pattern
+            .compile("(?:\\.|::)\\s*(?:getOrCreate|getOrCreateStreaming|resolveForSideModel|summarize|summarizeWithUsage)\\b");
+    /** Vector stores are fetched by a method of the same name. */
+    private static final Pattern VECTOR_STORE_CALL = Pattern.compile("(?i)embeddingStoreFactory\\s*\\.\\s*getOrCreate\\w*");
+    private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|//[^\\n]*", Pattern.DOTALL);
+
+    /** The method behind each write door, where the check has to stand. */
+    private static final Map<String, List<String>> DOORS = Map.of(
+            LLM, List.of("updateLlm", "patchLlm", "createLlm", "duplicateLlm"),
+            RAG, List.of("update", "createRag", "duplicateRag"),
+            AGENT, List.of("checkAndStore", "createAgent", "copyAgent"),
+            GROUP, List.of("updateGroup", "createGroup", "duplicateGroup"),
+            PARSER, List.of("updateParser", "createParser", "duplicateParser"),
+            WORKFLOW, List.of("updateWorkflow", "createWorkflow", "copyWorkflow"));
 
     @Test
     @DisplayName("every class that builds a model is listed with the store of the document its provider comes from")
@@ -80,8 +99,8 @@ class RestrictedProviderDoorsTest {
         try (Stream<Path> files = Files.walk(MAIN)) {
             for (Path file : files.filter(f -> f.toString().endsWith(".java")).toList()) {
                 String source = Files.readString(file);
-                if (BUILDS_A_MODEL.matcher(source).find()
-                        || source.contains("SummarizationService") && SUMMARIZES.matcher(source).find()) {
+                String code = VECTOR_STORE_CALL.matcher(COMMENT.matcher(source).replaceAll("")).replaceAll("");
+                if (MODEL_SERVICE.matcher(code).find() && BUILDS_OR_RUNS.matcher(code).find()) {
                     found.add(MAIN.relativize(file).toString().replace('\\', '/'));
                 }
             }
@@ -91,15 +110,32 @@ class RestrictedProviderDoorsTest {
     }
 
     @Test
-    @DisplayName("each of those stores asks the policy on create, update and duplicate")
-    void everyStoreAsks() throws IOException {
-        Map<String, Integer> calls = new TreeMap<>();
-        for (String store : BUILDERS.values().stream().flatMap(List::stream).distinct().toList()) {
-            String source = Files.readString(MAIN.resolve(store));
-            assertTrue(source.contains("llmProviderAuthorPolicy.requireMayAuthor("), store + " never asks LlmProviderAuthorPolicy");
-            // The declaration counts as one: create, update and duplicate make three more.
-            calls.put(store, source.split("requireMayAuthorProvider\\(", -1).length - 1);
+    @DisplayName("each of those stores asks the policy in every method that writes")
+    void everyDoorAsks() throws IOException {
+        assertEquals(new TreeSet<>(BUILDERS.values().stream().flatMap(List::stream).toList()), new TreeSet<>(DOORS.keySet()));
+        for (var store : DOORS.entrySet()) {
+            String source = COMMENT.matcher(Files.readString(MAIN.resolve(store.getKey()))).replaceAll("");
+            assertTrue(bodyOf(source, "void requireMayAuthorProvider").contains("llmProviderAuthorPolicy.requireMayAuthor("), store.getKey());
+            for (String door : store.getValue()) {
+                assertTrue(bodyOf(source, "Response " + door).contains("requireMayAuthorProvider("),
+                        store.getKey() + "#" + door + " stores a document without asking LlmProviderAuthorPolicy");
+            }
         }
-        calls.forEach((store, count) -> assertTrue(count >= 4, store + " asks the policy on " + (count - 1) + " of its write doors only"));
+    }
+
+    /** The text between the braces of the method {@code declaration} starts. */
+    private static String bodyOf(String source, String declaration) {
+        int declared = source.indexOf(declaration + "(");
+        assertTrue(declared >= 0, "no method '" + declaration + "'");
+        int open = source.indexOf('{', declared);
+        int depth = 0;
+        for (int i = open; i < source.length(); i++) {
+            char c = source.charAt(i);
+            depth += c == '{' ? 1 : c == '}' ? -1 : 0;
+            if (depth == 0) {
+                return source.substring(open, i);
+            }
+        }
+        throw new IllegalStateException("unbalanced braces after '" + declaration + "'");
     }
 }

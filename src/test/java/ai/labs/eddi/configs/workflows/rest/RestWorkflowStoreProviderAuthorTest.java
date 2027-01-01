@@ -120,4 +120,25 @@ class RestWorkflowStoreProviderAuthorTest {
         assertThrows(ForbiddenException.class, () -> rest.updateWorkflow(ID, 1, added));
         verify(workflowStore, never()).update(anyString(), any(), any());
     }
+
+    @Test
+    @DisplayName("a plain parser step added or removed before the administrator's changes nothing about it")
+    void otherParserStepsMayComeAndGo() throws Exception {
+        String bedrock = parserStep("bedrock", "us-east-1", 1);
+        String plain = parserStep("openai", "x", 1);
+        when(workflowStore.read(ID, 1)).thenAnswer(i -> workflow(bedrock));
+        assertEquals(200, rest.updateWorkflow(ID, 1, workflow(plain, bedrock)).getStatus());
+
+        when(workflowStore.read(ID, 1)).thenAnswer(i -> workflow(plain, bedrock));
+        assertEquals(200, rest.updateWorkflow(ID, 1, workflow(bedrock)).getStatus());
+        assertEquals(200, rest.updateWorkflow(ID, 1, workflow(bedrock, plain)).getStatus());
+        // The plain step turned into a second Bedrock one is new.
+        var second = workflow(bedrock, bedrock);
+        assertThrows(ForbiddenException.class, () -> rest.updateWorkflow(ID, 1, second));
+
+        when(workflowStore.read(ID, 1)).thenAnswer(i -> workflow(bedrock, bedrock));
+        assertEquals(200, rest.updateWorkflow(ID, 1, workflow(bedrock, bedrock)).getStatus());
+        var third = workflow(bedrock, bedrock, bedrock);
+        assertThrows(ForbiddenException.class, () -> rest.updateWorkflow(ID, 1, third));
+    }
 }

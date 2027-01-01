@@ -206,9 +206,9 @@ class DocumentIndexingTest {
     void indexFor() {
         var withDefault = new DocumentIndexing(() -> jobs, () -> store, () -> STRUCTURE, reference -> config,
                 () -> Optional.of("65f0aa11bb22cc33dd44ee88"));
-        assertEquals(INDEX_ID, withDefault.indexFor(INDEX_ID).orElseThrow().id());
-        assertEquals("65f0aa11bb22cc33dd44ee88", withDefault.indexFor(null).orElseThrow().id());
-        assertTrue(indexing.indexFor(null).isEmpty());
+        assertEquals(INDEX_ID, withDefault.indexFor(INDEX_ID, "agent-1").orElseThrow().id());
+        assertEquals("65f0aa11bb22cc33dd44ee88", withDefault.indexFor(null, "agent-1").orElseThrow().id());
+        assertTrue(indexing.indexFor(null, "agent-1").isEmpty());
     }
 
     @Test

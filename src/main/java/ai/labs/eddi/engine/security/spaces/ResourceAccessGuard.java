@@ -516,6 +516,12 @@ public class ResourceAccessGuard {
      * was saved does not notice a share withdrawn since, nor a document saved
      * before that check existed.
      * <p>
+     * The owner's teams are the ones their most recent sign-in listed in the user
+     * directory, the source a continuation's re-check uses too, so a share with one
+     * of their teams counts. With the directory off nothing knows them, and only
+     * the owner's own access and the space's count
+     * ({@link #accessOutlastsRequest}).
+     * <p>
      * Nothing records which roles an owner has, so an owner who is an administrator
      * is judged by what they own and were given, like anybody else. An unowned
      * resource is judged as nobody: only published and legacy targets admit it.
@@ -535,6 +541,9 @@ public class ResourceAccessGuard {
             if (running != null && running.getSpaceId() != null && running.getSpaceId().startsWith(Subjects.TEAM_PREFIX)) {
                 subjects.add(running.getSpaceId());
             }
+            if (directory != null && !self.isAnonymous()) {
+                directory.findForAccessCheck(owner.trim()).ifPresent(user -> subjects.addAll(user.teams()));
+            }
             DocumentDescriptor target = currentDescriptorOrNull(targetId);
             if (target == null) {
                 return settings.admitsLegacy() && !required.includes(AccessLevel.EDIT) ? UseCheck.ALLOWED : UseCheck.DENIED;
@@ -542,10 +551,25 @@ public class ResourceAccessGuard {
             AccessLevel granted = DescriptorAccess.effectiveLevel(target, new CallerSpaces(self.selfPrincipals(), subjects, subjects),
                     settings.admitsLegacy());
             return granted != null && granted.includes(required) ? UseCheck.ALLOWED : UseCheck.DENIED;
-        } catch (ResourceStoreException e) {
-            LOGGER.warnf("Could not load a descriptor to check what %s may draw on: %s", sanitize(resourceId), e.getMessage());
+        } catch (ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not check what %s may draw on: %s", sanitize(resourceId), e.getMessage());
             return UseCheck.UNKNOWN;
         }
+    }
+
+    /**
+     * Whether the caller holds {@code required} on the resource in a way
+     * {@link #checkOwnerLevel} can still see when their request is over: on their
+     * own account, or through a team while the user directory records teams.
+     */
+    public boolean accessOutlastsRequest(String resourceId, AccessLevel required) {
+        if (seesEverything()) {
+            return true;
+        }
+        if (directory != null && directory.isActive()) {
+            return hasAccess(resourceId, required);
+        }
+        return checkPrincipalLevel(resourceId, currentPrincipal(), List.of(), false, required) == UseCheck.ALLOWED;
     }
 
     private DocumentDescriptor currentDescriptorOrNull(String resourceId) throws ResourceStoreException {

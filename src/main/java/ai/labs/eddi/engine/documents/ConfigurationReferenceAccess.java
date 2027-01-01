@@ -63,14 +63,17 @@ public class ConfigurationReferenceAccess {
 
     /** What a task names. */
     private enum Kind {
-        SUMMARY_MODEL("documents.large.summary.llm", "an LLM configuration"), DOCUMENT_INDEX("documents.index.rag", "a RAG configuration");
+        SUMMARY_MODEL("documents.large.summary.llm", "an LLM configuration", "The agent cannot summarize documents."), DOCUMENT_INDEX(
+                "documents.index.rag", "a RAG configuration", "The agent searches documents by words only, not by meaning.");
 
         private final String field;
         private final String what;
+        private final String effect;
 
-        Kind(String field, String what) {
+        Kind(String field, String what, String effect) {
             this.field = field;
             this.what = what;
+            this.effect = effect;
         }
     }
 
@@ -84,7 +87,7 @@ public class ConfigurationReferenceAccess {
      * @param written
      *            the reference as written, version included
      */
-    private record Named(Kind kind, String task, String id, String written, String path) {
+    private record Named(Kind kind, String task, String id, String written, String path, LlmConfiguration.Task in) {
 
         String target() {
             return kind + "|" + id;
@@ -92,6 +95,19 @@ public class ConfigurationReferenceAccess {
 
         String exact() {
             return kind + "|" + task + "|" + written;
+        }
+
+        /** Whether {@code other} is the same field of the same task. */
+        boolean sameField(Named other) {
+            return kind == other.kind && task.equals(other.task);
+        }
+
+        void rewrite(String reference) {
+            if (kind == Kind.SUMMARY_MODEL) {
+                in.getDocuments().getLarge().getSummary().setLlm(reference);
+            } else {
+                in.getDocuments().getIndex().setRag(reference);
+            }
         }
     }
 
@@ -129,9 +145,10 @@ public class ConfigurationReferenceAccess {
      *            the version being replaced; null for a new document, a copy
      *            included
      * @param existing
-     *            whether {@code candidate} exists already and is being copied or
-     *            imported: a configuration that does not exist then only logs a
-     *            warning for a caller who may see everything
+     *            whether {@code candidate} exists already and is being copied: a
+     *            configuration that does not exist then only logs a warning for a
+     *            caller who may see everything. An import or a sync calls
+     *            {@link #dropUnusable} first
      * @throws ForbiddenException
      *             403 naming the field
      * @throws IllegalArgumentException
@@ -159,6 +176,12 @@ public class ConfigurationReferenceAccess {
             }
             boolean seesEverything = guard.seesEverything();
             boolean mayView = seesEverything || storedTargets.contains(named.target()) || guard.hasAccess(named.id(), AccessLevel.VIEW);
+            if (mayView && !storedTargets.contains(named.target()) && !guard.accessOutlastsRequest(named.id(), AccessLevel.VIEW)) {
+                // Saved, it would be refused at every run: nobody knows the owner's teams then.
+                throw forbidden(named.path() + " names a configuration that you may view only as a member of a team, and this deployment does "
+                        + "not record who is in which team (eddi.workspaces.directory.enabled), so a running agent could not use it. Ask its "
+                        + "owner to share it with you personally.");
+            }
             Object model = mayView ? modelOf(named) : null;
             if (model == null) {
                 refuseMissing(named, seesEverything, existing);
@@ -169,6 +192,36 @@ public class ConfigurationReferenceAccess {
                         + "). Only eddi-admin may point a task at one — ask an administrator to save it.");
             }
         }
+    }
+
+    /**
+     * Takes out of an imported or synced document the references it cannot keep
+     * here: to a configuration that does not exist — the usual case, since an id of
+     * the instance it comes from means nothing here — or that the caller may not
+     * use. The rest of the document is worth importing without them. Where
+     * {@code stored}, the version being replaced, has a reference of its own on the
+     * same task, that one stays.
+     *
+     * @return one finding per reference, for whoever imports; the same words
+     *         whether the configuration is missing or not theirs to see
+     */
+    public List<String> dropUnusable(LlmConfiguration incoming, LlmConfiguration stored) {
+        List<String> findings = new ArrayList<>();
+        List<Named> before = references(stored);
+        for (Named named : references(incoming)) {
+            boolean usable = before.stream().anyMatch(old -> old.exact().equals(named.exact()))
+                    || (guard.seesEverything() || before.stream().anyMatch(old -> old.target().equals(named.target()))
+                            || guard.hasAccess(named.id(), AccessLevel.VIEW) && guard.accessOutlastsRequest(named.id(), AccessLevel.VIEW))
+                            && modelOf(named) != null;
+            if (usable) {
+                continue;
+            }
+            String kept = before.stream().filter(named::sameField).map(Named::written).findFirst().orElse(null);
+            named.rewrite(kept);
+            findings.add(named.path() + " named " + named.kind().what + " (" + named.id() + ") that does not exist here or that you may not use; "
+                    + (kept == null ? "it was left out" : "the one set here was kept") + ". Set it to a configuration of this instance.");
+        }
+        return findings;
     }
 
     private static void refuseMissing(Named named, boolean seesEverything, boolean existing) {
@@ -188,12 +241,31 @@ public class ConfigurationReferenceAccess {
     }
 
     /**
-     * Whether an agent may use a configuration its task names, now: its owner, or
-     * the team space it lives in, may view it. Fails closed when that cannot be
-     * read.
+     * Whether an agent may use a configuration its task names, now: its owner, on
+     * their own account or through a team, or the team space it lives in, may view
+     * it. Fails closed when that cannot be read.
      */
     public boolean agentMayUse(String agentId, String configurationId) {
         return guard.checkOwnerLevel(agentId, configurationId, AccessLevel.VIEW) == UseCheck.ALLOWED;
+    }
+
+    /**
+     * The references in {@code configuration} that will not work when
+     * {@code agentId} runs it, one sentence each: to a configuration its owner may
+     * not view or that does not exist. Nothing for an agent that is not recorded
+     * yet, whose owner nobody knows.
+     */
+    List<String> unusableBy(String agentId, LlmConfiguration configuration) {
+        List<Named> named = references(configuration);
+        if (named.isEmpty() || guard.settings().isEnforcing() && !guard.isRecorded(agentId)) {
+            return List.of();
+        }
+        return named.stream().filter(reference -> !agentMayUse(agentId, reference.id()) || modelOf(reference) == null)
+                .map(reference -> (reference.in().getId() == null ? "A task" : "Task '" + reference.in().getId() + "'") + " names "
+                        + reference.kind().what + " in " + reference.kind().field + " (" + reference.id()
+                        + ") that does not exist or that the owner of this agent may not view. " + reference.kind().effect
+                        + " Share it with the agent's owner, or name another one.")
+                .toList();
     }
 
     /**
@@ -251,7 +323,7 @@ public class ConfigurationReferenceAccess {
                 try {
                     if (written != null) {
                         references.add(new Named(Kind.SUMMARY_MODEL, key, SummaryModel.parse(written).id(), written.strip(),
-                                path + Kind.SUMMARY_MODEL.field));
+                                path + Kind.SUMMARY_MODEL.field, task));
                     }
                 } catch (SummaryModel.Unusable e) {
                     LOGGER.debugf("%s%s names no configuration", path, Kind.SUMMARY_MODEL.field);
@@ -262,7 +334,7 @@ public class ConfigurationReferenceAccess {
                 try {
                     if (written != null) {
                         references.add(new Named(Kind.DOCUMENT_INDEX, key, DocumentIndexEligibility.parseReference(written).id(), written.strip(),
-                                path + Kind.DOCUMENT_INDEX.field));
+                                path + Kind.DOCUMENT_INDEX.field, task));
                     }
                 } catch (IllegalArgumentException e) {
                     LOGGER.debugf("%s%s names no configuration", path, Kind.DOCUMENT_INDEX.field);

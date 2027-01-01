@@ -38,6 +38,7 @@ import ai.labs.eddi.engine.model.AgentDeploymentStatus;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.DeploymentFailure;
 import ai.labs.eddi.engine.model.DeploymentImpact;
+import ai.labs.eddi.engine.documents.ConfigurationReferenceNotices;
 import ai.labs.eddi.engine.model.DeploymentPreflight;
 import ai.labs.eddi.engine.model.PromotionImpact;
 import ai.labs.eddi.engine.model.Deployment.Status;
@@ -228,7 +229,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         // administrator has approved this version.
         List<DeploymentPreflight.Notice> approvalsNeeded = approvalNotices(agentId, version);
         for (DeploymentPreflight.Notice needed : approvalsNeeded) {
-            log.warnf("[%s] Agent %s v%s is being deployed without an approval it needs: %s", needed.code(), sanitize(agentId), version,
+            log.warnf("[%s] Agent %s v%s is being deployed without an approval or access it needs: %s", needed.code(), sanitize(agentId), version,
                     sanitize(needed.message()));
         }
         List<String> warnings = approvalsNeeded.stream().map(DeploymentPreflight.Notice::message).toList();
@@ -1448,8 +1449,8 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
     }
 
     /**
-     * The approvals this version does not have yet. It deploys without them; what
-     * they are for is not used until they are given.
+     * The approvals and accesses this version does not have yet. It deploys without
+     * them; what they are for is not used until they are given.
      */
     private List<DeploymentPreflight.Notice> approvalNotices(String agentId, Integer version) {
         List<DeploymentPreflight.Notice> notices = new ArrayList<>();
@@ -1460,8 +1461,18 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         if (knowledgeBaseApprovals != null) {
             notices.addAll(knowledgeBaseApprovals.notices(agentId, version));
         }
+        if (referenceNotices != null) {
+            notices.addAll(referenceNotices.notices(agentId, version));
+        }
         return notices;
     }
+
+    /**
+     * Says which configurations an agent version names that will not work for it.
+     * Null in tests built by hand, where nothing is said.
+     */
+    @Inject
+    ConfigurationReferenceNotices referenceNotices;
 
     /**
      * Says which personal knowledge bases an agent version names and is not

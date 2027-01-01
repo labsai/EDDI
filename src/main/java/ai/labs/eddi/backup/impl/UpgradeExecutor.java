@@ -1507,6 +1507,7 @@ public class UpgradeExecutor {
             // resource failing (nothing is written), exactly as the same refusal from
             // the REST store does on the update path. Throwing here would abort the run
             // with earlier resources already written and no rollback.
+            List<String> leftOut = dropUnusableReferences(content, null);
             requireMayCreate(content, source.type());
             if (content instanceof ParserConfiguration parser) {
                 // RestParserStore's create check, recorded like the one above: a
@@ -1549,6 +1550,7 @@ public class UpgradeExecutor {
             // only warn.
             IResourceId created = ExistingRuleSetWrite.call(() -> LenientConfigWrite.call(() -> store.create(content)));
             unwritten = null;
+            outcome.addFindings(leftOut);
             URI createdUri = URI.create(ops.resourceUri() + created.getId() + ops.versionQueryParam() + created.getVersion());
             recordWritten(outcome, content, createdUri.toString());
             DocumentDescriptor descriptor = createDocumentDescriptor(createdUri);
@@ -1717,6 +1719,13 @@ public class UpgradeExecutor {
         try {
             String contentJson = restoreRedactedSecrets(source, source.contentJson(), targetContentJson);
             content = jsonSerialization.deserialize(contentJson, ops.configClass());
+            List<String> leftOut = content instanceof LlmConfiguration
+                    ? dropUnusableReferences(content,
+                            targetContentJson == null ? null : jsonSerialization.deserialize(targetContentJson, ops.configClass()))
+                    : List.of();
+            if (!leftOut.isEmpty()) {
+                contentJson = jsonSerialization.serialize(content);
+            }
             Integer version = targetVersion;
             Response resp;
             try {
@@ -1751,6 +1760,7 @@ public class UpgradeExecutor {
                         withValidatorFindings("the store did not accept the update", content));
                 return null;
             }
+            outcome.addFindings(leftOut);
             recordWritten(outcome, content, documentIdentity(source.name(), targetId));
             outcome.versionsWritten.put(targetId, version + 1);
             return new WrittenExtension(
@@ -1760,8 +1770,11 @@ public class UpgradeExecutor {
         } catch (Exception e) {
             LOGGER.warnf(e, "Failed to update %s '%s' (target=%s)", LogSanitizer.sanitize(source.type()), LogSanitizer.sanitize(source.name()),
                     LogSanitizer.sanitize(targetId));
+            // A refusal says what the caller may not do, and is written for them.
+            boolean refused = e instanceof ForbiddenException || e instanceof WebApplicationException answered
+                    && answered.getResponse().getStatus() == Response.Status.FORBIDDEN.getStatusCode();
             outcome.failed(source.sourceId(), source.type(), source.name(),
-                    withValidatorFindings("the store did not accept the update", content));
+                    withValidatorFindings("the store did not accept the update" + (refused ? ": " + e.getMessage() : ""), content));
             return null;
         }
     }
@@ -1894,6 +1907,8 @@ public class UpgradeExecutor {
             llmProviderAuthorPolicy.requireMayAuthor(content, null, type);
         }
         if (referenceAccess != null && content instanceof LlmConfiguration llm) {
+            // Without the references it cannot have here; createExtension reports them.
+            referenceAccess.dropUnusable(llm, null);
             referenceAccess.requireMayReference(llm, null, true);
         }
         if (content instanceof RagConfiguration rag && sourceConnectionAccess != null) {
@@ -1902,6 +1917,17 @@ public class UpgradeExecutor {
             // left the workflow's earlier extensions created and unattached on every retry.
             sourceConnectionAccess.requireMayUseAll(rag);
         }
+    }
+
+    /**
+     * Takes the configurations an LLM configuration names by id but cannot have on
+     * this instance out of it; see
+     * {@link ConfigurationReferenceAccess#dropUnusable}.
+     */
+    private List<String> dropUnusableReferences(Object content, Object target) {
+        return referenceAccess != null && content instanceof LlmConfiguration llm
+                ? referenceAccess.dropUnusable(llm, target instanceof LlmConfiguration before ? before : null)
+                : List.of();
     }
 
     private URI createNewWorkflow(WorkflowSourceData sourceWf, Set<String> selectedSourceIds, Outcome outcome) {
