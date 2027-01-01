@@ -34,6 +34,7 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.service.tool.ToolExecutor;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -537,6 +538,39 @@ class ToolLoopRunnerToolPolicyTest {
             assertEquals(List.of("call_0", "call_1", "call_2"), resultIds);
             var last = (ToolExecutionResultMessage) requests.get(1).messages().getLast();
             assertTrue(last.text().contains("NOT_EXECUTED"), last.text());
+        }
+
+        @Test
+        @DisplayName("a response cut off at the output token limit: no call runs, each is answered, and the model can try again")
+        void cutOffCallsDoNotRun() throws Exception {
+            task.setMaxToolContextTokens(-1);
+            task.setEnableToolCaching(false);
+            AtomicInteger executed = new AtomicInteger();
+            ToolExecutor calc = (request, memoryId) -> "result " + executed.incrementAndGet();
+            var spec = ToolSpecification.builder().name("calculate").description("d").build();
+            var setup = new AgentOrchestrator.ToolSetup(List.of(spec), Map.of("calculate", calc), Map.of("calculate", "builtin"), List.of(spec),
+                    Map.of(), Map.of(), Map.of());
+            ChatModel model = mock(ChatModel.class);
+            List<ChatRequest> requests = new ArrayList<>();
+            when(model.chat(any(ChatRequest.class))).thenAnswer(invocation -> {
+                requests.add(invocation.getArgument(0));
+                return switch (requests.size()) {
+                    case 1 -> ChatResponse.builder().aiMessage(response(2)).finishReason(FinishReason.LENGTH).build();
+                    case 2 -> ChatResponse.builder().aiMessage(response(1)).finishReason(FinishReason.TOOL_EXECUTION).build();
+                    default -> ChatResponse.builder().aiMessage(AiMessage.from("done")).build();
+                };
+            });
+
+            var result = runner.executeWithTools(model, null, List.of(UserMessage.from("go")), setup, task, memory("conv-1"), null, -1, 0,
+                    null);
+
+            assertEquals("done", result.response());
+            assertEquals(1, executed.get(), "only the call of the complete response ran");
+            List<String> refusals = requests.get(1).messages().stream().filter(m -> m instanceof ToolExecutionResultMessage)
+                    .map(m -> ((ToolExecutionResultMessage) m).text()).toList();
+            assertEquals(2, refusals.size(), "every call still gets its one result");
+            assertTrue(refusals.stream().allMatch(text -> text.contains("NOT_EXECUTED") && text.contains("output token limit")),
+                    refusals.toString());
         }
 
         @Test

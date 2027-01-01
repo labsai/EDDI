@@ -964,3 +964,23 @@ Read the catalog with `GET`, change it and send all of it back.
 | Helm with `eddi.datastore.externalJdbcUsername` or `externalJdbcPassword` | Write the plain value. One pre-escaped for the old file (a doubled backslash, or two dollar signs before a brace) is escaped again and the login fails |
 | The monitoring overlay | Grafana moves from 11 to 13.4.1. Back up its volume first if you keep your own dashboards |
 | The Open WebUI demo | Open WebUI moves from 0.6.5 to 0.14.3. Back up its volume first if you want to go back |
+
+## Changes after 6.8.0
+
+### MongoDB Atlas knowledge bases: declare every filter field in the index
+
+*Affects knowledge bases with `storeType: "mongodb-atlas"` and an explicit `collectionName`.* A search now applies its
+filter inside the vector search, so every field it filters on must be a `filter` field of that collection's vector
+index. Declare `metadata.kbId`, as [MongoDB Atlas](rag.md) already asks, before you upgrade, and wait until the index
+is ready. Without it, retrieval fails with `needs to be indexed as filter`.
+
+### Tool calls of a cut-off response no longer run
+
+*Affects agents with tools and a low output token limit.* When the model reaches its output token limit in the middle
+of a response, none of that response's tool calls run any more; the model is told to send them again. If the log
+repeats `cut off at its output token limit`, raise `maxTokens`.
+
+### Claude with `returnThinking`: stored turns get larger
+
+*Affects `anthropic` tasks with `returnThinking` on.* The full response blocks are kept with the turn, which Claude
+needs for tool use over several steps.

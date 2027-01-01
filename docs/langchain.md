@@ -438,20 +438,15 @@ Measured against `generativelanguage.googleapis.com`:
 There is **no `thinkingConfig` setting that avoids this** — Gemini 3.x emits the
 signature and rejects its absence even with `thinkingBudget: 0`.
 
-EDDI handles it for you: the `gemini` builder sets langchain4j's `returnThinking`
-(capture the signature) and `sendThinking` (echo it back) to **`true` by default**.
-Both are exposed as parameters:
+EDDI handles it for you: the signature is kept with the turn and sent back exactly where the
+model put it, whatever these two parameters say. They control only the model's thought text:
 
 | Parameter | Default | Effect |
 | --- | --- | --- |
-| `returnThinking` | `true` | Captures `thoughtSignature` off the response. Also routes any thought text to a separate field rather than into the user-visible reply. |
-| `sendThinking` | `true` | Echoes the captured signature back on follow-up requests. |
+| `returnThinking` | `true` | Keeps any thought text in a separate field rather than in the user-visible reply. |
+| `sendThinking` | `true` | Sends that thought text back on follow-up requests. |
 
-> **Setting either to `false` breaks tool calling on every Gemini 3.x model.** There is
-> little reason to: Gemini 2.x tolerates the echoed signature. Note that `false` is not
-> the state before thought signatures were handled — EDDI used to leave `returnThinking` unset, which prepends any thought
-> text to the reply, whereas `false` drops it. EDDI exposes no `thinkingConfig`, so Gemini
-> returns no thought text today and the two are indistinguishable in practice.
+> Up to EDDI 6.8.0, setting either to `false` broke tool calling on every Gemini 3.x model.
 
 #### Google Gemini (Vertex AI)
 
@@ -2425,6 +2420,12 @@ tool calls are not all answered:
 A refused call never reaches the approval gate, so it cannot pause a turn for a call that was not
 going to run. Refused calls are always the tail of the response and are answered after the executed
 ones, so the tool results arrive in the order the model listed the calls. Each one is traced as `tool_call_capped` and the turn logs one WARN.
+
+A response that the model's **output token limit** cut off is treated the same way: none of its tool
+calls run, because the last one may be incomplete. Each is answered with a `NOT_EXECUTED` result that
+asks for shorter arguments or fewer calls, traced as `tool_call_capped` with the limit
+`outputTokenLimit`. If that repeats, raise `maxTokens` (see [Output Token Limits](#output-token-limits)).
+
 `maxToolIterations` itself is clamped to 100. Under a [model cascade](model-cascade.md) each step
 runs its own tool loop, so `maxToolCallsPerTurn` applies per cascade step, not across the steps.
 
