@@ -69,6 +69,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.modules.llm.impl.LlmConfigSaveValidator;
+import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard;
 import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
@@ -166,6 +167,14 @@ public class UpgradeExecutor {
     @Inject
     void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
         this.vaultReferencePlacementGuard = guard;
+    }
+
+    /** The same for a {@code ${vault:…}} in an httpcall's body or path. */
+    private ApiCallVaultPlacementGuard apiCallVaultPlacementGuard;
+
+    @Inject
+    void useApiCallVaultPlacementGuard(ApiCallVaultPlacementGuard guard) {
+        this.apiCallVaultPlacementGuard = guard;
     }
 
     /**
@@ -1529,6 +1538,9 @@ public class UpgradeExecutor {
             // parameters; this direct create must too. Recorded as this resource failing.
             if (vaultReferencePlacementGuard != null) {
                 vaultReferencePlacementGuard.requireNone(content);
+            }
+            if (apiCallVaultPlacementGuard != null) {
+                apiCallVaultPlacementGuard.requireNone(content);
             }
             // Copied from the sync source, where it exists already: a ruleset among
             // them keeps a retired condition config, with a WARN, as on deploy, and the

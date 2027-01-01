@@ -71,6 +71,7 @@ public class MongoSecretPersistence implements ISecretPersistence {
     private static final String FIELD_ALLOWED_HOSTS = "allowedHosts";
     private static final String FIELD_ALLOWED_AGENTS_TAG = "allowedAgentsTag";
     private static final String FIELD_ALLOWED_HOSTS_TAG = "allowedHostsTag";
+    private static final String FIELD_SEND_AS_DATA_TAG = "sendAsDataTag";
     private static final String FIELD_CREATED_AT = "createdAt";
     private static final String FIELD_LAST_ACCESSED_AT = "lastAccessedAt";
     private static final String FIELD_LAST_ROTATED_AT = "lastRotatedAt";
@@ -377,6 +378,17 @@ public class MongoSecretPersistence implements ISecretPersistence {
             return replaced(filter, update, tenantId, keyName);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
+        }
+    }
+
+    @Override
+    public Optional<EncryptedSecret> updateSecretSendAsData(String tenantId, String keyName, String sendAsDataTag) {
+        try {
+            var filter = and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName));
+            // One field, no upsert: see updateSecretGrant for why.
+            return replaced(filter, Updates.set(FIELD_SEND_AS_DATA_TAG, sendAsDataTag), tenantId, keyName);
+        } catch (MongoException e) {
+            throw new PersistenceException("Failed to update the send-as-data permission of secret " + tenantId + "/" + keyName, e);
         }
     }
 
@@ -730,6 +742,8 @@ public class MongoSecretPersistence implements ISecretPersistence {
         secret.setAllowedHosts(StoredNames.of(doc.get(FIELD_ALLOWED_HOSTS)));
         secret.setAllowedAgentsTag(text(doc, FIELD_ALLOWED_AGENTS_TAG, unreadable));
         secret.setAllowedHostsTag(text(doc, FIELD_ALLOWED_HOSTS_TAG, unreadable));
+        // Anything but text is no permission; it does not make the secret unreadable.
+        secret.setSendAsDataTag(doc.get(FIELD_SEND_AS_DATA_TAG) instanceof String tag ? tag : null);
         secret.setCreatedAt(instant(doc, FIELD_CREATED_AT));
         secret.setLastAccessedAt(instant(doc, FIELD_LAST_ACCESSED_AT));
         secret.setLastRotatedAt(instant(doc, FIELD_LAST_ROTATED_AT));

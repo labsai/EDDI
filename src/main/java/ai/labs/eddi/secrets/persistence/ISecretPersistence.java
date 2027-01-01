@@ -288,6 +288,19 @@ public interface ISecretPersistence {
                                    List<String> hostsAsRead, String hostsTagAsRead, String newHostsTag);
 
     /**
+     * Writes one secret's "may be sent as data" permission and nothing else. Every
+     * other write of a secret keeps it.
+     *
+     * @param sendAsDataTag
+     *            the keyed tag that is the permission (see
+     *            {@link VaultGrantBinding#sendAsDataTag}), or {@code null} to take
+     *            it away
+     * @return the secret exactly as it was before this write; empty when it does
+     *         not exist (no row is ever created)
+     */
+    Optional<EncryptedSecret> updateSecretSendAsData(String tenantId, String keyName, String sendAsDataTag);
+
+    /**
      * {@link #updateSecretAllowedHosts} guarded on the host list the caller last
      * saw, compared as a set with absent and empty equal — the host-list twin of
      * {@link #updateSecretGrantIfUnchanged}. An editor that sends back the list it

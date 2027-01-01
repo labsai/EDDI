@@ -773,6 +773,27 @@ non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; 
 apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
 startup continues: check the migration log, fix the cause and restart to retry.
 
+### A vault secret in an httpcall's body or URL path is refused unless the secret allows it
+
+An httpcall resolves `${vault:…}` in a header or a query parameter as before. In the **request body** and in the
+**URL path** (also through a `${vars:…}`) it is now refused before anything is sent, because an allowed host can
+return the secret in another form to whoever wrote the call
+([Where in an httpcall a secret may go](secrets-vault.md#where-in-an-httpcall-a-secret-may-go-sendasdata)).
+
+- **What breaks:** calls that send an OAuth `client_secret`, a password or an API key in the body, and calls with a
+  token in the URL path (webhook URLs, `/bot<token>/…`). The turn fails with an error naming the call, the field and
+  the secret, and saving or importing such a configuration answers `400`. Values a user types into a conversation
+  (`scope: secret`) still work, except those stored by a release before 6.5.
+- **Find them:** the first start logs one `[SECURITY]` warning that names every stored httpcalls configuration concerned.
+- **Fix them:** move the reference to a header where the API takes one. Where it does not, allow that secret with
+  `PUT /secretstore/secrets/{tenantId}/{keyName}/grant` and `{"allowedAgents": [the current list], "sendAsData": true}`.
+  Setting it has no effect on a node that still runs the previous version, which sends such calls anyway.
+- **To upgrade first and fix later,** start with `eddi.vault.data-placement=warn` (env `EDDI_VAULT_DATA_PLACEMENT`):
+  the calls are sent and logged. Set it back to `enforce` afterwards.
+
+A vault, variable or connection name with a **dot** in it did not resolve in an httpcall before (`Bearer $` was sent). It
+does now, so a call that failed that way starts to work, with the real credential.
+
 ### Vault grants are checked at every resolution: knowledge-base keys must be open to every agent
 
 6.7 checked a secret's `allowedAgents` grant only when an agent was deployed. It is now checked again

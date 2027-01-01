@@ -131,6 +131,7 @@ final class InMemorySecretPersistence implements ISecretPersistence {
                 s.getLastRotatedAt());
         copy.setAllowedAgentsTag(s.getAllowedAgentsTag());
         copy.setAllowedHostsTag(s.getAllowedHostsTag());
+        copy.setSendAsDataTag(s.getSendAsDataTag());
         copy.setUnreadableFields(s.getUnreadableFields());
         return copy;
     }
@@ -150,6 +151,8 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         EncryptedSecret written = copyOf(secret);
         if (existing != null) {
             written.setCreatedAt(existing.getCreatedAt());
+            // Neither production store names this field on an update.
+            written.setSendAsDataTag(existing.getSendAsDataTag());
             // As both production stores: a list that is kept keeps its tag.
             if (secret.getAllowedAgents() == null) {
                 written.setAllowedAgents(existing.getAllowedAgents());
@@ -408,6 +411,18 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         EncryptedSecret replaced = copyOf(stored);
         stored.setAllowedHosts(allowedHosts == null ? List.of() : List.copyOf(allowedHosts));
         stored.setAllowedHostsTag(allowedHostsTag);
+        loseAcknowledgement();
+        return Optional.of(replaced);
+    }
+
+    @Override
+    public Optional<EncryptedSecret> updateSecretSendAsData(String tenantId, String keyName, String sendAsDataTag) {
+        EncryptedSecret stored = secrets.get(key(tenantId, keyName));
+        if (stored == null) {
+            return Optional.empty();
+        }
+        EncryptedSecret replaced = copyOf(stored);
+        stored.setSendAsDataTag(sendAsDataTag);
         loseAcknowledgement();
         return Optional.of(replaced);
     }

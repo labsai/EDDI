@@ -301,6 +301,28 @@ final class VaultGrantGuard {
         return VaultGrantBinding.hostsTag(key.get(), tenantId, keyName, allowedHosts);
     }
 
+    /** The tag that allows a secret to be sent as data; as {@link #agentsTag}. */
+    String sendAsDataTag(String tenantId, String keyName) {
+        window();
+        return VaultGrantBinding.sendAsDataTag(key.get(), tenantId, keyName);
+    }
+
+    /**
+     * Whether {@code row} carries the permission to be sent as data. The stored tag
+     * is the permission, so it is checked whatever {@code eddi.vault.grant-binding}
+     * says and no upgrade window applies: no row had it before it existed. Never
+     * throws; a tag that cannot be checked, or was written under a key the vault no
+     * longer holds, is no permission.
+     */
+    boolean sendAsData(EncryptedSecret row) {
+        if (!notEmpty(row.getSendAsDataTag())) {
+            return false;
+        }
+        Checker checker = checker();
+        return checker.usable()
+                && VaultGrantBinding.permitsSendAsData(checker.key(), row.getTenantId(), row.getKeyName(), row.getSendAsDataTag());
+    }
+
     // ─── The check ───
 
     /** Why no list can be checked. */

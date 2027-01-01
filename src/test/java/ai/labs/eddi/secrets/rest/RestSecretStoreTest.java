@@ -207,6 +207,79 @@ class RestSecretStoreTest {
         assertFalse(body.containsKey("grantUnverifiedNote"));
     }
 
+    /** A {@code updateSendAsData} that answers like the vault. */
+    private void givenSendAsData(boolean stored) throws Exception {
+        when(secretProvider.updateSendAsData(any(), anyBoolean())).thenAnswer(invocation -> {
+            boolean allowed = invocation.getArgument(1);
+            return new ISecretProvider.GrantWrite(withSendAsData(stored), withSendAsData(allowed));
+        });
+    }
+
+    private static SecretMetadata withSendAsData(boolean sendAsData) {
+        return new SecretMetadata("default", "llm-api-key", Instant.parse("2024-01-01T00:00:00Z"), null, null, null, "", List.of("agentOne"),
+                List.of("api.example.com"), sendAsData);
+    }
+
+    private static IRestSecretStore.GrantRequest sendAsData(Boolean allowed) {
+        return new IRestSecretStore.GrantRequest(List.of("agentOne"), null, null, List.of("api.example.com"), null, allowed);
+    }
+
+    @Test
+    @DisplayName("the permission to be sent as data is given last and withdrawn first, and only when the request says so")
+    void updateGrant_sendAsData() throws Exception {
+        givenSecretGrantedTo(List.of("agentOne"));
+        when(secretProvider.updateAllowedHosts(any(), any()))
+                .thenReturn(new ISecretProvider.GrantWrite(withSendAsData(false), withSendAsData(false)));
+        givenSendAsData(false);
+
+        assertEquals(Boolean.FALSE, entityOf(rest.updateGrant("default", "llm-api-key", false, sendAsData(null))).get("sendAsData"));
+        verify(secretProvider, never()).updateSendAsData(any(), anyBoolean());
+
+        assertEquals(Boolean.TRUE, entityOf(rest.updateGrant("default", "llm-api-key", true, sendAsData(true))).get("sendAsData"));
+        verify(secretProvider, never()).updateSendAsData(any(), anyBoolean());
+
+        clearInvocations(secretProvider);
+        assertEquals(Boolean.TRUE, entityOf(rest.updateGrant("default", "llm-api-key", false, sendAsData(true))).get("sendAsData"));
+        var given = inOrder(secretProvider);
+        given.verify(secretProvider).updateGrant(any(SecretReference.class), any(), any());
+        given.verify(secretProvider).updateSendAsData(any(), eq(true));
+
+        givenSendAsData(true);
+        clearInvocations(secretProvider);
+        assertEquals(Boolean.FALSE, entityOf(rest.updateGrant("default", "llm-api-key", false, sendAsData(false))).get("sendAsData"));
+        var withdrawn = inOrder(secretProvider);
+        withdrawn.verify(secretProvider).updateSendAsData(any(), eq(false));
+        withdrawn.verify(secretProvider).updateAllowedHosts(any(), any());
+    }
+
+    @Test
+    @DisplayName("a stale grant edit does not touch the permission")
+    void updateGrant_staleKeepsSendAsData() throws Exception {
+        givenSecretGrantedTo(List.of("agentOne"));
+
+        Response resp = rest.updateGrant("default", "llm-api-key", false,
+                new IRestSecretStore.GrantRequest(List.of("*"), null, List.of("agentTwo"), null, null, false));
+
+        assertEquals(409, resp.getStatus());
+        verify(secretProvider, never()).updateSendAsData(any(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("a create may give the permission with the value; when that second write fails the answer says so")
+    void storeSecret_sendAsData() throws Exception {
+        when(secretProvider.getStoredMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("new"));
+        givenSendAsData(false);
+        var request = new IRestSecretStore.SecretRequest("value", "", List.of("*"), List.of("api.example.com"), true);
+
+        assertEquals(201, rest.storeSecret("default", "llm-api-key", request).getStatus());
+        verify(secretProvider).updateSendAsData(any(), eq(true));
+
+        when(secretProvider.updateSendAsData(any(), anyBoolean())).thenThrow(new ISecretProvider.SecretProviderException("down"));
+        Response partial = rest.storeSecret("default", "llm-api-key", request);
+        assertEquals(201, partial.getStatus());
+        assertTrue(String.valueOf(entityOf(partial).get("warning")).contains("sendAsData could not be set"));
+    }
+
     @Test
     void updateGrant_tightens() throws Exception {
         givenSecretGrantedTo(List.of("agentOne", "agentTwo"));

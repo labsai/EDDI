@@ -57,6 +57,13 @@ public class EncryptedSecret {
     /** The keyed tag of {@link #allowedHosts}; as {@link #allowedAgentsTag}. */
     private String allowedHostsTag;
     /**
+     * Present when the secret may be sent as data (in a request body or path): the
+     * keyed tag that says so, which is the whole stored permission. Null is "not
+     * allowed". See
+     * {@link ai.labs.eddi.secrets.crypto.VaultGrantBinding#sendAsDataTag}.
+     */
+    private String sendAsDataTag;
+    /**
      * The stored fields whose value has the wrong type. Not stored: set by the
      * store when it reads such a row, which is then never handed out.
      */
@@ -192,6 +199,14 @@ public class EncryptedSecret {
 
     public void setAllowedHostsTag(String allowedHostsTag) {
         this.allowedHostsTag = allowedHostsTag;
+    }
+
+    public String getSendAsDataTag() {
+        return sendAsDataTag;
+    }
+
+    public void setSendAsDataTag(String sendAsDataTag) {
+        this.sendAsDataTag = sendAsDataTag;
     }
 
     public List<String> getUnreadableFields() {

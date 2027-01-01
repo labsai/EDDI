@@ -38,6 +38,7 @@ class ConfigReferenceNamespaceResolversTest {
                 .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.LegacyVault())
                 .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.Connection())
                 .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.GlobalVariable())
+                .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.SecretContext())
                 .build());
     }
 
@@ -47,6 +48,39 @@ class ConfigReferenceNamespaceResolversTest {
     @DisplayName("each configuration reference survives templating verbatim")
     void passesThrough(String template) throws Exception {
         assertEquals(template, engine.processTemplate(template, Map.of()));
+    }
+
+    /**
+     * L14 of the 2027-01-01 security review: everything after the first dot was
+     * read as a property of the reference, which rendered as {@code "Bearer $"}.
+     * The setup wizard's own key names contain dots.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Bearer ${vault:a3.dot.key}", "${vault:setup.demo.1798819998563-edb80bbe.apiKey}", "${vault:acme/team.api-key}",
+            "${vault:my.tenant/a_b.c-d}", "${vault:1abc.2nd}", "${vault:2027.01}", "${vault:123}", "Bearer ${vault:a.b}x",
+            "${vault:a.b}${vault:c.d}", "${vault:a.raw}", "${vault:a.size.length.class}", "${vault:a.or.this.orEmpty}", "${eddivault:a.b.c}",
+            "${connection:crm.prod}", "https://${vars:graphql.host}/graphql", "${vars:acme/graphql.host}", "${context:session.token}",
+            "{\"k\":\"${vault:a.b}\"}"})
+    @DisplayName("a dotted name survives templating verbatim, whatever its segments are called")
+    void dottedNamesPassThrough(String template) throws Exception {
+        assertEquals(template, engine.processTemplate(template, Map.of("vault", Map.of("a", Map.of("b", "leaked")))));
+    }
+
+    @Test
+    @DisplayName("a reference still works inside an expression")
+    void referenceInsideAnExpression() throws Exception {
+        assertEquals("${vault:a.b}", engine.processTemplate("${vault:a.b ?: 'none'}", Map.of()));
+        assertEquals("${vault:a.b}", engine.processTemplate("{#if properties.on}${vault:a.b}{/if}", Map.of("properties", Map.of("on", true))));
+    }
+
+    @Test
+    @DisplayName("a name Qute cannot hand back as written is not turned into another configured one unnoticed")
+    void emptySegmentsAreNotVerbatim() throws Exception {
+        // ConfigReferenceGuard refuses a call whose rendered reference the
+        // configuration
+        // does not hold; this pins that the two differ, so the guard has something to
+        // see.
+        assertEquals("${vault:a.b}", engine.processTemplate("${vault:a..b}", Map.of()));
     }
 
     @Test

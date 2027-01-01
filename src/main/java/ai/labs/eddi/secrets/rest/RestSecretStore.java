@@ -230,6 +230,12 @@ public class RestSecretStore implements IRestSecretStore {
             // The defaulted wildcard is not a list that was sent.
             List<String> sentAgents = defaultsGrant ? null : allowedAgents;
             boolean sendsLists = sentAgents != null || allowedHosts != null;
+            boolean recorded = true;
+            if (exists && Boolean.FALSE.equals(body.sendAsData())) {
+                // Taken away before the new value is stored, so that value is never
+                // there with a permission this request withdraws.
+                recorded = writeSendAsData(ref, false).recorded();
+            }
             ISecretProvider.GrantWrite write;
             try {
                 // A default for a new secret only: a concurrent create may have stored
@@ -251,7 +257,7 @@ public class RestSecretStore implements IRestSecretStore {
             // resolution).
             // Recorded by what the write replaced, not by the read above: the secret may
             // have been created in between.
-            boolean recorded = evictThenRecord(() -> secretResolver.invalidateCache(ref),
+            recorded &= evictThenRecord(() -> secretResolver.invalidateCache(ref),
                     () -> !sendsLists || write.before() == null || recordGrantEdit(write));
 
             var responseRef = new LinkedHashMap<String, Object>();
@@ -260,6 +266,18 @@ public class RestSecretStore implements IRestSecretStore {
             responseRef.put("keyName", keyName);
             if (createWarning != null) {
                 responseRef.put("warning", createWarning);
+            }
+            if (Boolean.TRUE.equals(body.sendAsData())) {
+                // Given last, to a secret that is stored. Without it the secret is merely
+                // tighter than asked for, so a failure is a warning and not an error that
+                // reads as "nothing was stored".
+                try {
+                    recorded &= writeSendAsData(ref, true).recorded();
+                } catch (ISecretProvider.SecretNotFoundException | ISecretProvider.SecretProviderException e) {
+                    LOGGER.error("Stored secret " + sanitize(tenantId) + "/" + sanitize(keyName) + ", but not its sendAsData permission", e);
+                    responseRef.merge("warning", "The secret was stored, but sendAsData could not be set. Send it again with PUT "
+                            + "/secretstore/secrets/" + tenantId + "/" + keyName + "/grant.", (first, second) -> first + " " + second);
+                }
             }
             addAuditWarning(responseRef, recorded);
 
@@ -270,6 +288,11 @@ public class RestSecretStore implements IRestSecretStore {
             } else {
                 return Response.status(Response.Status.CREATED).entity(responseRef).build();
             }
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            // Deleted between the read above and the withdrawal of sendAsData.
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", "The secret was deleted while this request ran; nothing was stored. Send it again to create it anew."))
+                    .build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to store secret: " + sanitize(tenantId) + "/" + sanitize(keyName), e);
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(Map.of("error", "Failed to store secret")).build();
@@ -307,6 +330,7 @@ public class RestSecretStore implements IRestSecretStore {
         List<String> grant = SecretMetadata.canonicalGrant(requested);
         // Out here for the error answers: an edit can stop after its first write.
         ISecretProvider.GrantWrite hostsWrite = null;
+        SendAsDataWrite withdrawn = null;
         boolean recorded = true;
 
         try {
@@ -336,9 +360,11 @@ public class RestSecretStore implements IRestSecretStore {
                 // path is a dry run that can one day stop being dry.
                 after = new SecretMetadata(before.tenantId(), before.keyName(), before.createdAt(), before.lastAccessedAt(),
                         before.lastRotatedAt(), before.checksum(), body.description() != null ? body.description() : before.description(),
-                        grant, allowedHosts != null ? allowedHosts : before.allowedHosts());
+                        grant, allowedHosts != null ? allowedHosts : before.allowedHosts(),
+                        body.sendAsData() != null ? body.sendAsData() : before.sendAsData());
             } else {
-                if (expected != null && allowedHosts != null && !SecretMetadata.sameGrant(before.allowedAgents(), expected)) {
+                if (expected != null && (allowedHosts != null || body.sendAsData() != null)
+                        && !SecretMetadata.sameGrant(before.allowedAgents(), expected)) {
                     // A stale request is refused BEFORE the host list is written. The
                     // precondition is checked atomically only by the grant write below, so
                     // a request carrying hosts used to commit them first and then answer
@@ -346,6 +372,12 @@ public class RestSecretStore implements IRestSecretStore {
                     // clear where the key may go. A concurrent edit landing between this
                     // read and the grant write is still refused there, after the hosts.
                     return grantConflictResponse(ref, before.allowedAgents());
+                }
+                if (Boolean.FALSE.equals(body.sendAsData())) {
+                    // The tighter state first, as with the host list below: whatever else
+                    // fails, the permission is gone. true is written last, for the same
+                    // reason.
+                    withdrawn = writeSendAsData(ref, false);
                 }
                 List<String> expectedHosts = allowedHosts == null ? null : body.expectedAllowedHosts();
                 ISecretProvider.GrantWrite grantWrite = null;
@@ -391,6 +423,14 @@ public class RestSecretStore implements IRestSecretStore {
                 }
                 before = grantWrite.before();
                 after = grantWrite.after();
+                if (Boolean.TRUE.equals(body.sendAsData())) {
+                    SendAsDataWrite given = writeSendAsData(ref, true);
+                    recorded &= given.recorded();
+                    after = given.write().after();
+                }
+                if (withdrawn != null) {
+                    recorded &= withdrawn.recorded();
+                }
             }
 
             Map<String, Object> response = grantResponse(ref, before, after, impact, dryRun);
@@ -419,10 +459,12 @@ public class RestSecretStore implements IRestSecretStore {
             conflict.put("reference", ref.toReferenceString());
             conflict.put("conflict", "allowedHosts");
             conflict.put("allowedHosts", e.getCurrentAllowedHosts());
-            conflict.put("action", "Nothing was written. Review the current host list and apply the edit again.");
+            conflict.put("action", withdrawn == null
+                    ? "Nothing was written. Review the current host list and apply the edit again."
+                    : "sendAsData was withdrawn, nothing else was written. Review the current host list and apply the edit again.");
             return Response.status(Response.Status.CONFLICT).entity(conflict).build();
         } catch (ISecretProvider.GrantConflictException e) {
-            return grantConflictResponse(ref, e.getCurrentAllowedAgents(), hostsWrite != null, recorded);
+            return grantConflictResponse(ref, e.getCurrentAllowedAgents(), hostsWrite != null, withdrawn != null, recorded);
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to update the grant of secret: " + sanitize(tenantId) + "/" + sanitize(keyName), e);
             var failed = new LinkedHashMap<String, Object>(Map.of("error", "Failed to update secret grant"));
@@ -432,6 +474,32 @@ public class RestSecretStore implements IRestSecretStore {
             addAuditWarning(failed, recorded);
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(failed).build();
         }
+    }
+
+    /** One committed write of the permission, and whether the ledger took it. */
+    private record SendAsDataWrite(ISecretProvider.GrantWrite write, boolean recorded) {
+    }
+
+    /**
+     * Writes the send-as-data permission, drops the cached copies and records the
+     * change, in the order {@link #updateGrant} uses for the lists.
+     */
+    private SendAsDataWrite writeSendAsData(SecretReference ref, boolean allowed)
+            throws ISecretProvider.SecretNotFoundException, ISecretProvider.SecretProviderException {
+        ISecretProvider.GrantWrite write;
+        try {
+            write = secretProvider.updateSendAsData(ref, allowed);
+        } catch (ISecretProvider.WriteOutcomeUnknownException e) {
+            evictAfterFailure(ref, false, e);
+            if (grantService != null) {
+                grantService.recordAttemptedSendAsDataEdit(ref, allowed, actor(), "rest");
+            }
+            throw e;
+        }
+        if (write.before().sendAsData() == allowed) {
+            return new SendAsDataWrite(write, true);
+        }
+        return new SendAsDataWrite(write, evictThenRecord(() -> secretResolver.invalidateGrant(ref), () -> recordGrantEdit(write)));
     }
 
     /**
@@ -484,17 +552,19 @@ public class RestSecretStore implements IRestSecretStore {
      * now stands so the editor can show it without another round trip.
      */
     private static Response grantConflictResponse(SecretReference ref, List<String> currentAllowedAgents) {
-        return grantConflictResponse(ref, currentAllowedAgents, false, true);
+        return grantConflictResponse(ref, currentAllowedAgents, false, false, true);
     }
 
     /**
      * @param hostsWritten
      *            the host list of the same request is stored already
+     * @param sendAsDataWithdrawn
+     *            the same request has withdrawn the send-as-data permission already
      * @param recorded
      *            false when the ledger did not take the entry of that write
      */
     private static Response grantConflictResponse(SecretReference ref, List<String> currentAllowedAgents, boolean hostsWritten,
-                                                  boolean recorded) {
+                                                  boolean sendAsDataWithdrawn, boolean recorded) {
         var body = new LinkedHashMap<String, Object>();
         body.put("error", "The grant was changed since it was loaded");
         body.put("reference", ref.toReferenceString());
@@ -503,7 +573,9 @@ public class RestSecretStore implements IRestSecretStore {
         body.put("action", hostsWritten
                 ? "The allowedHosts of this request were written, its allowedAgents and description were not. Review the current grant "
                         + "and apply the edit again."
-                : "Nothing was written. Review the current grant and apply the edit again.");
+                : sendAsDataWithdrawn
+                        ? "sendAsData was withdrawn, nothing else was written. Review the current grant and apply the edit again."
+                        : "Nothing was written. Review the current grant and apply the edit again.");
         addAuditWarning(body, recorded);
         return Response.status(Response.Status.CONFLICT).entity(body).build();
     }
@@ -520,7 +592,7 @@ public class RestSecretStore implements IRestSecretStore {
             return metadata;
         }
         return new SecretMetadata(metadata.tenantId(), metadata.keyName(), metadata.createdAt(), metadata.lastAccessedAt(),
-                metadata.lastRotatedAt(), null, metadata.description(), metadata.allowedAgents(), metadata.allowedHosts());
+                metadata.lastRotatedAt(), null, metadata.description(), metadata.allowedAgents(), metadata.allowedHosts(), metadata.sendAsData());
     }
 
     /**
@@ -555,6 +627,7 @@ public class RestSecretStore implements IRestSecretStore {
         response.put("previousAllowedAgents", before.allowedAgents());
         response.put("grantsAllAgents", SecretMetadata.grantsAllAgents(after.allowedAgents()));
         response.put("allowedHosts", after.allowedHosts() == null ? List.of() : after.allowedHosts());
+        response.put("sendAsData", after.sendAsData());
         response.put("description", after.description());
         // Echoed so the response itself evidences that a grant edit is not a rotation.
         response.put("createdAt", after.createdAt());

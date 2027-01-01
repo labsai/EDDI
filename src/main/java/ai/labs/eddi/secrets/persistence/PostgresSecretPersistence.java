@@ -98,7 +98,8 @@ public class PostgresSecretPersistence implements ISecretPersistence {
     private static final String MIGRATE_SECRETS_TABLE = """
             ALTER TABLE secret_vault_secrets ADD COLUMN IF NOT EXISTS allowed_hosts JSONB;
             ALTER TABLE secret_vault_secrets ADD COLUMN IF NOT EXISTS allowed_agents_tag VARCHAR(128);
-            ALTER TABLE secret_vault_secrets ADD COLUMN IF NOT EXISTS allowed_hosts_tag VARCHAR(128)
+            ALTER TABLE secret_vault_secrets ADD COLUMN IF NOT EXISTS allowed_hosts_tag VARCHAR(128);
+            ALTER TABLE secret_vault_secrets ADD COLUMN IF NOT EXISTS send_as_data_tag VARCHAR(128)
             """;
 
     private static final String CREATE_INDEXES = """
@@ -454,6 +455,21 @@ public class PostgresSecretPersistence implements ISecretPersistence {
             return replaced(ps);
         } catch (Exception e) {
             throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
+        }
+    }
+
+    @Override
+    public Optional<EncryptedSecret> updateSecretSendAsData(String tenantId, String keyName, String sendAsDataTag) {
+        ensureSchema();
+        // One column, no INSERT branch: see updateSecretGrant for why.
+        String sql = "UPDATE secret_vault_secrets s SET send_as_data_tag = ?" + fromPrevious("");
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, sendAsDataTag);
+            ps.setString(2, tenantId);
+            ps.setString(3, keyName);
+            return replaced(ps);
+        } catch (Exception e) {
+            throw new PersistenceException("Failed to update the send-as-data permission of secret " + tenantId + "/" + keyName, e);
         }
     }
 
@@ -864,6 +880,7 @@ public class PostgresSecretPersistence implements ISecretPersistence {
 
         secret.setAllowedAgentsTag(rs.getString("allowed_agents_tag"));
         secret.setAllowedHostsTag(rs.getString("allowed_hosts_tag"));
+        secret.setSendAsDataTag(rs.getString("send_as_data_tag"));
 
         Timestamp createdTs = rs.getTimestamp("created_at");
         Timestamp accessedTs = rs.getTimestamp("last_accessed_at");

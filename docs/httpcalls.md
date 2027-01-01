@@ -415,6 +415,14 @@ your own — it adds them, and escapes what is inside:
 When a call's `contentType` is JSON, deploying the agent logs a warning that
 names every `{...}` expression found inside a string literal of the body.
 
+#### A vault secret in the body or the path
+
+`${vault:…}` belongs in a header (or a query parameter). In `body`, and in `targetServerUrl` and `path` up to
+the `?`, it is resolved only when an administrator allowed that secret to be sent as data (`sendAsData`), because
+the target can return what it receives there in another form and the call stores the answer. Without it the save is
+a `400` and the call fails before it is sent; both name the field, the secret and the call that allows it. See
+[Secrets Vault → Where in an httpcall a secret may go](secrets-vault.md#where-in-an-httpcall-a-secret-may-go-sendasdata).
+
 #### Exception: arguments the model supplies as an LLM tool
 
 When the call is executed **as an LLM tool**, a value the *model* supplies can

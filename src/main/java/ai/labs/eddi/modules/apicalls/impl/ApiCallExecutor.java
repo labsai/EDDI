@@ -43,6 +43,7 @@ import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.ReferenceScanner;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -205,6 +206,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Refuses a vault secret in the request body or the URL path that may not be
+     * sent as data. Field-injected like the allow-list above, and null in the same
+     * tests.
+     */
+    @Inject
+    VaultDataPlacement vaultDataPlacement;
 
     /**
      * Which variables an agent with a personal knowledge base names. Field-injected
@@ -1980,6 +1989,10 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in URL
         targetUriStr = resolveGuardedVariables(targetDestination, targetUriStr, "the request path", templateDataObjects, conversationProperties,
                 memory);
+        if (vaultDataPlacement != null) {
+            vaultDataPlacement.requireSendable(targetUriStr, VaultDataPlacement.pathLength(targetUriStr), VaultDataPlacement.PATH_FIELD,
+                    "API call '" + call.getName() + "'", targetServerUrl);
+        }
         targetUriStr = resolveSecrets(targetUriStr, resolvedSecrets, "the request path");
         // The path is not caller-resolved either, and a surviving reference would
         // reach URI.create() to fail as "Illegal character in path" — an error that
@@ -1998,6 +2011,10 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in request body
         requestBody = resolveGuardedVariables(requestConfig.getBody(), requestBody, "a request body", templateDataObjects, conversationProperties,
                 memory);
+        if (vaultDataPlacement != null && requestBody != null) {
+            vaultDataPlacement.requireSendable(requestBody, requestBody.length(), VaultDataPlacement.BODY_FIELD,
+                    "API call '" + call.getName() + "'", targetServerUrl);
+        }
         requestBody = resolveSecrets(requestBody, resolvedSecrets, "a request body");
 
         // SSRF protection (opt-in): validate the fully-resolved target and disable

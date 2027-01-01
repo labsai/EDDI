@@ -680,6 +680,23 @@ class PostgresSecretPersistenceUnitTest {
     }
 
     @Test
+    void updateSecretSendAsData_writesOneColumnOfAnExistingRow() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        assertTrue(persistence.updateSecretSendAsData("tenant-1", "api-key", "g1:tag").isEmpty());
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        String statement = sql.getAllValues().getLast();
+        assertTrue(statement.startsWith("UPDATE secret_vault_secrets s SET send_as_data_tag = ? FROM"), statement);
+        assertFalse(statement.contains("INSERT"), statement);
+        verify(preparedStatement).setString(1, "g1:tag");
+        verify(preparedStatement).setString(2, "tenant-1");
+        verify(preparedStatement).setString(3, "api-key");
+    }
+
+    @Test
     void deleteDekIfWrappedWith_isGuardedOnTheIv() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 

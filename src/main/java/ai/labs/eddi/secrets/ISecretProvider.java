@@ -161,6 +161,20 @@ public interface ISecretProvider {
             throws SecretNotFoundException, SecretProviderException;
 
     /**
+     * Allow or forbid an httpcall to send an existing secret as data, in a request
+     * body or a URL path ({@link SecretMetadata#sendAsData}), without touching its
+     * value. No secret has the permission until this call gives it, and every other
+     * write keeps what is stored.
+     *
+     * @return what this write replaced and what it stored
+     * @throws SecretNotFoundException
+     *             if the secret does not exist
+     */
+    default GrantWrite updateSendAsData(SecretReference reference, boolean allowed) throws SecretNotFoundException, SecretProviderException {
+        throw new SecretProviderException("This secret provider cannot store whether a secret may be sent as data");
+    }
+
+    /**
      * Change which agents may use an existing secret, without touching its value.
      * <p>
      * <b>Why this is separate from {@link #store}.</b> {@code store} was the only

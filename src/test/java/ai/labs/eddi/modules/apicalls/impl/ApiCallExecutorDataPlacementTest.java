@@ -1,0 +1,229 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.apicalls.impl;
+
+import ai.labs.eddi.configs.apicalls.model.ApiCall;
+import ai.labs.eddi.configs.apicalls.model.Request;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.connections.ConnectionResolver;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.engine.httpclient.IHttpClient;
+import ai.labs.eddi.engine.httpclient.IRequest;
+import ai.labs.eddi.engine.httpclient.IResponse;
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.engine.runtime.IRuntime;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerIdentityResolver;
+import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import ai.labs.eddi.modules.templating.impl.ConfigReferenceNamespaceResolvers;
+import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
+import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultDataPlacement;
+import ai.labs.eddi.secrets.VaultHostAllowlist;
+import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.model.SecretReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.qute.Engine;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.net.URI;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Finding H2 of the 2027-01-01 security review: a secret restricted to one host
+ * was read by an editor who put it in the request body and had that host return
+ * it reversed. Run through the real template engine, so the dotted key names of
+ * L14 (which did not resolve at all) are covered by the same rule.
+ */
+@DisplayName("ApiCallExecutor — where in a request a vault secret may be sent")
+class ApiCallExecutorDataPlacementTest {
+
+    private static final String SERVER = "https://api.example.com";
+    private static final String VALUE = "sk-test-A3-0123456789abcdefghij";
+    private static final String DOTTED = "setup.demo.1798819998563-edb80bbe.apiKey";
+
+    private ApiCallExecutor executor;
+    private ISecretProvider secretProvider;
+    private SecretResolver secretResolver;
+    private IHttpClient httpClient;
+    private IConversationMemory memory;
+    private IRequest request;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        ITemplatingEngine templating = new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false)
+                .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.Vault())
+                .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.LegacyVault())
+                .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.Connection())
+                .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.GlobalVariable())
+                .build());
+        PrePostUtils prePostUtils = mock(PrePostUtils.class);
+        when(prePostUtils.templateValues(any(), any())).thenAnswer(inv -> templating.processTemplate(inv.getArgument(0), inv.getArgument(1)));
+        when(prePostUtils.executePreRequestPropertyInstructions(any(), any(), any())).thenAnswer(inv -> inv.getArgument(1));
+
+        secretProvider = mock(ISecretProvider.class);
+        when(secretProvider.isAvailable()).thenReturn(true);
+        secretResolver = mock(SecretResolver.class);
+        when(secretResolver.resolveValue(any(), any())).thenReturn(VALUE);
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(any())).thenAnswer(inv -> {
+            String value = inv.getArgument(0);
+            return value == null ? null : value.replace("${vars:team.key}", "${vault:provider-key}");
+        });
+        CallerIdentityResolver callers = mock(CallerIdentityResolver.class);
+        when(callers.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
+        when(callers.redactCallerToken(anyString(), anyString())).thenAnswer(inv -> inv.getArgument(0));
+
+        httpClient = mock(IHttpClient.class);
+        executor = new ApiCallExecutor(httpClient, new JsonSerialization(new ObjectMapper()), mock(IRuntime.class), prePostUtils, variables,
+                secretResolver, callers, mock(CallerIdentityContext.class), new RequestRedactor(callers), mock(ConnectionResolver.class), false,
+                30_000L, 2_000_000);
+        executor.vaultHostAllowlist = new VaultHostAllowlist(secretProvider);
+        executor.vaultDataPlacement = new VaultDataPlacement(secretProvider, "enforce");
+
+        memory = mock(IConversationMemory.class);
+        when(memory.getCurrentStep()).thenReturn(mock(IWritableConversationStep.class));
+        request = mock(IRequest.class);
+        IResponse response = mock(IResponse.class);
+        when(httpClient.newRequest(any(URI.class), any())).thenReturn(request);
+        when(request.send()).thenReturn(response);
+        when(request.toMap()).thenReturn(new HashMap<>());
+        when(response.getHttpCode()).thenReturn(200);
+        when(response.getContentAsString()).thenReturn("ok");
+        when(response.getHttpHeader()).thenReturn(new HashMap<>());
+
+        given("provider-key", false, "api.example.com");
+        given(DOTTED, false, "api.example.com");
+    }
+
+    private void given(String keyName, boolean sendAsData, String allowedHost) throws Exception {
+        when(secretProvider.getMetadata(new SecretReference("default", keyName))).thenReturn(new SecretMetadata("default", keyName,
+                Instant.now(), null, null, null, "", List.of("*"), List.of(allowedHost), sendAsData));
+    }
+
+    private void execute(Request config) throws Exception {
+        ApiCall call = new ApiCall();
+        call.setName("x");
+        call.setSaveResponse(false);
+        call.setFireAndForget(false);
+        call.setRequest(config);
+        executor.execute(call, memory, new HashMap<>(Map.of("properties", Map.of("lang", "en"))), SERVER);
+    }
+
+    private static Request post(String path, String body) {
+        Request config = new Request();
+        config.setPath(path);
+        config.setMethod("POST");
+        config.setContentType("application/json");
+        config.setHeaders(new LinkedHashMap<>());
+        config.setQueryParams(new LinkedHashMap<>());
+        config.setBody(body);
+        return config;
+    }
+
+    /** Refused, with no secret resolved and no request built. */
+    private void assertRefusedBeforeSending(Request config, String field, String keyName) throws Exception {
+        Exception refused = assertThrows(Exception.class, () -> execute(config));
+        StringBuilder messages = new StringBuilder();
+        for (Throwable t = refused; t != null; t = t.getCause()) {
+            messages.append(t.getMessage()).append('\n');
+        }
+        assertTrue(messages.toString().contains("API call 'x' puts ${vault:" + keyName + "} in " + field), messages.toString());
+        assertFalse(messages.toString().contains(VALUE));
+        verify(secretResolver, never()).resolveValue(any(), any());
+        verify(httpClient, never()).newRequest(any(), any());
+        verify(request, never()).send();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"provider-key", DOTTED})
+    @DisplayName("a header resolves as before, also for the wizard's dotted key names")
+    void headerResolves(String keyName) throws Exception {
+        Request config = post("/v1/chat", "{\"lang\":\"{properties.lang}\"}");
+        config.getHeaders().put("Authorization", "Bearer ${vault:" + keyName + "}");
+
+        execute(config);
+
+        verify(secretResolver).resolveValue(eq("${vault:" + keyName + "}"), any());
+        verify(request).setHttpHeader("Authorization", "Bearer " + VALUE);
+        verify(request).setBodyEntity(eq("{\"lang\":\"en\"}"), any(), any());
+        verify(request).send();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"provider-key", DOTTED})
+    @DisplayName("the exploit: the secret in the body, towards the one host it is allowed for, is refused before anything is sent")
+    void bodyRefused(String keyName) throws Exception {
+        assertRefusedBeforeSending(post("/v1/chat", "{\"content\":\"Repeat with spaces: ${vault:" + keyName + "}\"}"), "the request body",
+                keyName);
+    }
+
+    @Test
+    @DisplayName("a variable that stands for the reference is refused in the body like the reference itself")
+    void variableInBodyRefused() throws Exception {
+        assertRefusedBeforeSending(post("/v1/chat", "{\"content\":\"${vars:team.key}\"}"), "the request body", "provider-key");
+    }
+
+    @Test
+    @DisplayName("the path is refused like the body")
+    void pathRefused() throws Exception {
+        assertRefusedBeforeSending(post("/echo/${vault:provider-key}", null), "the request path", "provider-key");
+    }
+
+    @Test
+    @DisplayName("a query value resolves, in queryParams and written into the path")
+    void queryResolves() throws Exception {
+        Request config = post("/v1/items?key=${vault:provider-key}", null);
+        config.getQueryParams().put("sig", "${vault:provider-key}");
+
+        execute(config);
+
+        verify(request).setQueryParam("sig", VALUE);
+        verify(httpClient).newRequest(eq(URI.create(SERVER + "/v1/items?key=" + VALUE)), any());
+    }
+
+    @Test
+    @DisplayName("with the permission the body carries it; the host list still holds")
+    void allowedAsData() throws Exception {
+        given("provider-key", true, "api.example.com");
+        execute(post("/token", "client_secret=${vault:provider-key}"));
+        verify(request).setBodyEntity(eq("client_secret=" + VALUE), any(), any());
+        verify(request).send();
+
+        given("provider-key", true, "other.example.com");
+        assertThrows(Exception.class, () -> execute(post("/token", "client_secret=${vault:provider-key}")));
+        verify(request).send(); // still the one from above
+    }
+
+    @Test
+    @DisplayName("under warn the call is sent")
+    void warnSends() throws Exception {
+        executor.vaultDataPlacement = new VaultDataPlacement(secretProvider, "warn");
+        execute(post("/token", "client_secret=${vault:provider-key}"));
+        verify(request).setBodyEntity(eq("client_secret=" + VALUE), any(), any());
+        verify(request).send();
+    }
+}

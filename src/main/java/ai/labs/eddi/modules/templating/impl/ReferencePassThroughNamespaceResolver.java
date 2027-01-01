@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.modules.templating.impl;
 
+import com.fasterxml.jackson.annotation.JsonValue;
 import io.quarkus.qute.EvalContext;
 import io.quarkus.qute.NamespaceResolver;
+import io.quarkus.qute.ValueResolver;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -26,6 +28,16 @@ import java.util.concurrent.CompletionStage;
  * itself: the value it returns is the literal {@code {namespace:name}}, never a
  * secret, and the {@code $} in front of it is literal template text Qute has
  * already emitted.
+ * <p>
+ * A dot in the name needs a second step. Qute reads {@code {vault:setup.key}}
+ * as the namespace expression {@code vault:setup} followed by the property
+ * {@code key} of its value. So this resolver returns a {@link Reference} and
+ * not a plain string, and {@link DottedNames} answers each further segment with
+ * the reference extended by it. Without that the reference rendered empty and
+ * the header went out as {@code "Bearer $"}. Qute drops an empty segment, so a
+ * name with two dots in a row, or one at either end, does not come back as
+ * written; {@code ConfigReferenceGuard} then refuses the call, because the
+ * configuration does not hold the reference that was rendered.
  * <p>
  * Letting a reference through templating is only safe together with the guard
  * in {@code ApiCallExecutor}: a reference is resolved where the agent
@@ -48,6 +60,42 @@ public abstract class ReferencePassThroughNamespaceResolver implements Namespace
 
     @Override
     public CompletionStage<Object> resolve(EvalContext context) {
-        return CompletableFuture.completedFuture("{" + namespace + ":" + context.getName() + "}");
+        return CompletableFuture.completedFuture(new Reference(namespace + ":" + context.getName()));
+    }
+
+    /**
+     * A reference on its way through the template, {@code vault:setup.key}. Renders
+     * as it was written, without the {@code $}.
+     */
+    record Reference(String body) {
+        @Override
+        @JsonValue
+        public String toString() {
+            return "{" + body + "}";
+        }
+    }
+
+    /**
+     * Reads the segments of a dotted name after the first. Registered by
+     * {@link RuntimeTemplateEngineFactory}, ahead of every other resolver: a
+     * segment may be called {@code raw}, {@code size} or {@code class} and is still
+     * part of the name.
+     */
+    static final class DottedNames implements ValueResolver {
+        @Override
+        public int getPriority() {
+            return Integer.MAX_VALUE;
+        }
+
+        @Override
+        public boolean appliesTo(EvalContext context) {
+            // With parameters it is an operator of an expression ("vault:a ?: 'b'").
+            return context.getBase() instanceof Reference && context.getParams().isEmpty();
+        }
+
+        @Override
+        public CompletionStage<Object> resolve(EvalContext context) {
+            return CompletableFuture.completedFuture(new Reference(((Reference) context.getBase()).body() + "." + context.getName()));
+        }
     }
 }

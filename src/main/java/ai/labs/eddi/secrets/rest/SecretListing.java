@@ -20,6 +20,9 @@ import java.util.List;
  *            {@code true} when {@code allowedHosts} is empty, so the vault
  *            sends the secret to whatever host a configuration names. Read live
  *            from the metadata
+ * @param sendAsData
+ *            whether an httpcall may send the secret in a request body or a URL
+ *            path ({@code eddi.vault.data-placement})
  * @param referencedBy
  *            the LLM, MCP-calls, RAG, httpcalls and channel configurations the
  *            startup scan found referencing the secret
@@ -38,12 +41,13 @@ import java.util.List;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record SecretListing(String tenantId, String keyName, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant createdAt,
         @JsonFormat(shape = JsonFormat.Shape.STRING) Instant lastAccessedAt, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant lastRotatedAt,
-        String description, List<String> allowedAgents, List<String> allowedHosts, boolean unrestrictedDestination, List<String> referencedBy,
+        String description, List<String> allowedAgents, List<String> allowedHosts, boolean unrestrictedDestination, boolean sendAsData,
+        List<String> referencedBy,
         Boolean grantUnverified) {
 
     static SecretListing of(SecretMetadata metadata, List<String> referencedBy, boolean grantUnverified) {
         return new SecretListing(metadata.tenantId(), metadata.keyName(), metadata.createdAt(), metadata.lastAccessedAt(), metadata.lastRotatedAt(),
                 metadata.description(), metadata.allowedAgents(), metadata.allowedHosts(), !SecretMetadata.restrictsHosts(metadata.allowedHosts()),
-                referencedBy, grantUnverified ? Boolean.TRUE : null);
+                metadata.sendAsData(), referencedBy, grantUnverified ? Boolean.TRUE : null);
     }
 }
