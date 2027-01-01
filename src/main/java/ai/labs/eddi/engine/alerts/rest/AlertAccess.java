@@ -191,11 +191,23 @@ public class AlertAccess {
      * {@link #requireWritable}, so it tells a caller nothing they could not see.
      */
     public void requireKnownWatches(AlertRule rule) {
+        requireKnownWatches(rule, null);
+    }
+
+    /**
+     * As {@link #requireKnownWatches(AlertRule)}, and a rule being saved disabled
+     * may keep what {@code stored} already lists: a watch that was deleted must not
+     * keep its rule from being switched off.
+     */
+    public void requireKnownWatches(AlertRule rule, AlertRule stored) {
         if (watches == null || rule.source() != AlertSource.WATCH || rule.condition() == null || rule.condition().watchIds() == null) {
             return;
         }
+        List<String> kept = rule.enabled() || stored == null || stored.condition() == null || stored.condition().watchIds() == null
+                ? List.of()
+                : stored.condition().watchIds();
         for (String watchId : rule.condition().watchIds()) {
-            if (watches.find(watchId).isEmpty()) {
+            if (!kept.contains(watchId) && watches.find(watchId).isEmpty()) {
                 throw AlertErrors.badRequest(AlertErrors.INVALID_RULE, "condition.watchIds: there is no watch " + watchId);
             }
         }

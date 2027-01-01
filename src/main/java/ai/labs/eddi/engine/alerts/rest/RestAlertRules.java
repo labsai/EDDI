@@ -161,7 +161,7 @@ public class RestAlertRules implements IRestAlertRules {
         AlertRule rule = assignTargetIds(restoreUrls(forStorage(body), current), current);
         validate(rule);
         access.requireWritable(rule);
-        access.requireKnownWatches(rule);
+        access.requireKnownWatches(rule, current);
         rule = admitted(rule, current);
         requireRuleCapacity(rule, current);
         String caller = access.caller();

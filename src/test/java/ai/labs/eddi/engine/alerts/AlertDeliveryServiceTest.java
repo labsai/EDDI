@@ -288,6 +288,30 @@ class AlertDeliveryServiceTest {
     }
 
     @Test
+    @DisplayName("a digest is judged by the watches of the alerts it covers, not by what the rule lists now")
+    void digestOfADroppedWatch() throws Exception {
+        ChannelTargetRouter router = mock(ChannelTargetRouter.class);
+        when(router.channelTargetsAgent("slack", "C0123ABC", AlertTestData.OTHER_AGENT)).thenReturn(true);
+        DeliveryTarget editorTarget = SLACK.withAdminAdmitted(false);
+        AlertRule watchRule = new AlertRule(AlertTestData.RULE_ID, "Watches", true, new AlertScope(false, List.of()), AlertSource.WATCH,
+                AlertCondition.watch(List.of("w2"), List.of(WatchAlertEvent.SOURCE_FAILING)), List.of(editorTarget), null, null, "admin", NOW,
+                "admin", NOW);
+        AlertEvent covered = new AlertEvent("h1", watchRule.id(), "Watches", AlertSource.WATCH, AlertEvent.Kind.ALERT, null, null, null, NOW,
+                "w1 failed", AlertMatch.watch(List.of("failing"), "w1", WatchAlertEvent.SOURCE_FAILING, null, 1), List.of(),
+                AlertEvent.State.DIGESTED, null, "k", 0, null, null, null, null, 4);
+        AlertEvent digest = new AlertEvent("d1", watchRule.id(), "Watches", AlertSource.WATCH, AlertEvent.Kind.DIGEST, null, null, null, NOW,
+                "1 alert", null, pending(watchRule), AlertEvent.State.PENDING, NOW, "digest|h1", 0, 1, List.of("w1 failed"), null, null, 4, null,
+                List.of("h1"));
+        when(store.read("d1")).thenReturn(Optional.of(digest));
+        when(store.read("h1")).thenReturn(Optional.of(covered));
+
+        AlertEvent refused = withWatches(withRouter(router), "w2", AlertTestData.OTHER_AGENT).deliver(digest, watchRule).orElseThrow();
+
+        verify(senders, never()).send(any(), any());
+        assertEquals(DeliveryStatus.FAILED, refused.deliveries().get(0).status());
+    }
+
+    @Test
     @DisplayName("an agent's alert is judged for that agent, also after its rule was turned into a WATCH rule")
     void retryAfterRuleBecameAWatchRule() throws Exception {
         ChannelTargetRouter router = mock(ChannelTargetRouter.class);

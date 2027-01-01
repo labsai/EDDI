@@ -222,6 +222,26 @@ class WatchAlertRulesTest {
         verify(events).releaseDigestPending(RULE_ID);
     }
 
+    @Test
+    @DisplayName("a rule whose watch was deleted can still be switched off, but gains no unknown one")
+    void disablingAfterTheWatchIsDeleted() {
+        admin();
+        AlertRule current = watchRule(List.of("gone"));
+        when(ruleStore.read(RULE_ID)).thenReturn(Optional.of(current));
+        when(ruleStore.update(any(), anyInt())).thenAnswer(a -> Optional.of(a.getArgument(0)));
+
+        rest.updateRule(RULE_ID, disabled(current));
+
+        verify(ruleStore).update(any(), anyInt());
+        assertEquals(400, status(() -> rest.updateRule(RULE_ID, current)));
+        assertEquals(400, status(() -> rest.updateRule(RULE_ID, disabled(watchRule(List.of("gone", "never"))))));
+    }
+
+    private static AlertRule disabled(AlertRule rule) {
+        return new AlertRule(rule.id(), rule.name(), false, rule.scope(), rule.source(), rule.condition(), rule.delivery(), rule.throttle(),
+                rule.digest(), rule.createdBy(), rule.createdAt(), rule.updatedBy(), rule.updatedAt());
+    }
+
     private static AlertRule digest(List<String> ids) {
         return AlertTestData.withThrottle(watchRule(ids, DeliveryTarget.webhook("https://hooks.example.com/x", "${vault:hook}")), null,
                 AlertRule.DigestMode.DAILY);

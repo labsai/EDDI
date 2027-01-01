@@ -5,6 +5,10 @@
 package ai.labs.eddi.engine.alerts;
 
 import ai.labs.eddi.engine.alerts.model.AlertEvent;
+import ai.labs.eddi.engine.alerts.model.AlertCondition;
+import ai.labs.eddi.engine.alerts.model.AlertMatch;
+import ai.labs.eddi.engine.alerts.model.AlertScope;
+import ai.labs.eddi.engine.alerts.model.WatchAlertEvent;
 import ai.labs.eddi.engine.alerts.model.AlertRule;
 import ai.labs.eddi.engine.alerts.model.AlertSource;
 import ai.labs.eddi.engine.alerts.model.DeliveryTarget;
@@ -138,6 +142,38 @@ class AlertMaintenanceServiceTest {
         assertEquals(List.of("old-agent", AGENT), digests.getAllValues().stream().map(AlertEvent::agentId).toList());
         assertEquals(List.of(List.of("h0", "h2"), List.of("h1", "h3")),
                 digests.getAllValues().stream().map(AlertEvent::digestEventIds).toList());
+    }
+
+    @Test
+    @DisplayName("an alert of a watch the rule no longer lists, held after the change, is left out of the digest")
+    void digestLeavesOutDroppedWatches() {
+        AlertRule rule = withThrottle(
+                new AlertRule(RULE_ID, "Watches", true, new AlertScope(false, List.of()), AlertSource.WATCH,
+                        AlertCondition.watch(List.of("w2"), List.of(WatchAlertEvent.SOURCE_FAILING)),
+                        List.of(DeliveryTarget.slack("C0123ABC")), null, null, "a", NOW, "a", NOW),
+                null, AlertRule.DigestMode.HOURLY);
+        when(rules.findEnabled()).thenReturn(List.of(rule));
+        AlertEvent stale = heldWatchEvent("h0", "w1");
+        AlertEvent current = heldWatchEvent("h1", "w2");
+        when(events.findDigestPending(RULE_ID, AlertMaintenanceService.DIGEST_BATCH)).thenReturn(List.of(stale, current));
+
+        assertEquals(1, service.run().digests());
+
+        ArgumentCaptor<AlertEvent> digest = ArgumentCaptor.forClass(AlertEvent.class);
+        verify(events).insert(digest.capture());
+        assertEquals(List.of("h1"), digest.getValue().digestEventIds());
+        verify(events).markDigested(List.of("h1"));
+        ArgumentCaptor<AlertEvent> released = ArgumentCaptor.forClass(AlertEvent.class);
+        verify(events).updateDelivery(released.capture(), eq(stale.version()));
+        assertEquals("h0", released.getValue().id());
+        assertEquals(AlertEvent.State.INBOX_ONLY, released.getValue().state());
+    }
+
+    private static AlertEvent heldWatchEvent(String id, String watchId) {
+        return new AlertEvent(id, RULE_ID, "Watches", AlertSource.WATCH, AlertEvent.Kind.ALERT, null, null, null,
+                NOW.minus(Duration.ofHours(2)), "Watches: " + watchId,
+                AlertMatch.watch(List.of("failing"), watchId, WatchAlertEvent.SOURCE_FAILING, null, 1), List.of(),
+                AlertEvent.State.DIGEST_PENDING, null, "key-" + id, 0, null, null, null, null, 4);
     }
 
     @Test

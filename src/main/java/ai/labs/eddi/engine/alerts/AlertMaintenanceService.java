@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.alerts;
 import ai.labs.eddi.engine.alerts.model.AlertEvent;
 import ai.labs.eddi.engine.alerts.model.AlertEvent.Delivery;
 import ai.labs.eddi.engine.alerts.model.AlertRule;
+import ai.labs.eddi.engine.alerts.model.AlertSource;
 import ai.labs.eddi.engine.alerts.model.DeliveryTarget;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -171,7 +172,9 @@ public class AlertMaintenanceService {
                     if (latest.isEmpty() || !latest.get().enabled() || interval(latest.get().effectiveDigest()) == null) {
                         continue;
                     }
-                    if (sendDigest(latest.get(), sameAgent, now)) {
+                    List<AlertEvent> reported = stillReported(latest.get(), sameAgent);
+                    if (!reported.isEmpty() && !reported.get(0).firedAt().isAfter(now.minus(interval))
+                            && sendDigest(latest.get(), reported, now)) {
                         sent++;
                     }
                 } catch (RuntimeException e) {
@@ -180,6 +183,37 @@ public class AlertMaintenanceService {
             }
         }
         return sent;
+    }
+
+    /**
+     * What of {@code held} a digest of {@code rule} may carry. The rest goes to the
+     * inbox on its own: saving a rule releases what it holds, but another replica's
+     * cached copy can hold an alert of a dropped watch after that.
+     */
+    private List<AlertEvent> stillReported(AlertRule rule, List<AlertEvent> held) {
+        List<AlertEvent> reported = new ArrayList<>();
+        for (AlertEvent event : held) {
+            if (reports(rule, event)) {
+                reported.add(event);
+            } else {
+                // Only the state changes, as when a rule releases what it holds.
+                eventStore.updateDelivery(event.withDelivery(event.deliveries(), AlertEvent.State.INBOX_ONLY, event.nextAttemptAt()),
+                        event.version());
+            }
+        }
+        return reported;
+    }
+
+    private static boolean reports(AlertRule rule, AlertEvent event) {
+        if (event.source() != AlertSource.WATCH) {
+            return true;
+        }
+        if (rule.source() != AlertSource.WATCH) {
+            return false;
+        }
+        List<String> ids = rule.condition() == null ? null : rule.condition().watchIds();
+        // No ids means every watch.
+        return ids == null || ids.isEmpty() || event.match() == null || ids.contains(event.match().watchId());
     }
 
     /** The held events grouped by their own agent id, each group oldest first. */
