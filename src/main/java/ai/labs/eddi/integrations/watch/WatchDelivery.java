@@ -268,9 +268,7 @@ public class WatchDelivery {
                 return true;
             }
             stateStore.releaseDelivery(id, day);
-            // Accepted and not run is a turn that was skipped: the same wait as one
-            // reported
-            // after the start returned.
+            // Accepted and not run was skipped: it waits like one reported skipped later.
             boolean temporary = outcome.accepted() || outcome.refusal().category() == Category.TEMPORARY
                     || outcome.cause() instanceof ClusterUnavailableException || interrupted;
             String reason = outcome.accepted() ? "turn_skipped" : outcome.refusal().name().toLowerCase(Locale.ROOT);
