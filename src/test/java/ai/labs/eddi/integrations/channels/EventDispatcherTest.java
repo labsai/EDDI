@@ -186,13 +186,16 @@ class EventDispatcherTest {
             when(conversationService.startConversation(any(), anyString(), anyString(), anyMap())).thenThrow(failure);
             Outcome outcome = dispatcher.startAgentTurn(turn(null));
             assertRefused(outcome, Refusal.UNEXPECTED, Category.UNEXPECTED);
+            assertNull(outcome.conversationId());
             assertSame(failure, outcome.cause());
         }
 
         @Test
         void refusedTurnEndsTheOrphanConversation() throws Exception {
             sayThrows(new QuotaExceededException("api calls"));
-            assertRefused(dispatcher.startAgentTurn(turn(null)), Refusal.QUOTA_EXCEEDED, Category.TEMPORARY);
+            Outcome outcome = dispatcher.startAgentTurn(turn(null));
+            assertRefused(outcome, Refusal.QUOTA_EXCEEDED, Category.TEMPORARY);
+            assertEquals(CONV_1, outcome.conversationId(), "its start may have cost something");
             verify(conversationService).endConversation(CONV_1, "system:watch-turn-refused");
         }
 
@@ -415,7 +418,6 @@ class EventDispatcherTest {
         assertFalse(outcome.accepted());
         assertEquals(refusal, outcome.refusal());
         assertEquals(category, outcome.refusal().category());
-        assertNull(outcome.conversationId());
         assertNull(outcome.groupConversationId());
     }
 }

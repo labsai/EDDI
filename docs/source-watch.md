@@ -253,7 +253,8 @@ counted is added to **the UTC day on which it is noticed**: when a turn finishes
 start of every poll, and every `eddi.watch.sweep-interval`. So an approval given the next
 morning counts against that day. Once the work is over an hour old it is read at most
 every 15 minutes. It is followed until it ends (a conversation that is only waiting for
-another turn: for 24 hours) and never longer than 7 days.
+another turn: for 24 hours) and never longer than 7 days. A conversation whose turn was
+refused, for example by a quota, counts too: its start may already have called a model.
 
 Not counted:
 

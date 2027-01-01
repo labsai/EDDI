@@ -251,9 +251,11 @@ public class WatchDelivery {
         // A shutdown that interrupted the start must still be able to record it.
         boolean interrupted = Thread.interrupted();
         try {
+            // Also when the turn was refused or skipped: starting its conversation can
+            // already have called a model, and the item is offered again.
+            costs.track(id, group ? outcome.groupConversationId() : outcome.conversationId(),
+                    group ? CostKind.GROUP : CostKind.AGENT);
             if (outcome.accepted() && !notRun.get()) {
-                costs.track(id, group ? outcome.groupConversationId() : outcome.conversationId(),
-                        group ? CostKind.GROUP : CostKind.AGENT);
                 ledger.complete(id, delivery.claimToken(),
                         new DeliveryResult(outcome.conversationId(), outcome.groupConversationId(), null, group ? target.getTargetId() : null),
                         clock.instant());

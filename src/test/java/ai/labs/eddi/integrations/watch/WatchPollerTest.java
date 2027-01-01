@@ -863,6 +863,24 @@ class WatchPollerTest {
     }
 
     @Test
+    @DisplayName("what the start of a conversation cost counts against the budget when its turn is refused")
+    void refusedTurnCounts() throws Exception {
+        when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome("greeted", null, Refusal.QUOTA_EXCEEDED, new RuntimeException()));
+        settings(settings(null, null, null, new WatchSettings.DeliveryOptions("PER_ITEM", null),
+                new WatchSettings.Limits(null, null, 5.0)));
+        baselined();
+        feed(item("a"));
+        poll();
+        storedConversation("greeted", 6.0, ConversationState.ENDED);
+
+        poll();
+
+        assertEquals(6.0, stateStore.spentOn(ID, today()), 1e-9);
+        verify(dispatcher, times(1)).startAgentTurn(any());
+        assertEquals(State.PENDING, row("a").state());
+    }
+
+    @Test
     @DisplayName("a turn's own report and the stored cost count the same money once")
     void callbackAndStoreAgree() throws Exception {
         var snapshot = new SimpleConversationMemorySnapshot();

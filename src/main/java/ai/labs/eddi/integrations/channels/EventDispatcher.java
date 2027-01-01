@@ -31,6 +31,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -122,7 +123,9 @@ public class EventDispatcher {
      * conversation or group conversation, or refused.
      *
      * @param conversationId
-     *            the agent conversation the turn went to, if any
+     *            the agent conversation the turn went to, if any; on a refusal the
+     *            one that was created for the turn and ended again, because its
+     *            start may already have cost something
      * @param groupConversationId
      *            the group discussion that was started, if any
      * @param refusal
@@ -205,10 +208,11 @@ public class EventDispatcher {
 
     /** Starts an agent turn. Never throws for a failure to start it. */
     public Outcome startAgentTurn(AgentTurn turn) {
+        var orphaned = new AtomicReference<String>();
         try {
-            return new Outcome(runAgentTurn(turn), null, null, null);
+            return new Outcome(runAgentTurn(turn, orphaned), null, null, null);
         } catch (Exception e) {
-            return new Outcome(null, null, classify(e), e);
+            return new Outcome(orphaned.get(), null, classify(e), e);
         }
     }
 
@@ -286,7 +290,11 @@ public class EventDispatcher {
         }
     }
 
-    private String runAgentTurn(AgentTurn turn) throws Exception {
+    /**
+     * @param orphaned
+     *            receives the conversation a refused turn leaves behind
+     */
+    private String runAgentTurn(AgentTurn turn, AtomicReference<String> orphaned) throws Exception {
         String intent = turn.correlationIntent();
         if (intent == null) {
             String conversationId = startConversation(turn);
@@ -297,6 +305,7 @@ public class EventDispatcher {
                 // conversation was created, and the sender will retry with a new one:
                 // end this one rather than leave one orphan per retry. (A correlated
                 // conversation below is kept - the retry reuses it.)
+                orphaned.set(conversationId);
                 endQuietly(conversationId, "system:" + turn.origin().kind() + "-turn-refused", turn.origin());
                 throw refused;
             }
