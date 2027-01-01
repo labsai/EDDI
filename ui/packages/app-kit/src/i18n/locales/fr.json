@@ -1548,6 +1548,7 @@
       "saveNotFound": "Ce fichier ne peut pas être enregistré. Il est peut-être déjà dans une bibliothèque, ou vous n'êtes pas dans l'équipe choisie.",
       "full": "La bibliothèque est pleine. Retirez les documents dont vous n'avez plus besoin. Leur place se libère à leur suppression définitive.",
       "scopeNotOffered": "Ce type d'enregistrement est désactivé ici. Choisissez une autre visibilité.",
+      "stillReading": "Ce document est encore en cours de lecture. Cela prend un moment pour les grands documents : réessayez une fois la lecture terminée.",
       "withheld": "Ce fichier a été retenu par un contrôle de sécurité et ne peut pas être enregistré.",
       "agentConversation": "Les fichiers d'une conversation démarrée par un autre agent ne peuvent pas être enregistrés.",
       "sameTeam": "Le document est déjà dans cette équipe.",

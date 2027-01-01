@@ -1459,4 +1459,26 @@ public interface LibraryStoreContract {
 
         assertTrue(reaper.reap().isEmpty(), "a second pass finds nothing");
     }
+
+    @Test
+    default void aNameIsLookedUpWithinTheLibraryTheAgentSees() throws Exception {
+        String scoped = upload(ORIGIN, "one agent's").storageRef();
+        String shared = upload(ORIGIN, "all agents'").storageRef();
+        String removed = upload(ORIGIN, "removed").storageRef();
+        store().promote(scoped, ORIGIN, LIB_MINE, new LibraryMeta("Scoped", "scoped", "agent-1", null));
+        store().promote(shared, ORIGIN, LIB_MINE, new LibraryMeta("Shared", "shared", null, null));
+        store().promote(removed, ORIGIN, LIB_MINE, new LibraryMeta("Removed", "removed", null, null));
+        store().softRemove(LIB_MINE.ownerKey(), removed, Instant.now());
+        String mine = LIB_MINE.ownerKey();
+
+        assertEquals(store().getLibraryEntry(mine, scoped), store().libraryEntryBySlug(mine, "agent-1", "scoped"));
+        assertEquals(shared, store().libraryEntryBySlug(mine, "agent-1", "shared").orElseThrow().storageRef());
+        assertEquals(scoped, store().libraryEntryBySlug(mine, null, "scoped").orElseThrow().storageRef());
+        assertTrue(store().libraryEntryBySlug(mine, "agent-2", "scoped").isEmpty(), "another agent's");
+        assertTrue(store().libraryEntryBySlug(mine, null, "removed").isEmpty(), "removed");
+        assertTrue(store().libraryEntryBySlug(mine, null, "Scoped").isEmpty(), "compared exactly");
+        assertTrue(store().libraryEntryBySlug(mine + "x", null, "shared").isEmpty(), "another library");
+        assertTrue(store().libraryEntryBySlug(null, null, "shared").isEmpty());
+        assertTrue(store().libraryEntryBySlug(mine, null, null).isEmpty());
+    }
 }

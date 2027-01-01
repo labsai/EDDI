@@ -162,6 +162,11 @@ public class DocumentProcessing {
         this.windowPages = windowPages;
     }
 
+    /** Whether this server reads documents in the background at all. */
+    public boolean available() {
+        return jobs.get() != null && store.get() != null;
+    }
+
     /**
      * The configuration the stages' outputs depend on: the window size, which
      * decides how the file is cut into parts. Never an agent's split — every agent

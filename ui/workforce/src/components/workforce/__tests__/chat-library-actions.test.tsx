@@ -132,6 +132,7 @@ describe("saving a chat's file to the library", () => {
   it.each([
     [409, "WITHHELD", /safety check/],
     [409, "LIBRARY_FULL", /library is full/],
+    [409, "STILL_READING", /still being read/],
     [503, "UNAVAILABLE", /still answering/],
     [400, "SCOPE_NOT_OFFERED", /turned off here/],
   ])("keeps the dialog open and explains a refusal (%i %s)", async (status, code, sentence) => {

@@ -581,4 +581,10 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     public Optional<LibraryEntry> teamDocument(String storageRef) {
         throw new UnsupportedOperationException();
     }
+
+    @Override
+    public synchronized Optional<LibraryEntry> libraryEntryBySlug(String ownerKey, String agentScopeOrNull, String slug) {
+        return library.values().stream().filter(e -> e.ownerKey().equals(ownerKey) && e.slug().equals(slug) && !e.removed()
+                && (agentScopeOrNull == null || e.agentScope() == null || e.agentScope().equals(agentScopeOrNull))).findFirst();
+    }
 }

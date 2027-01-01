@@ -299,6 +299,11 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public Optional<LibraryEntry> libraryEntryBySlug(String ownerKey, String agentScopeOrNull, String slug) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
     public Optional<LibraryEntry> getLibraryEntry(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }

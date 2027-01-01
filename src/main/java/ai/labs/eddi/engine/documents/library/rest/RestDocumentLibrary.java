@@ -490,6 +490,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             case NOT_FOUND, NOT_OWNED, AMBIGUOUS, NOT_ADMITTED -> notFound();
             case WITHHELD -> error(Response.Status.CONFLICT, "WITHHELD", refusal.getMessage());
             case LIBRARY_FULL -> error(Response.Status.CONFLICT, "LIBRARY_FULL", refusal.getMessage());
+            case STILL_READING -> error(Response.Status.CONFLICT, "STILL_READING", refusal.getMessage());
             case SCOPE_NOT_OFFERED -> error(Response.Status.BAD_REQUEST, "SCOPE_NOT_OFFERED", refusal.getMessage());
             case TURN_LIMIT, UNAVAILABLE, NOT_CONFIRMED -> unavailable(refusal.getMessage());
         };
