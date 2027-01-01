@@ -168,7 +168,8 @@ most three digits each, without leading zeros.
    retried, because Teams may have posted the message already; the user is told to ask again if the answer is not there.
    Delivering one message — pacing, attempts and waits together — takes at most 60 seconds; a wait that would end
    later is not started and that message is not posted (logged as a delivery failure). A long answer split into
-   several messages gets 60 seconds per message. The token comes from the connection on every send, with the
+   several messages gets 60 seconds per message. Obtaining the token counts toward that time, but a slow sign-in
+   endpoint is cut off only by its own timeout. The token comes from the connection on every send, with the
    activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where it may go.
 
 A paused conversation (HITL) answers with a notice; approval cards in Teams are not available yet, so a reviewer

@@ -65,8 +65,9 @@ import java.util.function.LongSupplier;
  * ({@link TeamsDeliveryException#isOutcomeUnknown}).</li>
  * <li><b>Deadline.</b> Delivering one activity — pacing waits, attempts and
  * backoffs together — takes at most {@link #DELIVERY_BUDGET}. A wait that would
- * end past it is not started; the send fails instead. Each chunk of a long text
- * is one activity with its own budget.</li>
+ * end past it is not started; the send fails instead. Obtaining the token
+ * counts too, but is bounded by the connection's own timeouts. Each chunk of a
+ * long text is one activity with its own budget.</li>
  * <li><b>Size.</b> Text longer than {@link #MAX_CHUNK_CHARS} UTF-16 units (at
  * most 80 KB whether Teams counts UTF-8 or UTF-16 bytes; 80 KB is what it
  * guarantees to deliver) is split into several messages, at a line break where
