@@ -1158,6 +1158,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
                         "could not resolve the request for ApiCall '" + LogSanitizer.sanitize(call.getName()) + "'", refused);
             }
             throw new ConfigReferenceRefusedException(refused.getMessage());
+        } catch (LiteralCredentialGuard.SteeredDestinationException refused) {
+            // Deterministic too: the configuration is refused until somebody changes it,
+            // so no human is asked to approve the call. The message names a field only.
+            if (canExecuteDivergeFromResolve(call)) {
+                throw new LifecycleException(
+                        "could not resolve the request for ApiCall '" + LogSanitizer.sanitize(call.getName()) + "'", refused);
+            }
+            throw new ConfigReferenceRefusedException(refused.getMessage());
         } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
             // The same reasoning as above: deterministic, value-free, and what
             // execute() would answer — unless execution may render differently.
@@ -1713,9 +1721,33 @@ public class ApiCallExecutor implements IApiCallExecutor {
         private final Set<String> vaultReferences = new LinkedHashSet<>();
         /** On whose behalf every reference in this request is resolved. */
         private final transient SecretAccess access;
+        /** The ones the configuration holds as literals, and no reference resolved. */
+        private final Set<String> configured = new HashSet<>();
 
         ResolvedSecrets(SecretAccess access) {
             this.access = access;
+        }
+
+        @Override
+        public boolean add(String plaintext) {
+            configured.remove(plaintext);
+            return super.add(plaintext);
+        }
+
+        void addConfigured(Set<String> literals) {
+            for (String literal : literals) {
+                if (super.add(literal)) {
+                    configured.add(literal);
+                }
+            }
+        }
+
+        /**
+         * Replaced in the values of a response only: a literal is often a word the
+         * response also uses as a field name, and an agent reads its data by name.
+         */
+        Set<String> configured() {
+            return configured;
         }
 
         SecretAccess access() {
@@ -1893,11 +1925,15 @@ public class ApiCallExecutor implements IApiCallExecutor {
         if (tree == null || resolvedSecrets == null || resolvedSecrets.isEmpty()) {
             return tree;
         }
+        Set<String> literals = resolvedSecrets instanceof ResolvedSecrets own ? longSecrets(own.configured()) : Set.of();
         Set<String> longOnes = longSecrets(resolvedSecrets);
         Set<String> shortOnes = new HashSet<>(resolvedSecrets);
         shortOnes.removeAll(longOnes);
+        longOnes.removeAll(literals);
         Object cleaned = longOnes.isEmpty() ? null : SecretValueScrubber.scrubDeep(tree, longOnes, RequestRedactor.REDACTED);
         Object current = cleaned != null ? cleaned : tree;
+        cleaned = literals.isEmpty() ? null : SecretValueScrubber.scrubDeepKeepingReferences(current, literals, RequestRedactor.REDACTED);
+        current = cleaned != null ? cleaned : current;
         Object exactCleaned = shortOnes.isEmpty()
                 ? null
                 : SecretValueScrubber.scrubDeepExact(current,
@@ -1988,11 +2024,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
 
         Request requestConfig = call.getRequest();
         var targetDestination = targetDestination(targetServerUrl, requestConfig.getPath().trim());
-        rejectTemplatedAuthority(targetDestination);
         // A literal the configuration read hides is redacted wherever the request is
         // recorded, and from a response that echoes it, like a resolved secret.
+        // Before anything that can fail with a message quoting the request.
         var configuredLiterals = configuredLiterals(targetServerUrl, requestConfig);
-        resolvedSecrets.addAll(configuredLiterals.values());
+        resolvedSecrets.addConfigured(configuredLiterals.values());
+        rejectTemplatedAuthority(targetDestination);
         if (literalCredentialGuard != null && configuredLiterals.holdsCredential()) {
             literalCredentialGuard.requireFixedTarget(targetDestination, "API call '" + call.getName() + "'");
         }
@@ -2291,7 +2328,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         if (vaultHostAllowlist != null) {
             vaultHostAllowlist.requireAllowed(resolvedSecrets.vaultReferences(), targetUri.toString(), "API call '" + call.getName() + "'");
         }
-        return new BuiltRequest(request, Set.copyOf(connectionOwnedHeaders), Set.copyOf(resolvedSecrets), Map.copyOf(callerResolvedHeaders),
+        return new BuiltRequest(request, Set.copyOf(connectionOwnedHeaders), resolvedSecrets, Map.copyOf(callerResolvedHeaders),
                 Map.copyOf(callerResolvedQueryParams));
     }
 

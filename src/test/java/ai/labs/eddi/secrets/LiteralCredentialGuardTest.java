@@ -56,6 +56,10 @@ class LiteralCredentialGuardTest {
         assertEquals(Optional.empty(), steered("openai", Map.of("apiKey", "${vault:k}", "baseUrl", "${vars:llm-base}")));
         assertEquals(Optional.empty(), steered("openai", Map.of("apiKey", "{context.userKey}", "baseUrl", "${vars:llm-base}")));
         assertEquals(Optional.empty(), steered("openai", Map.of("apiKey", "not-needed", "baseUrl", "${vars:llm-base}")));
+        assertEquals(Optional.empty(), steered("openai", Map.of("baseUrl", "${vars:llm-base}", "customHeaders",
+                "{\"Authorization\":\"GenieKey ${vault:k}\",\"X-Api-Key\":\"none\"}")));
+        assertEquals(Optional.of("baseUrl"), steered("openai", Map.of("baseUrl", "${vars:llm-base}", "customHeaders",
+                "{\"Authorization\":\"GenieKey " + LITERAL + "\"}")));
         assertEquals(Optional.empty(), steered("openai", Map.of("apiKey", LITERAL, "modelName", "${vars:model}")));
         assertEquals(Optional.empty(), steered("openai", Map.of("apiKey", LITERAL, "baseUrl", "${vars:platform.llm}")));
 

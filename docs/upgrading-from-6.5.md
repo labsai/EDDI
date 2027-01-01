@@ -957,9 +957,19 @@ Read the catalog with `GET`, change it and send all of it back.
 ### A plaintext credential beside a `${vars:…}` host is refused
 
 *Affects deployments with `authorization.enabled=true` and workspaces off.* Any editor can change a global variable, and
-with it the host a stored credential is sent to. An httpcall, LLM task, cascade step, judge or knowledge base that holds
-a plaintext credential and takes its host, endpoint or provider from a `${vars:…}` therefore no longer runs; the error
-names the field. Move the credential into the vault with `allowedHosts`, or write the host literally. See
+with it the host a stored credential is sent to. A configuration that holds a plaintext credential and takes its host,
+endpoint, region, port or provider from a `${vars:…}` is therefore refused:
+
+- An **httpcall** is not sent, and the model of an **LLM task, cascade step or judge** is not built. The error names the field.
+- A **guardrail** with such a model cannot decide, so its `failMode` applies.
+- A **knowledge base** fails quietly in chat: the refusal is logged and the agent answers without the knowledge base.
+  Ingestion and search fail. Its vectors cannot be removed either until you change the configuration, because that would
+  send the credential too.
+
+Move the credential into the vault with `allowedHosts`, or write the host literally. A key for a server that needs none
+may stay if it is one of `none`, `null`, `dummy`, `empty`, `unused`, `not-needed`, `not_needed`, `no-key`,
+`no-key-required`, `sk-no-key-required`, `ollama`, `lm-studio`, `n/a`, `na`, `x`, `xxx` or `-` (upper or lower case); any
+other value, such as `test`, counts as a credential. See
 [Security](security.md#editors-never-read-a-plaintext-credential-back).
 
 ### Credentials written literally into an httpcall: rotate those that conversations recorded

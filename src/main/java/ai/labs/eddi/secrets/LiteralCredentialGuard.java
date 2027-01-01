@@ -14,10 +14,8 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -43,13 +41,6 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class LiteralCredentialGuard {
 
     private static final Logger LOGGER = Logger.getLogger(LiteralCredentialGuard.class);
-
-    /**
-     * What is written into a credential field of a server that wants none. Sent to
-     * another host it gives nothing away.
-     */
-    private static final Set<String> PLACEHOLDERS = Set.of("none", "null", "dummy", "empty", "unused", "not-needed", "not_needed", "no-key",
-            "no-key-required", "sk-no-key-required", "ollama", "lm-studio", "n/a", "na", "x", "xxx", "-");
 
     private final boolean authorizationEnabled;
     private final WorkspaceSettings workspaceSettings;
@@ -128,9 +119,7 @@ public class LiteralCredentialGuard {
     }
 
     private static boolean holdsLiteral(Map.Entry<String, String> parameter) {
-        String value = parameter.getValue();
-        return value != null && !PLACEHOLDERS.contains(value.strip().toLowerCase(Locale.ROOT))
-                && ConfigSecretRedactor.isHidden(parameter.getKey(), value);
+        return ConfigSecretRedactor.holdsCredential(parameter.getKey(), parameter.getValue());
     }
 
     private boolean isSteered(String destination) {

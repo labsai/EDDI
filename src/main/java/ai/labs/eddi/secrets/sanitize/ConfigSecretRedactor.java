@@ -737,16 +737,17 @@ public final class ConfigSecretRedactor {
      *
      * @param values
      *            the literals distinctive enough to be searched for inside other
-     *            text: removed from the request record, the approval preview, the
-     *            log line and a response that echoes them, like a vault plaintext
+     *            text ({@link #isSearched}): removed from the request record, the
+     *            approval preview, the log line and a response that echoes them,
+     *            like a vault plaintext
      * @param queryNames
      *            the (decoded) names of the query parameters whose configured value
      *            is hidden; their value is hidden by position, whatever its length
      * @param bodyFields
      *            the same for the fields of a JSON request body
      * @param credentials
-     *            where a literal sits that may be a credential, however short:
-     *            every hidden one but a plain word under a name such as {@code key}
+     *            where a literal sits that may be a credential, however short
+     *            ({@link #isCredentialLiteral})
      */
     public record RequestLiterals(Set<String> values, Set<String> queryNames, Set<String> bodyFields, Set<String> credentials) {
 
@@ -759,16 +760,42 @@ public final class ConfigSecretRedactor {
     /** A shorter literal is hidden by its position only. */
     private static final int MIN_SEARCHED_LITERAL = 4;
 
-    /** From this length on a literal is searched for whatever it consists of. */
+    /** From this length on a literal need not mix letters with something else. */
     private static final int MIN_DISTINCTIVE_LITERAL = 8;
 
     /** {@code customer}, {@code Vienna}, {@code customerId}; not {@code AbCdEf}. */
-    private static final String WORD = "[A-Za-z]?[a-z]{2,}+(?:[A-Z][a-z]{2,}+)*+(?:Id)?+";
+    private static final String WORD = "(?:[A-Z]{2,12}+(?![a-z])|[A-Za-z]?[a-z]{2,}+(?:[A-Z][a-z]{2,}+)*+(?:Id)?+)";
 
     /** A value such as {@code customer_id}: words, not key material. */
     private static final Pattern PLAIN_WORDS = Pattern.compile(WORD + "(?:[ ._-]" + WORD + ")*+");
 
     private static final int MAX_PLAIN_WORDS = 24;
+
+    private static final Pattern DIGITS = Pattern.compile("[0-9]++");
+
+    private static final Pattern NOT_ALPHANUMERIC = Pattern.compile("[^A-Za-z0-9]++");
+
+    /** What is not a letter or digit at either end of a text. */
+    private static final Pattern EDGES = Pattern.compile("^[^\\p{L}\\p{N}]++|[^\\p{L}\\p{N}]++$");
+
+    /**
+     * One token and a space in front of a reference or template: an authorization
+     * scheme, whichever it is ({@code DeepL-Auth-Key ${vault:k}},
+     * {@code GenieKey …}).
+     */
+    private static final Pattern LEADING_SCHEME = Pattern.compile("^\\s*+([^\\s{}$]{1,24}+)\\s++(?=\\$?\\{)");
+
+    /** Separates the literal parts of a value such as a {@code Digest} header. */
+    private static final Pattern PART_SEPARATOR = Pattern.compile("[\\s\"',;]++");
+
+    private static final Pattern NAME_BEFORE_VALUE = Pattern.compile("^[A-Za-z_][A-Za-z0-9_-]*+=");
+
+    /**
+     * What is written into a credential field of a server that wants none. Sent to
+     * another host it gives nothing away.
+     */
+    private static final Set<String> PLACEHOLDERS = Set.of("none", "null", "dummy", "empty", "unused", "not-needed", "not_needed", "no-key",
+            "no-key-required", "sk-no-key-required", "ollama", "lm-studio", "n/a", "na", "x", "xxx", "-");
 
     /**
      * Every literal of a configured request that {@link #judge} hides from a reader
@@ -862,55 +889,153 @@ public final class ConfigSecretRedactor {
     }
 
     /**
-     * Adds a hidden literal to the values that are searched for. One that holds a
-     * reference or template is sent rendered, so only its literal parts are known.
+     * Notes a hidden literal: as a credential when it may be one
+     * ({@link #isCredentialLiteral}), and the parts of it that can be searched for
+     * ({@link #isSearched}).
      */
     private static void addLiteral(String name, String value, RequestLiterals found) {
-        Set<String> values = found.values();
+        if (!isCredentialLiteral(name, value)) {
+            return;
+        }
+        found.credentials().add(name);
         if (REFERENCE_OR_TEMPLATE.matcher(value).find()) {
-            if (isLiteral(value)) {
-                found.credentials().add(name);
-                for (String part : REFERENCE_OR_TEMPLATE.split(value)) {
-                    addSearched(part.strip(), values);
+            // Sent rendered, so only the literal parts are known.
+            found.values().addAll(searchedParts(name, value));
+            return;
+        }
+        String literal = value.strip();
+        if (isCookie(name)) {
+            found.values().add(literal);
+            for (String cookie : literal.split(";")) {
+                String cookieValue = cookie.substring(cookie.indexOf('=') + 1).strip();
+                if (isSearched(cookie.substring(0, Math.max(0, cookie.indexOf('='))), cookieValue)) {
+                    found.values().add(cookieValue);
                 }
             }
             return;
         }
-        String literal = value.strip();
-        // A parameter called "key" or a header ending in "-Key" often names data
-        // (?key=customer_id). Searching a response for that word would rewrite the
-        // data the call fetched; its own position stays hidden.
-        if (!isCredentialName(name) && literal.length() <= MAX_PLAIN_WORDS && PLAIN_WORDS.matcher(literal).matches()) {
-            return;
-        }
-        found.credentials().add(name);
-        if (isDistinctive(literal)) {
-            values.add(literal);
-        }
-        if ("cookie".equals(normalize(name))) {
-            for (String cookie : literal.split(";")) {
-                addSearched(cookie.substring(cookie.indexOf('=') + 1).strip(), values);
-            }
-            return;
+        if (isSearched(name, literal)) {
+            found.values().add(literal);
         }
         // "Bearer <token>": an echo quotes the token without its scheme.
-        addSearched(literal.substring(literal.lastIndexOf(' ') + 1), values);
-    }
-
-    private static void addSearched(String part, Set<String> values) {
-        if (part.length() >= MIN_DISTINCTIVE_LITERAL) {
-            values.add(part);
+        String token = literal.substring(literal.lastIndexOf(' ') + 1);
+        if (token.length() >= MIN_DISTINCTIVE_LITERAL && isSearched(name, token)) {
+            found.values().add(token);
         }
     }
 
     /**
-     * Whether a literal can be searched for without rewriting ordinary text: eight
-     * characters, or four that mix letters with something else. {@code 4711},
-     * {@code true} and {@code admin} occur in URLs and messages on their own.
+     * Whether a configured value a read hides holds a literal that must not reach
+     * another host. Not one: a {@linkplain #PLACEHOLDERS placeholder}, plain words
+     * under a name that only ends in "key" or the like ({@code ?key=customer_id}),
+     * and text around a reference or template that is no key material: a scheme, a
+     * prefix, a separator.
      */
-    private static boolean isDistinctive(String literal) {
-        return literal.length() >= MIN_DISTINCTIVE_LITERAL || literal.length() >= MIN_SEARCHED_LITERAL
-                && literal.chars().anyMatch(Character::isLetter) && !literal.chars().allMatch(Character::isLetter);
+    public static boolean holdsCredential(String name, String value) {
+        if (value == null || !isHidden(name, value)) {
+            return false;
+        }
+        if (isCredentialName(name)) {
+            return isCredentialLiteral(name, value);
+        }
+        String normalized = normalize(name);
+        if (!normalized.endsWith("headers") && !normalized.endsWith("queryparams")) {
+            return true; // a URL or body, of which the read hides the credential only
+        }
+        JsonNode map = jsonBody(value);
+        if (!(map instanceof ObjectNode entries)) {
+            return true;
+        }
+        for (Map.Entry<String, JsonNode> entry : entries.properties()) {
+            String text = entry.getValue().asText();
+            if (isScalar(entry.getValue()) && judge(entry.getKey(), name, text) != null && isCredentialLiteral(entry.getKey(), text)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isCredentialLiteral(String name, String value) {
+        String literal = value.strip();
+        if (literal.isEmpty() || PLACEHOLDERS.contains(literal.toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+        if (REFERENCE_OR_TEMPLATE.matcher(literal).find()) {
+            return isLiteral(literal) && !searchedParts(name, literal).isEmpty();
+        }
+        if (isCookie(name)) {
+            for (String cookie : literal.split(";")) {
+                int eq = cookie.indexOf('=');
+                String cookieName = eq < 0 ? "" : cookie.substring(0, eq).strip();
+                String cookieValue = cookie.substring(eq + 1).strip();
+                if (!cookieValue.isEmpty() && (isCredentialName(cookieName) || isCredentialQueryName(cookieName)
+                        || isSearched(cookieName, cookieValue))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return isCredentialName(name) || !isPlainWords(literal);
+    }
+
+    private static boolean isCookie(String name) {
+        return name != null && "cookie".equals(normalize(name));
+    }
+
+    /** The searched literals in a value that also holds references or templates. */
+    private static Set<String> searchedParts(String name, String value) {
+        Set<String> parts = new HashSet<>();
+        String text = value;
+        Matcher scheme = LEADING_SCHEME.matcher(value);
+        if (scheme.find() && filter(scheme.group(1)).equals(scheme.group(1))) {
+            text = value.substring(scheme.end());
+        }
+        for (String stretch : REFERENCE_OR_TEMPLATE.split(text)) {
+            for (String token : PART_SEPARATOR.split(stretch)) {
+                String part = EDGES.matcher(NAME_BEFORE_VALUE.matcher(token).replaceFirst("")).replaceAll("");
+                if (part.length() >= MIN_DISTINCTIVE_LITERAL && isSearched(name, part)) {
+                    parts.add(part);
+                }
+            }
+        }
+        return parts;
+    }
+
+    /**
+     * Whether a configured literal is searched for in other text, above all in the
+     * response of the call. What is found there is replaced, and agents act on
+     * responses, so only what is unmistakably the credential qualifies; the rest is
+     * hidden in its own place in the request only.
+     * <ul>
+     * <li>Never: fewer than 4 characters, plain words of up to 24 characters
+     * ({@code password}, {@code customer_id}), fewer than 8 digits.</li>
+     * <li>Under a {@linkplain #isCredentialName credential name}: 4 to 7 characters
+     * that mix letters with something else, and anything else from 8 on.</li>
+     * <li>Under any other name ({@code key}, {@code sig}, {@code X-…-Key}, a
+     * cookie), which often holds data: a run of 8 or more letters and digits that
+     * is neither a word nor a number.</li>
+     * </ul>
+     */
+    private static boolean isSearched(String name, String literal) {
+        String text = EDGES.matcher(literal).replaceAll("");
+        if (literal.length() < MIN_SEARCHED_LITERAL || isPlainWords(text)
+                || literal.length() < MIN_DISTINCTIVE_LITERAL && DIGITS.matcher(text).matches()) {
+            return false;
+        }
+        if (isCredentialName(name)) {
+            return literal.length() >= MIN_DISTINCTIVE_LITERAL
+                    || literal.chars().anyMatch(Character::isLetter) && !literal.chars().allMatch(Character::isLetter);
+        }
+        for (String run : NOT_ALPHANUMERIC.split(text)) {
+            if (run.length() >= MIN_DISTINCTIVE_LITERAL && !DIGITS.matcher(run).matches() && !isPlainWords(run)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPlainWords(String text) {
+        return text.length() <= MAX_PLAIN_WORDS && PLAIN_WORDS.matcher(text).matches();
     }
 
     /**
@@ -934,7 +1059,10 @@ public final class ConfigSecretRedactor {
                 return;
             }
             for (String part : SENTINEL.split(original.substring(from, next))) {
-                addSearched(part.strip(), values);
+                // Found by its shape or as a userinfo password: a credential, not data.
+                if (isSearched("password", part.strip())) {
+                    values.add(part.strip());
+                }
             }
             from = next + kept[i].length();
         }
@@ -988,16 +1116,54 @@ public final class ConfigSecretRedactor {
     }
 
     /**
+     * Stands in for a body that names a credential field but is not JSON as sent,
+     * so that the field cannot be found reliably: what a chat user typed into a
+     * template broke the syntax.
+     */
+    static final String BODY_WITHHELD = SecretRedactionFilter.REDACTED
+            + " (body withheld: it names a credential field but is not valid JSON as sent)";
+
+    /** A quoted text in front of a colon. Linear: an attempt ends at a quote. */
+    private static final Pattern QUOTED_NAME = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*+)\"\\s*+:");
+
+    /**
      * {@link JsonArgumentRedactor#redactBodyForRecord}, and the read's rule for the
-     * fields of a JSON body.
+     * fields of a JSON body. A body that is meant to be JSON, does not parse and
+     * names a credential field is withheld whole.
      */
     public static String redactRecordedBody(String body) {
         String redacted = JsonArgumentRedactor.redactBodyForRecord(body);
         if (redacted == null) {
             return null;
         }
+        if (looksLikeJson(body) && jsonBody(body) == null) {
+            return namesCredentialField(body) ? BODY_WITHHELD : redacted;
+        }
         String structured = maskCredentialFieldsOfJsonBody(redacted);
         return structured == null ? redacted : withRuntimeMarker(structured);
+    }
+
+    private static boolean looksLikeJson(String body) {
+        String text = body.stripLeading();
+        return text.startsWith("{") || text.startsWith("[");
+    }
+
+    private static boolean namesCredentialField(String body) {
+        Matcher names = QUOTED_NAME.matcher(body);
+        while (names.find()) {
+            String name = names.group(1);
+            if (name.indexOf('\\') >= 0) {
+                try {
+                    name = MAPPER.readValue("\"" + name + "\"", String.class);
+                } catch (JsonProcessingException notAName) {
+                    return true;
+                }
+            }
+            if (isCredentialName(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** {@code uri} with the value of every parameter in {@code names} hidden. */
@@ -1019,10 +1185,19 @@ public final class ConfigSecretRedactor {
         return hash < 0 ? out.toString() : out.append(uri.substring(hash)).toString();
     }
 
-    /** A JSON body with every scalar under a field in {@code names} hidden. */
+    /**
+     * A JSON body with every scalar under a field in {@code names} hidden; withheld
+     * whole when it does not parse as sent.
+     */
     public static String hideBodyFields(String body, Set<String> names) {
-        JsonNode tree = body == null || names.isEmpty() ? null : jsonBody(body);
-        if (tree == null || !maskFields(tree, null, (name, value) -> names.contains(name))) {
+        if (body == null || body.isBlank() || names.isEmpty()) {
+            return body;
+        }
+        JsonNode tree = jsonBody(body);
+        if (tree == null) {
+            return BODY_WITHHELD;
+        }
+        if (!maskFields(tree, null, (name, value) -> names.contains(name))) {
             return body;
         }
         return withRuntimeMarker(written(tree));

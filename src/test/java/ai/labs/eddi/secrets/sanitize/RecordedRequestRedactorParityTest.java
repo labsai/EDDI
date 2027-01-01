@@ -13,8 +13,11 @@ import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.modules.apicalls.impl.RequestRedactor;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor.RequestLiterals;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.Date;
@@ -161,16 +164,88 @@ class RecordedRequestRedactorParityTest {
         assertTrue(shown.contains("key=customer") && shown.contains("https://h/x?key=abc"), shown);
     }
 
+    private static RequestLiterals inHeader(String name, String value) {
+        return ConfigSecretRedactor.requestLiterals("https://h/x", Map.of(name, value), Map.of(), "");
+    }
+
+    private static RequestLiterals inQuery(String name, String value) {
+        return ConfigSecretRedactor.requestLiterals("https://h/x", Map.of(), Map.of(name, value), "");
+    }
+
+    @ParameterizedTest(name = "{0}: {1}")
+    @CsvSource(delimiter = '|', value = {
+            // name | value | searched for in a response
+            "password | abc | false", "password | admin | false", "password | password | false", "password | 4711 | false",
+            "password | correct horse | false", "password | DISABLED | false", "password | hunter2 | true", "password | 47119312 | true",
+            "password | my-litellm-master-key | false", "password | Opaque-Pass-0001 | true", "password | abcdefghijklmnopqrstuvwxyz | true",
+            "key | customer_id | false", "key | Vienna | false", "key | en-US | false", "key | v2.0 | false", "key | PROJ-1234 | false",
+            "key | 2027-01-01 | false", "key | 20270101 | false", "key | customer:42 | false", "key | Zx81Qm7pLt2Vn9Kd4Rw6Hs3B | true",
+            "key | AbCdEfGhIjKlMnOp | true", "key | 550e8400-e29b-41d4-a716-446655440000 | true"})
+    @DisplayName("which configured literals are searched for in a response")
+    void searchedLiterals(String name, String value, boolean searched) {
+        RequestLiterals literals = "key".equals(name)
+                ? inQuery(name, value)
+                : ConfigSecretRedactor.requestLiterals("https://h/x", Map.of(), Map.of(), "{\"password\":\"" + value + "\"}");
+        assertEquals(searched ? Set.of(value) : Set.of(), literals.values());
+    }
+
+    @Test
+    @DisplayName("text around a template or reference is neither searched for nor a credential; a key beside one still is")
+    void textAroundATemplate() {
+        for (RequestLiterals literals : List.of(inQuery("key", "customer:{properties.id}"), inQuery("key", "tenant-42:{properties.id}"),
+                inHeader("Authorization", "DeepL-Auth-Key ${vault:deepl}"), inHeader("Authorization", "GenieKey ${vault:ops}"),
+                inHeader("Authorization", "AWS4-HMAC-SHA256 ${vault:aws}"), inHeader("Authorization", "Token token=${vault:pd}"),
+                inHeader("Cookie", "lang=en; consent=accepted"), inHeader("X-Api-Key", "not-needed"))) {
+            assertEquals(Set.of(), literals.values());
+            assertFalse(literals.holdsCredential(), literals.toString());
+        }
+        RequestLiterals mixed = inHeader("Authorization", "Bearer partner-opaque-0001 {properties.suffix}");
+        assertEquals(Set.of("partner-opaque-0001"), mixed.values());
+        assertTrue(mixed.holdsCredential());
+        assertTrue(inHeader("Cookie", "lang=en; sid=abc").holdsCredential(), "a session cookie, however short");
+        assertEquals(Set.of("key"), inQuery("key", "customer:{properties.id}").queryNames(), "its own place stays hidden");
+    }
+
+    @Test
+    @DisplayName("a body that no longer parses is withheld when it names a credential field, in every view; any other broken body stays")
+    void brokenBody() {
+        for (String body : List.of("{\"text\":\"say \"hi\"\",\"password\":\"letmein\",\"pwd\":471193}",
+                "{\"text\":\"a\\\",\"pwd\" : \"letmein\"}", "[{\"text\":\"\":\",\"passphrase\":\"letmein\"}",
+                "{\"text\":\"\"\",\"p\\u0077d\":471193}")) {
+            for (String view : views(record("https://api.example.com/v1", Map.of(), body))) {
+                assertFalse(view.contains("letmein") || view.contains("471193"), view);
+                assertTrue(view.contains("body withheld"), view);
+            }
+        }
+        for (String view : views(record("https://api.example.com/v1", Map.of(), "{\"text\":\"say \"hi\"\",\"n\":1}"))) {
+            assertTrue(view.contains("{\"text\":\"say \"hi\"\",\"n\":1}"), view);
+        }
+    }
+
+    @Test
+    @DisplayName("a header stored before its name counted as a credential is hidden in every view, a reference and a benign key stay")
+    void headersOfOldRecords() {
+        var request = record("https://api.example.com/v1", Map.of(), "");
+        request.put("headers", new HashMap<>(Map.of("Ocp-Apim-Subscription-Key", "fixture", "Cookie", "s=fix-1", "Idempotency-Key", "order-7")));
+        for (String view : views(request)) {
+            assertFalse(view.contains("fixture") || view.contains("fix-1"), view);
+        }
+        request.put("headers", new HashMap<>(Map.of("X-Api-Key", "${vault:k}", "Idempotency-Key", "order-7")));
+        String raw = views(request).getLast();
+        assertTrue(raw.contains("${vault:k}") && raw.contains("order-7"), raw);
+    }
+
     @Test
     @DisplayName("the literals of a configured request: what is searched for, and what is hidden in its place only")
     void requestLiterals() {
-        var literals = ConfigSecretRedactor.requestLiterals("https://svc:pass-word-99@h/v1?key=ab%2Bcd1234&sig=12&user={properties.u}",
+        var literals = ConfigSecretRedactor.requestLiterals("https://svc:pass-word-99@h/v1?key=Zx81Qm7p%2BLt2&sig=12&user={properties.u}",
                 Map.of("Cookie", "sid=Zx81kQ0pLm7Tt2; theme=dark", "Idempotency-Key", "order-42-abcdef"),
                 Map.of("appKey", "${vault:k}", "key", "prefix-abc123-{properties.x}"), "{\"password\":\"admin\",\"pwd\":4711,\"note\":\"hi\"}");
 
-        assertEquals(Set.of("pass-word-99", "ab%2Bcd1234", "ab+cd1234", "sid=Zx81kQ0pLm7Tt2; theme=dark", "Zx81kQ0pLm7Tt2",
-                "prefix-abc123-"), literals.values());
+        assertEquals(Set.of("pass-word-99", "Zx81Qm7p%2BLt2", "Zx81Qm7p+Lt2", "sid=Zx81kQ0pLm7Tt2; theme=dark", "Zx81kQ0pLm7Tt2"),
+                literals.values());
         assertEquals(Set.of("key", "sig"), literals.queryNames());
+        assertEquals(Set.of("(text)", "Cookie", "key", "sig", "password", "pwd"), literals.credentials());
         assertEquals(Set.of("password", "pwd"), literals.bodyFields());
     }
 }

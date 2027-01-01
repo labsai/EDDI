@@ -18,7 +18,9 @@ but an administrator on `GET`, came back another way.
   credential may now change its path only through an array shift.
 - **Global variables (L6).** An editor could send a literal credential to another host by changing the
   `${vars:…}` its destination is read from. Such an httpcall, model, embedding model or vector store
-  is no longer built while an editor can write the variable (`LiteralCredentialGuard`).
+  is no longer built while an editor can write the variable (`LiteralCredentialGuard`). Cascade steps,
+  judges, model-backed guardrails, companion-text models and a parser's `semanticFallback` included;
+  an approver is not asked about such a call.
 - **Export (L8).** A number or boolean under a credential name in a JSON request body, and a
   credential query value in a `request.path` without a leading `/`, left the export in clear.
 
@@ -29,8 +31,13 @@ but an administrator on `GET`, came back another way.
 - The approval preview hides by name only what the configuration holds as a literal, so an approver
   still sees a `key` or `token` taken from the call's arguments. Fingerprints are unchanged: approvals
   waiting across the upgrade stay valid.
-- Words, short numbers and very short literals are hidden in their place but not searched for in
-  other text: `?key=customer_id` must not rewrite the data a call fetched.
+- The record hides generously, a response only what is unmistakably the credential: words, short
+  numbers, very short literals and text around a template are hidden in their place but not searched
+  for, and a configured literal never renames a response's field. `?key=customer:{properties.id}` must
+  not rewrite the data a call fetched. [Security](../security.md#editors-never-read-a-plaintext-credential-back)
+  has the exact minimum.
+- A JSON body that no longer parses as sent (a user typed a quote) is withheld whole when it names a
+  credential field, in new and stored records alike.
 - The variable rule is checked when the request is built, not when the variable is written: there are
   several writers, the variable can be written first, and every version of every configuration would
   have to be searched. It applies only with `authorization.enabled=true`.
@@ -44,8 +51,11 @@ conversations still hold them. Both are in
 
 ### Open
 
-The variable rule does not cover model parameters outside LLM tasks and knowledge bases (Dream, group
-judge and consolidation, a parser's `semanticFallback`).
+- The variable rule does not cover an agent's Dream settings or a group's SERVICE judge and
+  consolidation.
+- A form-encoded request body (`pwd=admin&password=hunter2`) is only scanned by shape, by the
+  configuration read and the record alike, so short values in it stay visible in both. The export
+  takes such a body apart.
 
 **Files:** [`ConfigSecretRedactor.java`](../../src/main/java/ai/labs/eddi/secrets/sanitize/ConfigSecretRedactor.java),
 [`LiteralCredentialGuard.java`](../../src/main/java/ai/labs/eddi/secrets/LiteralCredentialGuard.java),

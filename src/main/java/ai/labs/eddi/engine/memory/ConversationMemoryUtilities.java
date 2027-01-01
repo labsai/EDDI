@@ -462,6 +462,12 @@ public class ConversationMemoryUtilities {
         return SecretRedactionFilter.REDACTED;
     }
 
+    /** The two rules RequestRedactor.redactHeaderValue replaces a value by. */
+    private static boolean isCredentialHeader(Object name) {
+        return name instanceof String header
+                && (UriRedactor.isSensitiveHeaderName(header) || ConfigSecretRedactor.isRuntimeCredentialHeaderName(header));
+    }
+
     /**
      * @param headerMap
      *            whether {@code value} is the map stored under a {@code headers}
@@ -509,9 +515,7 @@ public class ConversationMemoryUtilities {
                 boolean headers = entry.getKey() instanceof String name && "headers".equalsIgnoreCase(name) && entry.getValue() instanceof Map<?, ?>;
                 var key = entry.getKey() instanceof String k ? SecretRedactionFilter.redact(k) : entry.getKey();
                 Object entryValue = entry.getValue();
-                // The two rules RequestRedactor.redactHeaderValue replaces a value by.
-                boolean credentialHeader = headerMap && entry.getKey() instanceof String header
-                        && (UriRedactor.isSensitiveHeaderName(header) || ConfigSecretRedactor.isRuntimeCredentialHeaderName(header));
+                boolean credentialHeader = headerMap && isCredentialHeader(entry.getKey());
                 if (credentialHeader && (entryValue instanceof String || entryValue instanceof Number || entryValue instanceof Boolean)) {
                     redacted.put(key, redactCredentialHeaderValue(entryValue));
                     continue;
@@ -632,7 +636,9 @@ public class ConversationMemoryUtilities {
                 // SecretRedactionFilter — the same discipline the SSE path already applies.
                 // Without this a plain user could read the compiled system prompt, the raw
                 // model trace and raw error bodies by setting returnDetailed=true. Admin
-                // debugging still has the owner/admin-gated raw endpoint for full fidelity.
+                // debugging has the owner/admin-gated raw endpoint, which withholds less
+                // (request
+                // records are redacted there too, see redactRecordedRequests).
                 // A secret turn is masked first, so the redaction sees the masked values.
                 var source = secretTurn ? maskSecretTurnOutput(conversationOutput, needles) : conversationOutput;
                 var newConversationOutput = new ConversationOutput();
@@ -1146,7 +1152,17 @@ public class ConversationMemoryUtilities {
     }
 
     private static Object recordedRequestForRead(Object value) {
-        return ConfigSecretRedactor.isRecordedRequest(value) ? ConfigSecretRedactor.redactRecordedRequest((Map<?, ?>) value) : value;
+        if (!ConfigSecretRedactor.isRecordedRequest(value)) {
+            return value;
+        }
+        Map<String, Object> shown = ConfigSecretRedactor.redactRecordedRequest((Map<?, ?>) value);
+        if (shown.get("headers") instanceof Map<?, ?> headers) {
+            var shownHeaders = new LinkedHashMap<Object, Object>();
+            headers.forEach((name, header) -> shownHeaders.put(name,
+                    header != null && isCredentialHeader(name) ? redactCredentialHeaderValue(header) : header));
+            shown.put("headers", shownHeaders);
+        }
+        return shown;
     }
 
     /** Output key and step-key prefix of what httpcalls store. */

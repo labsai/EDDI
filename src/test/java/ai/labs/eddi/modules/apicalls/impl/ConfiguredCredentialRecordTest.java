@@ -89,7 +89,7 @@ class ConfiguredCredentialRecordTest {
         prePostUtils = mock(PrePostUtils.class);
         when(prePostUtils.templateValues(any(), any())).thenAnswer(inv -> {
             String text = inv.getArgument(0);
-            return text == null ? null : text.replace("{properties.project}", "ACME-17");
+            return text == null ? null : text.replace("{properties.project}", "ACME-17").replace("{memory.current.input}", "say \"hi");
         });
         when(prePostUtils.executePreRequestPropertyInstructions(any(), any(), any())).thenAnswer(inv -> inv.getArgument(1));
         SecretResolver secretResolver = mock(SecretResolver.class);
@@ -275,6 +275,54 @@ class ConfiguredCredentialRecordTest {
                 + "queryParams={sig=[<REDACTED>]}}", line);
     }
 
+    @Test
+    @DisplayName("a quote in the user's input breaks the body's JSON: record, preview and log line withhold it instead of showing its literals")
+    void quoteInTheUserInput() throws Exception {
+        var configuration = configuration("""
+                {"targetServerUrl":"https://api.example.com","httpCalls":[{"name":"q","request":{"method":"POST","path":"/v1/q",
+                  "body":"{\\"text\\":\\"{memory.current.input}\\",\\"password\\":\\"letmein\\",\\"pwd\\":471193}"}}]}""");
+
+        Object shown = recordOf(configuration).get(IRequest.KEY_BODY);
+        String body = (String) sent.get(IRequest.KEY_BODY);
+        assertTrue(body.contains("say \"hi") && body.contains("letmein"), "sent as rendered: " + body);
+        String preview = executor.resolve(configuration.getHttpCalls().getFirst(), memory, new HashMap<>(),
+                configuration.getTargetServerUrl()).body();
+        String line = RequestRedactor.safeRequestLog(request, Set.of());
+
+        for (String view : List.of((String) shown, preview, line)) {
+            assertFalse(view.contains("letmein") || view.contains("471193"), view);
+            assertTrue(view.contains("body withheld"), view);
+        }
+    }
+
+    private Map<?, ?> jsonResponseOf(String request, String json) throws Exception {
+        when(response.getContentAsString()).thenReturn(json);
+        when(response.getHttpHeader()).thenReturn(new HashMap<>(Map.of("Content-Type", "application/json")));
+        var configuration = configuration("{\"targetServerUrl\":\"https://api.example.com\",\"httpCalls\":[{\"name\":\"r\",\"saveResponse\":true,"
+                + "\"responseObjectName\":\"r\",\"request\":{\"method\":\"POST\"," + request + "}}]}");
+        return (Map<?, ?>) executor.execute(configuration.getHttpCalls().getFirst(), memory, new HashMap<>(),
+                configuration.getTargetServerUrl()).get("body");
+    }
+
+    @Test
+    @DisplayName("response data is not rewritten for a template's prefix, an ordinary cookie or a password that is a word")
+    void responseDataIsKept() throws Exception {
+        assertEquals(Map.of("id", "customer:42"),
+                jsonResponseOf("\"path\":\"/kv?key=customer:{properties.project}\"", "{\"id\":\"customer:42\"}"));
+        assertEquals(Map.of("status", "accepted"), jsonResponseOf("\"path\":\"/c\",\"headers\":{\"Cookie\":\"lang=en; consent=accepted\"}",
+                "{\"status\":\"accepted\"}"));
+        assertEquals(Map.of("password", "the password is set"), jsonResponseOf(
+                "\"path\":\"/c\",\"body\":\"{\\\"password\\\":\\\"password\\\"}\"", "{\"password\":\"the password is set\"}"));
+    }
+
+    @Test
+    @DisplayName("a configured literal is replaced in the values of a response, never in its field names; a vault value in both")
+    void fieldNamesOfAResponse() throws Exception {
+        assertEquals(Map.of(QUERY_KEY, "key <REDACTED>"),
+                jsonResponseOf("\"path\":\"/c?key=" + QUERY_KEY + "\"", "{\"" + QUERY_KEY + "\":\"key " + QUERY_KEY + "\"}"));
+        assertEquals(Map.of("<REDACTED>", 1), jsonResponseOf("\"path\":\"/c?key=${vault:weather}\"", "{\"vaulted-weather-value-1\":1}"));
+    }
+
     private static final String STEERED = """
             {"targetServerUrl":"${vars:partner-base}","httpCalls":[{"name":"ping","request":{"method":"GET","path":"/v1/ping",
               "headers":{"Authorization":"Bearer LITERAL-PARTNER-KEY-0123456789"}}}]}""";
@@ -316,6 +364,27 @@ class ConfiguredCredentialRecordTest {
         recordOf(configuration("""
                 {"targetServerUrl":"${vars:partner-base}","httpCalls":[{"name":"sorted","request":{"method":"GET","path":"/x?key=customerId"}}]}"""));
         verify(request).send();
+    }
+
+    @Test
+    @DisplayName("L6: the approval gate is told, so that nobody approves a call that will be refused")
+    void refusedAtTheGate() throws Exception {
+        guarded(true, false);
+        var configuration = configuration(STEERED);
+        var refused = assertThrows(ConfigReferenceRefusedException.class, () -> executor.resolve(configuration.getHttpCalls().getFirst(),
+                memory, new HashMap<>(), configuration.getTargetServerUrl()));
+        assertTrue(refused.getMessage().contains("targetServerUrl"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("L6: a vault reference behind any scheme, and a prefix before a template, are not plaintext credentials")
+    void noPlaintextCredentialBesideAVariableHost() throws Exception {
+        guarded(true, false);
+        recordOf(configuration(STEERED.replace("\"ping\"", "\"deepl\"").replace("Bearer LITERAL-PARTNER-KEY-0123456789",
+                "DeepL-Auth-Key ${vault:weather}")));
+        recordOf(configuration("""
+                {"targetServerUrl":"${vars:partner-base}","httpCalls":[{"name":"kv","request":{"method":"GET",
+                  "path":"/kv?key=customer:{properties.project}"}}]}"""));
     }
 
     @Test
