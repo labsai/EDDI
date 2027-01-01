@@ -377,12 +377,6 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
 
     @Override
     public Response deleteGroup(String id, Integer version, Boolean permanent) {
-        // Evidence sheets go BEFORE the group: once it is deleted, no request can reach
-        // them again, so a cleanup that fails has to fail a delete that can be
-        // repeated.
-        if (Boolean.TRUE.equals(permanent) && evidenceSheetStore != null) {
-            deleteEvidenceSheetsFirst(id, version);
-        }
         Response response = restVersionInfo.delete(id, version, permanent);
         // I13: a permanently deleted group takes its standing workspace with it —
         // backlog, cadences and metrics are meaningless without the config they
@@ -411,14 +405,6 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
             } catch (Exception e) {
                 LOG.errorf(e, "Failed to cascade workspace deletion for group %s", sanitize(id));
             }
-            // Again, for a sheet a discussion still running created in between.
-            if (evidenceSheetStore != null) {
-                try {
-                    evidenceSheetStore.deleteByOwnerGroupId(id);
-                } catch (Exception e) {
-                    LOG.errorf(e, "Failed to cascade evidence-sheet deletion for group %s", sanitize(id));
-                }
-            }
             if (outcomeEventService != null) {
                 try {
                     outcomeEventService.deleteForGroup(id);
@@ -440,25 +426,29 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
                     LOG.errorf(e, "Failed to cascade lesson-history deletion for group %s", sanitize(id));
                 }
             }
+            // Only now that the group is gone: a delete that was refused or failed must
+            // not cost a surviving group its sheets. Last, so that reporting a failure
+            // does not skip another cleanup.
+            deleteEvidenceSheets(id);
         }
         return response;
     }
 
     /**
-     * The checks of the delete itself first, so that a request it would refuse
-     * destroys nothing.
+     * Removes a permanently deleted group's evidence sheets. A failure is reported
+     * to the caller, who can repeat the same permanent delete: it accepts a group
+     * that no longer exists and runs the cleanup again.
      */
-    private void deleteEvidenceSheetsFirst(String id, Integer version) {
-        restVersionInfo.requireOwnAccess(id);
-        Integer current = restVersionInfo.validateParameters(id, version);
-        restVersionInfo.requireCurrentVersion(id, current);
-        restVersionInfo.requireUnusedByAnyVersion(id, current);
+    private void deleteEvidenceSheets(String id) {
+        if (evidenceSheetStore == null) {
+            return;
+        }
         try {
             evidenceSheetStore.deleteByOwnerGroupId(id);
         } catch (IResourceStore.ResourceStoreException e) {
-            LOG.errorf(e, "Failed to delete the evidence sheets of group %s; the group was not deleted", sanitize(id));
-            throw new InternalServerErrorException(
-                    "The group's evidence sheets could not be deleted, so the group was not deleted. Try again.");
+            LOG.errorf(e, "The group %s was deleted, but its evidence sheets were not", sanitize(id));
+            throw new InternalServerErrorException("The group was deleted, but its evidence sheets could not be deleted. "
+                    + "Repeat the same permanent delete, with the same version number, to remove them.");
         }
     }
 

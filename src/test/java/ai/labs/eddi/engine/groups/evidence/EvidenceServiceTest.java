@@ -99,6 +99,17 @@ class EvidenceServiceTest {
     }
 
     @Test
+    void aSheetOfADeletedGroupIsNotKeptAndNotWritten() throws Exception {
+        String id = sheetWithClaim();
+        when(groupStore.getCurrentResourceId(OWNER)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+
+        assertEquals(Status.NOT_FOUND, service.create(OWNER, "Late", "user-1").status());
+        assertEquals(1, store.listByOwnerGroupId(OWNER).size());
+        assertEquals(Status.NOT_FOUND, service.addClaim(OWNER, id, "late", null, List.of(source()), null).status());
+        assertEquals(1, stored(id).getClaims().size());
+    }
+
+    @Test
     void invalidInputIsRefused() {
         String id = sheet();
         assertEquals(Status.INVALID, service.addClaim(OWNER, id, "x", null, List.of(), null).status());

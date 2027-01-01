@@ -100,6 +100,24 @@ class EvidenceSheetStoreTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void erasureThatRunsOutOfPassesFails() throws Exception {
+        IResourceStorage<EvidenceSheet> storage = mock(IResourceStorage.class);
+        IResourceStorageFactory factory = mock(IResourceStorageFactory.class);
+        when(factory.create(anyString(), any(), eq(EvidenceSheet.class), any(String[].class))).thenReturn(storage);
+        var sheet = new EvidenceSheet();
+        sheet.setCreatedBy("alice");
+        IResourceStorage.IResource<EvidenceSheet> resource = mock(IResourceStorage.IResource.class);
+        when(resource.getData()).thenReturn(sheet);
+        when(storage.read(anyString(), anyInt())).thenReturn(resource);
+        int[] next = new int[1];
+        when(storage.findResources(any(), anyString(), anyInt(), anyInt())).thenAnswer(call -> List.of(id("s" + next[0]++)));
+        var endless = new EvidenceSheetStore(factory, mock(IDocumentBuilder.class));
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> endless.deleteAllForUser("alice"));
+    }
+
+    @Test
     void theCascadeRemovesAnUnreadableSheetToo() throws Exception {
         row("s1", "g1", "alice");
         row("s2", "g1", "alice");

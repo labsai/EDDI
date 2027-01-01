@@ -4,6 +4,13 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
+import java.util.ArrayList;
+import ai.labs.eddi.configs.groups.model.EvidenceSheet;
+import ai.labs.eddi.engine.groups.evidence.EvidenceService.Result;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.InMemoryEvidenceSheetStore;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -65,7 +72,13 @@ class EvidenceToolsTest {
         assertTrue(tools.updateClaim(id, "c1", 2, null, "CONFIRMED", null, null).contains("v3"));
         String stale = tools.updateClaim(id, "c1", 2, "other", null, null, null);
         assertTrue(stale.contains("now v3"), stale);
-        assertTrue(tools.useClaims(id, List.of("c1"), 2, "Article").contains("c1"));
+        tools.useClaims(id, List.of("c1"), 2, "Article");
+        assertTrue(store.listByOwnerGroupId("group-1").getFirst().getUsages().isEmpty(), "read before the status changed");
+        tools.useClaims(id, List.of("c1"), 3, "Article");
+        var usages = store.listByOwnerGroupId("group-1").getFirst().getUsages();
+        assertEquals(1, usages.size());
+        assertEquals("Article", usages.getFirst().reference());
+        assertEquals(List.of("c1"), usages.getFirst().claimIds());
         assertEquals(1.0, count("create", "ok"));
         assertEquals(1.0, count("update_claim", "stale"));
     }
@@ -97,6 +110,33 @@ class EvidenceToolsTest {
         }
         assertTrue(tools.createEvidenceSheet("too many").contains("limit"));
         assertEquals(EvidenceTools.MAX_SHEETS_PER_TURN, store.listByOwnerGroupId("group-1").size());
+    }
+
+    @Test
+    void aCreateStillRunningCountsAgainstTheTurnsSheets() throws Exception {
+        var service = mock(EvidenceService.class);
+        var running = new CountDownLatch(EvidenceTools.MAX_SHEETS_PER_TURN);
+        var release = new CountDownLatch(1);
+        when(service.create(any(), any(), any(), any())).thenAnswer(call -> {
+            running.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return new Result<EvidenceSheet>(EvidenceService.Status.UNAVAILABLE, "slow", null, List.of());
+        });
+        var slow = new EvidenceTools(registry, service, new EvidenceTools.Context("group-1", "u", "agent-a", "gc-1"), meters);
+        var threads = new ArrayList<Thread>();
+        for (int i = 0; i < EvidenceTools.MAX_SHEETS_PER_TURN; i++) {
+            threads.add(Thread.ofVirtual().start(() -> slow.createEvidenceSheet("t")));
+        }
+        assertTrue(running.await(10, TimeUnit.SECONDS));
+        var extra = Thread.ofVirtual().start(() -> assertTrue(slow.createEvidenceSheet("one more").contains("limit")));
+        extra.join(2000);
+        boolean refusedAtOnce = !extra.isAlive();
+        release.countDown();
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        extra.join();
+        assertTrue(refusedAtOnce, "the create was let through while three were still running");
     }
 
     @Test

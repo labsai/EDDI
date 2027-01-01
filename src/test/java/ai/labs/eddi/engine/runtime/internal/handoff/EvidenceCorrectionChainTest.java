@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.groups.model.HandoffPolicies.AcceptRule;
 import ai.labs.eddi.configs.groups.model.HandoffPolicies.GroupHandoffConfig;
 import ai.labs.eddi.configs.groups.model.HandoffPolicies.IntakeMode;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.internal.groups.GroupSigningGuard;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.groups.evidence.EvidenceService;
 import ai.labs.eddi.engine.groups.evidence.EvidenceService.Actor;
@@ -39,6 +40,46 @@ class EvidenceCorrectionChainTest {
 
     private static final String A = "team-a";
     private static final String B = "team-b";
+
+    /**
+     * The quoted claim text is an agent's and nobody signed it, so a team with a
+     * verifying member gets a person's correction for review, not on its backlog.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aPersonsCorrectionIsReviewedWhereAMemberVerifies() throws Exception {
+        var workspaces = new HandoffFakes.WorkspaceStore();
+        IAgentGroupStore groupStore = mock(IAgentGroupStore.class);
+        var resourceId = mock(IResourceStore.IResourceId.class);
+        when(resourceId.getVersion()).thenReturn(1);
+        var owner = new AgentGroupConfiguration();
+        owner.setEvidenceConfig(new EvidenceConfig(true, List.of(B), List.of()));
+        var reader = new AgentGroupConfiguration();
+        reader.setEvidenceConfig(new EvidenceConfig(true, List.of(), List.of(A)));
+        reader.setHandoffConfig(new GroupHandoffConfig(null, null, 0, 0, 0, null,
+                new AcceptPolicy(List.of(new AcceptRule("group:" + A, IntakeMode.AUTO, null)), 0, 0)));
+        when(groupStore.getCurrentResourceId(A)).thenReturn(resourceId);
+        when(groupStore.getCurrentResourceId(B)).thenReturn(resourceId);
+        when(groupStore.read(A, 1)).thenReturn(owner);
+        when(groupStore.read(B, 1)).thenReturn(reader);
+        Instance<HandoffAdmission> admissions = mock(Instance.class);
+        when(admissions.isUnsatisfied()).thenReturn(true);
+        var meters = new SimpleMeterRegistry();
+        // A team with a verifying member: only a signing agent's text is taken.
+        var handoffs = new TeamHandoffService(workspaces, groupStore, new HandoffFakes.QuotaStore(), mock(AuditLedgerService.class), meters,
+                admissions, 3, Duration.ofDays(30), Clock.systemUTC(),
+                (config, agentId) -> !GroupSigningGuard.UNSIGNED_AUTHOR.equals(agentId));
+        var store = new InMemoryEvidenceSheetStore();
+        var service = new EvidenceService(store, groupStore, handoffs, meters);
+
+        String sheet = service.create(A, "From A", "u").value().getId();
+        service.addClaim(A, sheet, "a", null, List.of(new SourceInput("https://example.org", null, null, "PRIMARY", null, null)), null);
+        service.useClaims(B, sheet, List.of("c1"), 2, "B's article");
+        service.updateClaim(A, sheet, "c1", null, new ClaimPatch(null, "RETRACTED", null, null), Actor.NONE);
+
+        assertEquals("QUEUED_FOR_REVIEW", store.read(sheet).getUsages().getFirst().notices().getFirst().outcome());
+        assertEquals(0, workspaces.find(B).getBacklog().size());
+    }
 
     @Test
     @SuppressWarnings("unchecked")

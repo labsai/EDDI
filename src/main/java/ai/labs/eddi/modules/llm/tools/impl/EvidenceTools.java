@@ -18,6 +18,7 @@ import dev.langchain4j.agent.tool.Tool;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.inject.Vetoed;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -46,10 +47,11 @@ public class EvidenceTools {
     static final int CLAIMS_PER_READ = 40;
 
     /** What a tool turn needs that is not a model argument. */
-    public record Context(String groupId, String userId, String agentId, String groupConversationId, int hop, List<String> lineage) {
-        /** A discussion that works no handed-off task. */
+    public record Context(String groupId, String userId, String agentId, String groupConversationId, int hop, List<String> lineage,
+            Instant startedAt) {
+        /** A discussion that works no handed-off task and starts now. */
         public Context(String groupId, String userId, String agentId, String groupConversationId) {
-            this(groupId, userId, agentId, groupConversationId, 0, List.of());
+            this(groupId, userId, agentId, groupConversationId, 0, List.of(), Instant.now());
         }
     }
 
@@ -71,14 +73,22 @@ public class EvidenceTools {
             + "Use listEvidenceSheets first and add to an existing sheet if one covers the topic.")
     public String createEvidenceSheet(@P("Short title of the topic") String title) {
         return guarded("create", () -> {
-            if (sheetsCreated.get() >= MAX_SHEETS_PER_TURN) {
+            // The slot is taken before the write: a call that timed out keeps running, and
+            // the next one must already see it.
+            if (sheetsCreated.incrementAndGet() > MAX_SHEETS_PER_TURN) {
+                sheetsCreated.decrementAndGet();
                 return capped("create", "You have created " + MAX_SHEETS_PER_TURN + " sheets this turn, which is the limit.");
             }
-            Result<EvidenceSheet> result = service.create(ctx.groupId(), title, ctx.userId());
-            if (result.ok()) {
-                sheetsCreated.incrementAndGet();
+            boolean created = false;
+            try {
+                Result<EvidenceSheet> result = service.create(ctx.groupId(), title, ctx.userId(), ctx.startedAt());
+                created = result.ok();
+                return done("create", result);
+            } finally {
+                if (!created) {
+                    sheetsCreated.decrementAndGet();
+                }
             }
-            return done("create", result);
         });
     }
 

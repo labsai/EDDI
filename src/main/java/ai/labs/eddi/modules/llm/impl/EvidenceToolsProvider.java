@@ -89,7 +89,7 @@ class EvidenceToolsProvider implements ToolSourceProvider {
         HandoffRunState chain = discussion.handoffStateOrCreate();
         var tools = new EvidenceTools(liveDiscussionRegistry, evidenceService,
                 new EvidenceTools.Context(discussion.getGroupId(), discussion.getUserId(), ctx.agentId(), groupConversationId, chain.getHop(),
-                        chain.getLineage()),
+                        chain.getLineage(), discussion.getCreated()),
                 evidenceService.meterRegistry());
         var reflected = ToolObjectReflector.reflect(List.<Object>of(tools));
         return new ToolContribution(reflected.specs(), reflected.executors(), reflected.toolSources(), Map.of(), List.of(),

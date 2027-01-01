@@ -98,6 +98,11 @@ The receiving team decides whether it takes such tasks: its
 or the task cannot be filed, the claim is still updated and the outcome is kept
 on the usage record (`notices`). The receiving side's daily handoff limits apply.
 
+A correction quotes claim text that an agent wrote. A person's status change has
+no signing agent behind it, so where a member of the receiving team
+[requires peer verification](agent-signing.md), its task goes to the intake
+inbox for a person to accept, even under `intake: AUTO`.
+
 If the server stops between saving the change and filing the task, that task is
 not filed later.
 
@@ -119,12 +124,22 @@ sheets as `group.evidence` (5 sheets, 50 claims each).
 ## Deleting and privacy
 
 - Deleting a discussion keeps the sheets.
-- Permanently deleting the owning group deletes them, before the group itself.
-  If they cannot be removed, the delete fails and the group stays, so it can be
-  retried.
+- Permanently deleting the owning group deletes them, right after the group
+  itself, so a refused or failed delete keeps them. If the sheets cannot be
+  removed, the request answers `500` although the group is gone: repeat the same
+  permanent delete, with the same version number, to remove them. A discussion
+  still running for a deleted group cannot create or change a sheet.
 - Each sheet records the user whose discussion created it. A
   [GDPR erasure](gdpr-compliance.md) of that user deletes those sheets **whole**,
   including claims other people's discussions added, and a data export lists them.
+  A discussion that was running when the erasure started cannot create a sheet
+  afterwards.
+
+## Known limits
+
+- The Platform Operator is not given the evidence
+  endpoints, but it can read a team's handoff intake inbox, and a correction task
+  waiting there quotes the sheet title, the claim before and after, and the note.
 
 ## Metrics
 

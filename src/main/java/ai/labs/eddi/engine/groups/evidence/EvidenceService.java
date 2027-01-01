@@ -143,6 +143,10 @@ public class EvidenceService {
     private final MeterRegistry meterRegistry;
     private final Clock clock;
 
+    /** Sheet creation takes part in GDPR erasure; null without CDI. */
+    @Inject
+    EvidenceSheetErasureWriter erasureWriter;
+
     @Inject
     public EvidenceService(IEvidenceSheetStore store, IAgentGroupStore groupStore, TeamHandoffService handoffService,
             MeterRegistry meterRegistry) {
@@ -211,9 +215,27 @@ public class EvidenceService {
         return Objects.equals(ownerGroupId, found.value().getOwnerGroupId()) ? found : notFound();
     }
 
+    /** The team's own sheets only: what a person sees under the group. */
+    public Result<List<EvidenceSheet>> listOwned(String groupId) {
+        try {
+            return Result.of(store.listByOwnerGroupId(groupId), "");
+        } catch (IResourceStore.ResourceStoreException e) {
+            return unavailable(e);
+        }
+    }
+
     // ----------------------------------------------------------------- writes
 
     public Result<EvidenceSheet> create(String ownerGroupId, String title, String userId) {
+        return create(ownerGroupId, title, userId, clock.instant());
+    }
+
+    /**
+     * @param capturedAt
+     *            when the work that creates the sheet began (a discussion's start);
+     *            a GDPR erasure of the user since then refuses the sheet
+     */
+    public Result<EvidenceSheet> create(String ownerGroupId, String title, String userId, Instant capturedAt) {
         String clean = oneLine(title);
         if (clean.isBlank()) {
             return Result.refused(Status.INVALID, "A sheet needs a title.");
@@ -239,7 +261,19 @@ public class EvidenceService {
             sheet.setCreatedBy(userId);
             sheet.setCreatedAt(clock.instant());
             sheet.setUpdatedAt(sheet.getCreatedAt());
-            store.create(sheet);
+            if (erasureWriter == null) {
+                store.create(sheet);
+            } else if (!erasureWriter.create(sheet, capturedAt)) {
+                return Result.refused(Status.UNAVAILABLE,
+                        "The sheet was not kept: the data of this user is being erased, or that could not be checked.");
+            }
+            // Checked after the write: a permanent delete removes the group first and
+            // sweeps its sheets second, so a sheet the sweep missed sees the group gone
+            // here.
+            if (groupIsGone(ownerGroupId)) {
+                store.delete(sheet.getId());
+                return Result.refused(Status.NOT_FOUND, "This team no longer exists.");
+            }
             return Result.of(sheet, "Created evidence sheet \"" + clean + "\" (id " + sheet.getId() + ").");
         } catch (IResourceStore.ResourceStoreException e) {
             return unavailable(e);
@@ -624,6 +658,9 @@ public class EvidenceService {
                 return found;
             }
             EvidenceSheet sheet = found.value();
+            if (groupIsGone(sheet.getOwnerGroupId())) {
+                return notFound();
+            }
             Result<EvidenceSheet> refusal = change.apply(sheet);
             if (refusal != null) {
                 return refusal;
@@ -643,6 +680,22 @@ public class EvidenceService {
             }
         }
         return Result.refused(Status.CONFLICT, "The sheet is being changed concurrently; do not retry in this turn.");
+    }
+
+    /**
+     * Only a definite "no such group" counts: on any doubt the group is taken to
+     * exist, because the caller deletes on a yes.
+     */
+    private boolean groupIsGone(String groupId) {
+        try {
+            groupStore.getCurrentResourceId(groupId);
+            return false;
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return true;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not check whether group %s still exists: %s", LogSanitizer.sanitize(groupId), e.getMessage());
+            return false;
+        }
     }
 
     private record SourcesResult(List<Source> sources, String problem) {

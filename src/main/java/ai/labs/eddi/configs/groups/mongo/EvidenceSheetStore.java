@@ -262,13 +262,13 @@ public class EvidenceSheetStore implements IEvidenceSheetStore {
                     return deleted;
                 }
             }
-            LOGGER.warnf("Erasure stopped after %d passes; more evidence sheets may remain", MAX_ERASURE_PASSES);
         } catch (IResourceStore.ResourceStoreException e) {
             throw e;
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to delete evidence sheets for user: " + e.getMessage(), e);
         }
-        return deleted;
+        throw new IResourceStore.ResourceStoreException(
+                "Erasure incomplete: evidence sheets of the user remain after " + deleted + " deletion(s)");
     }
 
 }

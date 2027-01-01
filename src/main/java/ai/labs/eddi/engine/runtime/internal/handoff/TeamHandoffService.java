@@ -20,6 +20,7 @@ import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.HandoffOrigin;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.InboxItem;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.Intake;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.internal.groups.GroupSigningGuard;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.documents.library.QualifiedName;
@@ -629,6 +630,10 @@ public class TeamHandoffService {
      */
     private IntakeMode reviewedWhenUnverifiable(HandoffRequest request, AgentGroupConfiguration targetConfig, IntakeMode mode) {
         String writer = writingAgentOf(request);
+        if (writer == null && request.trigger() == WorkspaceHandoffs.Trigger.CORRECTION) {
+            // A person's correction quotes claim text an agent wrote and nobody signed.
+            writer = GroupSigningGuard.UNSIGNED_AUTHOR;
+        }
         if (mode != IntakeMode.AUTO || writer == null || recordsTrustAgentText.test(targetConfig, writer)) {
             return mode;
         }

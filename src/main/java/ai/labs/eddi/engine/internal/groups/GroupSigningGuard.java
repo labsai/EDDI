@@ -680,6 +680,13 @@ public class GroupSigningGuard {
     }
 
     /**
+     * For {@link #recordsTrustAgentText}: agent-written text that no agent vouches
+     * for, such as one quoted in a person's correction. A group with a verifying
+     * reader does not take it.
+     */
+    public static final String UNSIGNED_AUTHOR = "";
+
+    /**
      * Whether the records of the group configured as {@code config} take text the
      * engine recorded for agent {@code agentId} outside the transcript (a backlog
      * task it handed off) as that agent's: no reader of the group requires peer
@@ -696,7 +703,7 @@ public class GroupSigningGuard {
         if (!recordsVerify(guard, config)) {
             return true;
         }
-        return guard.signsVerifiably(agentId);
+        return !UNSIGNED_AUTHOR.equals(agentId) && guard.signsVerifiably(agentId);
     }
 
     /**

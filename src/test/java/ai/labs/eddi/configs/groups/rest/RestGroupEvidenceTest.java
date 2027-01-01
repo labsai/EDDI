@@ -27,6 +27,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class RestGroupEvidenceTest {
@@ -61,6 +62,21 @@ class RestGroupEvidenceTest {
         assertThrows(ForbiddenException.class, () -> rest.deleteSheet("owner", sheetId));
         assertThrows(ForbiddenException.class,
                 () -> rest.setClaimStatus("owner", sheetId, "c1", new ClaimStatusRequest("RETRACTED", null, null)));
+    }
+
+    @Test
+    void theListReadsOnlyTheGroupsOwnSheets() throws Exception {
+        var groupStore = mock(IAgentGroupStore.class);
+        var resourceId = mock(IResourceStore.IResourceId.class);
+        when(groupStore.getCurrentResourceId("owner")).thenReturn(resourceId);
+        var shared = new EvidenceService(store, groupStore, mock(TeamHandoffService.class), new SimpleMeterRegistry());
+        var response = new RestGroupEvidence(shared, groupStore, guard).listSheets("owner");
+
+        assertEquals(1, ((List<?>) response.getEntity()).size());
+        // only the existence check: the group's readFrom, and with it the sheets
+        // other teams share, is not looked up
+        verify(groupStore).getCurrentResourceId("owner");
+        verifyNoMoreInteractions(groupStore);
     }
 
     @Test

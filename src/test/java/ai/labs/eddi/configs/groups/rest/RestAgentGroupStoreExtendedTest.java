@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.groups.rest;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -66,24 +67,36 @@ class RestAgentGroupStoreExtendedTest {
         verify(evidence, never()).deleteByOwnerGroupId("group1");
 
         restStore.deleteGroup("group1", 1, true);
-        // Before the group, and again afterwards for one created in between.
-        verify(evidence, times(2)).deleteByOwnerGroupId("group1");
+        verify(evidence).deleteByOwnerGroupId("group1");
     }
 
     @Test
-    void aFailedEvidenceCleanupFailsTheDeleteAndKeepsTheGroupForARetry() throws Exception {
+    void aFailedEvidenceCleanupIsReportedAndTheSamePermanentDeleteRepeatsIt() throws Exception {
         var evidence = mock(IEvidenceSheetStore.class);
         restStore.evidenceSheetStore = evidence;
         when(groupStore.getCurrentResourceId("group1")).thenReturn(createResourceId("group1", 1));
         when(evidence.deleteByOwnerGroupId("group1")).thenThrow(new IResourceStore.ResourceStoreException("database down"));
 
         assertThrows(InternalServerErrorException.class, () -> restStore.deleteGroup("group1", 1, true));
-
-        verify(groupStore, never()).deleteAllPermanently("group1");
-
-        reset(evidence);
-        restStore.deleteGroup("group1", 1, true);
         verify(groupStore).deleteAllPermanently("group1");
+
+        // The group is gone now; the repeated request must still reach the sheets.
+        reset(evidence);
+        when(groupStore.getCurrentResourceId("group1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        assertEquals(200, restStore.deleteGroup("group1", 1, true).getStatus());
+        verify(evidence).deleteByOwnerGroupId("group1");
+    }
+
+    @Test
+    void aGroupDeletionThatFailsKeepsTheEvidenceSheets() throws Exception {
+        var evidence = mock(IEvidenceSheetStore.class);
+        restStore.evidenceSheetStore = evidence;
+        when(groupStore.getCurrentResourceId("group1")).thenReturn(createResourceId("group1", 1));
+        doThrow(new IllegalStateException("database down")).when(groupStore).deleteAllPermanently("group1");
+
+        assertThrows(IllegalStateException.class, () -> restStore.deleteGroup("group1", 1, true));
+
+        verify(evidence, never()).deleteByOwnerGroupId(any());
     }
 
     @Test

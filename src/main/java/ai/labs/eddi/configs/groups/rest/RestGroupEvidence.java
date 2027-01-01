@@ -50,8 +50,8 @@ public class RestGroupEvidence implements IRestGroupEvidence {
     @Override
     public Response listSheets(String groupId) {
         return guarded(groupId, AccessLevel.VIEW, () -> {
-            var result = service.list(groupId);
-            return result.ok() ? Response.ok(result.value().own()).build() : problem(result.status(), result.message());
+            var result = service.listOwned(groupId);
+            return result.ok() ? Response.ok(result.value()).build() : problem(result.status(), result.message());
         });
     }
 
