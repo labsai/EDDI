@@ -1,6 +1,14 @@
 # Production hardening component
 # Applies: PDB, NetworkPolicy, and tighter resource limits
 #
+# ⚠️  THE API IS OPEN. Nothing in this component turns authentication on: the base sets
+# QUARKUS_OIDC_TENANT_ENABLED "false" and the three *_ALLOW_UNAUTHENTICATED flags
+# "true", so every pod that can open a connection to EDDI on port 7070 is an
+# administrator (the base's NetworkPolicy limits that to the `eddi` namespace, and
+# only on a CNI that enforces policies). Before anything but an evaluation, add
+# the ../auth component next to this one, or your own OIDC settings.
+# docs/kubernetes.md, "Authentication (Keycloak)".
+#
 # ⚠️  This is a kustomize COMPONENT, not a standalone overlay. `kubectl apply -k`
 # on this directory does not work by design. Reference it from a kustomization
 # that already includes the base:

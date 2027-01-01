@@ -145,7 +145,7 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 gh attestation verify SHA256SUMS --repo labsai/EDDI
 ```
 
-`install.sh` and `install.ps1` check the files they download against that `SHA256SUMS`, and verify its bundle against the same identity when cosign is installed.
+`install.sh` and `install.ps1` check the files they download against that `SHA256SUMS`, and verify its bundle against the same identity when cosign is installed. They and `eddi update` then also verify the signature of the image they are about to run; see [Installer Downloads](security.md#installer-downloads).
 
 ---
 

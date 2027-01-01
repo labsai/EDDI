@@ -108,6 +108,10 @@ services:
   # EDDI_I_UNDERSTAND_PUBLIC=true (the GCP provisioner's --i-understand-public
   # does). Documented in docs/docker.md, "Publishing EDDI on the network".
   #
+  # With authentication on it also looks at MongoDB's root password: while that is
+  # still the public default it prints a [SECURITY] warning, and refuses a
+  # non-loopback EDDI_BIND - the rule keycloak-guard applies to admin/admin.
+  #
   # Runs on the mongo image, which this stack pulls anyway, so the guard costs
   # no extra image and works offline and with docker-compose.local.yml. `$$` is
   # compose's escape: these are shell variables, read from the environment the
@@ -119,8 +123,29 @@ services:
       - "EDDI_BIND=${EDDI_BIND:-127.0.0.1}"
       - "EDDI_SECURITY_ALLOW_UNAUTHENTICATED=${EDDI_SECURITY_ALLOW_UNAUTHENTICATED:-true}"
       - "EDDI_I_UNDERSTAND_PUBLIC=${EDDI_I_UNDERSTAND_PUBLIC:-false}"
+      - "MONGO_ROOT_PASSWORD=${MONGO_INITDB_ROOT_PASSWORD:-changeme}"
     command:
       - |
+        # Sign-in is on, but MongoDB still has its public default root login, which opens
+        # the same data without one. Only docker-compose.yml sets MONGO_ROOT_PASSWORD.
+        if [ "$$MONGO_ROOT_PASSWORD" = "changeme" ]; then
+          case "$$(printf '%s' "$$EDDI_SECURITY_ALLOW_UNAUTHENTICATED" | tr '[:upper:]' '[:lower:]')" in
+            false|0|no|off)
+              echo "" >&2
+              echo "[SECURITY] Sign-in is on, but MongoDB still has the public default root password" >&2
+              echo "  (changeme). Every account and program on this machine can read and change all" >&2
+              echo "  conversations, memories and agents through it, without signing in." >&2
+              echo "  Put a generated one in .env and start the stack again; mongodb-app-user" >&2
+              echo "  then changes it in an existing database too:" >&2
+              echo "    MONGO_INITDB_ROOT_PASSWORD=<generated, e.g. openssl rand -hex 24>" >&2
+              case "$$EDDI_BIND" in
+                ""|127.0.0.1|localhost|::1|"[::1]") ;;
+                *)
+                  echo "  Refusing to start EDDI on EDDI_BIND=$$EDDI_BIND until then." >&2
+                  exit 1 ;;
+              esac ;;
+          esac
+        fi
         case "$$EDDI_BIND" in
           ""|127.0.0.1|localhost|::1|"[::1]") exit 0 ;;
         esac
@@ -152,6 +177,9 @@ services:
     image: mongo:7.0.43
     restart: always
     environment:
+      # Read by mongod on an EMPTY volume only. `changeme` is the public default of the
+      # quick start on loopback; the installers generate a password. Set one in .env at
+      # any time: mongodb-app-user below changes it in an existing volume too.
       - "MONGO_INITDB_ROOT_USERNAME=${MONGO_INITDB_ROOT_USERNAME:-eddi}"
       - "MONGO_INITDB_ROOT_PASSWORD=${MONGO_INITDB_ROOT_PASSWORD:-changeme}"
     ports:
@@ -177,6 +205,15 @@ services:
   # readWrite + dbAdmin on `eddi`: EDDI creates collections and indexes, renames
   # collections during migrations, and uses collMod to un-hide an index, which
   # readWrite alone does not allow. No role on any other database.
+  #
+  # It first moves an existing volume off the public default root password: when the
+  # configured one is refused and `changeme` is still accepted, it sets the configured
+  # one (what keycloak-admin-rotate does for Keycloak). The new password is in .env
+  # BEFORE it is set here, so an interruption at any point leaves a database that
+  # accepts one of the two, and the next `up` finishes the job. It never guesses: a
+  # volume with a third password is left as it is, and the step fails with a hint.
+  # install.sh, install.ps1 and `eddi update` look for the name rotate_default_root in
+  # this file before they put a password into the .env of an existing install.
   mongodb-app-user:
     image: mongo:7.0.43
     depends_on:
@@ -194,9 +231,40 @@ services:
           echo "[SECURITY] MONGO_APP_PASSWORD is unset or equals the MongoDB root password: EDDI's credential" >&2
           echo "  then opens the root account too. Set a distinct one in .env (openssl rand -hex 24)." >&2
         fi
+        # Succeeds when MongoDB accepts $$1 / $$2 as a login. Credentials go through the
+        # environment everywhere here, so they never appear on the mongosh command line
+        # (/proc/<pid>/cmdline, ps).
+        root_login() {
+          LOGIN_USERNAME="$$1" LOGIN_PASSWORD="$$2" mongosh --quiet --host mongodb --eval '
+            const result = db.getSiblingDB("admin").auth(process.env.LOGIN_USERNAME, process.env.LOGIN_PASSWORD);
+            if (!result || !result.ok) { throw new Error("login refused"); }' >/dev/null 2>&1
+        }
+        # Sets the configured root password on account $$1, which still accepts the default.
+        rotate_default_root() {
+          LOGIN_USERNAME="$$1" mongosh --quiet --host mongodb --eval '
+            const admin = db.getSiblingDB("admin");
+            admin.auth(process.env.LOGIN_USERNAME, "changeme");
+            admin.changeUserPassword(process.env.LOGIN_USERNAME, process.env.MONGO_ROOT_PASSWORD);' >/dev/null || return 1
+          echo "[SECURITY] MongoDB account '$$1' still had the default password; it now uses MONGO_INITDB_ROOT_PASSWORD."
+        }
+        if [ "$$MONGO_ROOT_PASSWORD" != "changeme" ]; then
+          if ! root_login "$$MONGO_ROOT_USERNAME" "$$MONGO_ROOT_PASSWORD"; then
+            if root_login "$$MONGO_ROOT_USERNAME" changeme; then
+              rotate_default_root "$$MONGO_ROOT_USERNAME" || exit 1
+            else
+              echo "Could not log in to MongoDB as '$$MONGO_ROOT_USERNAME', neither with MONGO_INITDB_ROOT_PASSWORD" >&2
+              echo "  nor with the old default. A database volume keeps the password it was created with:" >&2
+              echo "  put that one back in .env (and MONGO_INITDB_ROOT_USERNAME, if you changed it)." >&2
+              echo "  Nothing was changed." >&2
+              exit 1
+            fi
+          fi
+          # A renamed root user leaves the original account behind, if one was ever created.
+          if [ "$$MONGO_ROOT_USERNAME" != "eddi" ] && root_login eddi changeme; then
+            rotate_default_root eddi || exit 1
+          fi
+        fi
         exec mongosh --quiet --host mongodb --eval '
-          // The root credentials are read here, from the environment, so they never
-          // appear on the mongosh command line (/proc/<pid>/cmdline, ps).
           db.getSiblingDB("admin").auth(process.env.MONGO_ROOT_USERNAME, process.env.MONGO_ROOT_PASSWORD);
           const user = process.env.MONGO_APP_USERNAME, pwd = process.env.MONGO_APP_PASSWORD;
           const roles = [{ role: "readWrite", db: "eddi" }, { role: "dbAdmin", db: "eddi" }];

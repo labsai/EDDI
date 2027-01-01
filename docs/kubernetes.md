@@ -291,6 +291,9 @@ kubectl apply -k k8s/examples/mongodb-full/
 # PostgreSQL + Production hardening (PDB, NetworkPolicy, resource limits,
 # SSRF protection). No database password is shipped: create postgres-secrets with
 # the command in k8s/overlays/postgres/postgres-secret.yaml.example first.
+# This example leaves the API open: authentication stays off, so every pod that can
+# reach EDDI is an administrator. Add the auth component (see "Authentication
+# (Keycloak)") or your own OIDC settings before you use it for anything but a trial.
 kubectl apply -k k8s/examples/postgres-ha/
 # EDDI reads eddi-config only at container start. A re-apply that changes its SSRF
 # setting but not the pod template (the component was already in use) leaves the
@@ -872,6 +875,12 @@ replicas, three NATS nodes):
 ```bash
 kubectl apply -k k8s/examples/postgres-ha/
 ```
+
+> ⚠️ **This example leaves the API open.** Neither it nor the `production` component turns
+> authentication on, so every pod that can reach EDDI is an administrator. Uncomment
+> `../../overlays/auth` in its `kustomization.yaml` (see
+> [Authentication (Keycloak)](#authentication-keycloak)) or set your own OIDC provider
+> before you use it for anything but a trial.
 
 The cluster part is the `k8s/overlays/nats` component; list it **after**
 `../../overlays/production`, whose replicas patch it overrides. NATS clients and

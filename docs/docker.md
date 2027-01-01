@@ -52,6 +52,14 @@ all count. `install.sh` performs the same check before it pulls images.
 `docker-compose.auth.yml` tells the guard that authentication is on, so it
 layers onto either base stack.
 
+With authentication on, the guard of `docker-compose.yml` also looks at MongoDB's
+root password. While that is still the public default `changeme`, any local account
+can read and change the whole database on `127.0.0.1:27017` without signing in. On a
+loopback `EDDI_BIND` it prints a `[SECURITY]` warning
+(`docker compose logs bind-guard`); on any other address it refuses to start EDDI.
+Set `MONGO_INITDB_ROOT_PASSWORD` in `.env` and start the stack again; see
+[MongoDB root password](security.md#mongodb-root-password).
+
 `ComposeStackTest` keeps the copies identical and renders every combination
 the installers assemble and the documentation prints with
 `docker compose config` (where Docker is installed; otherwise it checks that
@@ -125,7 +133,12 @@ docker compose up
 docker compose -f docker-compose.postgres-only.yml up
 
 # With Keycloak authentication. No realm account ships a password (see the
-# header of docker-compose.auth.yml, or let install.sh --with-auth set one)
+# header of docker-compose.auth.yml, or let install.sh --with-auth set one).
+# Give MongoDB's root user a password too, or the database stays open to every
+# local account behind the sign-in.
+(umask 077 && touch .env) && chmod 600 .env && {
+  grep -q '^MONGO_INITDB_ROOT_PASSWORD=.' .env || printf '\nMONGO_INITDB_ROOT_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env
+}
 docker compose -f docker-compose.yml -f docker-compose.auth.yml up
 
 # With Prometheus + Grafana monitoring
@@ -146,13 +159,14 @@ docker compose -f docker-compose.yml -f docker-compose.auth.yml \
 
 # A cluster: three EDDI replicas behind a round-robin load balancer, a
 # three-node NATS JetStream cluster and MongoDB — a whole stack, run on its own.
-# Its three secrets are generated ONCE into .env, for the same reason as above:
+# Its four secrets are generated ONCE into .env, for the same reason as above:
 # the MongoDB volume keeps its first password, and the vault's contents can only
 # be decrypted with the master key they were encrypted under.
-# -hex, not -base64: MONGO_PASSWORD goes into the MongoDB connection string as
-# written, and base64's `/` and `+` change the meaning of a URI.
+# -hex, not -base64: MONGO_PASSWORD goes into the MongoDB connection string and
+# NATS_ROUTE_PASSWORD into the NATS route URLs as written, and base64's `/` and `+`
+# change the meaning of a URI.
 (umask 077 && touch .env) && chmod 600 .env &&
-  for key in EDDI_VAULT_MASTER_KEY MONGO_PASSWORD NATS_PASSWORD; do
+  for key in EDDI_VAULT_MASTER_KEY MONGO_PASSWORD NATS_PASSWORD NATS_ROUTE_PASSWORD; do
     grep -q "^${key}=" .env || printf '\n%s=%s\n' "$key" "$(openssl rand -hex 24)" >> .env
   done
 docker compose -f docker-compose.cluster.yml up -d
@@ -231,10 +245,11 @@ docker run --name eddi \
 | `EDDI_DATASTORE_TYPE`      | `mongodb`                                     | `mongodb` or exactly `postgres` (other spellings such as `Postgres` or `postgresql` selected MongoDB in earlier releases and now stop EDDI at startup, as does anything else). `docker-compose.postgres-only.yml` defaults it to `postgres`; set there to a MongoDB type, EDDI refuses to start (the `postgres` profile and a MongoDB type conflict) |
 | `EDDI_VAULT_MASTER_KEY`    | *(empty)*                                     | Enables the [secrets vault](secrets-vault.md). Without it EDDI starts, but the vault is disabled, and the audit ledger is unsigned unless the independent `EDDI_AUDIT_HMAC_KEY` (`eddi.audit.hmac-key`) is set. Production refuses a weak key (under 16 characters, fewer than 6 distinct characters, or a known default/placeholder) unless `EDDI_VAULT_ALLOW_WEAK_MASTER_KEY=true` |
 | `POSTGRES_PASSWORD`        | *(required)*                                  | `docker-compose.postgres-only.yml` only: the database password for both PostgreSQL and EDDI. No default — the file used to ship `eddi`/`eddi`. The postgres image reads it at first init only, so keep it stable; `install.sh --db=postgres` generates one into `.env` |
-| `MONGO_INITDB_ROOT_USERNAME` / `MONGO_INITDB_ROOT_PASSWORD` | `eddi` / `changeme` | MongoDB's root user, created on first init. Only `mongod` and the one-shot `mongodb-app-user` service see it; EDDI does not connect with it |
+| `MONGO_INITDB_ROOT_USERNAME` / `MONGO_INITDB_ROOT_PASSWORD` | `eddi` / `changeme` | MongoDB's root user, created on first init. Only `mongod`, the one-shot `mongodb-app-user` service and the `bind-guard` check see it; EDDI does not connect with it. `changeme` is public: the installers generate a password, and setting one by hand later changes the default in an existing volume on the next `up`. See [MongoDB root password](security.md#mongodb-root-password) |
 | `MONGO_APP_USERNAME`       | `eddi_app`                                    | EDDI's own MongoDB user: `readWrite` + `dbAdmin` on `eddi`, nothing else. `mongodb-app-user` creates it, or resets its password, on every `up` — including on a volume from before it existed, so no manual migration is needed |
 | `MONGO_APP_PASSWORD`       | the root password                             | Password of that user. Set a distinct one (`openssl rand -hex 24`): left unset, EDDI's credential is still the root password under another name. URL-safe characters only — it is placed into the connection string unencoded. See [Upgrading from 6.5](upgrading-from-6.5.md#mongodb-least-privilege-user) |
 | `MONGO_PASSWORD`           | *(required)*                                  | `docker-compose.cluster.yml` only: the MongoDB root password, required like `NATS_PASSWORD` (it used to default to `changeme`). Read by the mongo image at first init only. The replicas connect as `MONGO_APP_USERNAME` / `MONGO_APP_PASSWORD` (falling back to this password), never as root |
+| `NATS_PASSWORD` / `NATS_ROUTE_PASSWORD` | *(required)*                     | `docker-compose.cluster.yml` only: the login of EDDI at the NATS cluster, and of the three NATS servers among themselves. `NATS_ROUTE_PASSWORD` is part of a URL, so generate it with `openssl rand -hex 24`. Nothing stores either, so they can change on any restart of the whole stack |
 | `EDDI_BIND`                | `127.0.0.1`                                   | Host interface EDDI is published on. Anything but loopback is refused while `EDDI_SECURITY_ALLOW_UNAUTHENTICATED` is `true` — see [Publishing EDDI on the network](#publishing-eddi-on-the-network) |
 | `EDDI_I_UNDERSTAND_PUBLIC` | `false`                                       | Acknowledges a deliberately unauthenticated, non-loopback `EDDI_BIND`; lifts the refusal above |
 

@@ -40,11 +40,16 @@ data:
       name: eddi
       port: 6222
       # Routes authenticate on their own: client authorization does not cover
-      # them. The outgoing routes, with these credentials, are passed as --routes
-      # (see nats-statefulset.yaml).
+      # them.
       authorization {
         user: route
         password: $NATS_ROUTE_PASSWORD
         timeout: 2
       }
+      # The outgoing routes, with these credentials (see nats-statefulset.yaml).
+      routes: [
+        $NATS_ROUTE_0,
+        $NATS_ROUTE_1,
+        $NATS_ROUTE_2
+      ]
     }

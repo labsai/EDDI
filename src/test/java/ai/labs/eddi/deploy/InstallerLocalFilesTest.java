@@ -82,6 +82,7 @@ class InstallerLocalFilesTest {
                 COMPOSE_BASE_URL=https://example.invalid
                 EDDI_BRANCH=9.8.7
                 load_release_checksums() { echo LIST; }
+                ensure_mongo_root_password() { :; }
                 verify_download() { echo "VERIFIED $1"; }
                 curl() { echo DOWNLOAD; }
                 install() { exit 0; }
@@ -98,6 +99,7 @@ class InstallerLocalFilesTest {
                 $Local = $false; $WithAuth = $false; $WithMonitoring = $false
                 $ComposeBaseUrl = 'https://example.invalid'; $EddiBranch = '9.8.7'; $env:EDDI_LOCAL_FILES = 'true'
                 function Initialize-ReleaseChecksums { Write-Host 'LIST' }
+                function Resolve-MongoRootCredential { }
                 function Save-VerifiedDownload { param($Uri, $RelativePath, $Target) Write-Host 'DOWNLOAD'; Write-Host "VERIFIED $RelativePath" }
                 function Initialize-SensitiveFile($p) { throw 'STOP' }
                 function Set-Content { throw 'STOP' }
@@ -122,7 +124,8 @@ class InstallerLocalFilesTest {
     @DisplayName("without the network, EDDI_LOCAL_FILES=true starts the images already on the machine; otherwise a failed pull stops")
     void localImagesWhenThePullFails() throws Exception {
         Path dir = sandbox("local-files-images");
-        var sh = InstallerScripts.runBash(dir, InstallerScripts.shFunctions("start_eddi") + """
+        var sh = InstallerScripts.runBash(dir, InstallerScripts.shFunctions("pull_images", "start_eddi") + """
+                IMAGE_PIN=""
                 section() { :; }
                 compose_cmd() { echo "COMPOSE $1" >&2; [[ "$1" != pull ]]; }
                 LOCAL_IMAGE=false
