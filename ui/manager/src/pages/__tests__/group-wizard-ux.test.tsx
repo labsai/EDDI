@@ -106,8 +106,7 @@ describe("GroupWizardPage — API keys and providers", () => {
     const user = userEvent.setup();
     await reachMembersWithTemplate(user);
 
-    const card = screen.getByTestId("member-card-0");
-    const provider = within(card).getByRole("combobox", { name: "LLM Provider" });
+    const provider = screen.getByTestId("gw-provider-0");
     const values = within(provider)
       .getAllByRole("option")
       .map((o) => (o as HTMLOptionElement).value);
@@ -153,7 +152,7 @@ describe("GroupWizardPage — endpoints", () => {
     const user = userEvent.setup();
     await reachMembersWithTemplate(user);
     const expected = LLM_PROVIDERS.map((p) => p.id).filter((id) => id !== "gemini-vertex").sort();
-    const card = within(screen.getByTestId("member-card-0")).getByRole("combobox", { name: "LLM Provider" });
+    const card = screen.getByTestId("gw-provider-0");
     expect(optionValues(card).sort()).toEqual(expected);
     expect(optionValues(screen.getByTestId("gw-bulk-provider")).sort()).toEqual(expected);
   });
@@ -182,14 +181,15 @@ describe("GroupWizardPage — endpoints", () => {
     expect(screen.getByTestId("gw-bulk-apply")).toBeDisabled();
 
     const card = screen.getByTestId("member-card-0");
-    await user.selectOptions(within(card).getByRole("combobox", { name: "LLM Provider" }), "openai-compatible");
+    await user.selectOptions(screen.getByTestId("gw-provider-0"), "openai-compatible");
     const blockers = screen.getByTestId("group-wizard-blockers");
     expect(blockers).toHaveTextContent(/Marketing Expert: .*has no default model/);
     expect(within(card).getByTestId("gw-create-agent-0")).toBeDisabled();
-    await user.type(within(card).getByRole("textbox", { name: /^Model/ }), "granite");
+    expect(screen.getByTestId("gw-model-0")).toHaveAttribute("aria-required", "true");
+    await user.type(screen.getByTestId("gw-model-0"), "granite");
     expect(blockers).toHaveTextContent(/Marketing Expert: .*enter your server's base URL/);
 
-    await user.type(within(screen.getByTestId("gw-bulk-defaults")).getByRole("textbox", { name: /^Model/ }), "granite");
+    await user.type(screen.getByTestId("gw-bulk-model"), "granite");
     await user.type(screen.getByTestId("gw-bulk-baseurl"), "http://vllm:8000/v1");
     await user.type(screen.getByTestId("gw-bulk-apikey-input"), "vllm-key");
     await user.click(screen.getByTestId("gw-bulk-apply"));
@@ -263,8 +263,8 @@ describe("GroupWizardPage — endpoints", () => {
     await reachMembersWithTemplate(user);
     await user.selectOptions(screen.getByTestId("gw-bulk-provider"), "azure-openai");
     const box = screen.getByTestId("gw-bulk-defaults");
-    const order = [...box.querySelectorAll("select, input")].map((el) => el.getAttribute("data-testid") ?? "model");
-    expect(order).toEqual(["gw-bulk-provider", "gw-bulk-baseurl", "model", "gw-bulk-apikey-input"]);
+    const order = [...box.querySelectorAll("select, input")].map((el) => el.getAttribute("data-testid"));
+    expect(order).toEqual(["gw-bulk-provider", "gw-bulk-baseurl", "gw-bulk-model", "gw-bulk-apikey-input"]);
     expect(within(box).getByLabelText(/azure endpoint/i)).toBe(screen.getByTestId("gw-bulk-baseurl"));
   });
 
@@ -291,16 +291,14 @@ describe("GroupWizardPage — endpoints", () => {
     expect(screen.queryByTestId("gw-bulk-baseurl")).toBeNull();
     expect(screen.getByTestId("gw-bulk-apikey-input")).toHaveValue("");
 
-    const card = screen.getByTestId("member-card-0");
     expect(screen.getByTestId("gw-member-0-baseurl")).toHaveValue("https://proxy.example/v1");
-    await user.selectOptions(within(card).getByRole("combobox", { name: "LLM Provider" }), "openai");
+    await user.selectOptions(screen.getByTestId("gw-provider-0"), "openai");
     expect(screen.queryByTestId("gw-member-0-baseurl")).toBeNull();
     expect(screen.getByTestId("gw-apikey-0-input")).toHaveValue("");
 
     const moderator = screen.getByTestId("gw-moderator-baseurl");
     expect(moderator).toHaveValue("https://proxy.example/v1");
-    const providers = screen.getAllByRole("combobox", { name: "LLM Provider" });
-    await user.selectOptions(providers[providers.length - 1]!, "openai");
+    await user.selectOptions(screen.getByTestId("gw-moderator-provider"), "openai");
     expect(screen.queryByTestId("gw-moderator-baseurl")).toBeNull();
     expect(screen.getByTestId("gw-moderator-apikey-input")).toHaveValue("");
   });

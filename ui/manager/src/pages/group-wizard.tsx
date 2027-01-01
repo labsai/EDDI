@@ -1940,6 +1940,8 @@ function BulkLlmDefaults({
             value={model}
             onChange={(e) => setModel(e.target.value)}
             placeholder={`e.g. ${exampleModel(provider)}`}
+            data-testid="gw-bulk-model"
+            aria-required={provider === SELF_HOSTED_PROVIDER_ID || undefined}
             className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
@@ -2273,6 +2275,7 @@ function MemberCard({
                       </label>
                       <div className="relative">
                         <ProviderSelect
+                          testId={`gw-provider-${index}`}
                           value={member.provider}
                           onChange={(provider) => {
                             // Clear the key too: a key typed for one vendor must never be
@@ -2301,6 +2304,8 @@ function MemberCard({
                       </label>
                       <input
                         id={`${id}-model`}
+                        data-testid={`gw-model-${index}`}
+                        aria-required={provider === SELF_HOSTED_PROVIDER_ID || undefined}
                         value={member.model}
                         onChange={(e) => onUpdate({ model: e.target.value })}
                         className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
@@ -2531,6 +2536,7 @@ function ModeratorCard({
           <div className={cn("grid gap-2", teamEndpointKind(provider) === "required" ? "grid-cols-1" : "grid-cols-2")}>
             <div className="relative">
               <ProviderSelect
+                testId="gw-moderator-provider"
                 value={moderator.provider}
                 onChange={(provider) => {
                   // Same as the member slot: the key belongs to the previous vendor.
@@ -2545,6 +2551,8 @@ function ModeratorCard({
             {teamEndpointKind(provider) === "required" && endpoint}
             <input
               id={`${id}-model`}
+              data-testid="gw-moderator-model"
+              aria-required={provider === SELF_HOSTED_PROVIDER_ID || undefined}
               value={moderator.model}
               onChange={(e) => onChange({ model: e.target.value })}
               aria-label={t("groupWizard.model")}

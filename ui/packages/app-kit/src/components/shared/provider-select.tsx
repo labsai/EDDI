@@ -171,7 +171,7 @@ export function ProviderRegionSelect({
         data-testid={testId}
       >
         {inherit && (
-          <option value="inherit">
+          <option value="inherit" data-testid={`${testId}-inherit`}>
             {t("Workforce.wizard.useDefault", "Team default ({{value}})", {
               value: inheritedRegion ? regionName(inheritedRegion.id) : inherit.baseUrl,
             })}

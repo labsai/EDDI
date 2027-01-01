@@ -195,7 +195,9 @@ describe("Workforce wizard — the team step says what the backend will refuse",
 
     await user.click(next());
     const create = await screen.findByTestId("workforce-wizard-create");
-    expect(screen.getAllByText(/granite · http:\/\/vllm:8000\/v1/)).toHaveLength(2);
+    const rows = screen.getAllByTestId(/^review-member-/);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toHaveTextContent("granite · http://vllm:8000/v1");
     await user.click(create);
 
     await waitFor(() => expect(bodies).toHaveLength(2));

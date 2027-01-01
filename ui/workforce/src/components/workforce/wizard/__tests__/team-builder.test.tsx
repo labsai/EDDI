@@ -213,7 +213,8 @@ describe("TeamBuilder — endpoints and keys", () => {
   it("flags the shared block for a missing self-hosted model and URL", async () => {
     const { user } = setup([slot({})]);
     await user.selectOptions(provider("defaults"), "openai-compatible");
-    expect(screen.getByLabelText(/^Model/, { selector: "#model-defaults" })).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByTestId("model-defaults")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByTestId("model-defaults")).toHaveAttribute("aria-required", "true");
     expect(screen.getByTestId("defaults-baseurl")).toHaveAttribute("aria-invalid", "true");
     // The key is optional: offered, never flagged.
     expect(screen.getByTestId("apikey-defaults")).not.toHaveAttribute("data-invalid");
@@ -251,13 +252,13 @@ describe("TeamBuilder — endpoints and keys", () => {
 
   it("clears a member's key and URL when its own provider changes", async () => {
     const { user, onMembers } = setup([slot({ apiKey: "sk-own", baseUrl: "https://proxy.example" })]);
-    await user.click(screen.getByRole("button", { name: /expand|collapse/i }));
+    await user.click(screen.getByTestId("member-toggle-m1"));
     await user.selectOptions(provider("m1"), "openai");
     expect(onMembers).toHaveBeenLastCalledWith([expect.objectContaining({ apiKey: "", baseUrl: "" })]);
   });
 
   const open = (user: ReturnType<typeof userEvent.setup>) =>
-    user.click(screen.getByRole("button", { name: /^(expand|collapse)$/i }));
+    user.click(screen.getByTestId("member-toggle-m1"));
 
   it("shows no endpoint fields to a member following the team, only that it uses it", async () => {
     const { user } = setup([slot({})], { provider: "qwen", apiKey: "sk-team", baseUrl: CN });
@@ -291,6 +292,7 @@ describe("TeamBuilder — endpoints and keys", () => {
     const { user } = setup([slot({ provider: "openai" })], { provider: "qwen", apiKey: "sk-team", baseUrl: CN });
     const card = screen.getByTestId("member-card-m1");
     expect(screen.getByTestId("member-error-m1")).toHaveTextContent(/needs an API key of its own/);
+    expect(screen.getByTestId("apikey-m1-picker-input")).toHaveAttribute("aria-describedby", "member-error-m1");
     expect(screen.getByTestId("apikey-defaults")).not.toHaveAttribute("data-invalid");
     expect(within(card).queryByPlaceholderText(/team default/i)).toBeNull();
 

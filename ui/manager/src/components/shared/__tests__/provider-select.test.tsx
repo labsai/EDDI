@@ -118,7 +118,7 @@ describe("ProviderRegionSelect with a team default to inherit", () => {
     );
     const select = screen.getByTestId("r");
     expect(select).toHaveValue("inherit");
-    expect(within(select).getByRole("option", { name: "Team default (China mainland)" })).toBeInTheDocument();
+    expect(screen.getByTestId("r-inherit")).toHaveTextContent("China mainland");
 
     await user.selectOptions(select, "intl");
     expect(onBaseUrlChange).toHaveBeenLastCalledWith(INTL);

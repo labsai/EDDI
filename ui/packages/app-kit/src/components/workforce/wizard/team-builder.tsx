@@ -96,6 +96,7 @@ function LlmFields({
   // provider, and no key for another endpoint.
   const sameProvider = !!inherit && effectiveProvider === inherit.provider;
   const sharedKey = !!inherit?.apiKey && sharesDefaultEndpoint(value, inherit);
+  const modelRequired = effectiveProvider === SELF_HOSTED_PROVIDER_ID && !(sameProvider && inherit?.model);
   const exampleModel =
     effectiveProvider === SELF_HOSTED_PROVIDER_ID
       ? SELF_HOSTED_EXAMPLES.model
@@ -153,7 +154,7 @@ function LlmFields({
       <div>
         <label htmlFor={`model-${idPrefix}`} className={labelClass}>
           {t("Workforce.wizard.model", "Model")}
-          {effectiveProvider === SELF_HOSTED_PROVIDER_ID && !(sameProvider && inherit?.model) && (
+          {modelRequired && (
             <span className="text-destructive"> *</span>
           )}
         </label>
@@ -169,6 +170,8 @@ function LlmFields({
                 })
               : t("llmProviders.modelExample", "e.g. {{model}}", { model: exampleModel })
           }
+          data-testid={`model-${idPrefix}`}
+          aria-required={modelRequired || undefined}
           aria-invalid={modelInvalid || undefined}
           aria-describedby={
             modelError ? `model-${idPrefix}-error` : modelInvalid ? describedBy : undefined
@@ -202,7 +205,7 @@ function LlmFields({
             id={`apikey-${idPrefix}`}
             aria-invalid={keyInvalid || undefined}
             aria-describedby={
-              keyInvalid && keyError ? `apikey-${idPrefix}-error` : undefined
+              keyInvalid ? (keyError ? `apikey-${idPrefix}-error` : describedBy) : undefined
             }
             placeholder={
               sharedKey
@@ -357,6 +360,7 @@ function MemberCard({
           )}
           <button
             type="button"
+            data-testid={`member-toggle-${member.id}`}
             onClick={() => setExpanded((p) => !p)}
             aria-expanded={open}
             // Cannot be collapsed while it holds a flagged field.
