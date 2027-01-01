@@ -11,6 +11,8 @@ import { WatchStatusPanel } from "@/components/channels/watch-status";
 import { WatchItemsPanel } from "@/components/channels/watch-items";
 import { WatchScheduleFields } from "@/components/channels/watch-schedule";
 import type { WatchSettings } from "@/lib/watch-channel";
+import { formatWatchTime } from "@/lib/watch-format";
+import i18n from "@/i18n/config";
 
 function Editor({ initial, onChange }: { initial: WatchSettings; onChange: (next: WatchSettings) => void }) {
   const [watch, setWatch] = useState(initial);
@@ -303,6 +305,26 @@ describe("watch answers with omitted null fields", () => {
   });
 });
 
+describe("watch item history", () => {
+  it("keeps naming a selected source that was removed meanwhile", async () => {
+    server.use(http.get("*/channelstore/channels/:id/watch/items", () => HttpResponse.json({ items: [] })));
+    function Removable() {
+      const [sources, setSources] = useState([{ id: "council", label: "City council" }]);
+      return (
+        <>
+          <button onClick={() => setSources([])}>remove</button>
+          <WatchItemsPanel integrationId="ch-watch" sources={sources} canEdit />
+        </>
+      );
+    }
+    renderWithProviders(<Removable />);
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByTestId("watch-items-source"), "council");
+    await user.click(screen.getByText("remove"));
+    expect(screen.getByTestId("watch-items-source")).toHaveValue("council");
+  });
+});
+
 describe("watch schedule", () => {
   it("previews a saved cron without a time zone in the zone the status names", async () => {
     server.use(
@@ -313,8 +335,17 @@ describe("watch schedule", () => {
         }),
       ),
     );
-    renderWithProviders(<WatchScheduleFields watch={{ ...oneSource, cron: "0 8 * * *" }} onChange={() => {}} zonelessId="ch-watch" />);
-    expect(await screen.findByTestId("watch-cron-next")).toBeInTheDocument();
+    // Only the date: waiting for the answer needs the real timers.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-29T00:00:00Z"));
+      renderWithProviders(<WatchScheduleFields watch={{ ...oneSource, cron: "0 8 * * *" }} onChange={() => {}} zonelessId="ch-watch" />);
+      const next = await screen.findByTestId("watch-cron-next");
+      // 08:00 in Vienna is 07:00 UTC in winter.
+      for (const day of ["29", "30", "31"]) expect(next.textContent).toContain(formatWatchTime(`2026-12-${day}T07:00:00Z`, i18n.language));
+    } finally {
+      vi.useRealTimers();
+    }
     expect(screen.getByTestId("watch-time-zone")).toHaveValue("");
     expect(screen.queryByTestId("watch-cron-default-zone")).not.toBeInTheDocument();
   });

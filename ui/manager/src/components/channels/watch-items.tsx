@@ -74,6 +74,8 @@ export function WatchItemsPanel({
           <select id={`${uid}-source`} data-testid="watch-items-source" className={selectClass} value={sourceId} onChange={(e) => setSourceId(e.target.value)}>
             <option value="">{t("sourceWatch.allSources", "All sources")}</option>
             {sources.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+            {/* A source removed while it is selected still filters the list. */}
+            {sourceId && !sources.some((s) => s.id === sourceId) && <option value={sourceId}>{sourceId}</option>}
           </select>
         </div>
         <div className="space-y-1">
