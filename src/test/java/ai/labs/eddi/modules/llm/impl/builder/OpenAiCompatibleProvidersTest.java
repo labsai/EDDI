@@ -29,11 +29,11 @@ class OpenAiCompatibleProvidersTest {
     class ShippedCatalog {
 
         @Test
-        @DisplayName("loads the eight named providers")
+        @DisplayName("loads the nine named providers")
         void loads() {
             Set<String> ids = new HashSet<>();
             OpenAiCompatibleProviders.all().forEach(p -> ids.add(p.id()));
-            assertEquals(Set.of("xai", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "openrouter", "groq"), ids);
+            assertEquals(Set.of("xai", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "openrouter", "trustedrouter", "groq"), ids);
         }
 
         @Test

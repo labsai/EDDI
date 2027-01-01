@@ -286,6 +286,57 @@ class OpenAiCompatibleLanguageModelBuilderTest {
         }
 
         @Test
+        @DisplayName("TrustedRouter gets the app name as X-Title, which appTitle or customHeaders replace")
+        void trustedRouterHeader() {
+            assertEquals("{\"X-Title\":\"EDDI\"}", merged(builderFor("trustedrouter"), withKey()).get("customHeaders"));
+
+            setUp();
+            Map<String, String> named = withKey();
+            named.put("appTitle", "Helpdesk");
+            assertEquals("{\"X-Title\":\"Helpdesk\"}", merged(builderFor("trustedrouter"), named).get("customHeaders"));
+
+            setUp();
+            Map<String, String> withHeaders = withKey();
+            withHeaders.put("customHeaders", "{\"X-Title\":\"Mine\"}");
+            assertEquals("{\"X-Title\":\"Mine\"}", merged(builderFor("trustedrouter"), withHeaders).get("customHeaders"));
+
+            setUp();
+            Map<String, String> otherCase = withKey();
+            otherCase.put("customHeaders", "{\"x-title\":\"Mine\"}");
+            assertEquals("{\"X-Title\":\"Mine\"}", merged(builderFor("trustedrouter"), otherCase).get("customHeaders"));
+        }
+
+        @Test
+        @DisplayName("a lower-case x-title in customHeaders is the only app name TrustedRouter is sent")
+        void trustedRouterHeaderOnTheRequest() {
+            Map<String, String> in = new HashMap<>(Map.of("apiKey", "k", "customHeaders", "{\"x-title\":\"Mine\"}"));
+            Map<String, String> out = merged(builderFor("trustedrouter"), in);
+            RecordingHttpClient http = new RecordingHttpClient();
+            ChatModel model = new OpenAILanguageModelBuilder().build(out, Map.of(), http);
+            assertThrows(RuntimeException.class, () -> model.chat("hi"));
+
+            List<String> titles = http.request().headers().entrySet().stream()
+                    .filter(header -> header.getKey().equalsIgnoreCase("X-Title"))
+                    .flatMap(header -> header.getValue().stream()).toList();
+            assertEquals(List.of("Mine"), titles);
+        }
+
+        @Test
+        @DisplayName("TrustedRouter takes the effort as reasoning_effort and none of OpenRouter's routing fields")
+        void trustedRouterBody() {
+            Map<String, String> in = withKey();
+            in.put("topK", "40");
+            in.put("minP", "0.1");
+            in.put("repetitionPenalty", "1.1");
+            in.put("reasoningEffort", "high");
+            in.put("providerOrder", "anthropic");
+            in.put("plugins", "[{\"id\":\"web\"}]");
+            Map<String, String> out = merged(builderFor("trustedrouter"), in);
+            assertEquals(Map.of("top_k", 40, "min_p", 0.1, "repetition_penalty", 1.1), custom.getValue());
+            assertEquals("high", out.get("reasoningEffort"));
+        }
+
+        @Test
         @DisplayName("without attribution keys the user's customHeaders are left as written")
         void noHeaders() {
             Map<String, String> in = withKey();

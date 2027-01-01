@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.booleanOrNull;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.doubleValue;
@@ -137,7 +138,9 @@ public class OpenAiCompatibleLanguageModelBuilder implements ILanguageModelBuild
     Prepared prepare(Map<String, String> parameters) {
         Map<String, String> merged = merged(parameters);
         Map<String, Object> body = deepCopy(provider.customParameters());
-        Map<String, String> headers = new LinkedHashMap<>();
+        // Header names have no case: a user's "x-title" replaces the preset's
+        // "X-Title" instead of travelling next to it.
+        Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
 
         for (ModelParameterCatalog.Param param : catalog.params(provider.id())) {
             if (param.body()) {

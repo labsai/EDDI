@@ -56,7 +56,7 @@ public class McpSetupTools {
     public String setupAgent(@ToolArg(description = "Agent name (required)") String agentName,
                              @ToolArg(description = "System prompt / role for the LLM (required). "
                                      + "Describes the agent's personality and purpose.") String systemPrompt,
-                             @ToolArg(description = "LLM provider type: 'anthropic' (default), 'openai', 'gemini', 'gemini-vertex', 'huggingface', 'ollama', 'jlama', 'mistral', 'azure-openai', 'bedrock', 'oracle-genai', 'openai-compatible' (a self-hosted vLLM / llama-server / TGI / LiteLLM endpoint: model and baseUrl required, apiKey optional), or a named OpenAI-compatible provider: 'xai', 'deepseek', 'moonshot' (Kimi), 'qwen', 'zhipu' (Z.ai GLM), 'minimax', 'openrouter' or 'groq'",
+                             @ToolArg(description = "LLM provider type: 'anthropic' (default), 'openai', 'gemini', 'gemini-vertex', 'huggingface', 'ollama', 'jlama', 'mistral', 'azure-openai', 'bedrock', 'oracle-genai', 'openai-compatible' (a self-hosted vLLM / llama-server / TGI / LiteLLM endpoint: model and baseUrl required, apiKey optional), or a named OpenAI-compatible provider: 'xai', 'deepseek', 'moonshot' (Kimi), 'qwen', 'zhipu' (Z.ai GLM), 'minimax', 'openrouter', 'trustedrouter' or 'groq'",
                                       required = false, defaultValue = "anthropic") String provider,
                              @ToolArg(description = "Model name (optional; default: 'claude-sonnet-4-6' for anthropic, named OpenAI-compatible providers use their own default model; required for 'openai-compatible', which has none), e.g. 'gpt-5.4', 'gemini-3.1-pro-preview', 'deepseek-flash', 'llama3.2:1b' (ollama)",
                                       required = false) String model,
@@ -123,7 +123,7 @@ public class McpSetupTools {
                                  @ToolArg(description = "System prompt for the LLM (required). "
                                          + "Include instructions on how to use the API.") String systemPrompt,
                                  @ToolArg(description = "OpenAPI 3.x spec as JSON/YAML string or a URL (required)") String openApiSpec,
-                                 @ToolArg(description = "LLM provider (default: 'anthropic'): 'anthropic', 'openai', 'gemini', 'mistral', 'azure-openai', 'bedrock', 'oracle-genai', 'openai-compatible' (self-hosted; model and llmBaseUrl required), 'xai', 'deepseek', 'moonshot', 'qwen', 'zhipu', 'minimax', 'openrouter', 'groq', etc.",
+                                 @ToolArg(description = "LLM provider (default: 'anthropic'): 'anthropic', 'openai', 'gemini', 'mistral', 'azure-openai', 'bedrock', 'oracle-genai', 'openai-compatible' (self-hosted; model and llmBaseUrl required), 'xai', 'deepseek', 'moonshot', 'qwen', 'zhipu', 'minimax', 'openrouter', 'trustedrouter', 'groq', etc.",
                                           required = false, defaultValue = "anthropic") String provider,
                                  @ToolArg(description = "Model name (optional; default: 'claude-sonnet-4-6' for anthropic, named OpenAI-compatible providers use their own default model; required for 'openai-compatible')",
                                           required = false) String model,

@@ -116,7 +116,7 @@ deployer.
 | **Oracle GenAI** | Your OCI region | Partially | Via Oracle Cloud Agreement |
 | **Hugging Face** | Varies by model host | Partially | [huggingface.co/terms](https://huggingface.co/terms-of-service) |
 | **Vertex AI** | Your Google Cloud region | Partially | Via Google Cloud terms |
-| **xAI, DeepSeek, Moonshot, Qwen, Z.ai, MiniMax, OpenRouter, Groq** (OpenAI-compatible) | Provider-operated; several are hosted outside the EU/US, including in China (check each provider) | ❌ No | Check each provider's own terms |
+| **xAI, DeepSeek, Moonshot, Qwen, Z.ai, MiniMax, OpenRouter, TrustedRouter, Groq** (OpenAI-compatible) | Provider-operated; several are hosted outside the EU/US, including in China (check each provider) | ❌ No | Check each provider's own terms |
 
 ### Deployer Responsibilities for LLM Data Transfers
 

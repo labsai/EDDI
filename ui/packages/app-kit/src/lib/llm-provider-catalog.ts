@@ -1,6 +1,6 @@
 /**
  * Named OpenAI-compatible providers (xAI, DeepSeek, Kimi, Qwen, GLM, MiniMax,
- * OpenRouter, Groq).
+ * OpenRouter, TrustedRouter, Groq).
  *
  * A static mirror of the backend catalog,
  * `src/main/resources/llm/openai-compatible-providers.json`, which is the single
@@ -143,6 +143,27 @@ export const COMPATIBLE_PROVIDERS: readonly CompatibleProvider[] = [
     ],
     apiKeyUrl: "https://openrouter.ai/keys",
     keyPlaceholder: "sk-or-...",
+  },
+  {
+    id: "trustedrouter",
+    name: "TrustedRouter",
+    defaultBaseUrl: "https://api.trustedrouter.com/v1",
+    regions: [],
+    defaultModel: "trustedrouter/auto",
+    suggestions: [
+      "trustedrouter/auto",
+      "anthropic/claude-fable-5.2",
+      "anthropic/claude-opus-5.6",
+      "anthropic/claude-sonnet-5.6",
+      "openai/gpt-6.3-astra",
+      "openai/gpt-6.2-sol",
+      "google/gemini-4-neon",
+      "google/gemini-3.8-flash",
+      "deepseek/deepseek-v4-pro",
+      "x-ai/grok-4.7",
+    ],
+    apiKeyUrl: "https://trustedrouter.com/console/api-keys?utm_source=eddi",
+    keyPlaceholder: "sk-tr-...",
   },
   {
     id: "groq",

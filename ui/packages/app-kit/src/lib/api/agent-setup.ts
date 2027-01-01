@@ -152,6 +152,7 @@ export const LLM_PROVIDERS = [
   { id: "zhipu", name: "Z.ai GLM (Zhipu)", defaultModel: "glm-5.3", needsKey: true, group: "compatible" },
   { id: "minimax", name: "MiniMax", defaultModel: "MiniMax-M3", needsKey: true, group: "compatible" },
   { id: "openrouter", name: "OpenRouter", defaultModel: "openrouter/auto", needsKey: true, group: "compatible" },
+  { id: "trustedrouter", name: "TrustedRouter", defaultModel: "trustedrouter/auto", needsKey: true, group: "compatible" },
   { id: "groq", name: "Groq", defaultModel: "openai/gpt-oss-120b", needsKey: true, group: "compatible" },
   { id: "gemini-vertex", name: "Google Vertex AI", defaultModel: "gemini-3.8-flash", needsKey: false, group: "cloud" },
   { id: "azure-openai", name: "Azure OpenAI", defaultModel: "gpt-5.4", needsKey: true, group: "cloud" },

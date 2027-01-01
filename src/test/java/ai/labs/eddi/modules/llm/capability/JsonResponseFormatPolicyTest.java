@@ -50,7 +50,7 @@ class JsonResponseFormatPolicyTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"minimax", "openrouter"})
+        @ValueSource(strings = {"minimax", "openrouter", "trustedrouter"})
         @DisplayName("compatible providers without a JSON mode never get one")
         void compatibleProvidersWithoutJson(String provider) {
             assertFalse(JsonResponseFormatPolicy.supportsRequestLevelJson(provider));

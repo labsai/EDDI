@@ -79,8 +79,8 @@ import static ai.labs.eddi.modules.llm.bootstrap.LlmModule.LLM_TYPE_OPENAI;
  * <td>yes</td>
  * <td><strong>no</strong></td>
  * <td>named OpenAI-compatible providers; read from
- * {@code llm/openai-compatible-providers.json}. minimax and openrouter are
- * <strong>no</strong>/<strong>no</strong></td>
+ * {@code llm/openai-compatible-providers.json}. minimax, openrouter and
+ * trustedrouter are <strong>no</strong>/<strong>no</strong></td>
  * </tr>
  * <tr>
  * <td>openai-compatible</td>

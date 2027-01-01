@@ -3409,6 +3409,58 @@
         }
       ]
     },
+    "trustedrouter": {
+      "displayName": "TrustedRouter",
+      "inherits": "openai",
+      "params": [
+        {
+          "key": "topK",
+          "type": "int",
+          "group": "sampling",
+          "label": "Top K",
+          "description": "Only consider this many of the most likely next words, on models that support it.",
+          "min": 0,
+          "wire": "top_k",
+          "body": true,
+          "source": "https://trustedrouter.com/docs?utm_source=eddi#model-capabilities"
+        },
+        {
+          "key": "minP",
+          "type": "double",
+          "group": "sampling",
+          "label": "Min P",
+          "description": "Drop words whose probability is below this share of the most likely word's, on models that support it.",
+          "min": 0,
+          "max": 1,
+          "wire": "min_p",
+          "body": true,
+          "source": "https://trustedrouter.com/docs?utm_source=eddi#model-capabilities"
+        },
+        {
+          "key": "repetitionPenalty",
+          "type": "double",
+          "group": "sampling",
+          "label": "Repetition penalty",
+          "description": "Values above 1 discourage repetition, on models that support it.",
+          "min": 0,
+          "max": 2,
+          "default": 1,
+          "wire": "repetition_penalty",
+          "body": true,
+          "source": "https://trustedrouter.com/docs?utm_source=eddi#model-capabilities"
+        },
+        {
+          "key": "appTitle",
+          "type": "string",
+          "group": "advanced",
+          "label": "App name",
+          "description": "Name sent as the X-Title header so TrustedRouter can attribute usage to your app.",
+          "default": "EDDI",
+          "header": "X-Title",
+          "source": "https://trustedrouter.com/docs?utm_source=eddi"
+        }
+      ]
+    },
     "groq": {
       "displayName": "Groq",
       "inherits": "openai",
