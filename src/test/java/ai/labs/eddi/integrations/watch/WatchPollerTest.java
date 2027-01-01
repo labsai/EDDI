@@ -59,6 +59,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
+import java.util.Comparator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -119,7 +121,18 @@ class WatchPollerTest {
 
     private final MutableClock clock = new MutableClock();
     private final CrashingStateStore stateStore = new CrashingStateStore();
-    private final InMemoryWatchItemLedger ledger = new InMemoryWatchItemLedger();
+    /** Fails the next redelivery, like a store that drops one write. */
+    private boolean dropNextRedelivery;
+    private final InMemoryWatchItemLedger ledger = new InMemoryWatchItemLedger() {
+        @Override
+        public synchronized boolean redeliver(String integrationId, String sourceId, String itemKey, Instant now) {
+            if (dropNextRedelivery) {
+                dropNextRedelivery = false;
+                throw new IllegalStateException("write failed");
+            }
+            return super.redeliver(integrationId, sourceId, itemKey, now);
+        }
+    };
     private final FeedFetcher fetcher = mock(FeedFetcher.class);
     private final EventDispatcher dispatcher = mock(EventDispatcher.class);
     private final ChannelTargetRouter router = mock(ChannelTargetRouter.class);
@@ -945,6 +958,26 @@ class WatchPollerTest {
         callback.turn.callback().onSkipped("conv", null);
 
         assertEquals(0, stateStore.readUsage(ID).orElseThrow().deliveries());
+    }
+
+    @Test
+    @DisplayName("an item that cannot be queued again does not strand the others of its turn")
+    void oneFailedRequeue() throws Exception {
+        var callback = new TurnHolder();
+        when(dispatcher.startAgentTurn(any())).thenAnswer(a -> {
+            callback.turn = a.getArgument(0);
+            return new Outcome("conv", null, null, null);
+        });
+        baselined();
+        feed(item("a"), item("b"));
+        poll();
+        dropNextRedelivery = true;
+
+        callback.turn.callback().onSkipped("conv", null);
+
+        // The one that failed stays delivered; the other is queued again.
+        assertEquals(List.of(State.DELIVERED, State.PENDING),
+                Stream.of(row("a").state(), row("b").state()).sorted(Comparator.comparing(State::name)).toList());
     }
 
     @Test

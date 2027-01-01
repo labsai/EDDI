@@ -8005,7 +8005,7 @@
     "maxWaitingItems": "Höchstzahl wartender Einträge",
     "maxItemsFirstRun": "Beim ersten Lauf zugestellte neueste Einträge",
     "acceptedTitle": "Das Team nimmt diese Überwachung an",
-    "acceptUnknown": "Ob das Team diese Quellenüberwachung annimmt, konnte nicht geprüft werden",
+    "acceptUnknown": "Ob das Team diese Überwachung annimmt, konnte nicht geprüft werden",
     "accepted": "Angenommen",
     "notAccepted": "Nicht angenommen"
   }

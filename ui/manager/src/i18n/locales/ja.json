@@ -8005,7 +8005,7 @@
     "maxWaitingItems": "待機できる項目の上限",
     "maxItemsFirstRun": "初回実行で配信する最新項目数",
     "acceptedTitle": "チームはこの監視を受け付けています",
-    "acceptUnknown": "チームがこのウォッチを受け入れるか確認できませんでした",
+    "acceptUnknown": "チームがこの監視を受け入れるか確認できませんでした",
     "accepted": "受付済み",
     "notAccepted": "未受付"
   }

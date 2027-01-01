@@ -57,8 +57,9 @@ final class FeedDates {
             if (iso.matches()) {
                 int hour = iso.group(4) == null ? 0 : Integer.parseInt(iso.group(4));
                 int minute = iso.group(5) == null ? 0 : Integer.parseInt(iso.group(5));
-                return instant(Integer.parseInt(iso.group(1)), Integer.parseInt(iso.group(2)), Integer.parseInt(iso.group(3)),
-                        hour, minute, iso.group(6), iso.group(8)).plusNanos(nanos(iso.group(7)));
+                Instant second = instant(Integer.parseInt(iso.group(1)), Integer.parseInt(iso.group(2)), Integer.parseInt(iso.group(3)),
+                        hour, minute, iso.group(6), iso.group(8));
+                return second == null ? null : second.plusNanos(nanos(iso.group(7)));
             }
             Matcher rfc = RFC_822.matcher(text);
             if (rfc.matches()) {

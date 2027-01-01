@@ -11,7 +11,7 @@ The first engine feature of [`planning/source-watch-and-newsroom-plan.md`](../..
   Instead of an interval a watch can be polled at fixed times (`watch.cron`, `watch.timeZone`), which makes a `CRON` schedule; the back-off under a cron starts from at most 15 minutes, so a daily watch retries a failed source at its next time.
   The daily cost budget also counts group discussions and work that goes on after an approval: each started conversation is remembered with the cost counted so far (`watch_costs`), and the difference to EDDI's own figure is booked to the day it is noticed on.
   Alert rules have a new source, `WATCH`, for reached limits, failing and stopped sources, given-up items and dropped items, once per watch (and source) and day, with no feed text.
-  **Poll now** does not push the next poll out: a watch is polled again one interval later. Other heartbeats keep the documented rule that a manual fire consumes the next one.
+  **Poll now** does not push the next poll out: an interval watch is polled again one interval later, a cron watch at its next time. Other heartbeats keep the documented rule that a manual fire consumes the next one.
 - **Shared parts.** `EventDispatcher` now starts turns and discussions for webhooks and watches. `HandoffResult` has a `reference`, and handoffs accept the source `watch:<integrationId>`.
 - **Manager and Platform Operator.** The Manager configures watches and team backlog targets, and shows watch status, item history, watch alert rules and feed-origin badges. The operator reads a watch's status and explains the settings.
 

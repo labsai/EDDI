@@ -140,5 +140,7 @@ class WatchSettingsTest {
     void aPercentEncodedCredentialNameIsRefusedToo() {
         assertFalse(errorsFor("https://example.org/feed?api%5Fkey=secret").isEmpty());
         assertFalse(errorsFor("https://example.org/feed?%74oken=secret").isEmpty());
+        // A malformed escape is a validation message, not an exception.
+        assertFalse(errorsFor("https://example.org/feed?a%zz=1").isEmpty());
     }
 }

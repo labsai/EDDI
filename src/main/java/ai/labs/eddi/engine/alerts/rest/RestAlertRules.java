@@ -183,11 +183,12 @@ public class RestAlertRules implements IRestAlertRules {
     }
 
     private static boolean dropsReportedWatches(AlertRule before, AlertRule after) {
+        if (before.source() != after.source()) {
+            // Also the alerts of another source held before the rule became this one.
+            return true;
+        }
         if (before.source() != AlertSource.WATCH) {
             return false;
-        }
-        if (after.source() != AlertSource.WATCH) {
-            return true;
         }
         List<String> now = watchIds(after);
         // No ids means every watch.
