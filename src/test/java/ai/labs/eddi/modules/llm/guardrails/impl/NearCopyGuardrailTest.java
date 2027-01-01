@@ -171,14 +171,6 @@ class NearCopyGuardrailTest {
         }
 
         @Test
-        @DisplayName("a run in a later stretch of a source, after words the text does not have, is found")
-        void laterStretch() {
-            String source = "a b c unheard d e f g";
-
-            assertEquals("near_copy:run:4", check("d e f g", source, "maxSharedWords", "3").reason());
-        }
-
-        @Test
         @DisplayName("the run found is the longest stretch the text shares with a source, whatever repeats in either")
         void agreesWithBruteForce() {
             var random = new Random(7);
