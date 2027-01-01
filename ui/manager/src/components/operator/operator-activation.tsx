@@ -12,6 +12,7 @@ import { ProviderRegionSelect, ProviderSelect } from "@eddi/app-kit/components/s
 import {
   MODEL_SUGGESTIONS,
   acceptsOptionalApiKey,
+  AZURE_EXAMPLE_BASE_URL,
   isBaseUrlRequired,
   isProvisionableBySetup,
   provisionableProviderOr,
@@ -390,13 +391,23 @@ export function OperatorActivation({
                         "setupWizard.baseUrlHintSelfHosted",
                         "Required — your server's OpenAI API URL, usually ending in /v1. http:// is fine inside your network.",
                       )
-                    : t("setupWizard.baseUrlHintLocal", "Required — the URL where your local model server is running")
+                    : provider === "azure-openai"
+                      ? t("llmProviders.baseUrl.hintAzure", "Your Azure OpenAI resource endpoint, e.g. {{example}}.", {
+                          example: AZURE_EXAMPLE_BASE_URL,
+                        })
+                      : t("setupWizard.baseUrlHintLocal", "Required — the URL where your local model server is running")
                 }
               >
                 <input
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder={provider === SELF_HOSTED_PROVIDER_ID ? SELF_HOSTED_EXAMPLES.baseUrl : "http://localhost:11434"}
+                  placeholder={
+                    provider === SELF_HOSTED_PROVIDER_ID
+                      ? SELF_HOSTED_EXAMPLES.baseUrl
+                      : provider === "azure-openai"
+                        ? AZURE_EXAMPLE_BASE_URL
+                        : "http://localhost:11434"
+                  }
                   className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                   id="operator-base-url"
                   aria-describedby="operator-base-url-hint"

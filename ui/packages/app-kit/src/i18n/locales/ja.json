@@ -1165,7 +1165,6 @@
       "llmDefaultsDesc": "ここで作成するすべてのメンバーが使います。下で個別に指定した場合を除きます。",
       "llmDefaultsKeyRequired": "ここにキーを追加すると、個別指定のない全メンバーに適用されます。",
       "model": "モデル",
-      "modelPlaceholder": "例: claude-sonnet-5-5",
       "nameRequired": "このメンバーに名前を付けてください。",
       "personality": "個性と専門分野",
       "personalityHint": "必須 — システムプロンプトとしてエージェントに送信されます。",
@@ -1185,7 +1184,8 @@
       "useExisting": "既存のエージェントを使用",
       "useStarterPrompt": "スタータープロンプトを挿入",
       "yourAdvisors": "メンバー",
-      "createNeedsAdmin": "新しいエージェントの作成には管理者が必要です。既存のエージェントを使ってください。"
+      "createNeedsAdmin": "新しいエージェントの作成には管理者が必要です。既存のエージェントを使ってください。",
+      "ownApiKeyRequired": "{{provider}} にはここで専用の API キーが必要です。このメンバーはチーム既定のプロバイダーとエンドポイントを使用していません。"
     }
   },
   "connections": {
@@ -1252,7 +1252,25 @@
       "us": "米国",
       "custom": "カスタム URL(下で設定)"
     },
-    "select": "プロバイダーを選択"
+    "select": "プロバイダーを選択",
+    "baseUrl": {
+      "label": "ベースURL",
+      "hintInherited": "チームの既定値を使う場合は空欄にします。",
+      "hintSelfHosted": "サーバーの OpenAI API の URL（通常は /v1 で終わります）。ネットワーク内では http:// でも構いません。",
+      "hintAzure": "Azure OpenAI リソースのエンドポイント（例: {{example}}）。",
+      "hintOllama": "サーバーに設定された Ollama の URL を使う場合は空欄にします。",
+      "hintOptional": "プロキシ、プライベートデプロイ、または別のリージョンを使う場合にのみ必要です。",
+      "required": "{{provider}}: サーバーのベースURLを入力してください。",
+      "invalid": "http:// または https:// で始まる有効な URL を入力してください。",
+      "azureLabel": "Azure エンドポイント",
+      "useCustom": "カスタムエンドポイントを使用",
+      "removeCustom": "カスタムエンドポイントを削除",
+      "usesTeam": "チーム既定のエンドポイントを使用します。",
+      "requiredAzure": "{{provider}}: リソースのエンドポイントを入力してください。"
+    },
+    "optional": "任意",
+    "modelRequired": "{{provider}} には既定のモデルがありません。サーバーが提供するモデル ID を入力してください。",
+    "modelExample": "例: {{model}}"
   },
   "agentVersioning": {
     "compatibleLabel": "前のバージョンと互換 — 進行中の会話がこのバージョンに切り替わる場合があります",

@@ -1173,7 +1173,6 @@
       "llmDefaultsDesc": "Lo usan todos los miembros creados aquí salvo que definan el suyo más abajo.",
       "llmDefaultsKeyRequired": "Añade aquí una clave para todos los miembros que no definan la suya.",
       "model": "Modelo",
-      "modelPlaceholder": "p. ej., claude-sonnet-5-5",
       "nameRequired": "Ponle un nombre a este miembro.",
       "personality": "Personalidad y especialidad",
       "personalityHint": "Obligatorio: se envía al agente como prompt de sistema.",
@@ -1193,7 +1192,8 @@
       "useExisting": "Usar un agente existente",
       "useStarterPrompt": "Insertar un prompt inicial",
       "yourAdvisors": "Miembros",
-      "createNeedsAdmin": "Crear un agente nuevo requiere un administrador. Usa un agente existente."
+      "createNeedsAdmin": "Crear un agente nuevo requiere un administrador. Usa un agente existente.",
+      "ownApiKeyRequired": "{{provider}} necesita aquí su propia clave de API: este miembro no usa el proveedor y el punto de conexión predeterminados del equipo."
     }
   },
   "connections": {
@@ -1260,7 +1260,25 @@
       "us": "Estados Unidos",
       "custom": "URL personalizada (definida abajo)"
     },
-    "select": "Selecciona un proveedor"
+    "select": "Selecciona un proveedor",
+    "baseUrl": {
+      "label": "URL base",
+      "hintInherited": "Déjelo en blanco para usar el valor predeterminado del equipo.",
+      "hintSelfHosted": "La URL de la API de OpenAI de su servidor, que suele terminar en /v1. http:// es válido dentro de su red.",
+      "hintAzure": "El punto de conexión de su recurso de Azure OpenAI, p. ej. {{example}}.",
+      "hintOllama": "Déjelo en blanco para usar la URL de Ollama configurada en el servidor.",
+      "hintOptional": "Solo se necesita para un proxy, un despliegue privado u otra región.",
+      "required": "{{provider}}: introduzca la URL base de su servidor.",
+      "invalid": "Introduzca una URL válida con http:// o https://.",
+      "azureLabel": "Punto de conexión de Azure",
+      "useCustom": "Usar un punto de conexión personalizado",
+      "removeCustom": "Quitar el punto de conexión personalizado",
+      "usesTeam": "Usa el punto de conexión predeterminado del equipo.",
+      "requiredAzure": "{{provider}}: introduzca el punto de conexión de su recurso."
+    },
+    "optional": "opcional",
+    "modelRequired": "{{provider}} no tiene un modelo predeterminado. Introduzca el ID del modelo que sirve su servidor.",
+    "modelExample": "p. ej. {{model}}"
   },
   "agentVersioning": {
     "compatibleLabel": "Compatible con la versión anterior — las conversaciones en curso pueden cambiar a ella",

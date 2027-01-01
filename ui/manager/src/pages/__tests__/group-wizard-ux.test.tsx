@@ -5,6 +5,7 @@ import { http, HttpResponse } from "msw";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { GroupWizardPage } from "@/pages/group-wizard";
+import { LLM_PROVIDERS } from "@eddi/app-kit/lib/api/agent-setup";
 
 type User = ReturnType<typeof userEvent.setup>;
 
@@ -116,6 +117,192 @@ describe("GroupWizardPage — API keys and providers", () => {
       .getAllByRole("option")
       .map((o) => (o as HTMLOptionElement).value);
     expect(bulkValues).not.toContain("gemini-vertex");
+  });
+});
+
+describe("GroupWizardPage — endpoints", () => {
+  /** Captures the setup request bodies and lets the group be saved. */
+  function captureSetups() {
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post("*/administration/agents/setup", async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        bodies.push(body);
+        return HttpResponse.json({ agentId: `agent-${bodies.length}`, agentName: body.name, deployed: true });
+      }),
+      http.post("*/groupstore/groups", () =>
+        new HttpResponse(null, { status: 201, headers: { Location: "/groupstore/groups/g?version=1" } }),
+      ),
+    );
+    return bodies;
+  }
+
+  async function createTeam(user: User, bodies: unknown[]) {
+    await user.click(screen.getByTestId("group-wizard-next"));
+    await user.click(await screen.findByTestId("group-wizard-create"));
+    await waitFor(() => expect(bodies).toHaveLength(6), { timeout: 15000 });
+  }
+
+  const optionValues = (select: HTMLElement) =>
+    within(select)
+      .getAllByRole("option")
+      .map((o) => (o as HTMLOptionElement).value)
+      .filter(Boolean);
+
+  it("offers every provider except Vertex AI", async () => {
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    const expected = LLM_PROVIDERS.map((p) => p.id).filter((id) => id !== "gemini-vertex").sort();
+    const card = within(screen.getByTestId("member-card-0")).getByRole("combobox", { name: "LLM Provider" });
+    expect(optionValues(card).sort()).toEqual(expected);
+    expect(optionValues(screen.getByTestId("gw-bulk-provider")).sort()).toEqual(expected);
+  });
+
+  it("blocks Azure until it has a URL, then sends it", async () => {
+    const bodies = captureSetups();
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    await user.selectOptions(screen.getByTestId("gw-bulk-provider"), "azure-openai");
+    await user.type(screen.getByTestId("gw-bulk-apikey-input"), "azure-key");
+    expect(screen.getByTestId("gw-bulk-apply")).toBeDisabled();
+
+    await user.type(screen.getByTestId("gw-bulk-baseurl"), " https://r.openai.azure.com ");
+    await user.click(screen.getByTestId("gw-bulk-apply"));
+    await createTeam(user, bodies);
+    for (const body of bodies) {
+      expect(body).toMatchObject({ provider: "azure-openai", baseUrl: "https://r.openai.azure.com", apiKey: "azure-key" });
+    }
+  });
+
+  it("blocks a self-hosted member without model or URL, and sends the optional key", async () => {
+    const bodies = captureSetups();
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    await user.selectOptions(screen.getByTestId("gw-bulk-provider"), "openai-compatible");
+    expect(screen.getByTestId("gw-bulk-apply")).toBeDisabled();
+
+    const card = screen.getByTestId("member-card-0");
+    await user.selectOptions(within(card).getByRole("combobox", { name: "LLM Provider" }), "openai-compatible");
+    const blockers = screen.getByTestId("group-wizard-blockers");
+    expect(blockers).toHaveTextContent(/Marketing Expert: .*has no default model/);
+    expect(within(card).getByTestId("gw-create-agent-0")).toBeDisabled();
+    await user.type(within(card).getByRole("textbox", { name: /^Model/ }), "granite");
+    expect(blockers).toHaveTextContent(/Marketing Expert: .*enter your server's base URL/);
+
+    await user.type(within(screen.getByTestId("gw-bulk-defaults")).getByRole("textbox", { name: /^Model/ }), "granite");
+    await user.type(screen.getByTestId("gw-bulk-baseurl"), "http://vllm:8000/v1");
+    await user.type(screen.getByTestId("gw-bulk-apikey-input"), "vllm-key");
+    await user.click(screen.getByTestId("gw-bulk-apply"));
+    await createTeam(user, bodies);
+    for (const body of bodies) {
+      expect(body).toMatchObject({ baseUrl: "http://vllm:8000/v1", model: "granite", apiKey: "vllm-key" });
+    }
+  });
+
+  it.each([
+    ["anthropic", { input: false, button: true, region: false, key: true }],
+    ["openai", { input: false, button: true, region: false, key: true }],
+    ["deepseek", { input: false, button: true, region: false, key: true }],
+    ["qwen", { input: false, button: true, region: true, key: true }],
+    ["xai", { input: false, button: true, region: true, key: true }],
+    ["azure-openai", { input: true, button: false, region: false, key: true }],
+    ["openai-compatible", { input: true, button: false, region: false, key: true }],
+    ["ollama", { input: true, button: false, region: false, key: false }],
+    ["jlama", { input: false, button: false, region: false, key: false }],
+    ["bedrock", { input: false, button: false, region: false, key: false }],
+    ["oracle-genai", { input: false, button: false, region: false, key: false }],
+    ["huggingface", { input: false, button: false, region: false, key: true }],
+  ])("shows only what makes sense for %s", async (provider, shows) => {
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    await user.selectOptions(screen.getByTestId("gw-bulk-provider"), provider);
+    expect(screen.queryByTestId("gw-bulk-baseurl") !== null).toBe(shows.input);
+    expect(screen.queryByTestId("gw-bulk-custom") !== null).toBe(shows.button);
+    expect(screen.queryByTestId("gw-bulk-region") !== null).toBe(shows.region);
+    expect(screen.queryByTestId("gw-bulk-apikey-input") !== null).toBe(shows.key);
+    // Nothing is flagged as wrong before anything was typed.
+    expect(within(screen.getByTestId("gw-bulk-defaults")).queryByRole("alert")).toBeNull();
+  });
+
+  it("reveals a custom endpoint with focus, and removing it clears the value", async () => {
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    const button = screen.getByTestId("gw-bulk-custom");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+
+    button.focus();
+    await user.keyboard("{Enter}");
+    const input = screen.getByTestId("gw-bulk-baseurl");
+    expect(input).toHaveFocus();
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(button.getAttribute("aria-controls")).toBe("gw-bulk-baseurl-panel");
+
+    await user.type(input, "https://proxy.example/v1");
+    await user.clear(input);
+    expect(screen.getByTestId("gw-bulk-baseurl")).toBeInTheDocument();
+
+    await user.type(input, "https://proxy.example/v1");
+    await user.click(button);
+    expect(screen.queryByTestId("gw-bulk-baseurl")).toBeNull();
+    await user.click(button);
+    expect(screen.getByTestId("gw-bulk-baseurl")).toHaveValue("");
+  });
+
+  it("keeps the chosen region when the custom endpoint is opened and closed again", async () => {
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    await user.selectOptions(screen.getByTestId("gw-bulk-provider"), "qwen");
+    await user.selectOptions(screen.getByTestId("gw-bulk-region"), "cn");
+    await user.click(screen.getByTestId("gw-bulk-custom"));
+    await user.click(screen.getByTestId("gw-bulk-custom"));
+    expect(screen.getByTestId("gw-bulk-region")).toHaveValue("cn");
+  });
+
+  it("puts a required URL directly after the provider, before model and key", async () => {
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    await user.selectOptions(screen.getByTestId("gw-bulk-provider"), "azure-openai");
+    const box = screen.getByTestId("gw-bulk-defaults");
+    const order = [...box.querySelectorAll("select, input")].map((el) => el.getAttribute("data-testid") ?? "model");
+    expect(order).toEqual(["gw-bulk-provider", "gw-bulk-baseurl", "model", "gw-bulk-apikey-input"]);
+    expect(within(box).getByLabelText(/azure endpoint/i)).toBe(screen.getByTestId("gw-bulk-baseurl"));
+  });
+
+  it("sends the chosen region's URL", async () => {
+    const bodies = captureSetups();
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    await user.selectOptions(screen.getByTestId("gw-bulk-provider"), "qwen");
+    await user.selectOptions(screen.getByTestId("gw-bulk-region"), "cn");
+    await applyBulkKey(user);
+    await createTeam(user, bodies);
+    expect(bodies[0]).toMatchObject({ baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" });
+  });
+
+  it("clears key and URL on a provider switch, in the bulk box, a card and the moderator", async () => {
+    const user = userEvent.setup();
+    await reachMembersWithTemplate(user);
+    await user.type(screen.getByTestId("gw-bulk-apikey-input"), "sk-one");
+    await user.click(screen.getByTestId("gw-bulk-custom"));
+    await user.type(screen.getByTestId("gw-bulk-baseurl"), "https://proxy.example/v1");
+    await user.click(screen.getByTestId("gw-bulk-apply"));
+
+    await user.selectOptions(screen.getByTestId("gw-bulk-provider"), "openai");
+    expect(screen.queryByTestId("gw-bulk-baseurl")).toBeNull();
+    expect(screen.getByTestId("gw-bulk-apikey-input")).toHaveValue("");
+
+    const card = screen.getByTestId("member-card-0");
+    expect(screen.getByTestId("gw-member-0-baseurl")).toHaveValue("https://proxy.example/v1");
+    await user.selectOptions(within(card).getByRole("combobox", { name: "LLM Provider" }), "openai");
+    expect(screen.queryByTestId("gw-member-0-baseurl")).toBeNull();
+    expect(screen.getByTestId("gw-apikey-0-input")).toHaveValue("");
+
+    const moderator = screen.getByTestId("gw-moderator-baseurl");
+    expect(moderator).toHaveValue("https://proxy.example/v1");
+    const providers = screen.getAllByRole("combobox", { name: "LLM Provider" });
+    await user.selectOptions(providers[providers.length - 1]!, "openai");
+    expect(screen.queryByTestId("gw-moderator-baseurl")).toBeNull();
+    expect(screen.getByTestId("gw-moderator-apikey-input")).toHaveValue("");
   });
 });
 

@@ -176,6 +176,34 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     expect(screen.getAllByText(/ollama \(local\) · llama3\.3:70b/i)).toHaveLength(2);
   });
 
+  it("sends the shared base URL and optional key to the setup request", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post("*/administration/agents/setup", async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ message: "stop here" }, { status: 500 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWizard();
+    await fillNamesOnly(user);
+    await fillPrompts(user);
+    await user.selectOptions(document.getElementById("provider-defaults") as HTMLSelectElement, "openai-compatible");
+    await user.type(document.getElementById("model-defaults") as HTMLInputElement, "granite");
+    await user.type(screen.getByTestId("defaults-baseurl"), "http://vllm:8000/v1");
+    await setDefaultKey(user, "vllm-key");
+
+    await user.click(next());
+    const create = await screen.findByTestId("workforce-wizard-create");
+    expect(screen.getAllByText(/granite · http:\/\/vllm:8000\/v1/)).toHaveLength(2);
+    await user.click(create);
+
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    for (const body of bodies) {
+      expect(body).toMatchObject({ baseUrl: "http://vllm:8000/v1", model: "granite", apiKey: "vllm-key" });
+    }
+  });
+
   it("keeps a held-open card open once its flag clears, so typing is not interrupted", async () => {
     const user = userEvent.setup();
     renderWizard();

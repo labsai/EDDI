@@ -295,6 +295,7 @@ function ReviewLaunch({
                     <span className="mt-1 block truncate text-xs text-muted-foreground" dir="ltr">
                       {providerLabel(llm.provider)}
                       {llm.model ? ` · ${llm.model}` : ""}
+                      {llm.baseUrl ? ` · ${llm.baseUrl}` : ""}
                     </span>
                     {member.systemPrompt.trim() && (
                       <span className="mt-1 block text-xs text-muted-foreground/80 line-clamp-2">

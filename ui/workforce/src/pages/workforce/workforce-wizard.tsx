@@ -70,6 +70,7 @@ function emptySlot(
     provider: "",
     model: "",
     apiKey: "",
+    baseUrl: "",
   };
 }
 
@@ -386,6 +387,7 @@ function WorkforceWizard() {
           provider: llm.provider || undefined,
           model: llm.model || undefined,
           apiKey: llm.apiKey || undefined,
+          baseUrl: llm.baseUrl || undefined,
           // Created first, deployed below through the grant flow: a new agent is
           // on no vault key's grant, so deploying it here would be refused.
           deploy: false,

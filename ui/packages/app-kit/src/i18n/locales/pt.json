@@ -1173,7 +1173,6 @@
       "llmDefaultsDesc": "Usado por todos os membros criados aqui, a menos que o membro defina o próprio abaixo.",
       "llmDefaultsKeyRequired": "Adicione uma chave aqui para todos os membros que não definirem a própria.",
       "model": "Modelo",
-      "modelPlaceholder": "ex.: claude-sonnet-5-5",
       "nameRequired": "Dê um nome a este membro.",
       "personality": "Personalidade e especialidade",
       "personalityHint": "Obrigatório — enviado ao agente como prompt de sistema.",
@@ -1193,7 +1192,8 @@
       "useExisting": "Usar um agente existente",
       "useStarterPrompt": "Inserir um prompt inicial",
       "yourAdvisors": "Membros",
-      "createNeedsAdmin": "Criar um novo agente requer um administrador. Use um agente existente."
+      "createNeedsAdmin": "Criar um novo agente requer um administrador. Use um agente existente.",
+      "ownApiKeyRequired": "{{provider}} precisa aqui de uma chave de API própria: este membro não usa o provedor e o endpoint padrão da equipe."
     }
   },
   "connections": {
@@ -1260,7 +1260,25 @@
       "us": "Estados Unidos",
       "custom": "URL personalizada (definida abaixo)"
     },
-    "select": "Selecione um provedor"
+    "select": "Selecione um provedor",
+    "baseUrl": {
+      "label": "URL base",
+      "hintInherited": "Deixe em branco para usar o padrão da equipe.",
+      "hintSelfHosted": "A URL da API OpenAI do seu servidor, geralmente terminada em /v1. http:// é aceitável dentro da sua rede.",
+      "hintAzure": "O endpoint do seu recurso do Azure OpenAI, por exemplo {{example}}.",
+      "hintOllama": "Deixe em branco para usar a URL do Ollama configurada no servidor.",
+      "hintOptional": "Necessário apenas para um proxy, uma implantação privada ou outra região.",
+      "required": "{{provider}}: informe a URL base do seu servidor.",
+      "invalid": "Insira uma URL válida com http:// ou https://.",
+      "azureLabel": "Endpoint do Azure",
+      "useCustom": "Usar um endpoint personalizado",
+      "removeCustom": "Remover o endpoint personalizado",
+      "usesTeam": "Usa o endpoint padrão da equipe.",
+      "requiredAzure": "{{provider}}: informe o endpoint do seu recurso."
+    },
+    "optional": "opcional",
+    "modelRequired": "{{provider}} não tem um modelo padrão. Informe o ID do modelo que o seu servidor disponibiliza.",
+    "modelExample": "por exemplo {{model}}"
   },
   "agentVersioning": {
     "compatibleLabel": "Compatível com a versão anterior — conversas em andamento podem mudar para ela",

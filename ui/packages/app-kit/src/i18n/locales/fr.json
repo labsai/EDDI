@@ -1173,7 +1173,6 @@
       "llmDefaultsDesc": "Utilisé par tous les membres créés ici, sauf si un membre définit le sien ci-dessous.",
       "llmDefaultsKeyRequired": "Ajoutez ici une clé pour tous les membres qui n'en définissent pas.",
       "model": "Modèle",
-      "modelPlaceholder": "ex. claude-sonnet-5-5",
       "nameRequired": "Donnez un nom à ce membre.",
       "personality": "Personnalité et expertise",
       "personalityHint": "Obligatoire — transmis à l'agent comme invite système.",
@@ -1193,7 +1192,8 @@
       "useExisting": "Utiliser un agent existant",
       "useStarterPrompt": "Insérer une invite de départ",
       "yourAdvisors": "Membres",
-      "createNeedsAdmin": "La création d'un agent nécessite un administrateur. Utilisez plutôt un agent existant."
+      "createNeedsAdmin": "La création d'un agent nécessite un administrateur. Utilisez plutôt un agent existant.",
+      "ownApiKeyRequired": "{{provider}} nécessite ici sa propre clé d'API : ce membre n'utilise pas le fournisseur et le point de terminaison par défaut de l'équipe."
     }
   },
   "connections": {
@@ -1260,7 +1260,25 @@
       "us": "États-Unis",
       "custom": "URL personnalisée (définie ci-dessous)"
     },
-    "select": "Choisir un fournisseur"
+    "select": "Choisir un fournisseur",
+    "baseUrl": {
+      "label": "URL de base",
+      "hintInherited": "Laissez vide pour utiliser la valeur par défaut de l'équipe.",
+      "hintSelfHosted": "L'URL de l'API OpenAI de votre serveur, se terminant généralement par /v1. http:// convient à l'intérieur de votre réseau.",
+      "hintAzure": "Le point de terminaison de votre ressource Azure OpenAI, par ex. {{example}}.",
+      "hintOllama": "Laissez vide pour utiliser l'URL Ollama configurée sur le serveur.",
+      "hintOptional": "Nécessaire uniquement pour un proxy, un déploiement privé ou une autre région.",
+      "required": "{{provider}} : saisissez l'URL de base de votre serveur.",
+      "invalid": "Saisissez une URL valide commençant par http:// ou https://.",
+      "azureLabel": "Point de terminaison Azure",
+      "useCustom": "Utiliser un point de terminaison personnalisé",
+      "removeCustom": "Retirer le point de terminaison personnalisé",
+      "usesTeam": "Utilise le point de terminaison par défaut de l'équipe.",
+      "requiredAzure": "{{provider}} : saisissez le point de terminaison de votre ressource."
+    },
+    "optional": "facultatif",
+    "modelRequired": "{{provider}} n'a pas de modèle par défaut. Saisissez l'identifiant du modèle que sert votre serveur.",
+    "modelExample": "par ex. {{model}}"
   },
   "agentVersioning": {
     "compatibleLabel": "Compatible avec la version précédente — les conversations en cours peuvent y basculer",

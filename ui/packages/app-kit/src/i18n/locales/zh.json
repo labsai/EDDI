@@ -1165,7 +1165,6 @@
       "llmDefaultsDesc": "此处创建的每个成员都使用它，除非成员在下方自行设置。",
       "llmDefaultsKeyRequired": "在此添加密钥，覆盖所有未自行设置的成员。",
       "model": "模型",
-      "modelPlaceholder": "例如 claude-sonnet-5-5",
       "nameRequired": "请为此成员命名。",
       "personality": "个性与专长",
       "personalityHint": "必填 — 将作为系统提示词发送给代理。",
@@ -1185,7 +1184,8 @@
       "useExisting": "使用现有代理",
       "useStarterPrompt": "插入起始提示词",
       "yourAdvisors": "成员",
-      "createNeedsAdmin": "创建新智能体需要管理员。请改用现有智能体。"
+      "createNeedsAdmin": "创建新智能体需要管理员。请改用现有智能体。",
+      "ownApiKeyRequired": "{{provider}} 在此需要单独的 API 密钥：该成员未使用团队默认的提供商和终结点。"
     }
   },
   "connections": {
@@ -1252,7 +1252,25 @@
       "us": "美国",
       "custom": "自定义 URL(见下方)"
     },
-    "select": "选择提供商"
+    "select": "选择提供商",
+    "baseUrl": {
+      "label": "基础 URL",
+      "hintInherited": "留空则使用团队默认值。",
+      "hintSelfHosted": "您服务器的 OpenAI API URL，通常以 /v1 结尾。在您的网络内部可使用 http://。",
+      "hintAzure": "您的 Azure OpenAI 资源终结点，例如 {{example}}。",
+      "hintOllama": "留空则使用服务器上配置的 Ollama URL。",
+      "hintOptional": "仅在使用代理、私有部署或其他区域时需要。",
+      "required": "{{provider}}：请输入您服务器的基础 URL。",
+      "invalid": "请输入以 http:// 或 https:// 开头的有效 URL。",
+      "azureLabel": "Azure 终结点",
+      "useCustom": "使用自定义终结点",
+      "removeCustom": "移除自定义终结点",
+      "usesTeam": "使用团队默认终结点。",
+      "requiredAzure": "{{provider}}：请输入您的资源终结点。"
+    },
+    "optional": "可选",
+    "modelRequired": "{{provider}} 没有默认模型。请输入您的服务器提供的模型 ID。",
+    "modelExample": "例如 {{model}}"
   },
   "agentVersioning": {
     "compatibleLabel": "与上一版本兼容 — 进行中的会话可以切换到此版本",

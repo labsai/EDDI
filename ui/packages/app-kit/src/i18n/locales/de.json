@@ -1165,7 +1165,6 @@
       "llmDefaultsDesc": "Gilt für jedes hier erstellte Mitglied, sofern es unten nichts Eigenes festlegt.",
       "llmDefaultsKeyRequired": "Hinterlegen Sie hier einen Schlüssel für alle Mitglieder ohne eigenen.",
       "model": "Modell",
-      "modelPlaceholder": "z. B. claude-sonnet-5-5",
       "nameRequired": "Geben Sie diesem Mitglied einen Namen.",
       "personality": "Persönlichkeit & Expertise",
       "personalityHint": "Pflichtfeld – wird dem Agenten als System-Prompt übergeben.",
@@ -1185,7 +1184,8 @@
       "useExisting": "Vorhandenen Agenten verwenden",
       "useStarterPrompt": "Start-Prompt einfügen",
       "yourAdvisors": "Mitglieder",
-      "createNeedsAdmin": "Zum Erstellen eines neuen Agenten ist ein Administrator nötig. Verwenden Sie stattdessen einen vorhandenen Agenten."
+      "createNeedsAdmin": "Zum Erstellen eines neuen Agenten ist ein Administrator nötig. Verwenden Sie stattdessen einen vorhandenen Agenten.",
+      "ownApiKeyRequired": "{{provider}} benötigt hier einen eigenen API-Schlüssel: Dieses Mitglied nutzt nicht den Anbieter und Endpunkt des Teamstandards."
     }
   },
   "connections": {
@@ -1252,7 +1252,25 @@
       "us": "Vereinigte Staaten",
       "custom": "Eigene URL (unten festgelegt)"
     },
-    "select": "Anbieter auswählen"
+    "select": "Anbieter auswählen",
+    "baseUrl": {
+      "label": "Basis-URL",
+      "hintInherited": "Leer lassen, um den Teamstandard zu verwenden.",
+      "hintSelfHosted": "Die OpenAI-API-URL Ihres Servers, meist mit /v1 am Ende. Innerhalb Ihres Netzwerks ist http:// in Ordnung.",
+      "hintAzure": "Der Endpunkt Ihrer Azure-OpenAI-Ressource, z. B. {{example}}.",
+      "hintOllama": "Leer lassen, um die auf dem Server konfigurierte Ollama-URL zu verwenden.",
+      "hintOptional": "Nur nötig für einen Proxy, eine private Bereitstellung oder eine andere Region.",
+      "required": "{{provider}}: Geben Sie die Basis-URL Ihres Servers ein.",
+      "invalid": "Geben Sie eine gültige URL mit http:// oder https:// ein.",
+      "azureLabel": "Azure-Endpunkt",
+      "useCustom": "Eigenen Endpunkt verwenden",
+      "removeCustom": "Eigenen Endpunkt entfernen",
+      "usesTeam": "Verwendet den Standard-Endpunkt des Teams.",
+      "requiredAzure": "{{provider}}: Geben Sie den Endpunkt Ihrer Ressource ein."
+    },
+    "optional": "optional",
+    "modelRequired": "{{provider}} hat kein Standardmodell. Geben Sie die Modell-ID ein, die Ihr Server bereitstellt.",
+    "modelExample": "z. B. {{model}}"
   },
   "agentVersioning": {
     "compatibleLabel": "Kompatibel mit der vorherigen Version — laufende Unterhaltungen dürfen zu ihr wechseln",

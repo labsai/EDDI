@@ -1165,7 +1165,6 @@
       "llmDefaultsDesc": "Used by every member created here unless the member sets its own below.",
       "llmDefaultsKeyRequired": "Add a key here to cover every member that does not set its own.",
       "model": "Model",
-      "modelPlaceholder": "e.g. claude-sonnet-5-5",
       "nameRequired": "Give this member a name.",
       "personality": "Personality & expertise",
       "personalityHint": "Required — sent to the agent as its system prompt.",
@@ -1185,7 +1184,8 @@
       "useExisting": "Use existing agent",
       "useStarterPrompt": "Insert a starter prompt",
       "yourAdvisors": "Members",
-      "createNeedsAdmin": "Creating a new agent needs an administrator. Use an existing agent instead."
+      "createNeedsAdmin": "Creating a new agent needs an administrator. Use an existing agent instead.",
+      "ownApiKeyRequired": "{{provider}} needs an API key of its own here: this member does not use the team default's provider and endpoint."
     }
   },
   "connections": {
@@ -1252,7 +1252,25 @@
       "us": "United States",
       "custom": "Custom URL (set below)"
     },
-    "select": "Select a provider"
+    "select": "Select a provider",
+    "baseUrl": {
+      "label": "Base URL",
+      "hintInherited": "Leave blank to use the team default.",
+      "hintSelfHosted": "Your server's OpenAI API URL, usually ending in /v1. http:// is fine inside your network.",
+      "hintAzure": "Your Azure OpenAI resource endpoint, e.g. {{example}}.",
+      "hintOllama": "Leave blank to use the server's configured Ollama URL.",
+      "hintOptional": "Only needed for a proxy, a private deployment or another region.",
+      "required": "{{provider}}: enter your server's base URL.",
+      "invalid": "Enter a valid http:// or https:// URL.",
+      "azureLabel": "Azure endpoint",
+      "useCustom": "Use a custom endpoint",
+      "removeCustom": "Remove custom endpoint",
+      "usesTeam": "Uses the team default endpoint.",
+      "requiredAzure": "{{provider}}: enter your resource endpoint."
+    },
+    "optional": "optional",
+    "modelRequired": "{{provider}} has no default model. Enter the model id your server serves.",
+    "modelExample": "e.g. {{model}}"
   },
   "agentVersioning": {
     "compatibleLabel": "Compatible with the previous version — running conversations may switch to it",

@@ -99,3 +99,44 @@ describe("ProviderRegionSelect", () => {
     expect(within(select).getByRole("option", { name: "Custom URL (set below)" })).toBeDisabled();
   });
 });
+
+describe("ProviderRegionSelect with a team default to inherit", () => {
+  const CN = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+  const INTL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+
+  it("offers the team default and sends the default region's URL explicitly", async () => {
+    const onBaseUrlChange = vi.fn();
+    const user = userEvent.setup();
+    renderWithProviders(
+      <ProviderRegionSelect
+        provider="qwen"
+        baseUrl=""
+        onBaseUrlChange={onBaseUrlChange}
+        inherit={{ baseUrl: CN }}
+        testId="r"
+      />,
+    );
+    const select = screen.getByTestId("r");
+    expect(select).toHaveValue("inherit");
+    expect(within(select).getByRole("option", { name: "Team default (China mainland)" })).toBeInTheDocument();
+
+    await user.selectOptions(select, "intl");
+    expect(onBaseUrlChange).toHaveBeenLastCalledWith(INTL);
+  });
+
+  it("goes back to the team default with an empty value", async () => {
+    const onBaseUrlChange = vi.fn();
+    const user = userEvent.setup();
+    renderWithProviders(
+      <ProviderRegionSelect
+        provider="qwen"
+        baseUrl={INTL}
+        onBaseUrlChange={onBaseUrlChange}
+        inherit={{ baseUrl: CN }}
+        testId="r"
+      />,
+    );
+    await user.selectOptions(screen.getByTestId("r"), "inherit");
+    expect(onBaseUrlChange).toHaveBeenLastCalledWith("");
+  });
+});
