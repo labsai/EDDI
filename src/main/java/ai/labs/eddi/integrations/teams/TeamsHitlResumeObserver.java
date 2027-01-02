@@ -9,7 +9,6 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
-import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.SlackHitlSupport;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
@@ -145,8 +144,9 @@ public class TeamsHitlResumeObserver {
                 ChatHitlNotices.decisionSummary(event.verdict(), event.decidedBy(), failed, TeamsHitlResumeObserver::decider));
         if (event.verdict() == HitlVerdict.APPROVED && !failed) {
             String continuation = SlackHitlSupport.extractSlackResponseText(event.snapshot());
-            if (!ChannelTargetRouter.targetsAgent(integration, route.agentId())) {
-                LOGGER.infof("[TEAMS] The agent of conversation %s is no longer a target of integration '%s' — its answer is not posted",
+            if (!handler.stillAnswers(integration, route.appId(), route.conversationId(), route.agentId())) {
+                LOGGER.infof(
+                        "[TEAMS] The agent of conversation %s is no longer a target of integration '%s' or a member of one of its groups — its answer is not posted",
                         sanitize(event.conversationId()), sanitize(integration.getName()));
             } else if (!continuation.isBlank() && !SlackHitlSupport.producedNoText(continuation)) {
                 text.append("\n\n").append(continuation);
@@ -158,9 +158,14 @@ public class TeamsHitlResumeObserver {
     /**
      * The decider's id as plain text: Teams renders the message as Markdown with
      * HTML, and the id comes from another system, so everything but the characters
-     * of an id, a name or a mail address is left out.
+     * of an id, a name or a mail address is left out. A Teams user is recorded by
+     * app, tenant and object id only, which says nothing to the reader and is not
+     * theirs to see; the approval card names them.
      */
     static String decider(String decidedBy) {
+        if (decidedBy.startsWith("teams:")) {
+            return "an approver in Teams";
+        }
         String plain = decidedBy.replaceAll("[^\\p{L}\\p{M}\\p{N} ._:@+'-]", " ").replaceAll(" {2,}", " ").trim();
         return plain.length() <= MAX_DECIDER_LENGTH ? plain : plain.substring(0, MAX_DECIDER_LENGTH);
     }

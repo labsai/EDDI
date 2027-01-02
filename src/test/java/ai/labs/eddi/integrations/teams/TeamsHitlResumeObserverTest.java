@@ -18,9 +18,11 @@ import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials.IdentityCheck;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChatThreadConversations;
+import ai.labs.eddi.integrations.channels.ObserveGate;
 import ai.labs.eddi.integrations.slack.SlackHitlSupport;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore.TeamsConversationReference;
+import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -64,6 +66,7 @@ class TeamsHitlResumeObserverTest {
     private ChannelTargetRouter router;
     private ChannelConnectionCredentials credentials;
     private TeamsConnectorClient connector;
+    private TeamsGroupDiscussions groups;
     private TeamsHitlResumeObserver observer;
     private ChannelIntegrationConfiguration integration;
 
@@ -74,9 +77,12 @@ class TeamsHitlResumeObserverTest {
         router = mock(ChannelTargetRouter.class);
         credentials = mock(ChannelConnectionCredentials.class);
         connector = mock(TeamsConnectorClient.class);
+        groups = mock(TeamsGroupDiscussions.class);
         // the real inbound gates, so the outcome passes what a message has to pass
         var handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, mock(ChatThreadConversations.class),
-                mock(IConversationService.class), connector, references, TeamsMetrics.none(), 5, 200);
+                mock(IConversationService.class), connector, references, mock(TeamsHitlSupport.class), groups, mock(ObserveGate.class),
+                mock(ToolCostTracker.class),
+                TeamsMetrics.none(), 5, 200);
         observer = new TeamsHitlResumeObserver(mappings, references, handler, connector);
 
         integration = integration("dm", TENANT);
@@ -272,7 +278,38 @@ class TeamsHitlResumeObserverTest {
     @DisplayName("a decider's id cannot carry markup into the message")
     void deciderIsPlainText() {
         assertEquals("jane_doe@example.org", TeamsHitlResumeObserver.decider("jane_doe@example.org"));
+        assertEquals("an approver in Teams", TeamsHitlResumeObserver.decider("teams:app-1:tenant-1:object-1"), "no internal ids in a chat");
         assertEquals("at Bob at click https: evil.example",
                 TeamsHitlResumeObserver.decider("<at>Bob</at> [click](https://evil.example)"));
+    }
+
+    @Test
+    @DisplayName("a discussion member's answer to a follow-up is posted after an approval, while its group is still a target")
+    void discussionMemberAnswersAfterApproval() throws Exception {
+        mapping(TeamsUserIdentity.eddiUserId(APP, TENANT, OBJECT_ID), TeamsHitlResumeObserver.intent(APP, THREAD, "member-a"));
+        reference(THREAD, TENANT);
+        when(groups.followUp(APP, CHANNEL, "17")).thenReturn(Optional.of(
+                new TeamsGroupDiscussions.FollowUp("dm", "group-1", "member-a", mock(TeamsGroupDiscussionListener.class))));
+
+        integration.setTargets(List.of(target(ChannelTarget.TargetType.GROUP, "group-1")));
+        observer.onResumeCompleted(resumed(HitlVerdict.APPROVED, ConversationState.READY, "Invoice sent."));
+        assertTrue(posted(THREAD).contains("Invoice sent."));
+
+        clearInvocations(connector);
+        integration.setTargets(List.of(target(ChannelTarget.TargetType.GROUP, "group-2")));
+        observer.onResumeCompleted(resumed(HitlVerdict.APPROVED, ConversationState.READY, "Invoice sent."));
+        assertFalse(posted(THREAD).contains("Invoice sent."));
+    }
+
+    @Test
+    @DisplayName("without the follow-up record (another node, a restart) the stored group decides")
+    void discussionMemberWithoutTheRecord() throws Exception {
+        mapping(TeamsUserIdentity.eddiUserId(APP, TENANT, OBJECT_ID), TeamsHitlResumeObserver.intent(APP, THREAD, "member-a"));
+        reference(THREAD, TENANT);
+        when(groups.followUp(any(), any(), any())).thenReturn(Optional.empty());
+        when(groups.isMember("group-1", "member-a")).thenReturn(true);
+        integration.setTargets(List.of(target(ChannelTarget.TargetType.GROUP, "group-1")));
+        observer.onResumeCompleted(resumed(HitlVerdict.APPROVED, ConversationState.READY, "Invoice sent."));
+        assertTrue(posted(THREAD).contains("Invoice sent."));
     }
 }

@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.teams.rest;
 
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.vertx.http.runtime.security.HttpSecurityUtils;
@@ -59,6 +60,51 @@ class RestTeamsAppPackageTest {
     }
 
     @Test
+    void anObserverAddsTheRscPermissions() {
+        var integration = new ChannelIntegrationConfiguration();
+        integration.setName("helpdesk");
+        var observer = new ChannelTarget();
+        observer.setName("watcher");
+        observer.setObserveMode(true);
+        integration.setTargets(List.of(new ChannelTarget(), observer));
+        integration.setPlatformConfig(Map.of("conversationId", "19:general@thread.tacv2"));
+        Map<String, Object> manifest = endpoint("teams", APP).manifest(integration, APP, "EDDI", "https://eddi.technology",
+                "https://eddi.technology", "https://eddi.technology", "#4F46E5", "1.1.0");
+        JsonNode json = mapper.valueToTree(manifest);
+        // The admin raises packageVersion when the permissions change; Teams installs
+        // only a higher version.
+        assertEquals("1.1.0", json.get("version").asText());
+        JsonNode rsc = json.get("authorization").get("permissions").get("resourceSpecific");
+        assertEquals("ChannelMessage.Read.Group", rsc.get(0).get("name").asText());
+        assertEquals("Application", rsc.get(0).get("type").asText());
+        assertEquals("ChatMessage.Read.Chat", rsc.get(1).get("name").asText());
+        assertEquals(APP, json.get("webApplicationInfo").get("id").asText());
+    }
+
+    @Test
+    void aGroupObserverAsksForNothing() {
+        var integration = new ChannelIntegrationConfiguration();
+        var observer = new ChannelTarget();
+        observer.setType(ChannelTarget.TargetType.GROUP);
+        observer.setObserveMode(true);
+        integration.setTargets(List.of(observer));
+        integration.setPlatformConfig(Map.of("conversationId", "19:general@thread.tacv2"));
+        assertFalse(RestTeamsAppPackage.observes(integration), "only AGENT targets observe in Teams");
+    }
+
+    @Test
+    void anObserverWithoutABoundConversationAsksForNothing() {
+        var integration = new ChannelIntegrationConfiguration();
+        var observer = new ChannelTarget();
+        observer.setObserveMode(true);
+        integration.setTargets(List.of(observer));
+        integration.setPlatformConfig(Map.of("appId", APP));
+        assertFalse(RestTeamsAppPackage.observes(integration), "it never answers, so the permission would be for nothing");
+        integration.setPlatformConfig(Map.of("appId", APP, "conversationId", "19:general@thread.tacv2"));
+        assertTrue(RestTeamsAppPackage.observes(integration));
+    }
+
+    @Test
     void packageHoldsManifestAndIcons() throws Exception {
         var response = endpoint("teams", APP.toUpperCase()).appPackage("abc", 1, "EDDI", "https://eddi.technology", null, null, "#4F46E5", null);
         byte[] zip = (byte[]) response.getEntity();
@@ -74,6 +120,8 @@ class RestTeamsAppPackageTest {
         assertEquals(APP, manifest.get("id").asText());
         assertEquals(APP, manifest.get("bots").get(0).get("botId").asText());
         assertEquals("https://eddi.technology", manifest.get("developer").get("privacyUrl").asText());
+        assertEquals("1.0.0", manifest.get("version").asText());
+        assertFalse(manifest.has("authorization"), "no RSC permission without an observer");
         assertNotNull(entries.get("color.png"));
         assertNotNull(entries.get("outline.png"));
     }

@@ -1120,7 +1120,7 @@ const BODY_OVERSIGHT = `Approval oversight (how human decisions turn out, and ea
   promoteAfter 30, minUneditedRate 0.9, window P30D (at most P365D),
   demoteOnReasonCodes [] (from review.reasonCodes or the built-in set),
   demoteOnFlaggedSamples 1, promotedSampleRate 0.10, cooldownAfterDemotion
-  P14D, evidenceChannels [MANAGER, REST, SLACK] (MCP may be added; TIMEOUT and
+  P14D, evidenceChannels [MANAGER, REST, SLACK] (MCP or TEAMS may be added; TIMEOUT and
   SYSTEM are refused). RULE and group categories get advisory recommendations
   only.
 - Errors: 409 EVIDENCE_CHANGED (the evidence no longer holds), AGENT_CHANGED
@@ -1963,7 +1963,11 @@ your tool schemas do not cover it, not as a routine first step:
   so one person is a separate user per bot): when
   nothing answers, the log WARNs that the tenant is not in allowedTenantIds or
   that the connection is not the app's own; outcome identity_unverified means
-  Entra was unreachable. Fields, setup, app package: docs "teams-integration".
+  Entra was unreachable. Approval cards: hitlApprovalConversationId and
+  hitlApproverAadObjectIds (no list, no buttons). In channels it answers only
+  @mentions, its own reply chains, group follow-ups and observers; GROUP targets
+  need a team channel; observeMode needs a new app package with a higher
+  packageVersion. Fields, setup, app package: docs "teams-integration".
 - Email channel (channelType "email"): the platform polls an IMAP mailbox and
   every new mail starts an agent or group turn. mode "trigger" NEVER replies;
   mode "conversation" replies in the mail thread over SMTP, only to the

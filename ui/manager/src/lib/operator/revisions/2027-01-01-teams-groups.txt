@@ -1,0 +1,2 @@
+Knows group discussions, follow-ups and observe mode in Microsoft Teams, and that
+observe mode needs a new app package with a higher packageVersion.

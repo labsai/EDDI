@@ -165,6 +165,17 @@ class TeamsConnectorClientTest {
     }
 
     @Test
+    @DisplayName("all reply chains of a channel share its budget: Teams counts per conversation, and a channel is one")
+    void replyChainsShareTheChannelsBudget() {
+        assertEquals(TeamsConnectorClient.paceKey(integration, "19:c@thread.tacv2;messageid=1"),
+                TeamsConnectorClient.paceKey(integration, "19:c@thread.tacv2;messageid=2"));
+        assertEquals(TeamsConnectorClient.paceKey(integration, "19:c@thread.tacv2"),
+                TeamsConnectorClient.paceKey(integration, "19:c@thread.tacv2;messageid=2"));
+        assertTrue(!TeamsConnectorClient.paceKey(integration, "19:c@thread.tacv2").equals(TeamsConnectorClient.paceKey(integration,
+                "19:d@thread.tacv2")));
+    }
+
+    @Test
     void serviceUrlMustBeHttps() {
         assertThrows(TeamsDeliveryException.class, () -> TeamsConnectorClient.activityUri("http://smba.trafficmanager.net/", "a:1", null));
         assertThrows(TeamsDeliveryException.class, () -> TeamsConnectorClient.activityUri("https://u:p@host/", "a:1", null));

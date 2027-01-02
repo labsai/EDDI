@@ -70,7 +70,7 @@ app token for it. The certificate path is client credentials with `private_key_j
 | `connection` | yes | The connection from step 1, by name. |
 | `allowedTenantIds` | no | Further tenants whose users may talk to the bot, comma-separated GUIDs. Empty means `tenantId` only — never "every tenant". |
 | `conversationId` | no | A channel or group chat (`19:…@thread…`, without `;messageid=`) this integration answers in. Without it, the integration serves the bot's personal chats and every conversation no other integration claims. |
-| `hitlApprovalConversationId`, `hitlApproverAadObjectIds` | no | Reserved for approval cards; validated, not used yet. |
+| `hitlApprovalConversationId`, `hitlApproverAadObjectIds` | no | Where approval cards go and who may decide on them; see [Approvals in Teams](#approvals-in-teams). |
 
 Any other key is refused, a pasted secret as much as a `${vault:…}` reference.
 
@@ -112,6 +112,13 @@ center. The Manager offers the download once the channel is saved as a Teams int
 The app's version is `1.0.0`. Teams refuses an update of an installed app whose version did not increase, so download a
 changed package (a new name, say) with a higher `packageVersion`, e.g. `&packageVersion=1.0.1`: three numbers of at
 most three digits each, without leading zeros.
+
+When an `AGENT` target of an integration bound to a conversation (`conversationId`) is an observer (`observeMode`),
+the manifest also asks for the resource-specific
+permissions `ChannelMessage.Read.Group` and `ChatMessage.Read.Chat` (type `Application`), names the app in
+`webApplicationInfo`. Teams installs a changed package only as an upgrade with a higher version, and a team or chat
+owner has to consent to new permissions. So turning observe on or off means downloading the package again with a
+higher `packageVersion` and upgrading the app in every team and chat it is installed in.
 
 ## How a message is handled
 
@@ -169,17 +176,113 @@ most three digits each, without leading zeros.
    on every send, with the activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where
    it may go.
 
-A paused conversation (HITL) answers with a notice; approval cards in Teams are not available yet, so a reviewer
-decides in the Manager, over REST or MCP. The outcome is then posted in the same chat or channel thread, followed by the
-agent's answer when it was approved. It is sent only while the bot is still in the conversation, an integration still
-serves the app and accepts the tenants of the user and of the conversation, and its connection is the app's own;
-otherwise the reason is logged and the answer stays in the conversation's history. The delivery is best effort: a send
-that still fails after its retries, or whose outcome is unknown, is logged and not repeated later, so the chat can show
-nothing, or only the first part of a long answer. When the agent is no longer a target
-of the integration, the outcome is posted without the answer. When the resumed turn stops for another approval, nothing
-is posted: the user sees the waiting notice again with their next message.
+A paused conversation (HITL) posts a notice in its own thread and an approval card into the approval conversation
+(see [Approvals in Teams](#approvals-in-teams)). Being added to a conversation posts a short welcome.
 
-Group-discussion targets are not supported in Teams yet. Being added to a conversation posts a short welcome.
+In a channel or group chat the bot answers only messages that @mention it (the `mention` entities decide, not the
+text), with three exceptions: a reply in a group-discussion member's reply chain (see below), a reply in a reply chain
+the bot already answered in (the conversation goes on with that agent, as in Slack), and an observer's answer. Teams
+delivers messages without a mention only to an app holding the RSC permissions above; anything else unaddressed is
+ignored without a word. A personal chat needs no mention.
+
+## Group discussions
+
+A `GROUP` target runs the group's discussion in a **team channel**. Every member's first contribution is a new post in
+the channel with its name and a one-line preview, and the full answer is the first reply in that post's reply chain.
+Peer feedback goes into the chain of the member it addresses, a revision into the member's own chain, and the
+synthesis is a post of its own. The start notice, tasks, decisions, artifacts, cancellations and errors are replies in
+the chain of the message that started the discussion. Every message is paced to the channel's limits: Teams counts 7
+messages a second per conversation, and a channel is one conversation however many reply chains it has, so a fast
+discussion waits rather than being refused. A message that still cannot be posted is logged and skipped.
+
+Group chats and personal chats have no reply chains, so a discussion is refused there with a message.
+
+**Follow-ups.** A reply in a member's reply chain, with or without a mention, goes to that member, with the
+discussion's question, what it said and the feedback it received (each cut to 500 characters), and is answered in the
+chain. The member posts are remembered for 24 hours on the node that ran the discussion; a reply that reaches another
+node, or arrives after a restart, is routed as an ordinary message: unmentioned, it is ignored unless an observer's
+gate lets it answer. A follow-up runs under the same limits as any message in a reply chain bound to an agent: the
+request timeout, but no observer caps.
+
+**Approvals.** A discussion that pauses for approval posts a notice in the user's chain. Teams shows no card for a
+group pause yet: a reviewer decides in EDDI (Manager, REST or MCP), and the rest of the discussion is shown there, not in
+the channel.
+
+## Observe mode
+
+An observer is a target with `observeMode: true` (and an optional `observeConfig`) that answers messages in a channel
+or group chat that nobody addressed to the bot. It needs an integration bound to the conversation (`conversationId`) and the RSC
+permissions in the app package (see [Install the app in Teams](#3-install-the-app-in-teams)). Only `AGENT` targets of
+the integration itself observe.
+
+Each unaddressed message passes the observer gate shared with Slack: a trigger keyword (case-insensitive), then the
+cooldown, the daily response cap and the daily cost cap, all per observer and per conversation, and per node (see
+[Observe Mode in the Slack guide](slack-integration.md#observe-mode-passive-watching), which documents the gate and the
+`observeConfig` fields). Only keywords trigger in Teams: Teams attaches a `text/html`
+copy of every formatted message, so attachment types say nothing about files and `triggerMimeTypes` is not used. An
+observer with no keywords watches every message, within its caps.
+
+An observer answers in the reply chain of the message, and only with the answer: a turn that fails, times out or
+returns nothing posts nothing. Its tool spend is charged to its daily cost cap. In a channel, once it has answered,
+the reply chain is bound to it, so replies there continue with that agent as an ordinary conversation: outside the
+observer's caps, and with the usual error and timeout notices (Slack behaves the same). A group chat has no reply
+chains, so an observer's answer there binds nothing.
+
+## Approvals in Teams
+
+When a conversation served by a Teams integration pauses for [human approval](hitl.md), EDDI posts the pause notice in
+the conversation and an **Adaptive Card** (schema 1.5) into the integration's `hitlApprovalConversationId`: a channel
+or group chat where the approvers are. The card shows the conversation and agent ids, the pause reason, what happens
+on timeout and, for a tool pause, the names of the tools to be called — never the user's message or a tool's
+arguments.
+
+| Key | Meaning |
+| --- | --- |
+| `hitlApprovalConversationId` | The `19:…` channel or group chat that receives approval cards. Without it, no card is posted and reviewers decide in the Manager, over REST or MCP. |
+| `hitlApproverAadObjectIds` | The Entra object ids (GUIDs, comma-separated) of the people who may decide on a card. Without the list the card has no buttons (fail closed). |
+
+1. **Install the app in the approval conversation first.** The bot can post only where it has seen a conversation:
+   adding it to the channel or chat is enough, whether or not an integration also answers messages there (the bot
+   does not answer in an approval conversation that no integration serves). Until then the log says the approval
+   conversation has never been seen, and no card is posted.
+2. **Approve** or **Reject** on the card. A reason is optional and is recorded as the decision's note; depending on
+   the agent it can reach the user (under `hitlConfig.onRejection: SKIP` the note is shown to them, under `REVISE` it
+   is the feedback the model revises against). For an answer-review pause whose agent allows answer edits, the card
+   also offers a replacement answer; the engine validates it before the pause is consumed and the card says why when
+   it refuses one. The draft itself is never put on the card.
+3. The card is replaced with the outcome ("Approved by …"), and the conversation's thread gets the decision and, after
+   an approval, the agent's continuation. If the continuation pauses again, its card is posted when the user next
+   writes in the thread.
+4. If EDDI accepted the decision but could not carry it out, a message in the approval conversation says so. The request
+   then still waits: decide it in the Manager, or have the user write in the thread again to get a new card.
+
+The outcome in the thread is sent only while the bot is still in the conversation, an integration still serves the app
+and accepts the tenants of the user and of the conversation, and its connection is the app's own; otherwise the reason is
+logged and the answer stays in the conversation's history. The delivery is best effort: a send that still fails after its
+retries, or whose outcome is unknown, is logged and not repeated later, so the chat can show nothing, or only the first
+part of a long answer. When the agent is no longer a target of the integration, the outcome is posted without the answer.
+This also holds for a decision made in the Manager, over REST or MCP.
+
+A decision is accepted only when every check passes:
+
+- the card belongs to an integration of the bot the request was signed for, and was clicked in that integration's
+  approval conversation;
+- the activity's tenant is accepted and the connection still holds the app's identity (as for every message);
+- the clicking user's Entra object id is in `hitlApproverAadObjectIds`;
+- the card is the one recorded for this conversation, and the conversation is still in the pause the card was posted
+  for. An older card shows "already resolved" and approves nothing.
+
+Each card is recorded before it is posted, keyed by the pause, so a pause gets exactly one card; a card that could
+not be delivered is forgotten, so the user's next message in the thread posts it again. Decisions are attributed to
+`teams:<appId>:<tenantId>:<objectId>` and appear in the approval audit with the channel `TEAMS`. Cards are recorded in the
+same store as Slack's, and the Slack-named `eddi.slack.hitl.approval-record-retention` (30 days by default) sets how long
+Teams cards are kept too. A card clicked after its record expired says it is no longer on record and decides nothing.
+
+The buttons are `Action.Execute` (Adaptive Cards 1.4+), which every current Teams client runs. A client that cannot
+run it shows the card without buttons; decide in the Manager there. A card whose request changed since it was posted
+says so, runs nothing and leaves the request waiting; no new card follows, so the current request is decided in the
+Manager. If the conversation still waits but cannot be resumed (its agent is not deployed, for one), the card asks to
+try again instead of calling the approval resolved.
 
 The last verified `serviceUrl` and ids of each conversation are stored (`teams_conversation_references`), for messages
 sent later, such as the outcome of an approval. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.
