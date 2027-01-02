@@ -74,6 +74,24 @@ class AnswerReadersTest {
         assertEquals(held, refusal == null, refusal);
     }
 
+    @ParameterizedTest(name = "holds {0} and {1}, asked {2}: {3}")
+    @CsvSource({"1-4,5-9,1-9,true", "5-9,1-4,3-6,true", "1-6,4-9,1-9,true", "1-9,2-3,1-9,true", "1-4,6-9,1-9,false", "1-4,6-9,4-6,false",
+            "1-4,5-9,1-10,false", "2-4,5-9,1-9,false", "x,1-9,2-3,true"})
+    void severalPartsAddUp(String one, String other, String pages, boolean held) {
+        String refusal = refusal(store, WITH_BEN, Set.of(part(one, null), part(other, "u2")), part(pages, null));
+        assertEquals(held, refusal == null, refusal);
+    }
+
+    @Test
+    void partsOfAnotherFile_orWithoutTheFilesGrant_doNotAddUp() {
+        assertTrue(refusal(store, WITH_BEN, Set.of(part("1-4", null), new AttachmentSelector("other", "5-9", null, null)),
+                part("1-9", null)) != null);
+        var revoked = new InMemoryAttachmentStore().put(FILE, "salary.pdf", "application/pdf", 1_000, SOURCE)
+                .owner(FILE, new OwnerRef(OwnerScope.USER, "space-1", "alice"));
+        assertTrue(refusal(revoked, WITH_BEN, Set.of(part("1-4", null), part("5-9", null)), part("1-9", null)) != null,
+                "the grant is the file's, so both parts go with it");
+    }
+
     @Test
     void anotherFileOfTheDiscussion_orOneWithoutAGrant_isNotHeld() {
         assertTrue(refusal(store, WITH_BEN, Set.of(new AttachmentSelector("other", "1-9", null, null)), part("4-4", null)) != null);

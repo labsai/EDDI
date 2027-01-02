@@ -19,6 +19,8 @@ import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.internal.groups.DiscussionPeople.Verdict;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -111,7 +113,7 @@ public final class AnswerReaders {
     }
 
     private boolean holds(IAttachmentStore store, ConversationListing.Entry entry) {
-        if (files.stream().noneMatch(held -> covers(held, entry))) {
+        if (!covered(entry)) {
             return false;
         }
         try {
@@ -121,20 +123,37 @@ public final class AnswerReaders {
         }
     }
 
-    private static boolean covers(AttachmentSelector held, ConversationListing.Entry entry) {
+    /**
+     * Whether the discussion's parts of the file add up to what is asked. Access is
+     * granted for the whole file, so one check of it ({@link #holds}) stands for
+     * every part.
+     */
+    private boolean covered(ConversationListing.Entry entry) {
         AttachmentSelector asked = entry.selector();
-        if (held.equals(asked) || held.isWholeFile() && Objects.equals(held.storageRef(), entry.rootRef())) {
+        if (files.contains(asked) || files.contains(AttachmentSelector.wholeFile(entry.rootRef()))) {
             return true;
         }
-        if (held.pages() == null || asked.pages() == null || !Objects.equals(held.storageRef(), asked.storageRef())) {
+        PageRange wanted = pagesOf(asked);
+        if (wanted == null) {
             return false;
         }
+        List<PageRange> held = files.stream().filter(file -> Objects.equals(file.storageRef(), asked.storageRef())).map(AnswerReaders::pagesOf)
+                .filter(Objects::nonNull).sorted(Comparator.comparingInt(PageRange::from)).toList();
+        int missing = wanted.from();
+        for (PageRange range : held) {
+            if (range.from() <= missing) {
+                missing = Math.max(missing, range.to() + 1);
+            }
+        }
+        return missing > wanted.to();
+    }
+
+    /** {@code null} without pages, or when they are not a range. */
+    private static PageRange pagesOf(AttachmentSelector part) {
         try {
-            PageRange outer = SelectorResolver.parsePages(held.pages());
-            PageRange inner = SelectorResolver.parsePages(asked.pages());
-            return outer.from() <= inner.from() && inner.to() <= outer.to();
+            return part.pages() == null ? null : SelectorResolver.parsePages(part.pages());
         } catch (SelectorException e) {
-            return false;
+            return null;
         }
     }
 }
