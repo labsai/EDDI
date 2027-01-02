@@ -150,7 +150,8 @@ public class StoredCredentialGuard {
     public void requireMayCopyShallow(Object document) {
         if (document != null && !accessGuard.seesEverything()) {
             refuse(closedAmong(referencesOf(document)),
-                    " Or duplicate with deepCopy=true: that copies these configurations too, without their credentials.");
+                    " Or duplicate with deepCopy=true: that copies the configurations its steps name too, without their credentials. "
+                            + "A summary model or document index that an LLM task names is not copied and stays refused.");
         }
     }
 

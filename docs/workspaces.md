@@ -83,14 +83,14 @@ and re-sharing stay with whoever created it.
 | `private` | The owner, and explicit grants only. |
 | `space` | Everyone whose spaces include the resource's space. **Default for new resources.** |
 | `internal` | Everyone who is **signed in** may chat with it (`USE`). The configuration stays private, and anonymous callers are refused. The right setting for an agent meant for a whole organisation. |
-| `published` | Everyone with access to the deployment may use **and read** it (`VIEW`), including anonymous callers on the public production chat endpoints. |
+| `published` | Everyone with access to the deployment may use it, including anonymous callers on the public production chat endpoints. Every editor may also **read** the configuration (`VIEW`), see below. |
 
 **Publishing discloses the configuration.** `published` is not only "everyone may chat": every
 editor of every space can read the system prompt, the rules, the tool and API-call definitions and
 the names of the keys and connections, export it and copy it. Sharing cascades by default, so
 publishing an agent publishes the workflows and building blocks beneath it as well. A credential
-stored in plain text is not shown, and [cannot be used](#view-never-carries-a-stored-credential)
-either. To let people talk to an agent without showing how it is built, use `internal`; only
+stored in plain text is not shown, and nobody can [build anything new on it](#view-never-carries-a-stored-credential)
+without `EDIT`. To let people talk to an agent without showing how it is built, use `internal`; only
 `published` also admits anonymous visitors.
 
 ### Access levels
@@ -124,7 +124,8 @@ whether from `published` or from a share:
 - **Building on it** is refused with a `403` that names the configuration: a new workflow step, an
   LLM task's summary model or document index, a group's `onApproved` action, or an agent naming a
   workflow that reaches it. So is duplicating an agent or workflow without `deepCopy=true`, because
-  that copy would name the original's configurations. A reference that was already stored can be
+  that copy would name the original's configurations. A deep copy is refused too when an LLM task names such a
+  configuration as its summary model or document index, which are not copied. A reference that was already stored can be
   saved again.
 - **Deploying** an agent that reaches it is refused the same way, also when the reference is older
   than this rule.

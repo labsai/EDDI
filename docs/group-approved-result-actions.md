@@ -126,7 +126,9 @@ before every send:
   context they could mean.
 
 A refused save answers `400` and names the phase and the fix, e.g.
-`phases[2].onApproved needs requiresApproval: true on the same phase`.
+`phases[2].onApproved needs requiresApproval: true on the same phase`. A new
+reference to a configuration whose plain-text credential needs `EDIT` answers
+`403` instead and names the configuration.
 
 ### Who it runs as
 

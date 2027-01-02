@@ -780,7 +780,8 @@ Until now an editor who could only view a configuration (because it was `publish
 a plain-text key in it, but could duplicate the configuration with the key, or name it in a workflow of their own and run
 it with the owner's key. Now a copy comes without the key, and a new reference is refused with `403`
 ([Workspaces](workspaces.md#view-never-carries-a-stored-credential)). Duplicating a *workflow* in the Manager makes a
-shallow copy, which is such a reference; duplicate the agent, or call the API with `deepCopy=true`.
+shallow copy, which is such a reference; duplicate the agent, or call the API with `deepCopy=true`. A summary model or document index an LLM task
+names is not copied, so one that holds such a key refuses the deep copy too.
 
 - **Agents already built on somebody else's configuration keep running**, also after a restart, and their workflows can
   still be saved. Their **next deploy** is refused, unless an administrator or somebody who may edit that configuration
