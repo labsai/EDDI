@@ -59,8 +59,9 @@ import java.util.List;
  *            destination is only known at that moment.
  * @param sendAsData
  *            whether, although {@code allowedHosts} restricts it, an httpcall
- *            may send the secret as <em>data</em>, in the request body or the
- *            URL path, and not only in a header or a query parameter.
+ *            may send the secret as <em>data</em>, in a body, a path or any
+ *            other field, and not only as the credential of a header or a query
+ *            parameter ({@link ai.labs.eddi.secrets.CredentialPlacement}).
  *            {@code false} unless an administrator said otherwise: a host that
  *            is allowed to receive the secret may hand back what it was sent as
  *            data in another spelling, and the author of the call reads the

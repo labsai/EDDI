@@ -54,7 +54,7 @@ public interface IRestSecretStore {
                        + "400. The same create must carry allowedHosts — the exact host or host:port entries the secret may be sent to, "
                        + "enforced when a ${vault:…} reference is resolved for an outbound request — or [\"*\"] to allow any host "
                        + "explicitly. A rotation may omit either list and keeps the stored one. sendAsData=true lets an httpcall send the "
-                       + "secret in a request body or URL path; omitted it is false on a create and kept on a rotation. A create under enforce whose allowedAgents "
+                       + "secret as data and not only as the credential of a header or query parameter; omitted it is false on a create and kept on a rotation. A create under enforce whose allowedAgents "
                        + "leaves out an agent already deployed with a reference to the secret (or whose check could not read every "
                        + "deployed agent) is a 409 naming those agents: add them, or undeploy them first. Only with "
                        + "eddi.vault.all-nodes-enforce-grants=true, and every cluster member advertising enforce, is such a create stored "
@@ -392,10 +392,11 @@ public interface IRestSecretStore {
      *            leaves the secret unrestricted. Omitted on an update the stored
      *            list is kept; {@code []} or {@code ["*"]} removes a restriction
      * @param sendAsData
-     *            whether an httpcall may send the secret in a request body or a URL
-     *            path, and not only in a header or a query parameter
-     *            ({@code eddi.vault.data-placement}). Omitted on a create it is
-     *            {@code false}; omitted on an update the stored permission is kept
+     *            whether an httpcall may send the secret as data (body, path, other
+     *            fields) and not only as the credential of a header or query
+     *            parameter ({@code eddi.vault.data-placement}). Omitted on a create
+     *            it is {@code false}; omitted on an update the stored permission is
+     *            kept
      */
     record SecretRequest(String value, String description, List<String> allowedAgents, List<String> allowedHosts, Boolean sendAsData) {
 
@@ -447,11 +448,10 @@ public interface IRestSecretStore {
      *            the answer is 409 with the current list otherwise. Without it the
      *            host list is written unconditionally
      * @param sendAsData
-     *            optional: {@code true} lets an httpcall send the secret in a
-     *            request body or a URL path, {@code false} takes that away,
-     *            {@code null} leaves it as it is. Whoever may write an httpcall
-     *            that uses the secret can then have an allowed host hand it back in
-     *            another spelling and read it
+     *            optional: {@code true} lets an httpcall send the secret as data,
+     *            {@code false} takes that away, {@code null} leaves it as it is.
+     *            Whoever may write an httpcall that uses the secret can then have
+     *            an allowed host hand it back in another spelling and read it
      */
     record GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts,
             List<String> expectedAllowedHosts, Boolean sendAsData) {

@@ -773,20 +773,28 @@ non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; 
 apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
 startup continues: check the migration log, fix the cause and restart to retry.
 
-### A host-restricted vault secret in an httpcall's body or URL path is refused unless it allows it
+### A host-restricted vault secret is sent in an httpcall only as its credential, unless it allows more
 
-An httpcall resolves `${vault:…}` in a header or a query parameter as before. In the **request body** and in the
-**URL path** (also through a `${vars:…}`) a secret **restricted by `allowedHosts`** is now refused before anything is
-sent, because an allowed host can return the secret in another form to whoever wrote the call
-([Where in an httpcall a secret may go](secrets-vault.md#where-in-an-httpcall-a-secret-may-go-sendasdata)).
+A secret **restricted by `allowedHosts`** is now resolved in an httpcall (also through a `${vars:…}`) only as the whole
+value of a credential header, alone or after one scheme word, or of a query parameter with a credential name. Anywhere else
+the call is refused before anything is sent, because an allowed host can return, store or forward the secret to whoever
+wrote the call ([Where in an httpcall a secret may go](secrets-vault.md#where-in-an-httpcall-a-secret-may-go-sendasdata)).
 
-- **What does not change:** a secret without `allowedHosts`, which includes what a user types into a conversation
-  (`scope: secret`). It comes under the rule once you give it a host list; the grant response then names the stored calls.
-- **What breaks:** for host-restricted secrets, calls that send an OAuth `client_secret`, a password or an API key in the body, and calls with a
-  token in the URL path (webhook URLs, `/bot<token>/…`). The turn fails with an error naming the call, the field and
-  the secret, and saving or importing such a configuration answers `400`.
-- **Find them:** the first start logs one `[SECURITY]` warning that names every stored httpcalls configuration concerned.
-- **Fix them:** move the reference to a header where the API takes one. Where it does not, allow that secret with
+- **What does not change:** `Authorization: Bearer ${vault:k}`, `X-Api-Key: ${vault:k}`, `?api_key=${vault:k}` and the like;
+  and a secret without `allowedHosts`, which includes what a user types into a conversation (`scope: secret`). It comes
+  under the rule once you give it a host list; the grant response then names the stored calls.
+- **What breaks,** for host-restricted secrets only. The turn fails with an error naming the call, the field and the
+  secret, and saving or importing such a configuration answers `400`:
+  - an OAuth `client_secret`, a password or an API key in the **body**;
+  - a token in the **URL path** (webhook URLs, `/bot<token>/…`);
+  - a **header value with more in it** than a scheme word and the reference: `Token token=${vault:k}`,
+    `user:${vault:k}`, `key=${vault:k}, secret=${vault:s}`, a quoted reference;
+  - a **query parameter whose name does not say credential**, such as `hash`, `code`, `id` or `user`, or with text
+    next to the reference (`key=Bearer ${vault:k}`);
+  - a secret in a **content header** (`User-Agent`, `Referer`, `Content-*`, `X-Request-Id`, …).
+- **Find them:** the first start logs one `[SECURITY]` warning that names every httpcalls configuration concerned, in its
+  current version and in the versions deployed agents run.
+- **Fix them:** move the reference to such a header or parameter where the API takes one. Where it does not, allow that secret with
   `PUT /secretstore/secrets/{tenantId}/{keyName}/grant` and `{"allowedAgents": [the current list], "sendAsData": true}`.
   Setting it has no effect on a node that still runs the previous version, which sends such calls anyway.
 - **To upgrade first and fix later,** start with `eddi.vault.data-placement=warn` (env `EDDI_VAULT_DATA_PLACEMENT`):

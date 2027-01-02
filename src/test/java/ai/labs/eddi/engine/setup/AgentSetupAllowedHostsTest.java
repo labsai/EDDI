@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.setup;
 
 import ai.labs.eddi.engine.api.IRestAgentAdministration;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
+import ai.labs.eddi.secrets.CredentialPlacement;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.crypto.VaultChecksum;
@@ -115,8 +116,8 @@ class AgentSetupAllowedHostsTest {
             verify(secretProvider, never()).updateSendAsData(any(), anyBoolean());
 
             var placement = new VaultDataPlacement(secretProvider, "enforce");
-            assertThrows(VaultDataPlacement.DataPlacementException.class, () -> placement.requireSendable(reference, reference.length(),
-                    VaultDataPlacement.BODY_FIELD, "API call 'x'", "https://api.openai.com"));
+            assertThrows(VaultDataPlacement.DataPlacementException.class, () -> placement
+                    .requirePermission(CredentialPlacement.inBody(reference), "API call 'x'", "https://api.openai.com"));
         }
 
         @Test

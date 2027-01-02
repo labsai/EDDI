@@ -107,7 +107,7 @@ public class RestSecretStore implements IRestSecretStore {
 
     /**
      * Names the httpcalls a grant edit cuts off because the secret may no longer be
-     * sent in a body or a path; null in tests built by hand, where none is named.
+     * sent as data; null in tests built by hand, where none is named.
      */
     @Inject
     ApiCallVaultPlacementGuard apiCallPlacementGuard;
@@ -389,6 +389,7 @@ public class RestSecretStore implements IRestSecretStore {
                     // fails, the permission is gone. true is written last, for the same
                     // reason.
                     withdrawn = writeSendAsData(ref, false);
+                    recorded = withdrawn.recorded();
                 }
                 List<String> expectedHosts = allowedHosts == null ? null : body.expectedAllowedHosts();
                 ISecretProvider.GrantWrite grantWrite = null;
@@ -420,7 +421,7 @@ public class RestSecretStore implements IRestSecretStore {
                     Throwable failed = failure;
                     boolean hostsFailed = allowedHosts != null && hostsWrite == null;
                     boolean hostsStored = hostsWrite != null;
-                    recorded = evictThenRecord(() -> evictAfterGrantEdit(ref, hostsStored, hostsFailed, failed), () -> {
+                    recorded &= evictThenRecord(() -> evictAfterGrantEdit(ref, hostsStored, hostsFailed, failed), () -> {
                         boolean all = true;
                         for (var write : writes) {
                             all &= recordGrantEdit(write);
@@ -445,9 +446,6 @@ public class RestSecretStore implements IRestSecretStore {
                                 e);
                         sendAsDataFailed = true;
                     }
-                }
-                if (withdrawn != null) {
-                    recorded &= withdrawn.recorded();
                 }
             }
 
@@ -487,12 +485,16 @@ public class RestSecretStore implements IRestSecretStore {
             conflict.put("action", withdrawn == null
                     ? "Nothing was written. Review the current host list and apply the edit again."
                     : "sendAsData was withdrawn, nothing else was written. Review the current host list and apply the edit again.");
+            addAuditWarning(conflict, recorded);
             return Response.status(Response.Status.CONFLICT).entity(conflict).build();
         } catch (ISecretProvider.GrantConflictException e) {
             return grantConflictResponse(ref, e.getCurrentAllowedAgents(), hostsWrite != null, withdrawn != null, recorded);
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to update the grant of secret: " + sanitize(tenantId) + "/" + sanitize(keyName), e);
             var failed = new LinkedHashMap<String, Object>(Map.of("error", "Failed to update secret grant"));
+            if (withdrawn != null) {
+                failed.put("sendAsDataWithdrawn", true);
+            }
             if (hostsWrite != null) {
                 failed.put("hostsWritten", true);
             }
@@ -503,8 +505,8 @@ public class RestSecretStore implements IRestSecretStore {
 
     /**
      * After this edit the secret is restricted to hosts and not allowed as data,
-     * and before it was not: names the stored httpcalls that put it in a body or a
-     * path. Never fails the answer, whose edit is stored.
+     * and before it was not: names the stored httpcalls that send it as data. Never
+     * fails the answer, whose edit is stored.
      */
     private void addCallsCutOff(Map<String, Object> response, SecretReference ref, boolean dryRun) {
         if (apiCallPlacementGuard == null) {
@@ -515,7 +517,8 @@ public class RestSecretStore implements IRestSecretStore {
             response.put("httpcallsSendingAsData", placing.calls());
             response.put("httpcallsSendingAsDataComplete", placing.complete());
             if (!placing.calls().isEmpty()) {
-                String warning = placing.calls().size() + " stored httpcall(s) send this secret in a request body or URL path, which a secret "
+                String warning = placing.calls().size()
+                        + " stored httpcall(s) send this secret as data, outside a credential header or query parameter, which a secret "
                         + "restricted to hosts does not allow without sendAsData. Under eddi.vault.data-placement=enforce they "
                         + (dryRun ? "would be" : "are now") + " refused. Move the reference to a header, or send \"sendAsData\": true.";
                 response.merge("warning", warning, (first, second) -> first + " " + second);

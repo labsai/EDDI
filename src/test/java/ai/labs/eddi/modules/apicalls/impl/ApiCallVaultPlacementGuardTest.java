@@ -13,6 +13,8 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.modules.apicalls.impl.ApiCallVaultPlacementGuard.Placement;
+import ai.labs.eddi.secrets.CredentialPlacement;
+import ai.labs.eddi.secrets.CredentialPlacement.DataUse;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.VaultDataPlacement;
 import ai.labs.eddi.secrets.VaultGrantGate.Mode;
@@ -55,6 +57,7 @@ class ApiCallVaultPlacementGuardTest {
     private IApiCallsStore store;
     private IDocumentDescriptorStore descriptors;
     private GlobalVariableResolver variables;
+    private DeployedApiCalls deployed;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -72,6 +75,8 @@ class ApiCallVaultPlacementGuardTest {
         var descriptor = new DocumentDescriptor();
         descriptor.setResource(RESOURCE);
         when(descriptors.readDescriptors("ai.labs.apicalls", "", 0, IDescriptorStore.NO_LIMIT, false)).thenReturn(List.of(descriptor));
+        deployed = mock(DeployedApiCalls.class);
+        when(deployed.find()).thenReturn(new DeployedApiCalls.Found(List.of(), true));
         variables = mock(GlobalVariableResolver.class);
         when(variables.resolveValueWithin(anyString(), anyInt()))
                 .thenAnswer(inv -> ((String) inv.getArgument(0)).replace("${vars:indirect}", "${vault:strict}"));
@@ -83,7 +88,7 @@ class ApiCallVaultPlacementGuardTest {
     }
 
     private ApiCallVaultPlacementGuard guard(String mode) {
-        return new ApiCallVaultPlacementGuard(new VaultDataPlacement(secretProvider, mode), secretProvider, descriptors, store, variables);
+        return new ApiCallVaultPlacementGuard(new VaultDataPlacement(secretProvider, mode), secretProvider, descriptors, store, variables, deployed);
     }
 
     private static ApiCallsConfiguration config(String server, String path, String body) {
@@ -118,11 +123,88 @@ class ApiCallVaultPlacementGuardTest {
     @Test
     @DisplayName("save: headers, query values, allowed secrets and secrets not stored yet pass")
     void saveAccepted() {
-        assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a?k=${vault:strict}", "{}")));
+        assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a?key=${vault:strict}", "{}")));
         assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a", "k=${vault:sendable}")));
         assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a", "k=${vault:open}")));
         assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a", "k=${vault:not-stored-yet}")));
         assertDoesNotThrow(() -> guard("enforce").requireNone("another document"));
+    }
+
+    private static ApiCallsConfiguration with(String path, Map<String, String> headers, Map<String, String> queryParams) {
+        var config = config("https://h", path, null);
+        config.getHttpCalls().getFirst().getRequest().setHeaders(new LinkedHashMap<>(headers));
+        config.getHttpCalls().getFirst().getRequest().setQueryParams(new LinkedHashMap<>(queryParams));
+        return config;
+    }
+
+    @Test
+    @DisplayName("save: a header or query parameter that is not a credential is a 400 naming it")
+    void saveRefusesDataInHeadersAndQuery() {
+        for (var refused : Map.of(
+                "query parameter 'text'", with("/a", Map.of(), Map.of("text", "${vault:strict}")),
+                "query parameter 'q'", with("/a?q=${vault:strict}", Map.of(), Map.of()),
+                "header 'X-Title'", with("/a", Map.of("X-Title", "${vault:strict}"), Map.of()),
+                "header 'X-Key'", with("/a", Map.of("X-Key", "my key is ${vault:strict}"), Map.of())).entrySet()) {
+            var error = assertThrows(BadRequestException.class, () -> guard("enforce").requireNone(refused.getValue()), refused.getKey());
+            assertTrue(error.getMessage().contains("in " + refused.getKey()), error.getMessage());
+        }
+    }
+
+    @Test
+    @DisplayName("save: never refuses what may be sent at run time")
+    void saveLeavesTheUndecidedToRunTime() {
+        var undecided = List.of(
+                with("${vars:endpoint}&key=${vault:strict}", Map.of(), Map.of()),
+                with("/a?{properties.more}&text={#if properties.on}${vault:strict}{/if}", Map.of(), Map.of()),
+                with("/a", Map.of("Authorization", "${vars:scheme} ${vault:strict}"), Map.of("key", "{properties.none}${vault:strict}")),
+                with("/a", Map.of("Authorization", "{#if properties.b}Bearer {/if}${vault:strict}"), Map.of()));
+        for (var config : undecided) {
+            assertDoesNotThrow(() -> guard("enforce").requireNone(config));
+        }
+        for (String body : List.of("{! was ${vault:strict} !}{}", "{#if properties.never}${vault:strict}{/if}",
+                "{properties.x ?: '${vault:strict}'}")) {
+            assertDoesNotThrow(() -> guard("enforce").requireNone(config("https://h", "/a", body)), body);
+        }
+    }
+
+    @Test
+    @DisplayName("a '?' inside an expression does not start the query, at save and in the inventory")
+    void questionMarkInsideAnExpression() throws Exception {
+        var config = with("/v1/{properties.x ?: 'a'}/${vault:strict}", Map.of(), Map.of());
+        assertThrows(BadRequestException.class, () -> guard("enforce").requireNone(config));
+        when(store.read(ID, 3)).thenReturn(config);
+        assertEquals(1, guard("enforce").scan().size());
+    }
+
+    @Test
+    @DisplayName("startup: judges headers and query values with their variables expanded")
+    void inventoryOfHeadersAndQuery() throws Exception {
+        when(variables.resolveValueWithin(anyString(), anyInt())).thenAnswer(inv -> ((String) inv.getArgument(0))
+                .replace("${vars:scheme}", "Bearer").replace("${vars:text}", "see").replace("${vars:endpoint}", "/v1?x=1"));
+        when(store.read(ID, 3)).thenReturn(with("${vars:endpoint}&key=${vault:strict}",
+                Map.of("Authorization", "${vars:scheme} ${vault:strict}", "X-Api-Key", "{properties.scheme} ${vault:strict}"), Map.of()));
+        assertTrue(guard("enforce").scan().isEmpty());
+
+        when(store.read(ID, 3)).thenReturn(with("/a", Map.of("X-Note", "${vars:text} the ${vault:strict}"), Map.of("q", "${vault:strict}")));
+        var fields = guard("enforce").scan().get(RESOURCE.toString()).stream().map(found -> found.use().field()).toList();
+        assertEquals(List.of("header 'X-Note'", "query parameter 'q'"), fields);
+    }
+
+    @Test
+    @DisplayName("an older version that a deployed agent runs is read too, and what could not be read is said")
+    void deployedVersion() throws Exception {
+        URI old = URI.create("eddi://ai.labs.apicalls/apicallstore/apicalls/" + ID + "?version=1");
+        when(store.read(ID, 1)).thenReturn(config("https://h", "/a", "k=${vault:strict}"));
+        when(store.read(ID, 3)).thenReturn(config("https://h", "/a", "{}"));
+        when(deployed.find()).thenReturn(new DeployedApiCalls.Found(List.of(old, RESOURCE), true));
+
+        assertEquals(Set.of(old.toString()), guard("enforce").scan().keySet());
+        var placing = guard("enforce").callsPlacing(new SecretReference("default", "strict"));
+        assertEquals(List.of(old + " call 'login' in the request body"), placing.calls());
+        assertTrue(placing.complete());
+
+        when(deployed.find()).thenReturn(new DeployedApiCalls.Found(List.of(), false));
+        assertFalse(guard("enforce").callsPlacing(new SecretReference("default", "strict")).complete());
     }
 
     @Test
@@ -139,7 +221,7 @@ class ApiCallVaultPlacementGuardTest {
 
         var found = guard("enforce").scan();
 
-        var expected = new Placement("login", VaultDataPlacement.BODY_FIELD, new SecretReference("default", "strict"));
+        var expected = new Placement("login", new DataUse(CredentialPlacement.BODY_FIELD, new SecretReference("default", "strict")));
         assertEquals(Map.of(RESOURCE.toString(), Set.of(expected)), found);
         String enforced = ApiCallVaultPlacementGuard.warning(found, Mode.ENFORCE);
         assertTrue(enforced.contains(RESOURCE + " call 'login': default/strict in the request body"), enforced);
@@ -173,7 +255,8 @@ class ApiCallVaultPlacementGuardTest {
     void inventoryIsBounded() {
         var found = new LinkedHashMap<String, Set<Placement>>();
         for (int i = 0; i < ApiCallVaultPlacementGuard.MAX_LISTED + 7; i++) {
-            found.put("r" + i, new LinkedHashSet<>(Set.of(new Placement("c", VaultDataPlacement.BODY_FIELD, new SecretReference("t", "k")))));
+            found.put("r" + i,
+                    new LinkedHashSet<>(Set.of(new Placement("c", new DataUse(CredentialPlacement.BODY_FIELD, new SecretReference("t", "k"))))));
         }
         String text = ApiCallVaultPlacementGuard.warning(found, Mode.ENFORCE);
         assertEquals(ApiCallVaultPlacementGuard.MAX_LISTED, text.lines().filter(line -> line.startsWith("  - ")).count());
@@ -188,7 +271,7 @@ class ApiCallVaultPlacementGuardTest {
         // where the constructor rejects the value.
         var placement = mock(VaultDataPlacement.class);
         when(placement.mode()).thenThrow(new IllegalArgumentException("Unknown eddi.vault.data-placement value"));
-        var guard = new ApiCallVaultPlacementGuard(placement, secretProvider, descriptors, store, variables);
+        var guard = new ApiCallVaultPlacementGuard(placement, secretProvider, descriptors, store, variables, deployed);
 
         assertThrows(IllegalArgumentException.class, () -> guard.onStartup(new StartupEvent()));
     }

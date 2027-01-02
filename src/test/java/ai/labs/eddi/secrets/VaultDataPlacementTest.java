@@ -54,7 +54,7 @@ class VaultDataPlacementTest {
     }
 
     private static void body(VaultDataPlacement placement, String body) {
-        placement.requireSendable(body, body.length(), VaultDataPlacement.BODY_FIELD, CALL, "https://api.openai.com");
+        placement.requirePermission(CredentialPlacement.inBody(body), CALL, "https://api.openai.com");
     }
 
     @Test
@@ -102,20 +102,6 @@ class VaultDataPlacementTest {
     }
 
     @Test
-    @DisplayName("in a URL the host and the path are data, the query is not")
-    void urlParts() throws Exception {
-        given("k", ONE_HOST, false);
-
-        for (String refused : List.of("https://h/bot${vault:k}/send", "https://h/bot${vault:k}?a=b", "https://${vault:k}.h/")) {
-            assertThrows(DataPlacementException.class, () -> enforce.requireSendable(refused, VaultDataPlacement.pathLength(refused),
-                    VaultDataPlacement.PATH_FIELD, CALL, "h"), refused);
-        }
-        String query = "https://h/v1?key=${vault:k}";
-        assertDoesNotThrow(
-                () -> enforce.requireSendable(query, VaultDataPlacement.pathLength(query), VaultDataPlacement.PATH_FIELD, CALL, "h"));
-    }
-
-    @Test
     @DisplayName("a value the chat user typed, auto-vaulted without a host list, may be posted; with a host list it may not")
     void autoVaultedSlot() throws Exception {
         String slot = AutoVaultedSecrets.newSlotName("68a1b2c3d4e5f60718293a4b", "user-1", "password");
@@ -137,6 +123,11 @@ class VaultDataPlacementTest {
         var unreadable = assertThrows(DataPlacementException.class, () -> body(enforce, "${vault:down}"));
         assertFalse(unreadable instanceof AgentConfigurationRefusal);
         assertFalse(unreadable.getMessage().contains("db down"), unreadable.getMessage());
+        // A grant that awaits confirmation keeps the message that names the repair.
+        when(provider.getMetadata(new SecretReference("default", "changed")))
+                .thenThrow(new ISecretProvider.GrantIntegrityException("confirm with POST …/grant/accept"));
+        var unconfirmed = assertThrows(DataPlacementException.class, () -> body(enforce, "${vault:changed}"));
+        assertTrue(unconfirmed.getMessage().contains("/grant/accept"), unconfirmed.getMessage());
         // A save or an inventory sends nothing, so "cannot tell" is no finding there.
         assertFalse(enforce.isKnownUnsendable(new SecretReference("default", "gone")));
         assertFalse(enforce.isKnownUnsendable(new SecretReference("default", "down")));

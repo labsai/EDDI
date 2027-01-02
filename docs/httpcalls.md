@@ -415,12 +415,15 @@ your own — it adds them, and escapes what is inside:
 When a call's `contentType` is JSON, deploying the agent logs a warning that
 names every `{...}` expression found inside a string literal of the body.
 
-#### A vault secret in the body or the path
+#### Where a vault secret may stand
 
-`${vault:…}` belongs in a header (or a query parameter). In `body`, and in `targetServerUrl` and `path` up to
-the `?`, a secret restricted by `allowedHosts` is resolved only when an administrator allowed it to be sent as data (`sendAsData`), because
-the target can return what it receives there in another form and the call stores the answer. Without it the save is
-a `400` and the call fails before it is sent; both name the field, the secret and the call that allows it. See
+`${vault:…}` belongs in a credential header (`Authorization: Bearer ${vault:k}`, `X-Api-Key: ${vault:k}`) or a
+query parameter with a credential name (`api_key`, `key`, `appid`), as the whole value. A secret restricted by
+`allowedHosts` is resolved anywhere else (the body, `targetServerUrl`, `path` up to the `?`, a parameter such as
+`q` or `text`, a header such as `User-Agent` or `X-Title`, inside longer text) only when an administrator allowed
+it to be sent as data (`sendAsData`), because the target can return, store or forward what it receives there.
+Otherwise the save is a `400` and the call fails before it is sent; both name the field, the secret and the call
+that allows it. See
 [Secrets Vault → Where in an httpcall a secret may go](secrets-vault.md#where-in-an-httpcall-a-secret-may-go-sendasdata).
 
 #### Exception: arguments the model supplies as an LLM tool

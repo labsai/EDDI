@@ -87,8 +87,8 @@ public class RestApiCallsStore implements IRestApiCallsStore {
     PersonalAccountAgents personalAccountAgents;
 
     /**
-     * Refuses a {@code ${vault:…}} in a request body or path whose secret may not
-     * be sent there. Field-injected like the policies above; null in tests built by
+     * Refuses a {@code ${vault:…}} that is sent as data and whose secret does not
+     * allow it. Field-injected like the policies above; null in tests built by
      * hand, where the check is skipped (the one at run time still applies).
      */
     @Inject

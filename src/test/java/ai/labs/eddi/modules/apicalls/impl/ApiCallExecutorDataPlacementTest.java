@@ -94,7 +94,7 @@ class ApiCallExecutorDataPlacementTest {
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         when(variables.resolveValue(any())).thenAnswer(inv -> {
             String value = inv.getArgument(0);
-            return value == null ? null : value.replace("${vars:team.key}", "${vault:provider-key}");
+            return value == null ? null : value.replace("${vars:team.key}", "${vault:provider-key}").replace("${vars:endpoint}", "v1/items?x=1");
         });
         CallerIdentityResolver callers = mock(CallerIdentityResolver.class);
         when(callers.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
@@ -133,7 +133,7 @@ class ApiCallExecutorDataPlacementTest {
         call.setSaveResponse(false);
         call.setFireAndForget(false);
         call.setRequest(config);
-        executor.execute(call, memory, new HashMap<>(Map.of("properties", Map.of("lang", "en"))), SERVER);
+        executor.execute(call, memory, new HashMap<>(Map.of("properties", Map.of("lang", "en", "question", "a?b"))), SERVER);
     }
 
     private static Request post(String path, String body) {
@@ -149,6 +149,12 @@ class ApiCallExecutorDataPlacementTest {
 
     /** Refused, with no secret resolved and no request built. */
     private void assertRefusedBeforeSending(Request config, String field, String keyName) throws Exception {
+        assertRefused(config, field, keyName);
+        verify(secretResolver, never()).resolveValue(any(), any());
+        verify(httpClient, never()).newRequest(any(), any());
+    }
+
+    private void assertRefused(Request config, String field, String keyName) throws Exception {
         Exception refused = assertThrows(Exception.class, () -> execute(config));
         StringBuilder messages = new StringBuilder();
         for (Throwable t = refused; t != null; t = t.getCause()) {
@@ -156,8 +162,6 @@ class ApiCallExecutorDataPlacementTest {
         }
         assertTrue(messages.toString().contains("API call 'x' puts ${vault:" + keyName + "} in " + field), messages.toString());
         assertFalse(messages.toString().contains(VALUE));
-        verify(secretResolver, never()).resolveValue(any(), any());
-        verify(httpClient, never()).newRequest(any(), any());
         verify(request, never()).send();
     }
 
@@ -197,8 +201,8 @@ class ApiCallExecutorDataPlacementTest {
     }
 
     @Test
-    @DisplayName("a query value resolves, in queryParams and written into the path")
-    void queryResolves() throws Exception {
+    @DisplayName("a credential-named query parameter that is the reference alone resolves, in queryParams and written into the path")
+    void credentialQueryResolves() throws Exception {
         Request config = post("/v1/items?key=${vault:provider-key}", null);
         config.getQueryParams().put("sig", "${vault:provider-key}");
 
@@ -206,6 +210,75 @@ class ApiCallExecutorDataPlacementTest {
 
         verify(request).setQueryParam("sig", VALUE);
         verify(httpClient).newRequest(eq(URI.create(SERVER + "/v1/items?key=" + VALUE)), any());
+    }
+
+    /** The three variants of the review's script a31c, and their relatives. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Authorization|Bearer ${vault:%s}", "X-Custom|${vault:%s}", "Cookie|a=b; session=${vault:%s}"})
+    @DisplayName("a credential-shaped header resolves, dotted names included")
+    void credentialHeaders(String header) throws Exception {
+        String[] parts = header.split("\\|");
+        Request config = post("/v1", null);
+        config.getHeaders().put(parts[0], parts[1].formatted(DOTTED));
+        execute(config);
+        verify(request).setHttpHeader(parts[0], parts[1].replace("${vault:%s}", VALUE));
+        verify(request).send();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"q", "text", "channel"})
+    @DisplayName("the Slack case: any other query parameter is data, although the same secret may be the credential beside it")
+    void dataQueryRefused(String name) throws Exception {
+        Request config = post("/chat.postMessage", null);
+        config.getHeaders().put("Authorization", "Bearer ${vault:provider-key}");
+        config.getQueryParams().put(name, "${vault:provider-key}");
+        assertRefused(config, "query parameter '" + name + "'", "provider-key");
+
+        assertRefused(post("/v1?a=b&" + name + "=${vault:" + DOTTED + "}", null), "query parameter '" + name + "'", DOTTED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"X-Title|${vault:provider-key}", "User-Agent|${vault:provider-key}", "X-Api-Key|AAAA BBBB ${vault:provider-key}",
+            "X-Api-Key|${vault:provider-key}x"})
+    @DisplayName("a header that carries content, or text around the reference, is data")
+    void dataHeaderRefused(String header) throws Exception {
+        String[] parts = header.split("\\|");
+        Request config = post("/v1", null);
+        config.getHeaders().put(parts[0], parts[1]);
+        assertRefused(config, "header '" + parts[0] + "'", "provider-key");
+    }
+
+    @Test
+    @DisplayName("a '?' from a variable starts the query; one that conversation data brings does not")
+    void queryStart() throws Exception {
+        assertRefused(post("/v1/{properties.question}/${vault:provider-key}", null), "the request path", "provider-key");
+        assertRefused(post("/v1/{properties.none ?: 'a'}/${vault:provider-key}", null), "the request path", "provider-key");
+
+        execute(post("${vars:endpoint}&key=${vault:provider-key}", null));
+        verify(httpClient).newRequest(eq(URI.create(SERVER + "/v1/items?x=1&key=" + VALUE)), any());
+    }
+
+    @Test
+    @DisplayName("a name the template engine changes is refused, for vault and for variables")
+    void mangledNames() {
+        for (String reference : List.of("${vault:a..b}", "${vars:team..key}")) {
+            Request config = post("/v1", null);
+            config.getHeaders().put("Authorization", "Bearer " + reference);
+            assertThrows(Exception.class, () -> execute(config), reference);
+        }
+        verify(secretResolver, never()).resolveValue(any(), any());
+    }
+
+    @Test
+    @DisplayName("a gated call that will be refused is refused at the gate, before anybody is asked to approve it")
+    void refusedAtTheGate() {
+        ApiCall call = new ApiCall();
+        call.setName("x");
+        call.setFireAndForget(false);
+        call.setRequest(post("/v1", "k=${vault:provider-key}"));
+        var refused = assertThrows(ConfigReferenceRefusedException.class,
+                () -> executor.resolve(call, memory, new HashMap<>(Map.of("properties", Map.of())), SERVER));
+        assertTrue(refused.getMessage().contains("sendAsData"), refused.getMessage());
     }
 
     @Test

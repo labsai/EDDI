@@ -161,10 +161,10 @@ public interface ISecretProvider {
             throws SecretNotFoundException, SecretProviderException;
 
     /**
-     * Allow or forbid an httpcall to send an existing secret as data, in a request
-     * body or a URL path ({@link SecretMetadata#sendAsData}), without touching its
-     * value. No secret has the permission until this call gives it, and every other
-     * write keeps what is stored.
+     * Allow or forbid an httpcall to send an existing secret as data
+     * ({@link SecretMetadata#sendAsData}), without touching its value. No secret
+     * has the permission until this call gives it, and every other write keeps what
+     * is stored.
      *
      * @return what this write replaced and what it stored
      * @throws SecretNotFoundException

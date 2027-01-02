@@ -41,6 +41,7 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.secrets.CredentialPlacement;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultDataPlacement;
@@ -208,9 +209,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
     VaultHostAllowlist vaultHostAllowlist;
 
     /**
-     * Refuses a vault secret in the request body or the URL path that may not be
-     * sent as data. Field-injected like the allow-list above, and null in the same
-     * tests.
+     * Refuses a vault secret outside the request's credential headers and query
+     * parameters that may not be sent as data. Field-injected like the allow-list
+     * above, and null in the same tests.
      */
     @Inject
     VaultDataPlacement vaultDataPlacement;
@@ -1156,6 +1157,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
                         "could not resolve the request for ApiCall '" + LogSanitizer.sanitize(call.getName()) + "'", refused);
             }
             throw new ConfigReferenceRefusedException(refused.getMessage());
+        } catch (VaultDataPlacement.DataPlacementRefusedException refused) {
+            // As deterministic and as free of values as the grant refusal above: nobody
+            // is asked to approve a call that cannot run.
+            if (canExecuteDivergeFromResolve(call)) {
+                throw new LifecycleException(
+                        "could not resolve the request for ApiCall '" + LogSanitizer.sanitize(call.getName()) + "'", refused);
+            }
+            throw new ConfigReferenceRefusedException(refused.getMessage());
         } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
             // The same reasoning as above: deterministic, value-free, and what
             // execute() would answer — unless execution may render differently.
@@ -1989,10 +1998,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in URL
         targetUriStr = resolveGuardedVariables(targetDestination, targetUriStr, "the request path", templateDataObjects, conversationProperties,
                 memory);
-        if (vaultDataPlacement != null) {
-            vaultDataPlacement.requireSendable(targetUriStr, VaultDataPlacement.pathLength(targetUriStr), VaultDataPlacement.PATH_FIELD,
-                    "API call '" + call.getName() + "'", targetServerUrl);
-        }
+        requireSendable(CredentialPlacement.inUrl(targetUriStr), call, targetServerUrl);
         targetUriStr = resolveSecrets(targetUriStr, resolvedSecrets, "the request path");
         // The path is not caller-resolved either, and a surviving reference would
         // reach URI.create() to fail as "Illegal character in path" — an error that
@@ -2011,10 +2017,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // Resolve global variable references, then vault references in request body
         requestBody = resolveGuardedVariables(requestConfig.getBody(), requestBody, "a request body", templateDataObjects, conversationProperties,
                 memory);
-        if (vaultDataPlacement != null && requestBody != null) {
-            vaultDataPlacement.requireSendable(requestBody, requestBody.length(), VaultDataPlacement.BODY_FIELD,
-                    "API call '" + call.getName() + "'", targetServerUrl);
-        }
+        requireSendable(CredentialPlacement.inBody(requestBody), call, targetServerUrl);
         requestBody = resolveSecrets(requestBody, resolvedSecrets, "a request body");
 
         // SSRF protection (opt-in): validate the fully-resolved target and disable
@@ -2127,6 +2130,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // URL or body already resolved is in the set before this header is
             // reached, so a header reusing it added nothing and went unflagged.
             boolean headerReferencesVault = SecretReference.scanner().containsReference(headerValue);
+            requireSendable(CredentialPlacement.inHeader(headerName, headerValue), call, targetServerUrl);
             headerValue = resolveSecrets(headerValue, resolvedSecrets, "header '" + headerName + "'");
             if (headerReferencesVault) {
                 // A vault ${secret} was substituted into this header.
@@ -2260,6 +2264,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // Resolve global variable references, then vault references in query params
             qpValue = resolveGuardedVariables(queryParams.get(queryParam), qpValue, "query parameter '" + queryParam + "'",
                     templateDataObjects, conversationProperties, memory);
+            requireSendable(CredentialPlacement.inQueryParam(queryParam, qpValue), call, targetServerUrl);
             qpValue = resolveSecrets(qpValue, resolvedSecrets, "query parameter '" + queryParam + "'");
             // A token in a query string leaks via access logs and proxies.
             callerIdentityResolver.rejectTokenReference(qpValue, "a query parameter");
@@ -2287,6 +2292,13 @@ public class ApiCallExecutor implements IApiCallExecutor {
         }
         return new BuiltRequest(request, Set.copyOf(connectionOwnedHeaders), Set.copyOf(resolvedSecrets), Map.copyOf(callerResolvedHeaders),
                 Map.copyOf(callerResolvedQueryParams));
+    }
+
+    /** Asked before the references concerned are resolved. */
+    private void requireSendable(List<CredentialPlacement.DataUse> sentAsData, ApiCall call, String targetServerUrl) {
+        if (vaultDataPlacement != null) {
+            vaultDataPlacement.requirePermission(sentAsData, "API call '" + call.getName() + "'", targetServerUrl);
+        }
     }
 
     /**
@@ -2321,6 +2333,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
     private String resolveGuardedVariables(String template, String rendered, String location, Map<String, Object> templateData,
                                            Map<String, Property> conversationProperties, IConversationMemory memory) {
         ConfigReferenceGuard.requireConfiguredReferences(template, rendered, location, templateData, conversationProperties);
+        ConfigReferenceGuard.requireVariablesAsWritten(template, rendered, location);
         // A full-form ${vars:tenant/key} names its own workspace; one that only
         // conversation data supplied would read another workspace's variable.
         Set<String> configuredTenantReferences = GlobalVariableResolver.explicitTenantReferences(template);

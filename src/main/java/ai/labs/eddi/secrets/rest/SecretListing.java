@@ -21,8 +21,8 @@ import java.util.List;
  *            sends the secret to whatever host a configuration names. Read live
  *            from the metadata
  * @param sendAsData
- *            whether an httpcall may send the secret in a request body or a URL
- *            path ({@code eddi.vault.data-placement})
+ *            whether an httpcall may send the secret as data
+ *            ({@code eddi.vault.data-placement})
  * @param referencedBy
  *            the LLM, MCP-calls, RAG, httpcalls and channel configurations the
  *            startup scan found referencing the secret

@@ -254,6 +254,20 @@ class RestSecretStoreTest {
     }
 
     @Test
+    @DisplayName("a withdrawn permission is reported when a later write of the same edit fails")
+    void updateGrant_withdrawnThenFails() throws Exception {
+        givenSecretGrantedTo(List.of("agentOne"));
+        givenSendAsData(true);
+        when(secretProvider.updateGrant(any(SecretReference.class), any(), any())).thenThrow(new ISecretProvider.SecretProviderException("down"));
+
+        Response resp = rest.updateGrant("default", "llm-api-key", false,
+                new IRestSecretStore.GrantRequest(List.of("agentOne"), null, null, null, null, false));
+
+        assertEquals(500, resp.getStatus());
+        assertEquals(Boolean.TRUE, entityOf(resp).get("sendAsDataWithdrawn"));
+    }
+
+    @Test
     @DisplayName("when only the permission could not be written, the answer says the grant is stored")
     void updateGrant_sendAsDataFails() throws Exception {
         givenSecretGrantedTo(List.of("agentOne"));

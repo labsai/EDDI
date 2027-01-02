@@ -1,4 +1,4 @@
-## 🔒 fix(secrets): a host-restricted vault secret goes into an httpcall's body or path only when it allows it (2027-01-01)
+## 🔒 fix(secrets): an httpcall sends a host-restricted vault secret only as its credential, unless the secret allows more (2027-01-01)
 
 **Repo:** EDDI (`fix/vault-reference-placement`)
 
@@ -15,13 +15,16 @@
 ### What changed
 
 - New permission `sendAsData` on a secret, set by an administrator with `PUT …/grant` or when the secret is created. Absent
-  means no. For a secret restricted by `allowedHosts`, `VaultDataPlacement` refuses a reference in the request body or the
-  URL path of an httpcall without it, after
-  `${vars:…}` expansion and before the vault is asked for the value. Headers and query parameters work as before.
-- Saving, patching, duplicating or importing an httpcalls configuration with such a literal reference is a `400` naming the
-  call, the field, the secret and the call that allows it (`ApiCallVaultPlacementGuard`).
+  means no. Without it a secret restricted by `allowedHosts` is resolved only where it is unmistakably the credential
+  (`CredentialPlacement`): the whole value of a header, alone or after one scheme word, or of a query parameter with a
+  credential name. The body, the URL path, other parameters, content headers such as `User-Agent` or `X-Title`, and a
+  reference inside longer text are refused, after `${vars:…}` expansion and before the vault is asked for the value.
+  A tool call that needs approval is refused at the gate, not after somebody approved it.
+- Saving, patching, duplicating or importing an httpcalls configuration that is certain to do this is a `400`
+  naming the call, the field, the secret and the call that allows it (`ApiCallVaultPlacementGuard`). What depends on a
+  variable or a template branch is left to run time, so a save never refuses what may be sent.
 - `eddi.vault.data-placement` = `enforce` (default) | `warn` | `off`; any other value stops the start. At startup one
-  `[SECURITY]` warning names the stored configurations concerned.
+  `[SECURITY]` warning names the stored configurations concerned, including older versions that deployed agents pin.
 - `ReferencePassThroughNamespaceResolver` returns an object that collects the further segments of a dotted name, so every
   namespace that uses it (`vault`, `eddivault`, `vars`, `connection`, `context`, `caller`) hands the reference back as
   written.
@@ -30,8 +33,10 @@
 
 - **The permission is stored as its keyed tag and nothing else.** The two grant lists carry such tags because somebody who
   can write the database could otherwise open them; a plain boolean next to them would have been the weaker neighbour.
-- **Query parameters are treated like headers.** `?key=…` is the only way many APIs take a key. An API that takes its input
-  in the query could still return one in another form; the docs name that as the residual risk.
+- **A query parameter is judged by its name, a header by its shape.** The server decides what `text` or `q` means, and a
+  token sent as the `text` of a chat message reaches its author without any re-spelling. The names are those for which a
+  configuration read hides a literal, plus `appid`. Header names are unbounded, so there is only a short list of those that
+  never carry a credential. What is left is a host that gives a credential header or parameter back as content.
 - **A secret without `allowedHosts` is not held to the rule.** Whoever may use it can send it to any host in a header, so
   refusing it in a body would protect nothing. This keeps the upgrade breakage to secrets an administrator pinned to
   hosts, and login forms that post what a chat user typed keep working. Pinning a secret later brings it under the
