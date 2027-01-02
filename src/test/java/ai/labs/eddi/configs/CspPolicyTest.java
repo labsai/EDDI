@@ -19,9 +19,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The CSP headers are two hand-edited strings in one properties block, and the
- * difference between them is the whole policy: the application may reach
- * api.github.com (the Manager's release check runs in the browser), Swagger UI
- * may not, because it never calls GitHub.
+ * difference between them is the whole policy: the application may reach one
+ * URL on api.github.com (the Manager's release check runs in the browser),
+ * Swagger UI and Workforce may not, because they never call GitHub.
  * <p>
  * {@code InfrastructureIT} asserts this over HTTP, which is the real proof —
  * but its Swagger case is guarded by an {@code Assumptions.assumeFalse} and is
@@ -46,7 +46,11 @@ class CspPolicyTest {
     private static final String CHAT_XFO = "quarkus.http.filter.csp-chat.header.\"X-Frame-Options\"";
     private static final String GLOBAL_XFO = "quarkus.http.header.X-Frame-Options.value";
 
-    private static final String GITHUB_API = "https://api.github.com";
+    private static final String WORKFORCE_HEADER = "quarkus.http.filter.csp-workforce.header.\"Content-Security-Policy\"";
+    private static final String WORKFORCE_XFO = "quarkus.http.filter.csp-workforce.header.\"X-Frame-Options\"";
+
+    /** The one address the Manager's update check reads, path included. */
+    private static final String GITHUB_RELEASE_URL = "https://api.github.com/repos/labsai/EDDI/releases/latest";
 
     /**
      * Read from the source tree rather than the classpath: {@code
@@ -99,15 +103,42 @@ class CspPolicyTest {
     }
 
     @Test
-    @DisplayName("the application policy may reach the GitHub API")
+    @DisplayName("the application policy may reach the one GitHub URL of the update check, and nothing else there")
     void applicationConnectSrcAllowsGitHubApi() throws Exception {
         var csp = applicationProperties().getProperty(DEFAULT_HEADER);
         assertNotNull(csp, DEFAULT_HEADER + " must be configured");
 
         var connectSrc = directive(csp, "connect-src");
-        assertTrue(allows(connectSrc, GITHUB_API),
+        assertTrue(allows(connectSrc, GITHUB_RELEASE_URL),
                 "The Manager's update check reads api.github.com from the browser; without this "
                         + "source the browser refuses it before it leaves the page: " + connectSrc);
+        // A bare host, or a path ending in a slash, would admit every other path of
+        // GitHub's API, where an injected script could post what it reads (A10-2).
+        assertFalse(connectSrc.replace(GITHUB_RELEASE_URL, "").contains("github.com"),
+                "connect-src must name only the release URL on GitHub: " + connectSrc);
+        assertFalse(GITHUB_RELEASE_URL.endsWith("/"), "CSP matches a path exactly only without a trailing slash");
+    }
+
+    @Test
+    @DisplayName("the URL in the policy is the one the Manager's update check requests")
+    void policyFollowsTheManagersUpdateCheck() throws Exception {
+        var source = Files.readString(Path.of(System.getProperty("basedir", ".")).resolve("ui/manager/src/lib/api/updates.ts"));
+        var repo = Pattern.compile("const EDDI_REPO = \"([^\"]+)\"").matcher(source);
+        var url = Pattern.compile("const LATEST_RELEASE_API = `([^`]+)`").matcher(source);
+        assertTrue(repo.find() && url.find(), "updates.ts no longer declares EDDI_REPO and LATEST_RELEASE_API as expected");
+        assertEquals(GITHUB_RELEASE_URL, url.group(1).replace("${EDDI_REPO}", repo.group(1)),
+                "the browser refuses the update check when connect-src names another path");
+    }
+
+    @Test
+    @DisplayName("the Workforce policy is the application policy without GitHub")
+    void workforcePolicyHasNoGitHub() throws Exception {
+        var properties = applicationProperties();
+        var workforce = properties.getProperty(WORKFORCE_HEADER);
+        assertNotNull(workforce, WORKFORCE_HEADER + " must be configured");
+        assertFalse(workforce.contains("github.com"), "Workforce never calls GitHub: " + workforce);
+        assertEquals(properties.getProperty(DEFAULT_HEADER).replace(" " + GITHUB_RELEASE_URL, ""), workforce,
+                "everything else must stay the same as the default policy");
     }
 
     @Test
@@ -127,7 +158,7 @@ class CspPolicyTest {
     void theExceptionIsScopedToConnectSrc() throws Exception {
         var properties = applicationProperties();
 
-        for (var key : new String[]{DEFAULT_HEADER, SWAGGER_HEADER}) {
+        for (var key : new String[]{DEFAULT_HEADER, WORKFORCE_HEADER, SWAGGER_HEADER}) {
             var csp = properties.getProperty(key);
             assertNotNull(csp, key + " must be configured");
             // A source pasted into default-src would grant it to every fetch
@@ -144,7 +175,7 @@ class CspPolicyTest {
     @DisplayName("every policy sets form-action, base-uri and object-src (none fall back to default-src)")
     void everyPolicyLocksDownFormActionBaseUriObjectSrc() throws Exception {
         var properties = applicationProperties();
-        for (var key : new String[]{DEFAULT_HEADER, SWAGGER_HEADER, CHAT_HEADER}) {
+        for (var key : new String[]{DEFAULT_HEADER, WORKFORCE_HEADER, SWAGGER_HEADER, CHAT_HEADER}) {
             var csp = properties.getProperty(key);
             assertNotNull(csp, key + " must be configured");
             assertTrue(allows(directive(csp, "form-action"), "'self'"),
@@ -171,7 +202,7 @@ class CspPolicyTest {
                 "chat frame-ancestors must default to 'none': " + frameAncestors);
 
         // Every non-chat surface stays a blanket deny.
-        for (var key : new String[]{DEFAULT_HEADER, SWAGGER_HEADER}) {
+        for (var key : new String[]{DEFAULT_HEADER, WORKFORCE_HEADER, SWAGGER_HEADER}) {
             var csp = properties.getProperty(key);
             assertTrue(allows(directive(csp, "frame-ancestors"), "'none'"),
                     key + " must keep frame-ancestors 'none': " + csp);
@@ -197,7 +228,7 @@ class CspPolicyTest {
         assertEquals("https:", properties.getProperty("eddi.chat.img-sources"),
                 "designer images from https hosts must render by default");
 
-        for (var key : new String[]{DEFAULT_HEADER, SWAGGER_HEADER}) {
+        for (var key : new String[]{DEFAULT_HEADER, WORKFORCE_HEADER, SWAGGER_HEADER}) {
             var img = directive(properties.getProperty(key), "img-src");
             assertFalse(img.contains("eddi.chat.img-sources") || allows(img, "https:"),
                     key + " must not inherit the chat widget's image sources: " + img);
@@ -216,6 +247,8 @@ class CspPolicyTest {
                 "the default filter must send X-Frame-Options: DENY");
         assertEquals("DENY", properties.getProperty(SWAGGER_XFO),
                 "the Swagger filter must send X-Frame-Options: DENY");
+        assertEquals("DENY", properties.getProperty(WORKFORCE_XFO),
+                "the Workforce filter must send X-Frame-Options: DENY");
         assertNull(properties.getProperty(CHAT_XFO),
                 "/chat must send NO X-Frame-Options so its frame-ancestors allow-list governs framing");
     }
@@ -239,7 +272,16 @@ class CspPolicyTest {
             assertFalse(defaultFilter.matcher(path).matches(), path + " must not ALSO get the default policy");
             assertFalse(swaggerFilter.matcher(path).matches(), path);
         }
-        for (var path : new String[]{"/manage", "/manage/agents", "/", "/q/health/ready", "/chatter", "/agents/x"}) {
+        var workforceFilter = Pattern.compile(properties.getProperty("quarkus.http.filter.csp-workforce.matches"));
+        for (var path : new String[]{"/workforce", "/workforce/", "/workforce/chats/1", "/workforce.html", "/workforce.html/x"}) {
+            assertTrue(workforceFilter.matcher(path).matches(), path + " must get the Workforce policy");
+            assertFalse(defaultFilter.matcher(path).matches(), path + " must not ALSO get the default policy");
+            assertFalse(chatFilter.matcher(path).matches(), path);
+            assertFalse(swaggerFilter.matcher(path).matches(), path);
+        }
+        for (var path : new String[]{"/manage", "/manage/agents", "/", "/q/health/ready", "/chatter", "/agents/x", "/workforces",
+                "/workforce;x=1", "/workforcexhtml"}) {
+            assertFalse(workforceFilter.matcher(path).matches(), path + " must not get the Workforce policy");
             assertTrue(defaultFilter.matcher(path).matches(), path + " must get the default policy");
             assertFalse(chatFilter.matcher(path).matches(), path + " must not get the chat policy");
         }
@@ -316,11 +358,11 @@ class CspPolicyTest {
     @DisplayName("every CSP filter runs before the /q sub-router mount (negative order)")
     void everyCspFilterRunsBeforeTheFrameworkRouter() throws Exception {
         var properties = applicationProperties();
-        for (var filter : new String[]{"csp-default", "csp-chat", "csp-swagger"}) {
+        for (var filter : new String[]{"csp-default", "csp-workforce", "csp-chat", "csp-swagger"}) {
             var key = "quarkus.http.filter." + filter + ".order";
             var order = properties.getProperty(key);
             assertNotNull(order, key + " must be set: unset, Quarkus uses Integer.MIN_VALUE, which is fine, "
-                    + "but the three filters are ordered relative to each other on purpose");
+                    + "but the filters are ordered relative to each other on purpose");
             assertTrue(Integer.parseInt(order.trim()) < 0,
                     key + "=" + order + " is not negative: Vert.x runs routes in ascending order and the /q "
                             + "sub-router mount has a non-negative sequence order, so a positive filter order can "

@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -333,7 +334,7 @@ public class RestGroupWorkspace implements IRestGroupWorkspace {
             // Under the fail-closed email approval gate, as a schedule created through the
             // schedule API: only the taint reaches this request, not the gate of the turn
             // behind it.
-            schedule.setMetadata(EmailApprovalGate.gateCreatedSchedule(TurnOrigin.stampMetadata(Map.of(
+            schedule.setMetadata(EmailApprovalGate.gateCreatedSchedule(TurnOrigin.stampBooked(Map.of(
                     TeamCadenceService.METADATA_TYPE_KEY, TeamCadenceService.METADATA_TYPE_CADENCE,
                     TeamCadenceService.METADATA_GROUP_ID_KEY, groupId,
                     TeamCadenceService.METADATA_CADENCE_ID_KEY, cadenceId), TurnOrigin.current()), null));
@@ -386,6 +387,19 @@ public class RestGroupWorkspace implements IRestGroupWorkspace {
         }
     }
 
+    /**
+     * Whether an email-started turn may stop this cadence's schedule: only one that
+     * an email booked. A schedule that no longer exists has nothing left to stop.
+     */
+    private boolean mayStop(String scheduleId) throws IResourceStore.ResourceStoreException {
+        try {
+            ScheduleConfiguration stored = scheduleStore.readSchedule(scheduleId);
+            return stored == null || TurnOrigin.mayStopSchedule(stored.getMetadata());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return true;
+        }
+    }
+
     @Override
     public Response deleteCadence(String groupId, String cadenceId) {
         try {
@@ -401,6 +415,10 @@ public class RestGroupWorkspace implements IRestGroupWorkspace {
             if (cadence == null) {
                 return Response.status(Response.Status.NOT_FOUND)
                         .entity(Map.of("error", "No such cadence")).build();
+            }
+            if (TurnOrigin.current() != null && !mayStop(cadence.scheduleRef())) {
+                return Response.status(Response.Status.FORBIDDEN)
+                        .entity(Map.of("error", EscalationGuard.SCHEDULE_REFUSAL, "errorCode", "EMAIL_ORIGIN")).build();
             }
             // H14c: revision-checked, with a re-read on a lost write — see addCadence.
             // The workspace write goes FIRST and the schedule is deleted only once it

@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.security.spaces;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.OperatorMarker;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
@@ -97,6 +98,59 @@ class ResourceAccessGuardTest {
         when(store.readCurrentDescriptor(RESOURCE_ID)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
         assertNull(g.ownerOf(RESOURCE_ID), "a deleted resource has no owner");
         assertNull(g.ownerOf(" "));
+    }
+
+    @Test
+    @DisplayName("anonymousMayUse: a published agent only, whoever asks; everything while not enforced")
+    void anonymousMayUseIgnoresTheCaller() throws Exception {
+        var settings = settings(true, true, WorkspaceSettings.LEGACY_SHARED);
+        var store = mock(IDocumentDescriptorStore.class);
+        var published = ownedBy("alice");
+        published.setVisibility(ResourceVisibility.published.wireName());
+        when(store.readCurrentDescriptor("published")).thenReturn(published);
+        when(store.readCurrentDescriptor("private")).thenReturn(ownedBy("alice"));
+
+        for (var caller : List.of(identity(null), identity("alice"), identity("root", "eddi-admin"))) {
+            var g = guard(caller, settings, store);
+            assertTrue(g.anonymousMayUse("published"));
+            assertFalse(g.anonymousMayUse("private"));
+        }
+        assertTrue(guard(identity(null), settings(false, true, WorkspaceSettings.LEGACY_SHARED), store).anonymousMayUse("private"));
+    }
+
+    @Nested
+    @DisplayName("the Platform Operator marker on a new descriptor")
+    class OperatorMarkerOnCreate {
+
+        private String stamped(SecurityIdentity identity, boolean enforced, boolean authEnabled, String description) {
+            var descriptor = new DocumentDescriptor();
+            descriptor.setDescription(description);
+            return guard(identity, settings(enforced, authEnabled, WorkspaceSettings.LEGACY_SHARED), mock(IDocumentDescriptorStore.class))
+                    .stampNewDescriptor(descriptor).getDescription();
+        }
+
+        @Test
+        @DisplayName("is dropped for an editor, workspaces enforced or not, and for no caller at all")
+        void droppedForAnEditor() {
+            assertEquals("Ops", stamped(identity("bob", "eddi-editor"), true, true, "Ops " + OperatorMarker.MARKER));
+            assertEquals("Ops", stamped(identity("bob", "eddi-editor"), false, true, "Ops [ EDDI-Platform-Operator ]"));
+            assertEquals("Ops", stamped(identity(null), true, true, "Ops " + OperatorMarker.MARKER));
+        }
+
+        @Test
+        @DisplayName("is kept for an administrator, and while authorization is off")
+        void keptForAnAdministrator() {
+            String marked = "Ops " + OperatorMarker.MARKER;
+            assertEquals(marked, stamped(identity("root", "eddi-admin"), true, true, marked));
+            assertEquals(marked, stamped(identity(null), false, false, marked));
+        }
+
+        @Test
+        @DisplayName("any other description is untouched")
+        void othersUntouched() {
+            assertEquals(" my operator ", stamped(identity("bob", "eddi-editor"), true, true, " my operator "));
+            assertNull(stamped(identity("bob", "eddi-editor"), true, true, null));
+        }
     }
 
     @Nested

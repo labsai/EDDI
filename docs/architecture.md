@@ -758,7 +758,7 @@ The Manager tracks this with a **provisioning revision**: a base number (`ui/man
 
 **The operator screen also finds operator agents it did not register.** Normally the screen knows the operator from the `platform.operator` global variable. That variable is missing, or points elsewhere, when the operator was created by the setup API or MCP, imported from another instance, or left behind by an older failed activation. In those cases the screen lists the operator agents it finds, using one descriptor listing:
 
-- an agent whose descriptor carries the marker counts as an operator;
+- an agent whose descriptor carries the marker counts as an operator (only `eddi-admin` may write the marker while authorization is on: for anyone else a `PATCH` with it answers `403`, and a duplicate or import drops it);
 - an older agent named "operator" counts only if its stored approval gate is complete and one of its HTTP toolsets targets this instance.
 
 Each listed agent shows its deployment status and, for a refused deploy, the reason. The actions are:

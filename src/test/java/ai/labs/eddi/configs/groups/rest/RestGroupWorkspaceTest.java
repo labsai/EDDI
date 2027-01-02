@@ -29,6 +29,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.security.Principal;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -334,6 +335,30 @@ class RestGroupWorkspaceTest {
 
         assertTrue(fresh.getCadences().isEmpty());
         assertEquals("gc-claimed-meanwhile", fresh.getRunningDiscussionId());
+    }
+
+    @Test
+    @DisplayName("a mail's turn may delete only a cadence a mail booked")
+    void deleteCadence_byAMailTurn_onlyItsOwn() throws Exception {
+        var workspace = workspace();
+        workspace.addCadence(new Cadence("c-theirs", "sched-1", null, 5, null, "pm"));
+        workspace.addCadence(new Cadence("c-mail", "sched-2", null, 5, null, "pm"));
+        when(workspaceStore.find(GROUP_ID)).thenReturn(workspace);
+        when(workspaceStore.casRevision(workspace)).thenReturn(true);
+        var theirs = new ScheduleConfiguration();
+        theirs.setMetadata(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL));
+        var booked = new ScheduleConfiguration();
+        booked.setMetadata(TurnOrigin.stampBooked(null, TurnOrigin.EMAIL));
+        when(scheduleStore.readSchedule("sched-1")).thenReturn(theirs);
+        when(scheduleStore.readSchedule("sched-2")).thenReturn(booked);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(403, rest.deleteCadence(GROUP_ID, "c-theirs").getStatus());
+            assertEquals(204, rest.deleteCadence(GROUP_ID, "c-mail").getStatus());
+        }
+
+        verify(scheduleStore, never()).deleteSchedule("sched-1");
+        assertEquals(204, rest.deleteCadence(GROUP_ID, "c-theirs").getStatus(), "anybody else's turn is not affected");
     }
 
     @Test

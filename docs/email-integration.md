@@ -831,11 +831,16 @@ A tainted turn is refused, at runtime:
 
 - the tools `create_channel_integration`, `update_channel_integration`, `delete_channel_integration`,
   `update_email_senders`, `resume_conversation`, `approve_group_phase`, `submit_group_human_input`,
-  `accept_team_handoff` and `decline_team_handoff` — by any tool source (built-in, HTTP, MCP, A2A, `mcpcalls`), also
+  `accept_team_handoff`, `decline_team_handoff`, `adjust_team_budget`, `transfer_team_budget`, `update_tenant_quota`,
+  `update_model_prices`, `withdraw_spend_control_change`, `register_discord_commands` and `run_email_self_test` — by any
+  tool source (built-in, HTTP, MCP, A2A, `mcpcalls`), also
   behind a namespace prefix such as `eddi_`. The names of later email-control tools (`update_email_roles`,
   `update_email_send_out`, `decide_held_email`) are refused already;
 - any write (every method but `GET`, `HEAD`, `OPTIONS`, `TRACE`) to `/channelstore/channels/**`,
-  `/agents/{id}/resume`, `/groups/{id}/conversations/{id}/approve` or `…/human-input`, the oversight endpoints
+  `/channelstore/discord/**`, every spending limit (a team's `…/budget`, `/administration/team-budgets/**`,
+  `/administration/quotas/**`, `/administration/model-prices`, the cost and rate-limit counters under `/llm/tools/**`),
+  `/agents/{id}/state` (the admin reset, which drops a pending approval), `/agents/{id}/health/reports/**` (public
+  report links), `/agents/{id}/resume`, `/groups/{id}/conversations/{id}/approve` or `…/human-input`, the oversight endpoints
   `/hitl/samples/**`, `/hitl/autonomy/**` and `/hitl/analytics/rebuild`, `/administration/spend-control-changes/**`,
   a team handoff's `…/workspace/handoffs/{id}/accept` or `…/decline`, and everything that widens who can use EDDI or
   its credentials: a resource's shares, share requests, visibility, space and owner
@@ -853,13 +858,42 @@ refused above. Refused unless approved:
 - the tools `create_agent`, `update_agent`, `delete_agent`, `create_api_agent`, `setup_agent`, `apply_agent_changes`,
   `create_resource`, `update_resource`, `delete_resource`, `deploy_agent`, `undeploy_agent`, `create_agent_trigger`,
   `update_agent_trigger`, `delete_agent_trigger`, `create_group`, `update_group`, `delete_group`,
-  `create_group_from_template`, and the dynamic-agent tools `createSubAgent` and `retainAgent`;
+  `create_group_from_template`, `create_prompt_snippet`, `update_prompt_snippet`, `delete_prompt_snippet`,
+  `upgrade_conversations`, `update_agent_health_profile`, `acknowledge_alert_event`, `delete_user_data`, `export_user_data`,
+  `delete_user_memory`, `delete_all_user_memories`, `delete_group_conversation`, and the
+  dynamic-agent tools `createSubAgent` and `retainAgent`;
 - any write to the configuration stores — `/agentstore`, `/workflowstore`, `/llmstore`, `/apicallstore`,
   `/mcpcallsstore`, `/ragstore` (ingestion included), `/rulestore`, `/outputstore`, `/propertysetterstore`,
   `/snippetstore`, `/variablestore`, `/spacestore/variables`, `/dictionarystore`, `/parserstore`, `/extensionstore`,
   `/AgentTriggerStore`, `/deploymentstore`, a group's configuration (`/groupstore/groups`, `/groupstore/groups/{id}`,
   not its workspace) and `/groupstore/templates`, and the legacy store names `LegacyPathRewriteFilter` still
-  accepts — and to deploy, undeploy, the setup endpoints under `/administration/agents` and `/backup/import`.
+  accepts — and to deploy, undeploy, upgrade conversations, the setup endpoints under `/administration/agents` and
+  `/backup/import`;
+- any write to a resource's name and description (`/descriptorstore/descriptors/{id}`), `/testsuitestore`, an agent's
+  health profile, `/alerts/rules`, `/alerts/events`, a team's evidence sheets and outcomes, the administration of the
+  deployment (`/administration/branding`, `cluster`, `coordinator`, `operator`, `orphans`, `update-check`,
+  `/auditstore/checkpoints`), users' data in bulk (`/admin/gdpr`, `/admin/gdpr-subject`, ending or purging
+  conversations under `/conversationstore/conversations`, `/userconversationstore`), a team library's settings
+  (`/documentlibrary/teams/**`) and moving a document to another team (`/documentlibrary/documents/{ref}/space`);
+- any `DELETE` under `/usermemorystore`, `/propertiesstore` and `/conversationstore`, and of a group discussion
+  (`/groups/{id}/conversations/{id}`) or a team's backlog task (`/groupstore/groups/{id}/workspace/backlog/{taskId}`);
+- one read: the export of everything stored about a user (`GET /admin/gdpr/{userId}/export`). No other `GET` is refused.
+
+An HTTP or MCP call that a behavior rule triggers has no tool loop to pause in, so nobody can approve it: for a mail's
+turn, a call of this second class from a rule is always refused.
+
+**Schedules: a mail may stop or change only what a mail booked.** Deleting or disabling a schedule, a team cadence or a lesson
+consolidation is refused (`403`, `EMAIL_ORIGIN`) unless a mail-started turn created it (`metadata.turnOriginBooked`,
+written only by EDDI). Having edited, fired or enabled it is not enough. Editing such a schedule, or rescheduling such
+a lesson consolidation, needs a person's approval of that call, because a cron that fires once a year stops it just as
+well. An approval timeout cannot be changed or stopped by a mail at all. Firing, enabling and retrying stay possible,
+and taint the schedule for good.
+
+What an email-started turn may still write above the end-user tier is a short list: schedules and team cadences (they
+carry the taint, and the rule above protects those of others), adding to a team's backlog, agent test runs, a
+reviewer's mark on a rating, and calls that change nothing (template preview, parser, export). Two tests keep it that way: a new admin or editor endpoint, or MCP tool, that is
+neither guarded nor on that list fails the build. They see roles, not checks inside a method, so an endpoint open to
+`eddi-user` that lets only an administrator act has to be added by hand.
 
 An approved call passes because a person saw it. A tool-approval timeout that approves on its own (`timeoutPolicy:
 AUTO_APPROVE`, decided by `system:timeout`) is not a person: the call still runs, as that policy says, but for a

@@ -7,10 +7,10 @@ package ai.labs.eddi.engine.runtime.client.factory;
 import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.changes.ChangeContextCodec;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
-import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -136,20 +136,13 @@ public class LoopbackCallerAuthFilter implements ClientRequestFilter {
     }
 
     /**
-     * Whether the loopback request may state that a person approved it. Inside a
-     * turn only the engine's own approval of a call of that conversation counts
-     * ({@link ApprovedCallScope#approvesHere}): a conversation that an approved MCP
-     * call started inline runs its turn on this thread, and the inbound request's
-     * approval was given for that MCP call, not for the turn. A direct MCP call
-     * that runs no turn passes the inbound approval on, so an approved
-     * {@code update_resource} still writes through the loopback.
+     * Whether the loopback request may state that a person approved it
+     * ({@link EscalationGuard#approvedHere()}). A direct MCP call that runs no turn
+     * passes the inbound approval on, so an approved {@code update_resource} still
+     * writes through the loopback.
      */
     private static boolean approved() {
-        if (ApprovedCallScope.approvesHere()) {
-            return true;
-        }
-        boolean inTurn = TurnOrigin.inTurn() || ApprovedCallScope.inToolCall();
-        return !inTurn && TurnOrigin.inboundApproved();
+        return EscalationGuard.approvedHere();
     }
 
     /**

@@ -95,9 +95,9 @@ class EndpointSecurityAnnotationsTest {
                 + "(deny-unannotated-endpoints): annotate each with the roles it needs, or @PermitAll if it is public");
     }
 
-    // ── helpers ──
+    // ── helpers, shared with EscalationGuardEndpointCoverageTest ──
 
-    private static List<Class<?>> mainClasses() throws URISyntaxException, IOException {
+    static List<Class<?>> mainClasses() throws URISyntaxException, IOException {
         var root = Paths.get(RestA2AEndpoint.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         List<Class<?>> classes = new ArrayList<>();
         List<String> unloadableResources = new ArrayList<>();
@@ -125,7 +125,7 @@ class EndpointSecurityAnnotationsTest {
     }
 
     /** The class and every interface it implements, transitively. */
-    private static Set<Class<?>> hierarchy(Class<?> type) {
+    static Set<Class<?>> hierarchy(Class<?> type) {
         Set<Class<?>> all = new LinkedHashSet<>();
         for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
             all.add(c);
@@ -142,12 +142,12 @@ class EndpointSecurityAnnotationsTest {
         }
     }
 
-    private static boolean isResource(Class<?> type) {
+    static boolean isResource(Class<?> type) {
         return hierarchy(type).stream().anyMatch(c -> c.isAnnotationPresent(Path.class));
     }
 
     /** The same method as declared anywhere in the hierarchy. */
-    private static List<Method> declarations(Class<?> type, Method method) {
+    static List<Method> declarations(Class<?> type, Method method) {
         List<Method> found = new ArrayList<>();
         for (Class<?> c : hierarchy(type)) {
             try {
@@ -159,7 +159,7 @@ class EndpointSecurityAnnotationsTest {
         return found;
     }
 
-    private static boolean isResourceMethod(Class<?> type, Method method) {
+    static boolean isResourceMethod(Class<?> type, Method method) {
         return declarations(type, method).stream().anyMatch(m -> HTTP.stream().anyMatch(m::isAnnotationPresent));
     }
 

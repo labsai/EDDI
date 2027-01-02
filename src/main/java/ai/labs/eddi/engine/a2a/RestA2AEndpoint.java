@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.a2a;
 
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService.CapabilityMatch;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.a2a.A2AModels.A2ABusyException;
 import ai.labs.eddi.engine.a2a.A2AModels.A2ATask;
 import ai.labs.eddi.engine.a2a.A2AModels.AgentCard;
@@ -149,7 +150,9 @@ public class RestA2AEndpoint {
     SseStreams sseStreams = SseStreams.unmetered();
 
     /**
-     * Default Agent Card — returns the first A2A-enabled agent's card.
+     * Default Agent Card — the card of the first A2A-enabled agent an anonymous
+     * caller may use, 404 when there is none. With workspaces enforced that is a
+     * published agent; without, any. The choice does not depend on who asks.
      * <p>
      * Anonymous by design: a peer discovers an A2A deployment through the
      * well-known URI before it holds any credential for it. Paired with the
@@ -160,15 +163,15 @@ public class RestA2AEndpoint {
     @Path(".well-known/agent-card.json")
     public Response getDefaultAgentCard() {
         if (!a2aEnabled) {
-            return Response.status(Response.Status.NOT_FOUND).build();
+            return perCaller(Response.status(Response.Status.NOT_FOUND));
         }
 
-        AgentCard card = agentCardService.getDefaultAgentCard();
+        AgentCard card = agentCardService.getDefaultAgentCard(resourceAccessGuard::anonymousMayUse);
         if (card == null) {
-            return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "No A2A-enabled agents found")).build();
+            return perCaller(Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "No A2A-enabled agents found")));
         }
 
-        return Response.ok(card).build();
+        return perCaller(Response.ok(card));
     }
 
     /**
@@ -202,25 +205,29 @@ public class RestA2AEndpoint {
      * {@code A2AToolProviderManager.fetchAgentCard}. Reading a card requires
      * knowing the agent id, so it discloses one agent rather than the roster.
      * Paired with the {@code a2a-agent-card} permission entry.
+     * <p>
+     * With workspaces enforced it is served to callers who may use the agent: to
+     * anyone for a published agent, otherwise to a peer whose credential has
+     * access. Everybody else gets the answer an unknown id gets.
      */
     @PermitAll
     @GET
     @Path("a2a/agents/{agentId}/agent.json")
     public Response getAgentCard(@PathParam("agentId") String agentId) {
         if (!a2aEnabled) {
-            return Response.status(Response.Status.NOT_FOUND).build();
+            return perCaller(Response.status(Response.Status.NOT_FOUND));
         }
 
-        AgentCard card = agentCardService.getAgentCard(agentId);
+        AgentCard card = resourceAccessGuard.hasAccess(agentId, AccessLevel.USE) ? agentCardService.getAgentCard(agentId) : null;
         if (card == null) {
-            return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Agent not found or not A2A-enabled")).build();
+            return perCaller(Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Agent not found or not A2A-enabled")));
         }
 
-        return Response.ok(card).build();
+        return perCaller(Response.ok(card));
     }
 
     /**
-     * List all A2A-enabled agents.
+     * List the A2A-enabled agents the caller may use.
      * <p>
      * <b>Authenticated</b>, unlike the two card endpoints above. This is the
      * deployment's whole A2A roster — every agent's name, description, skills and
@@ -234,17 +241,28 @@ public class RestA2AEndpoint {
      * And a real EDDI role, not just a token: {@code @Authenticated} admitted any
      * identity the realm issues, a role-less one included. The tier is the one the
      * JSON-RPC endpoint below requires — whoever may converse with an A2A agent may
-     * see which ones exist. While A2A is disabled the answer is an empty list.
+     * see that it exists. With workspaces enforced that is decided per agent, by
+     * the {@code USE} check {@code message/send} makes. While A2A is disabled the
+     * answer is an empty list.
      */
     @RolesAllowed({"eddi-admin", "eddi-editor", "eddi-user"})
     @GET
     @Path("a2a/agents")
     public Response listA2AAgents() {
         if (!a2aEnabled) {
-            return Response.ok(List.of()).build();
+            return perCaller(Response.ok(List.of()));
         }
 
-        return Response.ok(agentCardService.listA2AAgents()).build();
+        return perCaller(Response.ok(agentCardService.listA2AAgents(agentId -> resourceAccessGuard.hasAccess(agentId, AccessLevel.USE))));
+    }
+
+    /**
+     * A card answer: it can depend on the caller and on the agent's visibility, so
+     * no proxy may keep it — an anonymous {@code 404} would otherwise reach a peer
+     * that may see the card, or the reverse.
+     */
+    private static Response perCaller(Response.ResponseBuilder answer) {
+        return answer.header(HttpHeaders.CACHE_CONTROL, "no-store").build();
     }
 
     /**

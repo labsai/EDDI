@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.OperatorMarker;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
@@ -364,6 +365,11 @@ public class McpAdminTools {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("create_agent"));
         if (name == null || name.isBlank())
             return errorJson("Agent name is required");
+        if (OperatorMarker.isIn(description) && authEnabled && (identity == null || !identity.hasRole(McpRoles.ADMIN))) {
+            // Before anything is created: the descriptor PATCH below would refuse it, and
+            // that failure only leaves an unnamed agent behind.
+            return errorJson(OperatorMarker.REFUSAL, "FORBIDDEN", null);
+        }
         try {
             var agentConfig = new AgentConfiguration();
             if (workflowUris != null && !workflowUris.isBlank()) {

@@ -273,7 +273,7 @@ public class EmailChannelSupport {
         // refusal is the boundary; this tells the author at save time.
         List<String> guarded = toolsInspector.targetsHoldingGuardedTools(targetsNotIn(configuration.getTargets(), previous));
         if (!guarded.isEmpty()) {
-            errors.add("A mail-started turn may never change channel integrations or their senders, nor decide approvals, and these "
+            errors.add("A mail-started turn may never change channel integrations, their senders or spending limits, nor decide approvals, and these "
                     + "targets give their agent such a tool: " + String.join("; ", guarded) + ". Remove the tool from that agent, or "
                     + "point the target at an agent without it.");
         }

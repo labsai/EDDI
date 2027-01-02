@@ -459,6 +459,7 @@ public class FollowUpTools {
             String origin = TurnOrigin.current();
             if (origin != null) {
                 metadata.put(TurnOrigin.CONTEXT_KEY, origin);
+                metadata.put(TurnOrigin.BOOKED_KEY, origin);
                 // The gate of that turn travels with the taint: a check-back that opens a
                 // new conversation has no recorded gate to inherit from.
                 if (booker.emailApprovalGate() != null) {

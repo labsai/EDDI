@@ -55,6 +55,7 @@ import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.mongo.AgentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.OperatorMarker;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.engine.schedule.IRestScheduleStore;
@@ -143,6 +144,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -1078,7 +1080,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 schedulesNotImported += importSchedules(Paths.get(targetDirPath), newAgentUri, isMerge, selectedSet,
                         transaction);
 
-                updateDocumentDescriptor(Paths.get(targetDirPath), buildOldAgentUri(agentFilePath), newAgentUri);
+                if (updateDocumentDescriptor(Paths.get(targetDirPath), buildOldAgentUri(agentFilePath), newAgentUri)) {
+                    transaction.addFindings(List.of(OperatorMarker.STRIPPED));
+                }
 
                 // Set originId on the new agent's descriptor
                 setOriginIdOnDescriptor(newAgentUri, agentOriginId);
@@ -4375,12 +4379,16 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     // ==================== Shared helpers ====================
 
-    private void updateDocumentDescriptor(Path directoryPath, URI oldUri, URI newUri) {
-        updateDocumentDescriptor(directoryPath, Collections.singletonList(oldUri), Collections.singletonList(newUri));
+    private boolean updateDocumentDescriptor(Path directoryPath, URI oldUri, URI newUri) {
+        return updateDocumentDescriptor(directoryPath, Collections.singletonList(oldUri), Collections.singletonList(newUri));
     }
 
-    private void updateDocumentDescriptor(Path directoryPath, List<URI> oldUris, List<URI> newUris) {
-
+    /**
+     * @return whether the Platform Operator's marker was dropped from an archive's
+     *         description, because the importer is not an administrator
+     */
+    private boolean updateDocumentDescriptor(Path directoryPath, List<URI> oldUris, List<URI> newUris) {
+        AtomicBoolean markerDropped = new AtomicBoolean();
         IntStream.range(0, oldUris.size()).forEach(idx -> {
             try {
                 URI oldUri = oldUris.get(idx);
@@ -4429,7 +4437,15 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                     existingDescriptor.setName(zipDescriptor.getName());
                                 }
                                 if (zipDescriptor != null && zipDescriptor.getDescription() != null) {
-                                    existingDescriptor.setDescription(zipDescriptor.getDescription());
+                                    String description = zipDescriptor.getDescription();
+                                    if (!OperatorMarker.isIn(description) || resourceAccessGuard.mayWriteOperatorMarker()) {
+                                        existingDescriptor.setDescription(description);
+                                    } else if (!OperatorMarker.isIn(existingDescriptor.getDescription())) {
+                                        existingDescriptor.setDescription(OperatorMarker.strip(description));
+                                        markerDropped.set(true);
+                                    }
+                                    // Otherwise the local agent is the operator already: its own
+                                    // description stays, neither rewritten nor unmarked.
                                 }
                                 // Update the resource URI to point to the new version
                                 existingDescriptor.setResource(newUri);
@@ -4478,6 +4494,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                     ? DescriptorAccess.stripOwnership(zipDescriptor)
                                     : createDocumentDescriptor(newUri);
                             born.setResource(newUri);
+                            if (OperatorMarker.isIn(born.getDescription()) && !resourceAccessGuard.mayWriteOperatorMarker()) {
+                                born.setDescription(OperatorMarker.strip(born.getDescription()));
+                                markerDropped.set(true);
+                            }
                             documentDescriptorStore.createDescriptor(newResourceId.getId(), newResourceId.getVersion(),
                                     resourceAccessGuard.stampNewDescriptor(born), ChangeKind.IMPORT);
                         }
@@ -4487,6 +4507,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 LOGGER.error(e.getLocalizedMessage(), e);
             }
         });
+        return markerDropped.get();
     }
 
     /**

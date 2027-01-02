@@ -63,6 +63,8 @@ import static org.mockito.Mockito.*;
 @SharedWorkingDirTmp
 class RestImportServiceExtendedTest {
 
+    private final ResourceAccessGuard resourceAccessGuard = mock(ResourceAccessGuard.class);
+
     private IZipArchive zipArchive;
     private IJsonSerialization jsonSerialization;
     private IDocumentDescriptorStore documentDescriptorStore;
@@ -84,7 +86,7 @@ class RestImportServiceExtendedTest {
                 zipArchive, jsonSerialization,
                 migrationManager, documentDescriptorStore,
                 templateSyntaxMigrator, structuralMatcher, upgradeExecutor, mock(IScheduleStore.class), mock(BackupMetrics.class),
-                mock(ResourceAccessGuard.class), mock(SpaceContext.class), mock(RagSourceIngestionService.class),
+                resourceAccessGuard, mock(SpaceContext.class), mock(RagSourceIngestionService.class),
                 true, false, Optional.empty());
     }
 
@@ -1261,6 +1263,74 @@ class RestImportServiceExtendedTest {
             Method update = RestImportService.class.getDeclaredMethod("updateDocumentDescriptor", Path.class, URI.class, URI.class);
             update.setAccessible(true);
             update.invoke(importService, archive, URI.create("eddi://ai.labs.agent/agentstore/agents/aabb11112222333344445555?version=1"), merged);
+        }
+    }
+
+    @Nested
+    @DisplayName("updateDocumentDescriptor — the Platform Operator marker in an archive")
+    class OperatorMarkerInArchive {
+
+        private static final String ORIGIN = "aabb11112222333344445555";
+        private static final String LOCAL = "ccdd11112222333344445555";
+
+        /** Imports the archive's descriptor over the local one; the local one. */
+        private DocumentDescriptor merge(Path archive, String archived, String local, boolean dropped) throws Exception {
+            Files.writeString(archive.resolve(ORIGIN + ".descriptor.json"), "{}");
+            var zip = new DocumentDescriptor();
+            zip.setDescription(archived);
+            when(jsonSerialization.deserialize(anyString(), eq(DocumentDescriptor.class))).thenReturn(zip);
+            when(documentDescriptorStore.getCurrentResourceId(LOCAL)).thenReturn(testResourceId(LOCAL, 1));
+            var existing = new DocumentDescriptor();
+            existing.setDescription(local);
+            existing.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/" + LOCAL + "?version=1"));
+            when(documentDescriptorStore.readDescriptor(LOCAL, 1)).thenReturn(existing);
+
+            assertEquals(dropped, run(archive), "what the import reports as a warning");
+            return existing;
+        }
+
+        private Object run(Path archive) throws Exception {
+            Method update = RestImportService.class.getDeclaredMethod("updateDocumentDescriptor", Path.class, URI.class, URI.class);
+            update.setAccessible(true);
+            return update.invoke(importService, archive, URI.create("eddi://ai.labs.agent/agentstore/agents/" + ORIGIN + "?version=1"),
+                    URI.create("eddi://ai.labs.agent/agentstore/agents/" + LOCAL + "?version=2"));
+        }
+
+        @Test
+        @DisplayName("an editor's import drops it and says so")
+        void droppedForAnEditor(@TempDir Path archive) throws Exception {
+            assertEquals("Ops", merge(archive, "Ops [eddi-platform-operator]", "", true).getDescription());
+        }
+
+        @Test
+        @DisplayName("an administrator's import keeps it")
+        void keptForAnAdministrator(@TempDir Path archive) throws Exception {
+            when(resourceAccessGuard.mayWriteOperatorMarker()).thenReturn(true);
+
+            assertEquals("Ops [eddi-platform-operator]", merge(archive, "Ops [eddi-platform-operator]", "", false).getDescription());
+        }
+
+        @Test
+        @DisplayName("an editor's merge over the operator itself neither rewrites nor unmarks it")
+        void theOperatorItselfStaysMarked(@TempDir Path archive) throws Exception {
+            assertEquals("Mine [eddi-platform-operator]",
+                    merge(archive, "Theirs [eddi-platform-operator]", "Mine [eddi-platform-operator]", false).getDescription());
+        }
+
+        @Test
+        @DisplayName("a descriptor the import creates drops it too")
+        void droppedFromABornDescriptor(@TempDir Path archive) throws Exception {
+            Files.writeString(archive.resolve(ORIGIN + ".descriptor.json"), "{}");
+            var zip = new DocumentDescriptor();
+            zip.setDescription("Ops [eddi-platform-operator]");
+            when(jsonSerialization.deserialize(anyString(), eq(DocumentDescriptor.class))).thenReturn(zip);
+            when(documentDescriptorStore.getCurrentResourceId(LOCAL)).thenThrow(new IResourceStore.ResourceNotFoundException("none"));
+            when(resourceAccessGuard.stampNewDescriptor(any())).thenAnswer(call -> call.getArgument(0));
+
+            assertEquals(true, run(archive));
+
+            assertEquals("Ops", zip.getDescription());
+            verify(documentDescriptorStore).createDescriptor(eq(LOCAL), eq(2), same(zip), eq(ChangeKind.IMPORT));
         }
     }
 

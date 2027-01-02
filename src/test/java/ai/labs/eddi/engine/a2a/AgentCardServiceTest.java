@@ -189,7 +189,7 @@ class AgentCardServiceTest {
                     });
             when(restAgentStore.read(anyString(), anyInt())).thenReturn(config);
 
-            assertNotNull(service.getDefaultAgentCard());
+            assertNotNull(service.getDefaultAgentCard(agentId -> true));
 
             // One candidate resolved, not twenty-five. Asserting the store calls rather
             // than the returned card is the point: the card was always correct, the
@@ -220,7 +220,7 @@ class AgentCardServiceTest {
                     });
             when(restAgentStore.read(anyString(), anyInt())).thenReturn(config);
 
-            assertNull(service.getDefaultAgentCard());
+            assertNull(service.getDefaultAgentCard(agentId -> true));
         }
 
         /**
@@ -241,7 +241,7 @@ class AgentCardServiceTest {
             when(restAgentStore.getCurrentResourceId(anyString())).thenReturn(null);
 
             for (int i = 0; i < 50; i++) {
-                assertNull(service.getDefaultAgentCard());
+                assertNull(service.getDefaultAgentCard(agentId -> true));
             }
 
             verify(documentDescriptorStore, times(1)).readDescriptors(eq("ai.labs.agent"), anyString(), anyInt(), anyInt(),
@@ -249,7 +249,7 @@ class AgentCardServiceTest {
             verify(restAgentStore, times(100)).getCurrentResourceId(anyString());
 
             service.invalidateRoster();
-            assertNull(service.getDefaultAgentCard());
+            assertNull(service.getDefaultAgentCard(agentId -> true));
             verify(documentDescriptorStore, times(2)).readDescriptors(eq("ai.labs.agent"), anyString(), anyInt(), anyInt(),
                     anyBoolean());
         }
@@ -520,6 +520,73 @@ class AgentCardServiceTest {
         }
     }
 
+    /**
+     * A6-3: who may see a card is decided per request, over a cache every caller
+     * shares.
+     */
+    @Nested
+    class CallerAccess {
+
+        private void storeTwoA2AAgents() throws Exception {
+            var descriptors = new ArrayList<DocumentDescriptor>();
+            for (String id : List.of("private-agent", "published-agent")) {
+                var descriptor = new DocumentDescriptor();
+                descriptor.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/" + id + "?version=1"));
+                descriptors.add(descriptor);
+            }
+            when(documentDescriptorStore.readDescriptors(eq("ai.labs.agent"), anyString(), anyInt(), anyInt(), anyBoolean()))
+                    .thenReturn(descriptors);
+            var config = new AgentConfiguration();
+            config.setA2aEnabled(true);
+            var version = mock(IResourceStore.IResourceId.class);
+            when(version.getVersion()).thenReturn(1);
+            when(restAgentStore.getCurrentResourceId(anyString())).thenReturn(version);
+            when(restAgentStore.read(anyString(), anyInt())).thenReturn(config);
+        }
+
+        private List<String> urls(List<A2AModels.AgentCard> cards) {
+            return cards.stream().map(card -> card.url().substring(card.url().lastIndexOf('/') + 1)).toList();
+        }
+
+        @Test
+        void aWarmRosterIsStillFilteredForTheNextCaller() throws Exception {
+            storeTwoA2AAgents();
+
+            assertEquals(List.of("private-agent", "published-agent"), urls(service.listA2AAgents(agentId -> true)));
+            assertEquals(List.of("published-agent"), urls(service.listA2AAgents("published-agent"::equals)));
+            assertEquals(List.of(), service.listA2AAgents(agentId -> false));
+            // ... and a caller who may see nothing leaves the full roster for the next one.
+            assertEquals(2, service.listA2AAgents(agentId -> true).size());
+
+            verify(documentDescriptorStore, times(1)).readDescriptors(eq("ai.labs.agent"), anyString(), anyInt(), anyInt(), anyBoolean());
+        }
+
+        @Test
+        void theDefaultCardSkipsAgentsAnAnonymousCallerMayNotUse() throws Exception {
+            storeTwoA2AAgents();
+
+            var card = service.getDefaultAgentCard("published-agent"::equals);
+
+            assertEquals(List.of("published-agent"), urls(List.of(card)));
+            verify(restAgentStore, never()).read(eq("private-agent"), anyInt());
+        }
+
+        @Test
+        void noDefaultCardWhenNothingIsPublished() throws Exception {
+            storeTwoA2AAgents();
+
+            assertNull(service.getDefaultAgentCard(agentId -> false));
+        }
+
+        @Test
+        void anAgentUnpublishedSinceTheScanIsNotServedFromTheCache() throws Exception {
+            storeTwoA2AAgents();
+            assertEquals(List.of("private-agent"), urls(List.of(service.getDefaultAgentCard(agentId -> true))));
+
+            assertEquals(List.of("published-agent"), urls(List.of(service.getDefaultAgentCard("published-agent"::equals))));
+        }
+    }
+
     // --- listA2AAgents ---
 
     @Nested
@@ -528,14 +595,14 @@ class AgentCardServiceTest {
         @Test
         void emptyList_whenNoDescriptors() throws Exception {
             when(documentDescriptorStore.readDescriptors("ai.labs.agent", "", 0, 100, false)).thenReturn(null);
-            assertTrue(service.listA2AAgents().isEmpty());
+            assertTrue(service.listA2AAgents(agentId -> true).isEmpty());
         }
 
         @Test
         void emptyList_onException() throws Exception {
             when(documentDescriptorStore.readDescriptors("ai.labs.agent", "", 0, 100, false))
                     .thenThrow(new RuntimeException("DB error"));
-            assertTrue(service.listA2AAgents().isEmpty());
+            assertTrue(service.listA2AAgents(agentId -> true).isEmpty());
         }
 
         @Test
@@ -543,7 +610,7 @@ class AgentCardServiceTest {
             var desc = new DocumentDescriptor();
             desc.setResource(null);
             when(documentDescriptorStore.readDescriptors("ai.labs.agent", "", 0, 100, false)).thenReturn(List.of(desc));
-            assertTrue(service.listA2AAgents().isEmpty());
+            assertTrue(service.listA2AAgents(agentId -> true).isEmpty());
         }
 
         @Test
@@ -551,7 +618,7 @@ class AgentCardServiceTest {
             var desc = new DocumentDescriptor();
             desc.setResource(URI.create("eddi://ai.labs.agent"));
             when(documentDescriptorStore.readDescriptors("ai.labs.agent", "", 0, 100, false)).thenReturn(List.of(desc));
-            assertTrue(service.listA2AAgents().isEmpty());
+            assertTrue(service.listA2AAgents(agentId -> true).isEmpty());
         }
     }
 

@@ -32,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -52,8 +53,8 @@ public class AgentCardService {
     private static final int MAX_AGENT_DESCRIPTORS = 100;
 
     /**
-     * How long the roster scans behind {@link #getDefaultAgentCard()} and
-     * {@link #listA2AAgents()} are reused.
+     * How long the roster scans behind {@link #getDefaultAgentCard} and
+     * {@link #listA2AAgents} are reused.
      * <p>
      * {@code /.well-known/agent.json} is anonymous by design, and on a deployment
      * with no A2A-enabled agent — the default — the stop-at-first-match shortcut
@@ -65,10 +66,18 @@ public class AgentCardService {
      * wait for it rather than starting their own. An agent switching
      * {@code a2aEnabled} shows up in discovery within the window; the per-agent
      * card and the task endpoint read the agent directly and are never stale.
+     * <p>
+     * Shared by every caller, so nothing that depends on the caller goes in: the
+     * full roster is filtered per request, and the default card is chosen for an
+     * anonymous caller whoever asks.
      */
     static final Duration ROSTER_CACHE_TTL = Duration.ofSeconds(30);
 
-    private final Cache<Boolean, List<AgentCard>> rosterCache = Caffeine.newBuilder()
+    /** A card with the id of its agent, which the access decision needs. */
+    private record RosterEntry(String agentId, AgentCard card) {
+    }
+
+    private final Cache<Boolean, List<RosterEntry>> rosterCache = Caffeine.newBuilder()
             .maximumSize(2)
             .expireAfterWrite(ROSTER_CACHE_TTL)
             .build();
@@ -282,10 +291,10 @@ public class AgentCardService {
     }
 
     /**
-     * The Agent Card served at {@code /.well-known/agent.json} — the first
-     * A2A-enabled agent's.
+     * The Agent Card served at {@code /.well-known/agent.json} — that of the first
+     * A2A-enabled agent an anonymous caller may use.
      * <p>
-     * Stops at the first match rather than reusing {@link #listA2AAgents()} and
+     * Stops at the first match rather than reusing {@link #listA2AAgents} and
      * taking element zero. That shortcut built a card for every A2A-enabled agent —
      * {@code getCurrentResourceId} + {@code read} + {@code readDescriptor} apiece —
      * and threw all but one away. It was merely wasteful while the endpoint
@@ -293,20 +302,38 @@ public class AgentCardService {
      * anonymous, since one unauthenticated GET would fan out across up to
      * {@value #MAX_AGENT_DESCRIPTORS} candidates.
      *
-     * @return the default AgentCard, or null when no agent is A2A-enabled
+     * @param anonymousMayUse
+     *            whether an anonymous caller may use the agent with this id. Must
+     *            not depend on who is asking: the choice is cached for every caller
+     * @return the default AgentCard, or null when there is no such agent
      */
-    public AgentCard getDefaultAgentCard() {
-        List<AgentCard> cards = rosterCache.get(Boolean.TRUE, stopAtFirst -> List.copyOf(collectA2AAgents(true)));
-        return cards.isEmpty() ? null : cards.get(0);
+    public AgentCard getDefaultAgentCard(Predicate<String> anonymousMayUse) {
+        RosterEntry chosen = defaultEntry(anonymousMayUse);
+        if (chosen != null && !anonymousMayUse.test(chosen.agentId())) {
+            // No longer published since the scan: choose again rather than serve it for
+            // the rest of the window.
+            rosterCache.invalidate(Boolean.TRUE);
+            chosen = defaultEntry(anonymousMayUse);
+        }
+        return chosen == null ? null : chosen.card();
+    }
+
+    private RosterEntry defaultEntry(Predicate<String> anonymousMayUse) {
+        List<RosterEntry> entries = rosterCache.get(Boolean.TRUE, stopAtFirst -> List.copyOf(collectA2AAgents(true, anonymousMayUse)));
+        return entries.isEmpty() ? null : entries.getFirst();
     }
 
     /**
-     * List Agent Cards for all A2A-enabled agents.
+     * List the Agent Cards of the A2A-enabled agents this caller may use. The cards
+     * come from the shared cache; {@code mayUse} is asked on every call.
      *
+     * @param mayUse
+     *            whether the caller may use the agent with this id
      * @return list of AgentCards (may be empty)
      */
-    public List<AgentCard> listA2AAgents() {
-        return rosterCache.get(Boolean.FALSE, stopAtFirst -> List.copyOf(collectA2AAgents(false)));
+    public List<AgentCard> listA2AAgents(Predicate<String> mayUse) {
+        return rosterCache.get(Boolean.FALSE, stopAtFirst -> List.copyOf(collectA2AAgents(false, agentId -> true))).stream()
+                .filter(entry -> mayUse.test(entry.agentId())).map(RosterEntry::card).toList();
     }
 
     /** Drops the cached roster scans — for tests, and after a bulk change. */
@@ -318,16 +345,16 @@ public class AgentCardService {
      * @param stopAtFirst
      *            return as soon as one A2A-enabled agent has been found, instead of
      *            building a card for every candidate
+     * @param admitted
+     *            agents to consider, decided by id before a card is built. Cached
+     *            with the result, so it must not depend on the caller
      */
-    private List<AgentCard> collectA2AAgents(boolean stopAtFirst) {
-        List<AgentCard> cards = new ArrayList<>();
+    private List<RosterEntry> collectA2AAgents(boolean stopAtFirst, Predicate<String> admitted) {
+        List<RosterEntry> cards = new ArrayList<>();
         try {
-            // Unrestricted deliberately: an Agent Card is published to A2A *peers*, which
-            // are
-            // remote systems rather than EDDI users, so the caller has no workspace to
-            // scope
-            // to. The gate for this surface is `isA2aEnabled()` on the agent plus whatever
-            // authentication fronts the A2A endpoints — not the workspace model.
+            // Unrestricted deliberately: the result is cached and served to every caller,
+            // so a caller's scope must not shape it. Who may see a card is decided by the
+            // predicates the public methods take.
             List<DocumentDescriptor> descriptors = documentDescriptorStore.readDescriptors("ai.labs.agent", "", 0,
                     MAX_AGENT_DESCRIPTORS, false);
             if (descriptors == null) {
@@ -350,9 +377,9 @@ public class AgentCardService {
                 }
                 String agentId = segments[segments.length - 1];
 
-                AgentCard card = getAgentCard(agentId);
+                AgentCard card = admitted.test(agentId) ? getAgentCard(agentId) : null;
                 if (card != null) {
-                    cards.add(card);
+                    cards.add(new RosterEntry(agentId, card));
                     if (stopAtFirst) {
                         return cards;
                     }

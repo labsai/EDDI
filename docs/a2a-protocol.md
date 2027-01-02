@@ -34,11 +34,11 @@ Add A2A fields to your agent configuration:
 
 | Method | Path | Description | Anonymous? |
 |---|---|---|---|
-| `GET` | `/.well-known/agent-card.json` | Default Agent Card (first A2A-enabled agent) — the A2A 0.3+/1.0 well-known path | Yes |
+| `GET` | `/.well-known/agent-card.json` | Default Agent Card (the first A2A-enabled agent an anonymous caller may use; `404` when there is none) — the A2A 0.3+/1.0 well-known path | Yes |
 | `GET` | `/.well-known/agent.json` | The same card at the pre-0.3 path, kept for older peers | Yes |
 | `GET` | `/a2a/agents/{agentId}/.well-known/agent-card.json` | Per-agent Agent Card where an SDK client given `/a2a/agents/{agentId}` as its base URL looks for it | Yes |
 | `GET` | `/a2a/agents/{agentId}/agent.json` | Per-agent Agent Card (EDDI's original path) | Yes |
-| `GET` | `/a2a/agents` | List all A2A-enabled agents | **No** |
+| `GET` | `/a2a/agents` | List the A2A-enabled agents the caller may use | **No** |
 | `POST` | `/a2a/agents/{agentId}` | JSON-RPC 2.0 endpoint | **No** |
 | `GET` | `/.well-known/capabilities?skill=…` | Capability discovery | Only with `eddi.a2a.capabilities.public=true` |
 | `GET` | `/.well-known/capabilities/skills` | Registered skill names | Only with `eddi.a2a.capabilities.public=true` |
@@ -55,12 +55,21 @@ on, the column is the contract:
 - **Agent Cards are anonymous by design.** A peer is handed a URL and fetches
   `{url}/agent.json` before it holds any credential for your deployment; EDDI's
   own client does exactly that, with `apiKey` optional. Reading a card needs the
-  agent id, so it discloses one agent, not the roster. When authentication is on,
+  agent id, so it discloses one agent, not the roster. With
+  [workspaces](workspaces.md) enforced, a card is shown only to callers who may use the
+  agent: a **published** agent's card to anyone, any other card only to a peer whose
+  credential has access. Everybody else gets the `404` an unknown id gets, so publish an
+  agent that peers should discover without a credential, or configure the peer's `apiKey`.
+  The default card at `/.well-known/agent-card.json` is always chosen for an anonymous
+  caller, whoever asks. An agent that predates ownership counts as usable while
+  `eddi.workspaces.legacy-visibility=shared`. Without enforcement nothing is filtered.
+  When authentication is on,
   the card carries an `authentication` block naming the token endpoint for the
   JSON-RPC call that follows — see [The advertised token
   endpoint](#the-advertised-token-endpoint).
-- **`GET /a2a/agents` requires authentication.** It enumerates every A2A-enabled
-  agent — name, description, skills, URL — which no part of the protocol needs,
+- **`GET /a2a/agents` requires authentication.** It enumerates the A2A-enabled
+  agents the caller may use (with workspaces enforced, the same check
+  `message/send` makes; otherwise all of them) — name, description, skills, URL — which no part of the protocol needs,
   and which is strictly more than the skill-name list gated behind
   `eddi.a2a.capabilities.public`.
 - **The JSON-RPC endpoint requires authentication** and an EDDI role

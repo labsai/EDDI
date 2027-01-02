@@ -290,6 +290,24 @@ class McpAdminToolsTest {
         assertEquals("Test description", patch.getDocument().getDescription());
     }
 
+    /**
+     * The descriptor PATCH would refuse the marker and leave an unnamed agent
+     * behind, so the tool refuses before it creates anything.
+     */
+    @Test
+    void createAgent_withTheOperatorMarker_isRefusedForAnEditor() {
+        SecurityIdentity editor = mock(SecurityIdentity.class);
+        when(editor.hasRole("eddi-editor")).thenReturn(true);
+        var factory = mock(IRestInterfaceFactory.class);
+        var secured = new McpAdminTools(factory, agentAdmin, jsonSerialization, strictConfigurationParser(), mock(IRestScheduleStore.class),
+                editor, true, new AgentCascadeService(factory, agentAdmin));
+
+        String result = secured.createAgent("Ops", "x [eddi-platform-operator]", null);
+
+        assertTrue(result.contains("reserved"), result);
+        verifyNoInteractions(factory);
+    }
+
     @Test
     void createAgent_withWorkflowUris() throws IOException {
         when(AgentStore.createAgent(any(AgentConfiguration.class)))

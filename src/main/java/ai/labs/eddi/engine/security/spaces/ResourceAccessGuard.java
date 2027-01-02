@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.security.spaces;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.OperatorMarker;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
@@ -595,6 +596,25 @@ public class ResourceAccessGuard {
     }
 
     /**
+     * Whether the caller may write a description carrying {@link OperatorMarker}:
+     * an administrator, or anybody while authorization is off. Independent of
+     * whether workspaces are enforced.
+     */
+    public boolean mayWriteOperatorMarker() {
+        return isAdmin();
+    }
+
+    /**
+     * Whether an <em>anonymous</em> caller may use the resource, whoever is asking
+     * now: a {@code published} one, an unowned one where the legacy-visibility
+     * policy admits it, and every one while workspaces are not enforced. For an
+     * answer that is shared between callers, such as the default A2A Agent Card.
+     */
+    public boolean anonymousMayUse(String resourceId) {
+        return principalMayUse(resourceId, null);
+    }
+
+    /**
      * Stamps ownership onto a descriptor being created, and materialises its access
      * index.
      * <p>
@@ -608,6 +628,13 @@ public class ResourceAccessGuard {
     public DocumentDescriptor stampNewDescriptor(DocumentDescriptor descriptor) {
         if (descriptor == null) {
             return null;
+        }
+        if (OperatorMarker.isIn(descriptor.getDescription()) && !mayWriteOperatorMarker()) {
+            // A duplicate or an import carries its source's description: the copy must not
+            // become a second Platform Operator. Dropped rather than refused, here because
+            // every new descriptor passes through this method.
+            LOGGER.infof("Removed the reserved Platform Operator marker from the description of %s", descriptor.getResource());
+            descriptor.setDescription(OperatorMarker.strip(descriptor.getDescription()));
         }
         if (settings.isStampingOwnership()) {
             String principal = spaceContext.currentPrincipal();

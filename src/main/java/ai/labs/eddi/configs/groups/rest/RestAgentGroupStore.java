@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.groups.rest;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.OperatorMarker;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -540,8 +541,12 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
                 descriptor.setName(config.getName());
                 changed = true;
             }
-            if (config.getDescription() != null && !config.getDescription().equals(descriptor.getDescription())) {
-                descriptor.setDescription(config.getDescription());
+            String description = config.getDescription();
+            if (OperatorMarker.isIn(description) && !resourceAccessGuard.mayWriteOperatorMarker()) {
+                description = OperatorMarker.strip(description);
+            }
+            if (description != null && !description.equals(descriptor.getDescription())) {
+                descriptor.setDescription(description);
                 changed = true;
             }
 

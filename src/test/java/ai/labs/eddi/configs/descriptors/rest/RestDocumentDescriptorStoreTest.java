@@ -167,6 +167,63 @@ class RestDocumentDescriptorStoreTest {
         assertEquals(409, thrown.getResponse().getStatus());
     }
 
+    @Test
+    @DisplayName("patchDescriptor — the Platform Operator marker is reserved to an administrator, near spellings included")
+    void patchWithTheOperatorMarkerNeedsAdmin() throws Exception {
+        for (String description : List.of("x [eddi-platform-operator]", "x [ Eddi-Platform-OPERATOR\t] y")) {
+            var thrown = assertThrows(WebApplicationException.class, () -> restStore.patchDescriptor("id1", 1, describe(description)));
+
+            assertEquals(403, thrown.getResponse().getStatus());
+            assertTrue(thrown.getResponse().getEntity().toString().contains("reserved"));
+        }
+        verify(documentDescriptorStore, never()).modifyDescriptor(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("patchDescriptor — an administrator may write the marker")
+    void patchWithTheOperatorMarkerAsAdmin() throws Exception {
+        ResourceAccessGuard admin = listingGuard();
+        when(admin.mayWriteOperatorMarker()).thenReturn(true);
+        var store = new RestDocumentDescriptorStore(documentDescriptorStore, admin,
+                ConfigResourceTypes.of("agent", "ai.labs.agent", "ai.labs.workflow"));
+        var stored = marked("", 1);
+
+        store.patchDescriptor("id1", 1, describe("x [eddi-platform-operator]"));
+
+        assertEquals("x [eddi-platform-operator]", stored.getDescription());
+    }
+
+    @Test
+    @DisplayName("patchDescriptor — an editor's rename that sends the stored, marked description back is not refused; a changed one is")
+    void renameOfAMarkedAgentKeepsWorking() throws Exception {
+        var stored = marked("x [eddi-platform-operator]", 1);
+        var rename = describe("x [eddi-platform-operator]");
+        rename.getDocument().setName("renamed");
+
+        restStore.patchDescriptor("id1", 1, rename);
+
+        assertEquals("renamed", stored.getName());
+        assertEquals("x [eddi-platform-operator]", stored.getDescription());
+        assertEquals(403, assertThrows(WebApplicationException.class,
+                () -> restStore.patchDescriptor("id1", 1, describe("y [eddi-platform-operator]"))).getResponse().getStatus());
+    }
+
+    private DocumentDescriptor marked(String description, int version) throws Exception {
+        var stored = new DocumentDescriptor();
+        stored.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/id1?version=" + version));
+        stored.setDescription(description);
+        when(documentDescriptorStore.getCurrentResourceId("id1")).thenReturn(resourceId("id1", version));
+        when(documentDescriptorStore.readDescriptor("id1", version)).thenReturn(stored);
+        when(documentDescriptorStore.readCurrentDescriptor("id1")).thenReturn(stored);
+        return stored;
+    }
+
+    private static PatchInstruction<DocumentDescriptor> describe(String description) {
+        var instruction = rename(null);
+        instruction.getDocument().setDescription(description);
+        return instruction;
+    }
+
     private static PatchInstruction<DocumentDescriptor> rename(String name) {
         var patch = new DocumentDescriptor();
         patch.setName(name);

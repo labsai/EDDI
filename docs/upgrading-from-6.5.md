@@ -969,6 +969,45 @@ answers would go unchecked, and refuses to deploy an agent whose `toolCallGuardr
 read the workspace of a team that holds a correction task. Use these only once every
 node runs 6.8, and take them out of use before a rollback.
 
+### Email-started turns are refused more administration endpoints
+
+*Affects agents an email integration reaches, when an HTTP call or MCP tool of theirs administers this deployment.* For
+a turn a mail started there are now [two classes of refused calls](email-integration.md#a-mail-cannot-change-its-own-rules):
+
+- **Never:** quotas, model prices, team budget transfers, cost counters, Discord commands, the state reset, health
+  report links.
+- **Only when a person approved that call:** other administration (branding, cluster, alert rules, GDPR, prompt
+  snippets, a resource's name and description, a team library's settings, …), and exporting or deleting a user's data.
+
+A mail can also no longer delete or stop a schedule, team cadence or lesson consolidation that no mail booked. Editing
+such a schedule needs a person's approval of the call, and an approval timeout cannot be changed at all. A check-back
+that a mail booked before this upgrade counts as one that no mail booked: a mail's HTTP call can no longer cancel it, so
+cancel it in the Manager.
+
+What to expect:
+
+- Existing integrations keep running, and only the single call is refused. They also stay editable: saving inspects
+  only the targets that the save adds or repoints.
+- Adding a target whose agent holds a call or tool of the **never** class by name is refused. If the call plainly goes
+  to another host, saving only warns, but the call is still refused at runtime for a mail's turn.
+- To keep an approval-class call working, put the tool behind a tool approval (`hitlConfig.toolApprovals`). That works
+  only for calls the model makes as tools. An HTTP or MCP call that a behavior rule triggers has no approval gate, so it
+  is always refused. Move such a call, and every never-class call, to an agent no mail reaches.
+
+### A2A: Agent Cards of unpublished agents are no longer public
+
+*Affects deployments that enforce workspaces and expose agents over A2A.* `/.well-known/agent-card.json` and an agent's
+own card answer an anonymous peer only for a **published** agent, otherwise `404`. `GET /a2a/agents` lists only what the
+caller may use. Publish the agents that peers discover without a credential, or give the peer's configuration an
+`apiKey` that has access. See [A2A](a2a-protocol.md).
+
+### The Platform Operator's marker is reserved for administrators
+
+*Affects editors who duplicate, import or describe agents, with authorization on.* A descriptor `PATCH` that puts
+`[eddi-platform-operator]` into a description answers `403` unless the caller is `eddi-admin`; a duplicate or import by
+anyone else drops the marker, and the import lists that in its warnings. Markers stored earlier stay: check that every
+agent the Operator page lists as unregistered is one an administrator made.
+
 ### Deployment files, installer and Helm chart
 
 | If you run | Do this |

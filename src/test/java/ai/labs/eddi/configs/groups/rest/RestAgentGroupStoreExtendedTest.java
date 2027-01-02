@@ -152,6 +152,22 @@ class RestAgentGroupStoreExtendedTest {
         }
 
         @Test
+        @DisplayName("a caller who is no administrator cannot put the Platform Operator marker on the descriptor")
+        void dropsTheOperatorMarkerFromTheDescriptor() throws Exception {
+            var config = new AgentGroupConfiguration();
+            config.setDescription("Updated desc [eddi-platform-operator]");
+            when(groupStore.getCurrentResourceId("group1")).thenReturn(createResourceId("group1", 2));
+            DocumentDescriptor descriptor = new DocumentDescriptor();
+            descriptor.setDescription("Old desc");
+            when(documentDescriptorStore.readDescriptor("group1", 2)).thenReturn(descriptor);
+            when(groupStore.update("group1", 2, config)).thenReturn(2);
+
+            restStore.updateGroup("group1", 2, config);
+
+            assertEquals("Updated desc", descriptor.getDescription());
+        }
+
+        @Test
         @DisplayName("an unreadable stored version cannot be used to drop a teamBudget without admin")
         void unreadableStoredVersionNeedsAdminForTheTeamBudgetCheck() throws Exception {
             var config = new AgentGroupConfiguration(); // teamBudget: null
