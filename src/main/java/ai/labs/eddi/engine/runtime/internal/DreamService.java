@@ -761,7 +761,7 @@ public class DreamService {
             // must not be reported as a failed fire: three of them in a row would
             // exhaust the schedule's retry budget and dead-letter the user's dream
             // schedule for good over what is typically a minutes-long provider blip.
-            if (UnpricedCallPolicy.check(PriceOverride.of(config.getInputPricePer1M(), config.getOutputPricePer1M(),
+            if (UnpricedCallPolicy.check(PriceOverride.ofUnlessNegative(config.getInputPricePer1M(), config.getOutputPricePer1M(),
                     "userMemoryConfig.dream of agent " + LogSanitizer.sanitize(agentId)), config.getLlmProvider(), config.getLlmModel(), null,
                     config.getMaxCostPerRun() > 0, "dream") != null) {
                 LOGGER.warnf("[DREAM] Consolidation for user %s skipped: the model is unpriced and strict pricing refuses it",
@@ -797,7 +797,7 @@ public class DreamService {
                         "Memory consolidation LLM call failed (" + config.getLlmProvider() + "/" + config.getLlmModel() + "): "
                                 + e.getMessage());
             }
-            estimatedCostAccumulated += estimateCost(llmResult, content.length(), config.getInputPricePer1M(), config.getOutputPricePer1M());
+            estimatedCostAccumulated += runCost(llmResult, content.length(), config.getInputPricePer1M(), config.getOutputPricePer1M());
             meterTenantCost(llmResult, content.length(), config);
 
             // 4. Parse response (handles markdown fences, validates output). Two
@@ -844,7 +844,7 @@ public class DreamService {
                         try {
                             var second = summarizationService.summarizeWithUsage(content, instructions + citationRetryFeedback(check),
                                     config.getLlmProvider(), config.getLlmModel(), config.getParameters(), SecretAccess.agent(agentId));
-                            estimatedCostAccumulated += estimateCost(second, content.length(), config.getInputPricePer1M(),
+                            estimatedCostAccumulated += runCost(second, content.length(), config.getInputPricePer1M(),
                                     config.getOutputPricePer1M());
                             meterTenantCost(second, content.length(), config);
                             List<ConsolidatedEntry> retriedParsed = parseCitedConsolidatedEntries(second.summary());
@@ -1295,6 +1295,17 @@ public class DreamService {
         return inputTokens * inputRate + outputTokens * outputRate;
     }
 
+    /**
+     * What a call counts against the ceiling of its run: {@link #estimateCost}, and
+     * never less than what is billed for it ({@link #pricedCost}), which the
+     * catalog may price above the upper bounds.
+     */
+    static double runCost(SummarizationService.SummarizationResult result, int inputContentLength, Double inputPricePer1M,
+                          Double outputPricePer1M) {
+        return Math.max(estimateCost(result, inputContentLength, inputPricePer1M, outputPricePer1M),
+                pricedCost(result, inputContentLength, inputPricePer1M, outputPricePer1M));
+    }
+
     /** Whether a price is set and within the range a configuration may charge. */
     private static boolean isPrice(Double pricePer1M) {
         return pricePer1M != null && !ConfiguredPrices.isOutOfRange(pricePer1M);
@@ -1379,19 +1390,24 @@ public class DreamService {
 
     /**
      * The billable cost of one consolidation call: {@link #estimateCost} at the
-     * configured prices, with an unconfigured (null or out-of-range) price counting
-     * $0 rather than the upper bound. Both unpriced: $0.
+     * configured prices, with an unconfigured (null, negative or out-of-range)
+     * price counting $0 rather than the upper bound. Both unpriced: $0.
      */
-    static double pricedCost(SummarizationService.SummarizationResult result, int inputContentLength, Double inputPricePer1M,
-                             Double outputPricePer1M) {
+    static double pricedCost(SummarizationService.SummarizationResult result, int inputContentLength, Double configuredInput,
+                             Double configuredOutput) {
+        // Negative is this document's "not set"; the other price stays.
+        Double inputPricePer1M = ConfiguredPrices.unlessNegative(configuredInput);
+        Double outputPricePer1M = ConfiguredPrices.unlessNegative(configuredOutput);
         // One price out of range voids both, as PriceOverride does.
         boolean usable = !ConfiguredPrices.isOutOfRange(inputPricePer1M) && !ConfiguredPrices.isOutOfRange(outputPricePer1M);
         boolean inputPriced = usable && inputPricePer1M != null;
         boolean outputPriced = usable && outputPricePer1M != null;
         if (!(inputPriced && outputPriced) && result != null && result.usage() != null) {
             // a missing price is completed from the catalog, as everywhere else
-            return ModelPriceResolver.price(PriceOverride.of(inputPriced ? inputPricePer1M : null, outputPriced ? outputPricePer1M : null),
-                    result.usage()).usd();
+            return ModelPriceResolver
+                    .price(PriceOverride.ofUnlessNegative(inputPriced ? inputPricePer1M : null, outputPriced ? outputPricePer1M : null),
+                            result.usage())
+                    .usd();
         }
         if (!inputPriced && !outputPriced) {
             return 0.0;

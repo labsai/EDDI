@@ -236,7 +236,7 @@ public final class StanceSummaryEngine {
         if (content.isBlank()) {
             return null;
         }
-        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(PriceOverride.of(config.inputPricePer1M(), config.outputPricePer1M(),
+        if (!SystemSpendMeter.admit() || UnpricedCallPolicy.check(PriceOverride.ofUnlessNegative(config.inputPricePer1M(), config.outputPricePer1M(),
                 "stanceSummary of group " + LogSanitizer.sanitize(gc.getGroupId())),
                 config.llmProvider(), config.llmModel(), null, false, "group_stance") != null) {
             return new StanceResult(agentId, extract(entries, coverage, maxChars), 0.0, false);
@@ -251,7 +251,7 @@ public final class StanceSummaryEngine {
                 return new StanceResult(agentId, extract(entries, coverage, maxChars), 0.0, false);
             }
             String costKey = "system:stance:" + agentId + ":" + coverage;
-            double cost = SystemSpendMeter.charge(gc, costKey, PriceOverride.of(config.inputPricePer1M(), config.outputPricePer1M()),
+            double cost = SystemSpendMeter.charge(gc, costKey, PriceOverride.ofUnlessNegative(config.inputPricePer1M(), config.outputPricePer1M()),
                     result.tokenUsage(), costKey);
             return new StanceResult(agentId, new MemberStance(text, coverage, true, Instant.now()), cost, false);
         } catch (Exception e) {

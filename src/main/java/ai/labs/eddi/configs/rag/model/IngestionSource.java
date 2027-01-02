@@ -2274,9 +2274,9 @@ public class IngestionSource {
         }
 
         public double mediaCostPerItemUsdOrDefault() {
-            return mediaCostPerItemUsd == null
-                    ? DEFAULT_MEDIA_COST_PER_ITEM_USD
-                    : ConfiguredPrices.clampPerCall(mediaCostPerItemUsd, "a media item (mediaCostPerItemUsd of an ingestion source)");
+            // The default too: an operator may set a maximum below it.
+            return ConfiguredPrices.clampPerCall(mediaCostPerItemUsd == null ? (Double) DEFAULT_MEDIA_COST_PER_ITEM_USD : mediaCostPerItemUsd,
+                    "a media item (mediaCostPerItemUsd of an ingestion source)");
         }
 
         public Double getMaxCostPerMonthUsd() {

@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.rag.model;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource.SitemapSource;
+import ai.labs.eddi.engine.pricing.ConfiguredPrices;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -89,6 +90,12 @@ class SitemapSourceAndCostValidationTest {
         assertTrue(refusal(media).contains("mediaCostPerItemUsd"));
         assertDoesNotThrow(media::validateStored);
         assertEquals(10.0, media.settings().mediaCostPerItemUsdOrDefault(), "a stored one is charged at the maximum, not as written");
+        try {
+            ConfiguredPrices.setMaximums(ConfiguredPrices.DEFAULT_MAX_PER_1M_TOKENS, 0.001);
+            assertEquals(0.001, withCost(null, null).settings().mediaCostPerItemUsdOrDefault(), "the default keeps to a lower maximum as well");
+        } finally {
+            ConfiguredPrices.setMaximums(ConfiguredPrices.DEFAULT_MAX_PER_1M_TOKENS, ConfiguredPrices.DEFAULT_MAX_PER_UNIT);
+        }
     }
 
     @Test

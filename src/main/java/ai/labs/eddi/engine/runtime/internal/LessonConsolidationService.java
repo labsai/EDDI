@@ -291,9 +291,9 @@ public class LessonConsolidationService {
                     shown.size(), 0.0, List.of());
         }
         // Logs a price that is not used; the amounts below drop it themselves.
-        PriceOverride.of(config.inputPricePer1M(), config.outputPricePer1M(),
+        PriceOverride.ofUnlessNegative(config.inputPricePer1M(), config.outputPricePer1M(),
                 "lessonConfig.consolidation of group " + LogSanitizer.sanitize(groupId));
-        double spent = DreamService.estimateCost(llm, content.length(), config.inputPricePer1M(), config.outputPricePer1M());
+        double spent = DreamService.runCost(llm, content.length(), config.inputPricePer1M(), config.outputPricePer1M());
         meterTenantCost(llm, content.length(), config);
 
         List<ProposedAction> actions = plan(llm.summary(), considered, shown);

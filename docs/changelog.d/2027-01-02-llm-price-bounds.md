@@ -32,7 +32,7 @@ Security review findings M9 (A8-1) and L9 (A8-2), and the related trust in repor
 
 - A stored price above the maximum does not stop a deployment; refusing it would take agents down on upgrade. It is ignored
   rather than lowered, because lowering it would still charge an invented amount.
-- One unusable price of a pair voids both. Otherwise the call would count as priced with one side at $0.
+- One unusable price of a pair voids both. (In Dream and a group's settings a negative price means "not set" and does not.) Otherwise the call would count as priced with one side at $0.
 - No ceiling at the catalog's price: a configuration may price a model above the catalog.
 - When the requested and the reported model both have a catalog entry, the cheaper one applies, not always the requested
   one. A router's own entry is a cap price, and the model it chose must still be able to lower it.

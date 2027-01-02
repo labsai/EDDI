@@ -964,10 +964,13 @@ Otherwise correct it. Until then:
 - An LLM task, title, Dream, group or audio price above the maximum is ignored, with its partner: if only
   `inputPricePer1M` is too high, `outputPricePer1M` is not used either. The price catalog applies. A `pricing` object (cache and long-context prices)
   with one price above the maximum is ignored as a whole. **Without a catalog entry the
-  agent runs at 0 USD and no longer counts against any budget**, unless `unpricedPolicy` refuses unpriced calls.
+  agent runs at 0 USD and no longer counts against any budget**, unless `unpricedPolicy` refuses unpriced calls. That always
+  holds for an audio price: the catalog has none to fall back to.
+- **A `pricing` object with a price above 10,000 is not ignored: the agent does not deploy** until it is corrected.
 - A tool or media-item price above the maximum is charged at the maximum.
-- A knowledge base source with a dollar budget whose price is ignored, and whose embedding model the catalog does not
-  know, stops running. Importing such a knowledge base fails.
+- A knowledge base source with a dollar budget per run or day whose price is ignored, and whose embedding model the catalog
+  does not know, stops running. Importing such a knowledge base fails. One with a monthly budget only goes on, with a warning, and
+  that budget no longer counts its embeddings.
 - **Every later save of that agent, group or knowledge base is refused** with `400` until the price is corrected, also when you
   change something else.
 - A negative price in a guardrail now also voids the other price of the pair. Before, only the negative one was ignored.

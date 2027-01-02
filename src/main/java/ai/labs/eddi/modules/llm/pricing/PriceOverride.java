@@ -62,6 +62,19 @@ public record PriceOverride(Double inputPer1M, Double outputPer1M, ModelPricing 
         return of(inputPer1M, outputPer1M);
     }
 
+    /**
+     * As {@link #of(Double, Double)} for a document that defines a negative price
+     * as "not set".
+     */
+    public static PriceOverride ofUnlessNegative(Double inputPer1M, Double outputPer1M) {
+        return of(ConfiguredPrices.unlessNegative(inputPer1M), ConfiguredPrices.unlessNegative(outputPer1M));
+    }
+
+    /** As {@link #of(Double, Double, String)} for such a document. */
+    public static PriceOverride ofUnlessNegative(Double inputPer1M, Double outputPer1M, String where) {
+        return of(ConfiguredPrices.unlessNegative(inputPer1M), ConfiguredPrices.unlessNegative(outputPer1M), where);
+    }
+
     private static boolean outOfRange(ModelPricing pricing) {
         if (pricing == null) {
             return false;

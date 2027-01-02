@@ -269,7 +269,7 @@ public class ServiceConvergenceJudge {
     }
 
     private static PriceOverride priceOverride(ServiceJudgeConfig service, GroupConversation gc) {
-        return PriceOverride.of(service.inputPricePer1M(), service.outputPricePer1M(),
+        return PriceOverride.ofUnlessNegative(service.inputPricePer1M(), service.outputPricePer1M(),
                 "the convergence judge of group " + LogSanitizer.sanitize(gc.getGroupId()));
     }
 

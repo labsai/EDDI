@@ -83,6 +83,14 @@ public final class ConfiguredPrices {
     }
 
     /**
+     * The price in a document that defines a negative one as "not set" (Dream, a
+     * group's settings): null for it, so that its partner stays usable.
+     */
+    public static Double unlessNegative(Double price) {
+        return price != null && price < 0 ? null : price;
+    }
+
+    /**
      * Adds a violation for a price per 1M tokens that is above the range or not a
      * number. A negative one is left to the caller: some documents define it as
      * "not set".

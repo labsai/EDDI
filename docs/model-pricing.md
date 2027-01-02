@@ -137,8 +137,14 @@ limit of 10 000, so a model above the maximum can also be priced there.
     [`unpricedPolicy`](#strict-mode) decides. Under the default `ALLOW` such a call **costs $0 and counts against no
     budget**. When only one of `inputPricePer1M` and `outputPricePer1M` is unusable, a negative one in a guardrail
     included, both count as not set.
-  - A tool price or media item price is charged at the maximum, because it has no catalog to fall back to.
-  - An ingestion source with a dollar budget and no catalog price stops running, and its run says which price to correct.
+    The catalog has no prices for audio transcription: one whose `pricePerMinute` is above the maximum stays unpriced until
+    that price is corrected or the maximum raised. In Dream and a group's settings a negative price means "not set" and leaves the
+    other one in use.
+  - A tool price or media item price is charged at the maximum, because it has no catalog to fall back to. That holds
+    for the default of a media item as well, if the maximum is below it.
+  - An ingestion source with a budget per run or day (`maxCostPerRunUsd`, `maxCostPerDayUsd`) and no catalog price stops
+    running, and its run says which price to correct. With `maxCostPerMonthUsd` alone it goes on with a warning in the log, and
+    the monthly budget then does not count its embeddings.
 - **A high price inside the range is charged.** The range catches typing errors and invented numbers. It does not
   keep one agent from using up the tenant's budget: at 1 000 USD per 1M tokens, a turn of 100 000 tokens costs 100 USD.
   The agent's own `maxCostPerConversationUsd` does not prevent that, since the same author sets it. EDDI has no budget per
@@ -249,8 +255,8 @@ The prices above illustrate the shape; take real prices from the provider.
 Both the name the provider **reported** (OpenAI's dated snapshots, the model behind an
 Azure deployment, the model OpenRouter routed to) and the name that was requested are
 looked up. When only one has an entry, that one prices the call. When both have one, the
-entry that makes the call cheaper does: the requested model's entry is then the most a call
-can cost, so an endpoint cannot name a more expensive model than the one configured, and a
+entry that makes the call cheaper does: without prices of the configuration's own, the requested
+model's entry is then the most a call can cost, so an endpoint cannot name a more expensive model than the one configured, and a
 router's cap price still gives way to the price of the model it chose. If a more expensive model
 really answered, the call is undercounted; `eddi.llm.usage.capped` with `kind="model"` counts these calls. So an exact `gpt-4o` entry also prices a response from
 `gpt-4o-2024-08-06` requested as `gpt-4o`.
