@@ -127,7 +127,7 @@ public class LibraryTeamAddTool {
                     + "' here. Teams it can add to: " + addableText() + ".").getMessage();
         }
         // Before the confirmation: without a file that can be added there is nothing to
-        // confirm, and the approval rule asks nobody then.
+        // confirm, and the mandatory rule asks for nothing then.
         WithheldFiles withheldFiles = AttachmentContextExtractor.withheldFiles(memory, store);
         if (withheldFiles.unresolved()) {
             // The root of a refused view is unknown, so no file is known to be clear of
@@ -148,8 +148,13 @@ public class LibraryTeamAddTool {
             return "Not added: " + e.getMessage();
         }
         if (!confirmedByUser(caller.conversationId(), caller.user().userId())) {
-            return library.refuse(Reason.NOT_CONFIRMED, "Not added: adding to a team library needs the user's own confirmation, which "
-                    + "this call does not carry. The user can add the file in the Manager.").getMessage();
+            return library.refuse(Reason.NOT_CONFIRMED, ApprovedCallScope.attribution().isEmpty()
+                    ? "Not added: adding to a team library needs the user's own confirmation, and this call was let through without "
+                            + "asking for it. Call addToTeamLibrary again so the user can confirm it. An approval the user may just have given was for the call, "
+                            + "not for the add."
+                    : "Not added: adding to a team library needs the user's own confirmation, which this call does not carry. The user can "
+                            + "add the file in the Manager.")
+                    .getMessage();
         }
         if (!authority.contributorIsMember(target.get().space())) {
             return library.refuse(Reason.NOT_ADMITTED, "Not added: the user's current membership of " + target.get().space().path()

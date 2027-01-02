@@ -294,6 +294,22 @@ public interface LibraryStoreContract {
         assertEquals(1, ownerChanges().size());
     }
 
+    /** What lets a repeated handoff name a file that an earlier one added. */
+    @Test
+    default void aRefusedSecondTeamAddLeavesTheDocumentToItsContributor() throws Exception {
+        String root = upload(ORIGIN, "for the team").storageRef();
+        OwnerRef team = new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, LIB_USER);
+        store().promote(root, ORIGIN, team, meta("handbook"));
+
+        assertThrows(AttachmentAccessDeniedException.class, () -> store().promote(root, ORIGIN, team, meta("handbook")));
+
+        LibraryEntry entry = store().getLibraryEntry(LIB_TEAM_KEY, root).orElseThrow();
+        assertEquals(LIB_USER, entry.contributedBy());
+        assertEquals(OwnerScope.TEAM, entry.scope());
+        assertTrue(store().softRemove(LIB_TEAM_KEY, root, Instant.EPOCH));
+        assertTrue(store().getLibraryEntry(LIB_TEAM_KEY, root).orElseThrow().removed(), "a removed one is told apart");
+    }
+
     // --------------------------------------------------------------- buckets
 
     @Test

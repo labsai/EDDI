@@ -333,7 +333,18 @@ class TeamLibraryToolsTest {
             assertTrue(refused.startsWith("Not added: This large document is still being read"), refused);
             verify(processing).request(FILE, CONV, "alice");
 
+            // The agent's own pattern still pauses it, as an ordinary approval.
+            var own = new ToolApprovalsConfig();
+            own.setRequireApproval(List.of(LibraryTeamAddTool.TOOL_NAME));
+            var gated = new ToolApprovalGate().classify(List.of(add), contribution.toolSources(), Map.of(), own, ClearedToolCalls.none(),
+                    provider.mandatoryApprovals(ctx));
+            assertEquals(1, gated.gated().size());
+            assertNull(gated.mandatoryOf(gated.gated().get(0)));
+
             when(processing.status(FILE)).thenReturn(new Status(Phase.READY, 1, 1, List.of(), "ready."));
+            String afterThatPause = approvedRun(contribution, add, null, true);
+            assertTrue(afterThatPause.contains("Call addToTeamLibrary again so the user can confirm it"), afterThatPause);
+            assertFalse(afterThatPause.contains("does not carry"), afterThatPause);
             assertTrue(provider.mandatoryApprovals(ctx).get(0).evaluate(add).isPresent());
             String added = approvedRun(contribution, add, new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true);
             assertTrue(added.startsWith("Added 'handbook.pdf'"), added);

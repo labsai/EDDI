@@ -465,6 +465,8 @@ class TeamHandoffFilesProviderTest {
 
             when(processing.status(FILE)).thenReturn(new Status(Phase.READY, 1, 1, List.of(), "ready."));
             assertTrue(rule.evaluate(request).isPresent(), "once it is read, the user is asked");
+            when(processing.available()).thenThrow(new IllegalStateException("down"));
+            assertTrue(rule.evaluate(request).isPresent(), "a file that cannot be checked holds nothing up");
         }
 
         @Test

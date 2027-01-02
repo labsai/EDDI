@@ -355,8 +355,10 @@ class LibraryToolsProvider implements ToolSourceProvider {
             return Optional.empty();
         }
         if (waitsForReading(offer, request)) {
-            // The tool refuses it, so there is nothing to confirm yet; it would refuse an
-            // unconfirmed add all the same should the reading end in between.
+            // The tool refuses it, so there is no add to confirm yet. Should the reading
+            // end
+            // in between, it refuses the unconfirmed add all the same, and the call made
+            // again asks.
             return Optional.empty();
         }
         return Optional.of(new MandatoryApproval(LibraryTeamAddTool.REASON_TEAM_LIBRARY_ADD, ApproverRule.CONVERSATION_USER,

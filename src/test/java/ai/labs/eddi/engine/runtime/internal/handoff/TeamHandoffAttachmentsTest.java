@@ -20,15 +20,18 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
@@ -58,6 +61,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -520,6 +524,87 @@ class TeamHandoffAttachmentsTest {
         String refused = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), byUser());
 
         assertTrue(refused.contains("nothing was handed off"), refused);
+        assertNothingFiled();
+    }
+
+    private List<String> documentsOfTheHandoff() throws Exception {
+        GroupWorkspace ws = workspace(TARGET);
+        assertEquals(1, ws.getBacklog().size());
+        return ws.getHandoffs().originOf(ws.getBacklog().getTasks().get(0).id()).documents().stream().map(d -> d.name()).toList();
+    }
+
+    @Test
+    @DisplayName("one of two files turns out unread after the other was added: nothing is filed, and the repeat names both files")
+    void repeatNamesTheFileAddedBefore() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE, FILE_2);
+        ToolExecutionRequest request = call("eng", "Review both", "[\"annex.pdf\",\"handbook.pdf\"]");
+        when(processing.status(FILE)).thenReturn(at(Phase.READY), at(Phase.READY), at(Phase.RUNNING));
+
+        String refused = approvedRun(tool(files()), request, byUser());
+
+        assertTrue(refused.contains("nothing was handed off"), refused);
+        assertTrue(refused.contains("added to the document library of team engineering all the same, and stay there: 'annex.pdf'"), refused);
+        assertEquals(0, workspace(TARGET).getBacklog().size());
+        assertEquals(OwnerScope.TEAM, store.ownerOf(FILE_2, CONV).scope());
+
+        when(processing.status(FILE)).thenReturn(at(Phase.READY));
+        String filed = approvedRun(tool(files()), request, byUser());
+
+        assertTrue(filed.startsWith("Handed off as \"Review both\""), filed);
+        assertTrue(filed.contains("since an earlier add, and named in the handoff: 'annex.pdf' as team:engineering/annex"), filed);
+        assertFalse(filed.contains("Not attached"), filed);
+        assertEquals(List.of("team:engineering/annex", "team:engineering/handbook"), documentsOfTheHandoff());
+        ArgumentCaptor<AuditEntry> captor = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(ledger, atLeastOnce()).submit(captor.capture());
+        assertEquals(2, captor.getAllValues().stream().filter(e -> "TEAM_LIBRARY_ADDED".equals(e.input().get("action"))).count(),
+                "each file was added once");
+    }
+
+    @Test
+    @DisplayName("a document somebody else added, or one removed since, is not named again")
+    void onlyTheUsersOwnLiveDocumentIsNamedAgain() throws Exception {
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE_2);
+        store.promote(FILE_2, CONV, new OwnerRef(OwnerScope.TEAM, ENG.ownerKey(), "bob"), new LibraryMeta("Annex", "annex", null, null));
+
+        String others = approvedRun(tool(files()), call("eng", "Review the annex", "[\"annex.pdf\"]"), byUser());
+
+        assertTrue(others.contains("Not attached: 'annex.pdf'"), others);
+        assertEquals(List.of(), documentsOfTheHandoff());
+        Caller alice = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
+        assertTrue(library.addedToTeamBy(alice, ENG, FILE_2).isEmpty());
+
+        library.saveToTeam(alice, ENG, FILE, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL);
+        assertTrue(library.addedToTeamBy(alice, ENG, FILE).isPresent());
+        assertTrue(store.softRemove(ENG.ownerKey(), FILE, Instant.EPOCH));
+        assertTrue(library.addedToTeamBy(alice, ENG, FILE).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a file that cannot be checked is that file's own failure: the handoff is filed with the others and names it")
+    void uncheckableFileDoesNotStopTheOthers() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        when(processing.available()).thenThrow(new IllegalStateException("down"));
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE, FILE_2);
+
+        String filed = approvedRun(tool(files()), call("eng", "Review both", "[\"handbook.pdf\",\"annex.pdf\"]"), byUser());
+
+        assertTrue(filed.startsWith("Handed off as \"Review both\""), filed);
+        assertTrue(filed.contains("Not attached: 'handbook.pdf'"), filed);
+        assertEquals(List.of("team:engineering/annex"), documentsOfTheHandoff());
+        assertEquals(OwnerScope.CONVERSATION, ownerScope());
+    }
+
+    @Test
+    @DisplayName("approved as an ordinary call while the file was unread, read since: the answer asks for the call again and does not deny the approval")
+    void ordinaryApprovalIsNotTheConfirmation() throws Exception {
+        String refused = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), null);
+
+        assertTrue(refused.contains("Call handoff_to_team again so the user can confirm it"), refused);
+        assertFalse(refused.contains("does not carry"), refused);
         assertNothingFiled();
     }
 }

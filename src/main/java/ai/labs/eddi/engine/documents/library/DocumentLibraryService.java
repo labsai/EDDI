@@ -320,15 +320,16 @@ public class DocumentLibraryService {
 
     /**
      * Whether {@link #save} and {@link #saveToTeam} refuse this file because its
-     * background reading has not ended, or because that cannot be checked. Asks for
-     * no reading, and never throws: for a caller that has not decided to save yet.
+     * background reading has not ended. Asks for no reading and never throws, for a
+     * caller that has not decided to save yet; {@code false} when the file cannot
+     * be checked, which the save itself then reports.
      */
     public boolean waitsForReading(String rootRef, Caller caller) {
         try {
             DocumentProcessing processing = store() == null ? null : readByAJob(store(), rootRef, caller);
             return processing != null && !processing.status(rootRef).phase().terminal();
         } catch (AttachmentStoreException | RuntimeException e) {
-            return true;
+            return false;
         }
     }
 
@@ -1179,6 +1180,23 @@ public class DocumentLibraryService {
         meterRegistry.counter(METER_DOCUMENTS, "scope", "team").increment();
         audit().added(caller.user().userId(), surface, team.spaceId(), saved.storageRef(), approval);
         return saved;
+    }
+
+    /**
+     * The document {@code rootRef} is in {@code team}'s library, when this caller's
+     * user added it and it is not removed: an add to repeat is then already done.
+     * Empty also when that cannot be read.
+     */
+    public Optional<LibraryEntry> addedToTeamBy(Caller caller, TeamSpace team, String rootRef) {
+        requireTeam(team);
+        try {
+            return requireStore().getLibraryEntry(team.ownerKey(), rootRef)
+                    .filter(e -> e.scope() == OwnerScope.TEAM && !e.removed() && e.contributedBy() != null
+                            && e.contributedBy().equals(caller.user().userId()));
+        } catch (LibraryRefusal | RuntimeException e) {
+            LOGGER.debugf("Could not read a team document: %s", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
     }
 
     private static void requireTeam(TeamSpace team) {

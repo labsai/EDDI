@@ -566,7 +566,7 @@ class DocumentLibraryServiceTest {
         }
 
         @Test
-        @DisplayName("whether a file waits is told without starting its reading, and a file that cannot be checked waits")
+        @DisplayName("whether a file waits is told without starting its reading, and the save itself reports a file that cannot be checked")
         void waitsForReading() throws Exception {
             for (Phase phase : Phase.values()) {
                 when(processing.status(REPORT)).thenReturn(at(phase));
@@ -574,7 +574,7 @@ class DocumentLibraryServiceTest {
             }
             verify(processing, never()).request(any(), any(), any());
             doThrow(new AttachmentStoreException("down")).when(store).getMetadata(REPORT, CONV);
-            assertTrue(service.waitsForReading(REPORT, caller(AGENT, CONV)));
+            assertFalse(service.waitsForReading(REPORT, caller(AGENT, CONV)));
         }
 
         @Test
