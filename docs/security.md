@@ -1408,6 +1408,85 @@ Object streams fall under the same cap, before their header is read. PDFBox read
 
 PDFBox's lenient repair is held to the same cap. The repair scans the whole file for `N 0 obj` markers and keeps what it finds in maps of its own before it hands anything to the resolver, and it runs not only for a broken table: an intact file triggers it as soon as a page names an object the table lacks, after the resolver is gone, so that path was never refused at all. Before a lenient parse, `BoundedPdfLoader` counts in one pass the markers that scan could store an entry for: `obj` after whitespace for its object map and, counted apart, `xref` after whitespace and `/XRef` for its lists of table offsets. A file with more than 500,000 of either is refused. The repair also adds the objects that object streams list to its map. Those have no marker and are held by the separate `/N` total, so that map can reach about twice the cap, not more. Most files have no more markers than table entries and are unaffected, but a file can have more: old object bodies no table lists any longer, an embedded PDF stored uncompressed, or a stray `obj` in uncompressed content. Such a file is refused past 500,000 markers even if its table is small. In a standalone measurement, a 20 MB file of markers behind one dangling reference used to load and hold about 150 MB; it is now refused in under 0.1 s. A file just under the cap still loads: a full rebuild of about 480,000 objects holds about 170 MB, which fits a 256 MB heap with little room and is what the cap itself allows.
 
+### Uploaded PDFs: what the objects take
+
+**This is a best effort, not a guarantee.** EDDI reads PDFs inside the server, with a library (PDFBox) that has many places where a few
+bytes become a large object. Every kind of file known to do that is refused or read in part, as listed below. A new kind could still
+fill the heap, which ends a server started with `-XX:+ExitOnOutOfMemoryError`. Reading PDFs in a separate process with its own
+memory would close this for good; EDDI does not do that yet. See [what an operator can do](#uploaded-pdfs-reducing-the-exposure).
+
+The limits on unpacked size do not bound memory: PDFBox makes about 90 bytes of the two bytes `[]`. A PDF of 64 KB, with 62 MB of them in
+one array, ended a server of any ordinary heap size, and a page count at chat upload was enough to read it. `PdfStructure`
+charges every object its cost in memory while PDFBox reads it, at the places where PDFBox starts to parse: the file's body and
+trailers, its repair of broken files, object streams, page content, forms, patterns and Type 3 glyphs, and character maps. The
+limit is 256 MB for one document, or an eighth of the heap where that is less, and at least 96 MB. It does not depend on the
+kind of thread, unlike the allocation counter used for Office files, which counts nothing on a virtual thread and now refuses
+to be used on one.
+
+PDFBox then builds fonts, colours and drawing states out of those objects, one for each resource that names them, so forty fonts may
+build the same list forty times. `PdfResourceUse` therefore charges a page, before each instruction that uses a resource, for
+everything that resource reaches: again for each resource, and at the size of what is built rather than of what was read.
+
+| Risk | Bound | On exceeding it |
+|---|---|---|
+| Millions of small objects in an array, dictionary, object stream, trailer, form or one drawing instruction | The cost of all objects held at once | The file is refused |
+| A CID font's widths for a range (`/W [0 2000000000 500]`) | 131,072 glyphs in one range, each charged | The file is refused |
+| A character map's ranges, each one entry for every code | Charged by the codes they stand for | The file is refused |
+| `/Widths` or `/Differences` of a simple font with millions of entries | 4,096; such a font has 256 codes | The file is refused |
+| One list shared by many fonts, a dash pattern in every saved state, a page in a million article threads | Charged for each use, at the size built | The file is refused |
+| A Type 1 program with two billion subroutines, a TrueType font with thousands of character maps or maps that name the same codes again and again, a compact font with thousands of private dictionaries or places outside the program, glyphs whose subroutines call each other twice | What a font can have (`PdfFontGuard`, `PdfGlyphPrograms`) | That program is not used; the text is read with a standard font |
+| One long string that many fields, titles, file names or glyphs share, each getting a copy | 4,096 bytes of it are read for a field (`PdfStrings`); a replacement text counts against the text limit for each use; a page slice copies strings of up to 4 MB | The field is cut; the text ends there; the pages are sent as text instead of a slice |
+| Codes that stand for hundreds of characters, and ligatures written out as up to 18 letters | The text limit counts characters as they are written, not glyphs | The text ends there |
+| Graphics states saved without end (`q q q …`) | 64 deep | The rest is ignored |
+| Sizes a drawn page states for a colour: a sampled function's table, its inputs, the inks of a colour, the components of a profile, a function that is a program of megabytes | 1,000,000 samples, 8 inputs, 32 inks, 1, 3 or 4 components, 64 KB. The limits on samples and inputs are the ones a real file is most likely to meet: packaging and prepress PDFs with six or more inks, or very fine tables for four | The page is not rendered; its text is still read |
+| Shadings of triangles or patches (types 4 to 7) | Never drawn | Nothing is drawn in their place |
+| A clip whose lines all cross, or a clip of text | 300 parts; text does not clip | The box around the clip is used |
+| Annotations without a picture of their own | PDFBox would draw one from the file's numbers | They are not rendered |
+| One instruction that takes minutes to read | The deadline is asked every 4,096 bytes or objects, not only between instructions | The file is refused |
+| A log line for each of a million mistakes | 50 lines from PDFBox per document, then one with the number left out | The lines are dropped, on the console and in the stored log |
+| Names and instructions PDFBox remembers for the life of the process | Both tables are emptied past 50,000 | - |
+| Many PDFs at once | Every PDF is parsed on a bounded pool: `ExtractionPool` for knowledge bases and background jobs, a second one for chat turns, tools and chat uploads, and the page renderer's two threads. One user never has all chat threads while there are several | A chat turn waits up to 30 s, then is told to try again; an upload is stored without a page count |
+
+### Uploaded PDFs: reducing the exposure
+
+There is no single switch that stops EDDI from reading PDFs itself. What does reduce it:
+
+- **The page count at chat upload is the one path no setting closes.** It is read for every uploaded PDF, whatever the agent does with
+  it. It looks at the page list only.
+- **Knowledge bases** read every PDF they are given. Let only people you trust edit them, and leave `pdf` out of `mimeTypes` for
+  Google Drive and SharePoint folders that outsiders can write to.
+- **Agents:** a model that takes PDFs natively gets the file itself, and EDDI does not extract its text. Leave `documents.structure`
+  off, and leave the `pdfreader` and `readAttachment` tools out, for agents that do not need them.
+- **Page rendering** is off unless an agent sets `documents.images.pageRender` or `documents.tables.image`. It runs the most
+  PDFBox code, so turn it on only where pages must be seen.
+- **More than one replica**, with automatic restarts, keeps a crash from becoming an outage.
+- **Two people together can hold both chat PDF threads** for up to a minute a file, and on a 1 GB heap one person can, as there is
+  only one. Others then wait up to 30 seconds and are told to try again.
+
+---
+
+## Office File, HTML and Image Bounds
+
+A knowledge base parses files its editors upload, files anyone may have put into an indexed Google Drive or SharePoint folder, and the pages of crawled sites. A small file can ask a parser for far more than it is long: a 250 KB Word file kept one busy for hours, a 2 KB one made it hold 5 GB, and a 400-byte TIFF made the JDK allocate 2 GiB. An allocation that fails ends a server started with `-XX:+ExitOnOutOfMemoryError`, as the container image is, so every limit refuses the file before the allocation. The web page reader tool parses pages under the same limit. Chat attachments and personal library files do not reach these parsers; images inside a PDF read in chat reach the JPEG decoder, which has the same limit on passes there.
+
+| Risk | Bound | On exceeding it |
+|---|---|---|
+| Time spent in an Office file or page | 60 s in a run, 10 s at upload (`ExtractionBudget`), asked while an archive is unpacked, between XML events, and each time a parser reads on within one | The file is refused |
+| What a file makes the reader keep | Every string and entry kept from an Office file is charged as it is read, at most 96 MB together; names, namespace addresses, part paths and relationship targets have at most about 1,000 characters; one element 8 MB | The whole file is refused, never read in part: without its styles, a Word file would show the text they hide. With `visibleTextOnly`, a Word file whose styles are damaged, or not where it says, is refused for the same reason |
+| Memory taken in a way nobody listed | All the reading thread allocates, as the JVM counts it: 192 MB and 200 bytes for each unpacked byte of an Office file, 128 MB for the tree of an HTML page or sitemap (`BoundedHtml`) | The file is refused; a crawled page is skipped |
+| Prefixes looked up against every namespace declaration in scope | 256 words in one `mc:Ignorable`, `mc:ProcessContent` or `Requires`, each distinct prefix looked up once; 1,000 declarations in scope | Refused as damaged |
+| Slow files taking the threads chat runs on | Parsing and image decoding run on `ExtractionPool`: one to four platform threads per node, by processors and heap. A parser that ignores its limit is interrupted 5 s later and its caller released | Other ingestion waits; chat does not |
+| Memory of concurrent uploads | Four uploaded files handled at once per node, 32 waiting without their bytes loaded; of these one user has at most two and eight | `429` with `Retry-After`, or the file is listed as refused |
+| A TIFF's claimed sizes | The JDK's reader never sees the file's own directory. `ImageHeaderGuard` writes it a new one of the 22 fields EDDI reads, each checked against the file and the others: exactly the strips or tiles the image's size calls for, each with a place and a length inside the file; at most 16 samples a pixel, and 1 to 16, 32 or 64 bits a sample. Any other field is left out, so a size stated under one has no effect | The image is refused, at upload and in a run |
+| Images inside images | A JPEG-compressed TIFF and a BMP wrapping a JPEG or PNG carry a second header with sizes of its own | Refused |
+| Very wide images | The full-width rows a reader unpacks count against the 128 MB a decode may take: a PNG of 100,000,000 × 1 pixels is within the pixel cap and needs over 2 GB | Refused |
+| A JPEG of thousands of passes | At most 100 scans; each goes over the whole image inside native code that cannot be interrupted. Other decodes stop at 60 s | Refused |
+| A file that ends the server all the same | The document a lost run was processing is charged an attempt ([The work table](rag.md#the-work-table)). An upload being checked and a crawled page have no such count | Given up after `eddi.rag.ingestion.work.max-attempts` |
+
+What decides the largest allocation of the other image formats: a PNG's chunks are checked against the file before they are read, and its rows are counted as above; a GIF has at most 65,535 pixels a row and fixed tables; a BMP's palette, profile and run-length data are read in pieces, so they take what the file has; a JPEG's coefficients are computed from its frame header and count against the 128 MB.
+
+What one file may hold in all is listed for each format in [rag.md](rag.md#limits-and-why-each-one-is-there).
+
 ---
 
 ## PDF Image Bounds

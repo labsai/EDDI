@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.CascadeStep;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ModelCascadeConfig;
@@ -21,12 +22,14 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import org.jboss.logging.MDC;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -46,17 +49,20 @@ import static org.mockito.Mockito.when;
 class CascadingModelExecutorOrgPropagationTest {
 
     @Test
-    @DisplayName("the step's model call sees the org bound on the calling thread")
+    @DisplayName("the step's model call sees the org and the user of the calling thread")
     void stepSeesCallerOrg() throws Exception {
         var seen = new AtomicReference<Optional<OrgId>>();
+        var user = new AtomicReference<String>();
         ChatResponse response = ChatResponse.builder().aiMessage(AiMessage.from("ok")).build();
         ChatModel model = mock(ChatModel.class);
         when(model.chat(any(ChatRequest.class))).thenAnswer(inv -> {
             seen.set(OrgContext.current());
+            user.set(ExtractionPool.currentUser());
             return response;
         });
         when(model.chat(anyList())).thenAnswer(inv -> {
             seen.set(OrgContext.current());
+            user.set(ExtractionPool.currentUser());
             return response;
         });
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
@@ -87,9 +93,17 @@ class CascadingModelExecutorOrgPropagationTest {
         cascade.setSteps(List.of(step));
         List<ChatMessage> messages = List.of(SystemMessage.from("sys"), UserMessage.from("hi"));
 
-        OrgContext.callAs(OrgId.DEFAULT, () -> executor.execute(cascade, messages, "sys", Map.of("apiKey", "k"), task, memory,
-                mock(AgentOrchestrator.class), Map.of(), false, false, false));
+        MDC.put("userId", "alice");
+        Callable<Object> turn;
+        try {
+            turn = ExtractionPool.carryUser(() -> executor.execute(cascade, messages, "sys", Map.of("apiKey", "k"), task, memory,
+                    mock(AgentOrchestrator.class), Map.of(), false, false, false));
+        } finally {
+            MDC.remove("userId");
+        }
+        OrgContext.callAs(OrgId.DEFAULT, turn::call);
 
         assertEquals(Optional.of(OrgId.DEFAULT), seen.get());
+        assertEquals("alice", user.get(), "the threads PDFs are read on are shared out by user");
     }
 }

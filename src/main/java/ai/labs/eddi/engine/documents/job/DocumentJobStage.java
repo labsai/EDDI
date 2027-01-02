@@ -142,6 +142,13 @@ public interface DocumentJobStage {
         boolean chargePages(int pages);
 
         /**
+         * Gives back what the last {@link #chargePages} counted, for pages that were
+         * not read after all and will be charged again.
+         */
+        default void refundPages(int pages) {
+        }
+
+        /**
          * Told once this run has stored something a later run of the job continues
          * after: only then may a job that ran out of time be continued by a new request
          * ({@link DocumentJob#endedByTime()}).

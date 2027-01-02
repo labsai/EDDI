@@ -129,7 +129,7 @@ class DocumentToolsTurnTimeTest {
 
         String result = tools.readDocumentUnit("report.pdf", "p1");
 
-        verify(extractor, never()).extractPdfInfo(any());
+        verify(extractor, never()).countPages(any(), any());
         assertTrue(result.contains("reading it took too long"), result);
     }
 
@@ -157,7 +157,7 @@ class DocumentToolsTurnTimeTest {
 
         String result = tools.readDocumentUnit("report.pdf", "p1");
 
-        verify(extractor).extractPdfInfo(any(), any(Instant.class));
+        verify(extractor).countPages(any(), any(Instant.class));
         assertFalse(result.startsWith("Could not"), result);
     }
 }

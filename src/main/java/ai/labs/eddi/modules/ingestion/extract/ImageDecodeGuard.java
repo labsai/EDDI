@@ -524,6 +524,9 @@ final class ImageDecodeGuard {
                 yield base < 0 ? base : 1;
             }
             case "Separation" -> {
+                if (array.size() > 3 && !PdfResourceUse.isSaneTint(array)) {
+                    yield UNRESOLVED;
+                }
                 int alternate = array.size() > 2 ? child(array.getObject(2), named, depth, pixels, walk) : 1;
                 yield alternate < 0 ? alternate : 1;
             }
@@ -540,6 +543,9 @@ final class ImageDecodeGuard {
         int components = bounded(names.size());
         if (components < 0) {
             return components;
+        }
+        if (array.size() > 3 && !PdfResourceUse.isSaneTint(array)) {
+            return UNRESOLVED;
         }
         if (pixels) {
             // Converted with or without attributes, PDFBox may end in

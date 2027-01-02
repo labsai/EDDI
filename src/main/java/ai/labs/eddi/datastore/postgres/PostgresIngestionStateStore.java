@@ -249,6 +249,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS last_error TEXT",
             "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS claimed_by VARCHAR(64)",
             "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS claim_until TIMESTAMP",
+            // Set while a claimed document is processed (IngestionWorkQueue.startWork).
+            "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS work_started BOOLEAN NOT NULL DEFAULT FALSE",
             // The change feed: a source's cursor, the folder chain each document was
             // listed under (so a folder that leaves the scope finds its documents), and
             // what each run did with the feed.
@@ -1902,7 +1904,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                     statement.executeUpdate();
                 }
                 // The dead runs' claims go back to pending now, rather than once their
-                // leases pass: the crash costs the run its slice, not the documents.
+                // leases pass: the crash costs the run its slice, not the documents. The
+                // mark on the document it was processing stays, for the next claim to count.
                 try (PreparedStatement statement = connection.prepareStatement(RELEASE_REAPED_CLAIMS)) {
                     statement.setString(1, sourceId);
                     statement.setArray(2, connection.createArrayOf("varchar", reaped.toArray()));
@@ -1954,7 +1957,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 UPDATE rag_ingestion_documents
                    SET last_run_id = ?, work_state = 'PENDING', work_version = work_version + 1, work_token = ?,
                        work_payload = ?, not_before = ?, attempts = 0, last_error = NULL,
-                       claimed_by = NULL, claim_until = NULL, folder_chain = COALESCE(?, folder_chain)
+                       claimed_by = NULL, claim_until = NULL, work_started = FALSE, folder_chain = COALESCE(?, folder_chain)
                  WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
                    AND NOT ((COALESCE(work_state, '') IN ('PENDING', 'CLAIMED', 'POISON')
                              OR (COALESCE(work_state, '') = 'DONE' AND last_ingested_at IS NULL))
@@ -2083,11 +2086,13 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         // concurrent claimer has locked, and FOR UPDATE re-checks the condition on
         // a row another claimer committed in the meantime. Two claimers on two
         // nodes therefore never come back with the same row. Fenced on the claimer:
-        // a run that no longer owns the source claims nothing.
+        // a run that no longer owns the source claims nothing. A mark left by a lost
+        // run becomes an attempt in the same statement.
         String sql = """
                 UPDATE rag_ingestion_documents d
-                   SET work_state = 'CLAIMED', claimed_by = ?, claim_until = ?
-                  FROM (SELECT source_id, document_id FROM rag_ingestion_documents
+                   SET work_state = 'CLAIMED', claimed_by = ?, claim_until = ?, work_started = FALSE,
+                       attempts = d.attempts + CASE WHEN due.work_started THEN 1 ELSE 0 END
+                  FROM (SELECT source_id, document_id, work_started FROM rag_ingestion_documents
                          WHERE source_id = ? AND fencing_run_id = ?
                            AND work_state IN ('PENDING', 'CLAIMED')
                            AND ((work_state = 'PENDING' AND not_before <= ?)
@@ -2096,7 +2101,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                          LIMIT ?
                          FOR UPDATE SKIP LOCKED) due
                  WHERE d.source_id = due.source_id AND d.document_id = due.document_id
-                RETURNING d.document_id, d.work_version, d.work_token, d.work_payload, d.attempts, d.not_before
+                RETURNING d.document_id, d.work_version, d.work_token, d.work_payload, d.attempts, d.not_before, due.work_started
                 """.formatted(only);
         Timestamp at = Timestamp.from(now);
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -2113,7 +2118,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
                     claims.add(new WorkClaim(resultSet.getString(1), resultSet.getLong(2), resultSet.getString(3),
-                            resultSet.getString(4), resultSet.getInt(5)));
+                            resultSet.getString(4), resultSet.getInt(5), resultSet.getBoolean(7)));
                     due.add(toInstant(resultSet.getTimestamp(6)));
                 }
             }
@@ -2147,11 +2152,17 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             + "AND work_state = 'CLAIMED'";
 
     @Override
+    public boolean startWork(String sourceId, String documentId, String claimer, long workVersion) {
+        String sql = "UPDATE rag_ingestion_documents SET work_started = TRUE WHERE " + HELD;
+        return updateHeld(sql, "start a queued document", sourceId, documentId, claimer, workVersion);
+    }
+
+    @Override
     public boolean completeWork(String sourceId, String documentId, String claimer, long workVersion) {
         String sql = """
                 UPDATE rag_ingestion_documents
                    SET work_state = 'DONE', claimed_by = NULL, claim_until = NULL, not_before = NULL,
-                       attempts = 0, last_error = NULL, work_payload = NULL
+                       attempts = 0, last_error = NULL, work_payload = NULL, work_started = FALSE
                  WHERE %s
                 """.formatted(HELD);
         return updateHeld(sql, "complete a queued document", sourceId, documentId, claimer, workVersion);
@@ -2163,7 +2174,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         String sql = """
                 UPDATE rag_ingestion_documents
                    SET work_state = 'DONE', claimed_by = NULL, claim_until = NULL, not_before = NULL,
-                       attempts = 0, last_error = ?, work_payload = NULL
+                       attempts = 0, last_error = ?, work_payload = NULL, work_started = FALSE
                  WHERE %s
                 """.formatted(HELD);
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -2203,7 +2214,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                              Instant notBefore) {
         String sql = """
                 UPDATE rag_ingestion_documents
-                   SET work_state = 'PENDING', not_before = ?, claimed_by = NULL, claim_until = NULL
+                   SET work_state = 'PENDING', not_before = ?, claimed_by = NULL, claim_until = NULL, work_started = FALSE
                  WHERE %s
                 """.formatted(HELD);
         return updateHeld(sql, "defer a queued document", sourceId, documentId, claimer, workVersion,
@@ -2217,7 +2228,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         // after this failure in all three places.
         String sql = """
                 UPDATE rag_ingestion_documents
-                   SET attempts = attempts + 1, last_error = ?, claimed_by = NULL, claim_until = NULL,
+                   SET attempts = attempts + 1, last_error = ?, claimed_by = NULL, claim_until = NULL, work_started = FALSE,
                        work_state = CASE WHEN attempts + 1 >= ? THEN 'POISON' ELSE 'PENDING' END,
                        not_before = CASE WHEN attempts + 1 >= ? THEN NULL ELSE CAST(? AS TIMESTAMP) END
                  WHERE %s
@@ -2248,7 +2259,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     public int releaseClaims(String sourceId, String claimer) {
         String sql = """
                 UPDATE rag_ingestion_documents
-                   SET work_state = 'PENDING', claimed_by = NULL, claim_until = NULL
+                   SET work_state = 'PENDING', claimed_by = NULL, claim_until = NULL, work_started = FALSE
                  WHERE source_id = ? AND work_state = 'CLAIMED' AND claimed_by = ?
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {

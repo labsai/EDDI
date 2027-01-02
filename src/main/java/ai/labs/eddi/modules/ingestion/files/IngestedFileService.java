@@ -11,7 +11,9 @@ import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBusyException;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.ingestion.media.ImageSegmenter;
 import ai.labs.eddi.modules.ingestion.media.MediaTypes;
@@ -32,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 /**
@@ -63,9 +66,9 @@ public class IngestedFileService {
     private static final int LOCK_STRIPES = 64;
 
     /**
-     * How long the upload-time probe may spend finding text in one file. It runs on
-     * the request thread, and a genuine document shows text on its first pages well
-     * within this; the full extraction budget belongs to the run.
+     * How long the upload-time probe may spend finding text in one file. The
+     * request waits for it, and a genuine document shows text on its first pages
+     * well within this; the full extraction budget belongs to the run.
      */
     static final Duration UPLOAD_PROBE_DURATION = Duration.ofSeconds(10);
 
@@ -78,6 +81,17 @@ public class IngestedFileService {
      * them again.
      */
     static final Duration UPLOAD_REQUEST_PROBE_BUDGET = Duration.ofSeconds(60);
+
+    /** How long a file waits for a slot, and then for an extraction thread. */
+    static final Duration UPLOAD_WAIT = Duration.ofSeconds(20);
+
+    /** As {@link #UPLOAD_WAIT}; shortened in tests. */
+    Duration uploadWait = UPLOAD_WAIT;
+
+    /**
+     * What parsing an admitted file takes is bounded by the {@link ExtractionPool}.
+     */
+    private final UploadGate gate = new UploadGate();
 
     /** The time the probe budget is measured with; replaceable only in tests. */
     Clock clock = Clock.systemUTC();
@@ -100,8 +114,12 @@ public class IngestedFileService {
         this.meterRegistry = meterRegistry;
     }
 
-    private static final String PROBE_BUDGET_SPENT = "This upload took too long to check; this file was not read. "
+    static final String PROBE_BUDGET_SPENT = "This upload took too long to check; this file was not read. "
             + "Send it again in another request.";
+
+    /** Why a file was refused that nothing is wrong with. */
+    public static final String UPLOADS_BUSY = "The server is busy checking other uploads; this file was not stored. "
+            + "Send it again in a moment.";
 
     private boolean budgetSpent(Instant probeDeadline) {
         return !clock.instant().isBefore(probeDeadline);
@@ -151,145 +169,49 @@ public class IngestedFileService {
      */
     public UploadOutcome upload(String ragConfigId, IngestionSource source, List<IncomingFile> incoming,
                                 Set<MediaModality> media, long maxMediaBytes) {
-        String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
-        IngestionSource.UploadSource limits = source.upload();
+        return upload(ragConfigId, source, incoming, media, maxMediaBytes, null, () -> true);
+    }
 
+    /**
+     * As above, for a caller that is somebody and can go away.
+     *
+     * @param user
+     *            who uploads, for the room one user may take; null when nobody is
+     *            signed in
+     * @param wanted
+     *            asked on the calling thread while a file is read; once false — the
+     *            client hung up — the reading stops and the files left are not read
+     */
+    public UploadOutcome upload(String ragConfigId, IngestionSource source, List<IncomingFile> incoming,
+                                Set<MediaModality> media, long maxMediaBytes, String user, BooleanSupplier wanted) {
+        String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         List<IIngestedFileStore.StoredFile> accepted = new ArrayList<>();
         List<RejectedFile> rejected = new ArrayList<>();
         Instant probeDeadline = clock.instant().plus(UPLOAD_REQUEST_PROBE_BUDGET);
 
         for (IncomingFile file : incoming) {
-            String fileName = IngestedFileIds.sanitize(file.fileName());
-            String fileId = IngestedFileIds.forFileName(fileName);
-
-            if (file.declaredSize() > limits.maxFileBytesOrDefault()) {
-                // Refused on the size the request declared, before the bytes are read:
-                // reading a 60 MB part into memory in order to say it is too big is
-                // the cost the limit exists to avoid.
-                rejected.add(new RejectedFile(fileName, tooLarge(file.declaredSize(), limits)));
-                continue;
-            }
-
-            if (budgetSpent(probeDeadline)) {
-                // Refused before it is read: a spent budget must not keep allocating
-                // file buffers and resolving MIME types for the rest of a large batch.
-                rejected.add(new RejectedFile(fileName, PROBE_BUDGET_SPENT));
-                continue;
-            }
-
-            byte[] content;
-            try {
-                // Read here, one file at a time, so a batch holds one file's bytes
-                // rather than the whole request's. Reading them all up front made
-                // the peak cost of an upload the size of the request, per
-                // concurrent request.
-                content = file.content().read();
-            } catch (IOException e) {
-                LOGGER.warnf(e, "An uploaded part of source '%s' could not be read",
-                        LogSanitizer.sanitize(source.getName()));
-                rejected.add(new RejectedFile(fileName, "This file could not be read from the request."));
-                continue;
-            }
-
-            String sizeRefusal = refuseSize(content, limits);
-            if (sizeRefusal != null) {
-                rejected.add(new RejectedFile(fileName, sizeRefusal));
-                continue;
-            }
-
-            String mimeType;
-            String mediaType = MediaTypes.detect(content);
-            if (mediaType != null && readsAsDocument(fileName, content)) {
-                // A Markdown file that starts with "GIF8" is text under its name, as the
-                // extractor registry decides first.
-                mediaType = null;
-            }
-            if (mediaType != null) {
-                MediaModality modality = MediaTypes.modalityOf(mediaType);
-                if (!media.contains(modality)) {
-                    // Refused, not accepted and then failed by every run: a run fails an
-                    // unreadable file definitively, which retires its chunks.
-                    rejected.add(new RejectedFile(fileName, "This is an image (" + mediaType + "). Images are "
-                            + "indexed only on a source with media enabled: set settings.media on this source and "
-                            + "multimodal on its knowledge base, in the current version of the knowledge base."));
+            // Before its bytes are read, so that waiting costs no memory. Past the
+            // request's
+            // budget no file is read, so none waits for a slot either.
+            boolean admitted = false;
+            if (!budgetSpent(probeDeadline)) {
+                admitted = wanted.getAsBoolean() && gate.enter(user, uploadWait);
+                if (!admitted) {
+                    rejected.add(new RejectedFile(IngestedFileIds.sanitize(file.fileName()), UPLOADS_BUSY));
                     continue;
                 }
-                if (content.length > maxMediaBytes) {
-                    rejected.add(new RejectedFile(fileName, "This image is larger than settings.media.maxMediaBytes ("
-                            + maxMediaBytes + " bytes)."));
-                    continue;
-                }
-                try {
-                    // The header only — format, dimensions, sample depth — on the request
-                    // thread: a bomb or a mislabelled file is refused here, and the pixels
-                    // are decoded by the run, under its decode limit.
-                    ImageSegmenter.probe(content, mediaType);
-                } catch (UnreadableDocumentException e) {
-                    rejected.add(new RejectedFile(fileName, e.getMessage()));
-                    continue;
-                }
-                mimeType = mediaType;
-                int storedBefore = accepted.size();
-                try {
-                    RejectedFile refused = storeWithinLimits(sourceKey, source, fileName, fileId, mimeType, content,
-                            accepted);
-                    if (refused != null) {
-                        rejected.add(refused);
-                    }
-                } catch (IIngestedFileStore.IngestedFileStoreException e) {
-                    LOGGER.errorf(e, "Could not store an uploaded file for source '%s'",
-                            LogSanitizer.sanitize(source.getName()));
-                    // As below: stored before the failure, it is in the accepted list only.
-                    if (accepted.size() == storedBefore) {
-                        rejected.add(new RejectedFile(fileName, "This file could not be stored. Try again."));
-                    }
-                }
-                continue;
             }
             try {
-                mimeType = extractors.resolveMimeType(fileName, content);
-                // Resolved and then checked: a type this build can name but has no
-                // extractor for would otherwise be stored and fail on every run.
-                if (extractors.extractorFor(mimeType).isEmpty()) {
-                    throw new UnreadableDocumentException("Files of type " + mimeType + " cannot be ingested.");
+                // Both asked again: the wait for the slot may have taken the rest of the
+                // time, or the client.
+                if (admitted && !wanted.getAsBoolean()) {
+                    rejected.add(new RejectedFile(IngestedFileIds.sanitize(file.fileName()), UPLOADS_BUSY));
+                    continue;
                 }
-                // Read now, as a run would read it, and refused if it yields nothing.
-                // A scanned PDF used to be stored, listed as waiting to be indexed, and
-                // skipped as blank by every run, with nothing anywhere saying why.
-                //
-                // On the request thread, so on a short leash: the probe stops at the
-                // first characters of text, and a file that cannot show any within
-                // UPLOAD_PROBE_DURATION is refused rather than holding the worker.
-                //
-                // Under the source's own visibility setting, as a run applies it: a source
-                // that keeps hidden text (visibleTextOnly=false) must not have a file
-                // refused for having nothing but hidden text.
-                Duration left = Duration.between(clock.instant(), probeDeadline);
-                if (left.isNegative() || left.isZero()) {
-                    throw new UnreadableDocumentException(PROBE_BUDGET_SPENT);
-                }
-                extractors.requireText(content, mimeType,
-                        ExtractionLimits.defaults().withMaxDuration(left.compareTo(UPLOAD_PROBE_DURATION) < 0 ? left : UPLOAD_PROBE_DURATION)
-                                .withVisibleTextOnly(source.settings().visibleTextOnlyOrDefault(source.isUpload())));
-            } catch (UnreadableDocumentException e) {
-                rejected.add(new RejectedFile(fileName, e.getMessage()));
-                continue;
-            }
-
-            int acceptedBefore = accepted.size();
-            try {
-                RejectedFile refused = storeWithinLimits(sourceKey, source, fileName, fileId, mimeType, content,
-                        accepted);
-                if (refused != null) {
-                    rejected.add(refused);
-                }
-            } catch (IIngestedFileStore.IngestedFileStoreException e) {
-                LOGGER.errorf(e, "Could not store an uploaded file for source '%s'",
-                        LogSanitizer.sanitize(source.getName()));
-                // A failure after the file was stored (releasing the admission) leaves it
-                // accepted: a file is in exactly one list.
-                if (accepted.size() == acceptedBefore) {
-                    rejected.add(new RejectedFile(fileName, "This file could not be stored. Try again."));
+                acceptFile(sourceKey, source, file, media, maxMediaBytes, probeDeadline, budgetSpent(probeDeadline), wanted, accepted, rejected);
+            } finally {
+                if (admitted) {
+                    gate.leave(user);
                 }
             }
         }
@@ -300,6 +222,152 @@ public class IngestedFileService {
         meterRegistry.counter("eddi.ingestion.files.stored", tags).increment(accepted.size());
         meterRegistry.counter("eddi.ingestion.files.rejected", tags).increment(rejected.size());
         return new UploadOutcome(accepted, rejected);
+    }
+
+    /** One file of a batch: added to {@code accepted} or to {@code rejected}. */
+    private void acceptFile(String sourceKey, IngestionSource source, IncomingFile file, Set<MediaModality> media, long maxMediaBytes,
+                            Instant probeDeadline, boolean spent, BooleanSupplier wanted, List<IIngestedFileStore.StoredFile> accepted,
+                            List<RejectedFile> rejected) {
+        IngestionSource.UploadSource limits = source.upload();
+        String fileName = IngestedFileIds.sanitize(file.fileName());
+        String fileId = IngestedFileIds.forFileName(fileName);
+
+        if (file.declaredSize() > limits.maxFileBytesOrDefault()) {
+            // Refused on the size the request declared, before the bytes are read:
+            // reading a 60 MB part into memory in order to say it is too big is
+            // the cost the limit exists to avoid.
+            rejected.add(new RejectedFile(fileName, tooLarge(file.declaredSize(), limits)));
+            return;
+        }
+
+        if (spent) {
+            // Refused before it is read: a spent budget must not keep allocating
+            // file buffers and resolving MIME types for the rest of a large batch.
+            rejected.add(new RejectedFile(fileName, PROBE_BUDGET_SPENT));
+            return;
+        }
+
+        byte[] content;
+        try {
+            // Read here, one file at a time, so a batch holds one file's bytes
+            // rather than the whole request's. Reading them all up front made
+            // the peak cost of an upload the size of the request, per
+            // concurrent request.
+            content = file.content().read();
+        } catch (IOException e) {
+            LOGGER.warnf(e, "An uploaded part of source '%s' could not be read",
+                    LogSanitizer.sanitize(source.getName()));
+            rejected.add(new RejectedFile(fileName, "This file could not be read from the request."));
+            return;
+        }
+
+        String sizeRefusal = refuseSize(content, limits);
+        if (sizeRefusal != null) {
+            rejected.add(new RejectedFile(fileName, sizeRefusal));
+            return;
+        }
+
+        String mimeType;
+        String mediaType = MediaTypes.detect(content);
+        if (mediaType != null && readsAsDocument(fileName, content)) {
+            // A Markdown file that starts with "GIF8" is text under its name, as the
+            // extractor registry decides first.
+            mediaType = null;
+        }
+        if (mediaType != null) {
+            MediaModality modality = MediaTypes.modalityOf(mediaType);
+            if (!media.contains(modality)) {
+                // Refused, not accepted and then failed by every run: a run fails an
+                // unreadable file definitively, which retires its chunks.
+                rejected.add(new RejectedFile(fileName, "This is an image (" + mediaType + "). Images are "
+                        + "indexed only on a source with media enabled: set settings.media on this source and "
+                        + "multimodal on its knowledge base, in the current version of the knowledge base."));
+                return;
+            }
+            if (content.length > maxMediaBytes) {
+                rejected.add(new RejectedFile(fileName, "This image is larger than settings.media.maxMediaBytes ("
+                        + maxMediaBytes + " bytes)."));
+                return;
+            }
+            try {
+                // The header only — format, dimensions, sample depth — on the request
+                // thread: a bomb or a mislabelled file is refused here, and the pixels
+                // are decoded by the run, under its decode limit.
+                ImageSegmenter.probe(content, mediaType);
+            } catch (UnreadableDocumentException e) {
+                rejected.add(new RejectedFile(fileName, e.getMessage()));
+                return;
+            }
+            mimeType = mediaType;
+            int storedBefore = accepted.size();
+            try {
+                RejectedFile refused = storeWithinLimits(sourceKey, source, fileName, fileId, mimeType, content,
+                        accepted);
+                if (refused != null) {
+                    rejected.add(refused);
+                }
+            } catch (IIngestedFileStore.IngestedFileStoreException e) {
+                LOGGER.errorf(e, "Could not store an uploaded file for source '%s'",
+                        LogSanitizer.sanitize(source.getName()));
+                // As below: stored before the failure, it is in the accepted list only.
+                if (accepted.size() == storedBefore) {
+                    rejected.add(new RejectedFile(fileName, "This file could not be stored. Try again."));
+                }
+            }
+            return;
+        }
+        try {
+            mimeType = extractors.resolveMimeType(fileName, content,
+                    ExtractionLimits.defaults().withMaxDuration(UPLOAD_PROBE_DURATION), uploadWait, wanted);
+            // Resolved and then checked: a type this build can name but has no
+            // extractor for would otherwise be stored and fail on every run.
+            if (extractors.extractorFor(mimeType).isEmpty()) {
+                throw new UnreadableDocumentException("Files of type " + mimeType + " cannot be ingested.");
+            }
+            // Read now, as a run would read it, and refused if it yields nothing.
+            // A scanned PDF used to be stored, listed as waiting to be indexed, and
+            // skipped as blank by every run, with nothing anywhere saying why.
+            //
+            // The request waits for it, so on a short leash: the probe stops at the
+            // first characters of text, and a file that cannot show any within
+            // UPLOAD_PROBE_DURATION is refused rather than holding the worker.
+            //
+            // Under the source's own visibility setting, as a run applies it: a source
+            // that keeps hidden text (visibleTextOnly=false) must not have a file
+            // refused for having nothing but hidden text.
+            Duration left = Duration.between(clock.instant(), probeDeadline);
+            if (left.isNegative() || left.isZero()) {
+                throw new UnreadableDocumentException(PROBE_BUDGET_SPENT);
+            }
+            extractors.requireText(content, mimeType,
+                    ExtractionLimits.defaults().withMaxDuration(left.compareTo(UPLOAD_PROBE_DURATION) < 0 ? left : UPLOAD_PROBE_DURATION)
+                            .withVisibleTextOnly(source.settings().visibleTextOnlyOrDefault(source.isUpload())),
+                    uploadWait, wanted);
+        } catch (UnreadableDocumentException e) {
+            rejected.add(new RejectedFile(fileName, e.getMessage()));
+            return;
+        } catch (ExtractionBusyException e) {
+            LOGGER.debugf("An upload to source '%s' was not checked: %s", LogSanitizer.sanitize(source.getName()), e.getMessage());
+            rejected.add(new RejectedFile(fileName, UPLOADS_BUSY));
+            return;
+        }
+
+        int acceptedBefore = accepted.size();
+        try {
+            RejectedFile refused = storeWithinLimits(sourceKey, source, fileName, fileId, mimeType, content,
+                    accepted);
+            if (refused != null) {
+                rejected.add(refused);
+            }
+        } catch (IIngestedFileStore.IngestedFileStoreException e) {
+            LOGGER.errorf(e, "Could not store an uploaded file for source '%s'",
+                    LogSanitizer.sanitize(source.getName()));
+            // A failure after the file was stored (releasing the admission) leaves it
+            // accepted: a file is in exactly one list.
+            if (accepted.size() == acceptedBefore) {
+                rejected.add(new RejectedFile(fileName, "This file could not be stored. Try again."));
+            }
+        }
     }
 
     /** Whether the extractors read the file as a document of their own. */
@@ -571,6 +639,16 @@ public class IngestedFileService {
     }
 
     public record UploadOutcome(List<IIngestedFileStore.StoredFile> accepted, List<RejectedFile> rejected) {
+
+        /**
+         * Whether nothing was stored only because the server had no room to check it.
+         */
+        public boolean busy() {
+            // Files that waited spend the request's time, and the rest are then not read:
+            // that is the server's doing as well.
+            return accepted.isEmpty() && rejected.stream().anyMatch(file -> UPLOADS_BUSY.equals(file.reason()))
+                    && rejected.stream().allMatch(file -> UPLOADS_BUSY.equals(file.reason()) || PROBE_BUDGET_SPENT.equals(file.reason()));
+        }
     }
 
     public enum DeleteOutcome {

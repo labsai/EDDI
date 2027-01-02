@@ -14,6 +14,7 @@ import ai.labs.eddi.modules.ingestion.extract.CsvTextExtractor;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.ExcelTextExtractor;
 import ai.labs.eddi.modules.ingestion.extract.OfficeFixtures;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.HtmlDocumentExtractor;
 import ai.labs.eddi.modules.ingestion.extract.PdfTextExtractor;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
@@ -29,11 +30,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -174,6 +177,105 @@ class IngestedFileServiceTest {
         }
     }
 
+    @Test
+    @DisplayName("only so many uploads are read at once; one that gets no slot in time is not read, and says to send it again")
+    void uploadsAreAdmittedAFewAtATime() throws Exception {
+        service.uploadWait = Duration.ofMillis(50);
+        var source = source(500, 1024L, 1_000_000L);
+        var reading = new CountDownLatch(UploadGate.SLOTS);
+        var finish = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(UploadGate.SLOTS);
+        try {
+            List<Future<IngestedFileService.UploadOutcome>> held = new ArrayList<>();
+            for (int i = 0; i < UploadGate.SLOTS; i++) {
+                var slow = new IngestedFileService.IncomingFile("slow" + i + ".txt", 4, () -> {
+                    reading.countDown();
+                    try {
+                        finish.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return "text".getBytes(StandardCharsets.UTF_8);
+                });
+                held.add(pool.submit(() -> service.upload(KB_ID, source, List.of(slow))));
+            }
+            assertTrue(reading.await(30, TimeUnit.SECONDS));
+            var read = new AtomicBoolean();
+
+            var refused = service.upload(KB_ID, source, List.of(new IngestedFileService.IncomingFile("more.txt", 4, () -> {
+                read.set(true);
+                return "text".getBytes(StandardCharsets.UTF_8);
+            })));
+
+            assertTrue(refused.busy());
+            assertFalse(read.get(), "its bytes were not even loaded");
+            finish.countDown();
+            for (var upload : held) {
+                assertEquals(1, upload.get(30, TimeUnit.SECONDS).accepted().size());
+            }
+            assertEquals(1, service.upload(KB_ID, source, List.of(file("more.txt", 10))).accepted().size(), "the slots are free again");
+        } finally {
+            finish.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("a client that hung up while its file waited for a slot is noticed before the file is read")
+    void clientGoneDuringTheWait() {
+        var read = new AtomicBoolean();
+        var asked = new AtomicInteger();
+        var file = new IngestedFileService.IncomingFile("a.txt", 4, () -> {
+            read.set(true);
+            return "text".getBytes(StandardCharsets.UTF_8);
+        });
+
+        var outcome = service.upload(KB_ID, source(5, 1024L, 1_000_000L), List.of(file), Set.of(), 1024L, null,
+                () -> asked.incrementAndGet() == 1);
+
+        assertTrue(outcome.busy());
+        assertFalse(read.get());
+        assertEquals(1, service.upload(KB_ID, source(5, 1024L, 1_000_000L), List.of(file("b.txt", 10))).accepted().size());
+    }
+
+    @Test
+    @DisplayName("an upload is checked on an extraction thread, not on the request's")
+    void filesAreCheckedOnExtractionThreads() {
+        List<String> threads = new ArrayList<>();
+        var recording = new PlainTextExtractor() {
+            @Override
+            public String extract(byte[] content, ExtractionLimits limits) {
+                threads.add(Thread.currentThread().getName());
+                return super.extract(content, limits);
+            }
+        };
+        var checking = new IngestedFileService(fileStore, new DocumentExtractors(List.of(recording)), pipeline, stateStore, meterRegistry);
+
+        assertEquals(1, checking.upload(KB_ID, source(5, 1024L, 1_000_000L), List.of(file("a.txt", 10))).accepted().size());
+
+        assertEquals(1, threads.size());
+        assertTrue(threads.getFirst().startsWith("eddi-extraction-"), threads.getFirst());
+    }
+
+    @Test
+    @DisplayName("a batch of which some waited in vain and the rest ran out of time is the server being busy")
+    void waitedInVainAndOutOfTime() {
+        var budgetSpent = new IngestedFileService.RejectedFile("b", IngestedFileService.PROBE_BUDGET_SPENT);
+        var busy = new IngestedFileService.RejectedFile("a", IngestedFileService.UPLOADS_BUSY);
+        var damaged = new IngestedFileService.RejectedFile("c", "damaged");
+        assertTrue(new IngestedFileService.UploadOutcome(List.of(), List.of(busy, budgetSpent)).busy());
+        assertFalse(new IngestedFileService.UploadOutcome(List.of(), List.of(budgetSpent)).busy());
+        assertFalse(new IngestedFileService.UploadOutcome(List.of(), List.of(busy, damaged)).busy());
+        assertFalse(new IngestedFileService.UploadOutcome(List.of(), List.of()).busy());
+    }
+
+    @Test
+    @DisplayName("nothing is read for a client that hung up")
+    void aClientThatHungUp() {
+        var outcome = service.upload(KB_ID, source(5, 1024L, 1_000_000L), List.of(file("a.txt", 10)), Set.of(), 1024L, "ann", () -> false);
+        assertTrue(outcome.accepted().isEmpty());
+    }
+
     /**
      * Branch review B-d7: each file's probe has 10 seconds, but a request could
      * carry hundreds of slow files. Once the request's shared budget is spent, the
@@ -199,7 +301,7 @@ class IngestedFileServiceTest {
 
             @Override
             public Instant instant() {
-                return calls.getAndIncrement() < 3 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
+                return calls.getAndIncrement() < 4 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
             }
         };
 

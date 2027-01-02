@@ -94,6 +94,32 @@ class ImageNormalizerTest {
         }
 
         @Test
+        @DisplayName("a JPEG of hundreds of scans is neither passed on nor decoded to make it smaller")
+        void manyScans() {
+            byte[] jpeg = PdfFixtures.photoJpeg();
+            int data = 2;
+            while ((jpeg[data + 1] & 0xFF) != 0xDA) {
+                data += 2 + ((jpeg[data + 2] & 0xFF) << 8 | jpeg[data + 3] & 0xFF);
+            }
+            var many = new ByteArrayOutputStream();
+            many.write(jpeg, 0, data);
+            for (int i = 0; i <= JpegCoefficients.MAX_SCANS; i++) {
+                many.write(jpeg, data, jpeg.length - data - 2);
+            }
+            many.write(jpeg, jpeg.length - 2, 2);
+
+            assertTrue(ImageNormalizer.shrinkToFit(jpeg, jpeg.length, 40_000_000).isPresent());
+            assertTrue(ImageNormalizer.shrinkToFit(many.toByteArray(), jpeg.length, 40_000_000).isEmpty());
+            assertFalse(JpegCoefficients.tooManyScans(jpeg));
+            assertTrue(JpegCoefficients.tooManyScans(many.toByteArray()));
+
+            var followed = new ByteArrayOutputStream();
+            followed.writeBytes(jpeg);
+            followed.writeBytes(many.toByteArray());
+            assertFalse(JpegCoefficients.tooManyScans(followed.toByteArray()), "what is behind the image is not part of it");
+        }
+
+        @Test
         @DisplayName("a Flate image and an inline image are decoded and re-encoded as PNG")
         void flateAndInline() throws IOException {
             List<Result> results = normalizeAll(PdfFixtures.withImages(2), null);

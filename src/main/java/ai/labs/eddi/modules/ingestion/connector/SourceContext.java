@@ -8,10 +8,12 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.connections.IngestionSourceRef;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * The run a connector is working for.
@@ -48,18 +50,42 @@ import java.util.Set;
  *            names the stored source this run is for, for a connector that
  *            reads the knowledge base owner's own account; null when there is
  *            none, and such a connector then refuses
+ * @param stillWanted
+ *            whether the run would still use what is being fetched: false once
+ *            its time is up or its source has been purged or taken over. Asked
+ *            on the run's own thread; never null
  */
 public record SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
         SourceCredentials credentials, Instant deadline, Set<MediaModality> mediaModalities, String mediaSignature,
-        IngestionSourceRef stored) {
+        IngestionSourceRef stored, BooleanSupplier stillWanted) {
+
+    /** How long a run without a deadline waits for something to come free. */
+    private static final Duration DEFAULT_WAIT = Duration.ofMinutes(10);
 
     public SourceContext {
+        stillWanted = stillWanted == null ? () -> true : stillWanted;
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(sourceKey, "sourceKey");
         credentials = credentials == null ? SourceCredentials.NONE : credentials;
         mediaModalities = mediaModalities == null || mediaModalities.isEmpty()
                 ? Set.of()
                 : Set.copyOf(EnumSet.copyOf(mediaModalities));
+    }
+
+    /** What is left of the run: the longest anything may be waited for. */
+    public Duration timeLeft() {
+        if (deadline == null) {
+            return DEFAULT_WAIT;
+        }
+        Duration left = Duration.between(Instant.now(), deadline);
+        return left.isNegative() ? Duration.ZERO : left;
+    }
+
+    /** A run nobody takes away. */
+    public SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
+            SourceCredentials credentials, Instant deadline, Set<MediaModality> mediaModalities, String mediaSignature,
+            IngestionSourceRef stored) {
+        this(source, sourceKey, runId, preview, credentials, deadline, mediaModalities, mediaSignature, stored, null);
     }
 
     /** A run for a stored source, with media off. */

@@ -968,6 +968,55 @@ class IngestionWorkTableTest {
         assertEquals(0, counts().outstanding());
     }
 
+    @Test
+    @DisplayName("a document that ends the process every time is given up after as many attempts as any other, and the rest are ingested")
+    void aDocumentThatKeepsEndingTheProcessIsParked() {
+        maxAttempts = 3;
+        list("v1", "a", "bad", "c");
+        drive.crashes.put("bad", new NodeDied());
+
+        for (int crash = 1; crash <= maxAttempts; crash++) {
+            stateStore.dead = true;
+            var dying = pipeline();
+            assertThrows(NodeDied.class, () -> dying.run(KB, knowledgeBase(), source(), Mode.INGEST, null,
+                    IngestionRun.Trigger.MANUAL));
+            stateStore.dead = false;
+            // Nobody closes the run of a dead process: its lease runs out and the next
+            // claimant reaps it.
+            stateStore.expireClaimDeadlines(sourceKey());
+        }
+        run(IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(maxAttempts, drive.fetched.stream().filter("bad"::equals).count(), "not looked at again");
+        assertEquals(1, counts().failed());
+        assertEquals(0, counts().outstanding());
+        assertTrue(stateStore.lastWorkError(sourceKey(), "bad").contains("was lost"), stateStore.lastWorkError(sourceKey(), "bad"));
+        assertEquals(List.of("a", "c"), embedded.stream().sorted().toList());
+        assertNull(stateStore.lastWorkError(sourceKey(), "c"), "what the dead runs had claimed besides is not blamed");
+    }
+
+    @Test
+    @DisplayName("a document at its limit is parked by the count alone, also when the run that noticed stopped before it got there")
+    void aParkedDocumentStaysParkedAfterAClaimThatWasOnlyReleased() {
+        maxAttempts = 1;
+        list("v1", "bad");
+        drive.crashes.put("bad", new NodeDied());
+        stateStore.dead = true;
+        assertThrows(NodeDied.class, () -> pipeline().run(KB, knowledgeBase(), source(), Mode.INGEST, null, IngestionRun.Trigger.MANUAL));
+        stateStore.dead = false;
+        stateStore.expireClaimDeadlines(sourceKey());
+        // A run that claims it and stops at once: the mark goes, the count stays.
+        stateStore.reapStaleRuns(sourceKey(), clock);
+        String stopped = stateStore.startRun(sourceKey()).orElseThrow();
+        assertEquals(1, stateStore.claimWork(sourceKey(), stopped, 10, clock, clock.plusSeconds(600)).getFirst().attempts());
+        stateStore.finishRun(new IngestionRun(stopped, sourceKey(), IngestionRun.Status.CANCELLED, null, clock, 0, 0, 0, 0, 0, 0, 0.0, null));
+
+        run(IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, drive.fetched.size(), "only the time it ended the process");
+        assertEquals(1, counts().failed());
+    }
+
     /** Stands for the JVM going away: not caught as a document failure. */
     private static final class NodeDied extends Error {
     }

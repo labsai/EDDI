@@ -5,21 +5,28 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import org.apache.pdfbox.contentstream.operator.Operator;
+import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSInteger;
+import org.apache.pdfbox.cos.COSNumber;
 import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDType3Font;
+import org.apache.pdfbox.pdmodel.graphics.color.PDColor;
 import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
 import org.apache.pdfbox.pdmodel.graphics.form.PDTransparencyGroup;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImage;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.pdmodel.graphics.image.PDInlineImage;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotation;
 import org.apache.pdfbox.rendering.PageDrawer;
 import org.apache.pdfbox.rendering.PageDrawerParameters;
 import org.apache.pdfbox.util.Matrix;
 import org.apache.pdfbox.util.Vector;
 
+import java.awt.geom.GeneralPath;
+import java.awt.geom.PathIterator;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -67,6 +74,12 @@ final class DeadlinePageDrawer extends PageDrawer {
     /** How deep {@code q} may nest. */
     static final int MAX_SAVE_DEPTH = PdfImageCollector.MAX_SAVE_DEPTH;
 
+    /** Parts of a clipping path; 300 lines that all cross take 6 MB. */
+    static final int MAX_CLIP_PARTS = 300;
+
+    /** Lengths in a dash pattern; drawings use two to six. */
+    static final int MAX_DASHES = 256;
+
     private static final String SAVE = "q";
     private static final String RESTORE = "Q";
     private static final String BEGIN_INLINE_IMAGE = "BI";
@@ -111,6 +124,15 @@ final class DeadlinePageDrawer extends PageDrawer {
 
     @Override
     protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
+        long held = PdfStructure.operatorStarts();
+        try {
+            carryOut(operator, operands);
+        } finally {
+            PdfStructure.operatorEnds(held);
+        }
+    }
+
+    private void carryOut(Operator operator, List<COSBase> operands) throws IOException {
         tick();
         String name = operator.getName();
         if (SAVE.equals(name) && getGraphicsStackSize() >= MAX_SAVE_DEPTH) {
@@ -127,7 +149,73 @@ final class DeadlinePageDrawer extends PageDrawer {
             skippedImages++;
             return;
         }
-        super.processOperator(operator, operands);
+        if ("d".equals(name) && operands.stream().anyMatch(dash -> dash instanceof COSArray list && list.size() > MAX_DASHES)) {
+            return; // copied into every state that is saved
+        }
+        switch (PdfResourceUse.use(getResources(), operator, operands, true)) {
+            case TOO_LARGE -> skippedImages++; // the rendering is not whole
+            case LEFT_OUT -> leaveOut(name);
+            case DRAWN -> super.processOperator(operator, "Tr".equals(name) ? withoutClip(operands) : operands);
+        }
+    }
+
+    /**
+     * A shading of triangles or patches: nothing is drawn where it would be. A
+     * colour that belongs to no colour space is what PDFBox draws nothing with.
+     */
+    private void leaveOut(String operator) {
+        var nothing = new PDColor(new float[0], null);
+        if ("scn".equals(operator)) {
+            getGraphicsState().setNonStrokingColor(nothing);
+        } else if ("SCN".equals(operator)) {
+            getGraphicsState().setStrokingColor(nothing);
+        }
+    }
+
+    /**
+     * Text may be added to the clip as well as drawn: modes 4 to 7 are 0 to 3 with
+     * that. The clip is an intersection of outlines, and its cost grows with the
+     * square of theirs.
+     */
+    private static List<COSBase> withoutClip(List<COSBase> operands) {
+        return operands.size() == 1 && operands.getFirst() instanceof COSNumber mode && mode.intValue() >= 4 && mode.intValue() <= 7
+                ? List.of(COSInteger.get(mode.intValue() - 4L))
+                : operands;
+    }
+
+    /**
+     * Clips to the path, or to the box around it when it has very many parts: each
+     * may cross every other, and the crossings are kept.
+     */
+    @Override
+    public void clip(int windingRule) {
+        GeneralPath path = getLinePath();
+        int parts = 0;
+        for (PathIterator part = path.getPathIterator(null); !part.isDone() && parts <= MAX_CLIP_PARTS; part.next()) {
+            parts++;
+        }
+        if (parts <= MAX_CLIP_PARTS) {
+            super.clip(windingRule);
+            return;
+        }
+        var whole = new GeneralPath(path);
+        path.reset();
+        path.append(whole.getBounds2D(), false);
+        super.clip(windingRule);
+        // it may be filled as well
+        path.reset();
+        path.append(whole, false);
+    }
+
+    /**
+     * An annotation is drawn as the file pictures it. PDFBox would make a picture
+     * for one that has none, from numbers of the file's choosing.
+     */
+    @Override
+    public void showAnnotation(PDAnnotation annotation) throws IOException {
+        if (annotation.getNormalAppearanceStream() != null && !(annotation.isNoRotate() && getCurrentPage().getRotation() != 0)) {
+            super.showAnnotation(annotation);
+        }
     }
 
     @Override

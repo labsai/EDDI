@@ -1236,13 +1236,15 @@ them alone and the next run without one sweeps. A failure that answered the ques
 back — a 404 or 410 says the page is gone, and an uploaded file with no readable text has had its old
 version retired already — so one dead link does not keep every orphan retrievable.
 
-A run counts as dead once it has been in flight for its `timeBudgetMinutes` plus 15 minutes — the
-budget it was **started** under, recorded as its deadline when the run is claimed, so lowering a
+A run counts as dead once it has given no sign of life for **5 minutes**: it holds its source on a lease
+that the node working on it renews every minute. It also counts as dead once it has been in flight for its
+`timeBudgetMinutes` plus 15 minutes, alive or not — the budget it was **started** under, so lowering a
 source's budget while it runs cannot have the live run declared dead. It is reaped at that point by whatever touches the source next — a run starting, **reading the run history,
 or a purge or file delete** — and shows as `FAILED` with "Run abandoned". Only a run starting used to
 reap, so on a source with no cron a dead run read as `RUNNING`, and refused purges and file deletes
-with a 409, until someone started another. Before that threshold a crashed run is indistinguishable
-from a live one on another instance, and still shows as `RUNNING`.
+with a 409, until someone started another. Until the lease has run out a crashed run is indistinguishable
+from a live one on another instance, and still shows as `RUNNING`; after those 5 minutes deleting a file,
+purging and **Run now** work again. (Runs of a node before 6.8 have no lease and block for the longer time.)
 
 **Renaming a knowledge base that is still in the 6.5.0 name layout clears what its sources have ingested.** In that layout the vector store is addressed by
 the knowledge base's name while ingestion state is keyed by its id, so a rename moves retrieval to a
@@ -1485,7 +1487,12 @@ declares, before its bytes are read. The probe runs on the upload request, so it
 file rather than a run's 60, and 60 seconds for all the files of one request together; a file that cannot
 show text in its time is refused, and once a request's 60 seconds are spent its remaining files are refused
 unread, to be sent again. Images are never
-decoded by it, so a large image does not count against a PDF.
+decoded by it, so a large image does not count against a PDF. A node handles **four uploaded files at
+once**, whatever the number of requests: a file waits up to 20 seconds for its turn before its bytes are
+read, at most 32 wait, and one that gets no turn — or then no [thread to be read on](#limits-and-why-each-one-is-there) —
+is refused with "The server is busy checking other uploads". One signed-in user may have two of the four and eight of the waiting
+places. When that is why nothing was stored, the
+answer is `429` with `Retry-After`. A client that hangs up stops the reading of its file.
 
 **A replacement that cannot be read retires the version it replaced.** If a file stored before these
 checks — or one that changes under an extractor — turns out unreadable or empty when a run reads it,
@@ -1601,8 +1608,74 @@ into a browser — so extraction is bounded in these ways:
   file's own claim, so a crafted one can name hundreds of sheets that all point at one worksheet; each
   worksheet is read once, under the first name that points at it. A sheet is also checked against the
   deadline while it is parsed (60 seconds in a run, 10 in the upload probe): a sheet of empty rows never
-  reaches the row or character caps, so only time stops it. Word and PowerPoint files have no deadline
-  of their own; the 64 MB decompression budget is what bounds them.
+  reaches the row or character caps, so only time stops it.
+- **Every Office file keeps to that deadline**, Word and PowerPoint included: 60 seconds in a run (30 for a source
+  with a `timeBudgetMinutes` of 1), 10 in the upload probe. The 64 MB budget bounds bytes, not time, and a 250 KB `.docx` could hold a thread for hours
+  within it. The clock is asked while the archive is unpacked, between XML elements, and each time the parser
+  reads on inside one.
+- **An Office part may list at most 256 prefixes** in one `mc:Ignorable` or `mc:ProcessContent`, **and have
+  at most 1,000 namespace declarations in scope.** Word writes about ten and forty. What a prefix means is
+  found by going through the declarations, so the two multiply; a file over either is refused as damaged.
+- **What an Office file keeps is counted as it is read**, whatever it is for: shared strings, styles, the names of
+  sheets, relationships and their targets, 64 bytes for each and its characters, at most 96 MB together. A name,
+  namespace address, part path or relationship target over about 1,000 characters is refused, one element with its
+  attributes may take at most 8 MB, and of one text 4 million characters are kept. Behind that stands a limit
+  on everything the reading thread allocates, in proportion to the unpacked file (192 MB and 200 bytes for each of its
+  bytes; ordinary files take 20 to 50), so that a small file cannot take much by a route nobody listed.
+- **A file over one of these limits is refused whole.** It is never read without the part that broke the limit:
+  without its styles, a Word file would show the text they hide.
+- **An HTML page may take 128 MB as a tree**, measured while it is parsed, and keeps to the same deadline. The size of
+  the file says little: 5 MB of ordinary page take about 25 MB, 5 MB of `<p>x` about 170, and a saved page with its
+  pictures inside hardly more than itself. Crawled pages and sitemaps are parsed under the same limit; a page
+  over it is left as it was and counted as an error.
+- **Files are parsed on a few threads of their own**, shared by every run and upload of a node: half the
+  processors, at least one and at most four, and no more than fit half the heap at 320 MB each (two with the
+  chart's defaults of four processors and 2,304 MB, one with 1 GB). The number follows from the machine and cannot be
+  set. PDFs of chat turns and chat uploads have as many threads again, out of a third of the heap (two and one in the
+  same examples), so that they do not wait behind a knowledge base; while there is more than one, no user has them all. This covers text extraction, telling the Office
+  formats apart, image decoding, and the parsing of crawled pages and sitemaps. Ingestion runs and chat turns are
+  virtual threads over the same few processor threads, and parsing never gives one back until it is done, so
+  parsing on the run's own thread let as many slow files as there are processors stop every chat. Now they
+  can only delay other ingestion. The work is interrupted when the run's time budget ends, when its source is
+  purged, removed or taken over, and when the server shuts down; the file is then left for the next run, with no
+  attempt counted.
+
+What one file holds at most while it is read, besides the file itself:
+
+| Format | At most | Made up of |
+| --- | --- | --- |
+| Word, Excel, PowerPoint | about 300 MB | 64 MB unpacked, 96 MB kept (twice that where a text mixes alphabets), the element being read |
+| HTML | about 300 MB | the text decoded (up to two bytes a character), a tree of 128 MB, the text written out again without what is hidden |
+| Plain text, CSV | five times the file (125 MB at the default `maxFileBytes`) | the text decoded twice |
+| Images | 128 MB, and a second copy of a TIFF | the raster and the canvas it is drawn on |
+| PDF | 320 MB for every kind of file tested | 256 MB of objects, or an eighth of the heap where that is less (96 MB at least); one stream of 64 MB unpacked beside them |
+
+A test reads files that fill the Office, HTML and text limits in a JVM with a 448 MB heap, and others read hostile PDFs in
+448 MB one at a time and in 1 GB eight at a time, for knowledge bases and for chat. The worst PDF found, with the full 256 MB
+of objects, was refused by a JVM of 416 MB in all and not by one of 352 MB.
+
+**What counts in a PDF is what it holds, not what it unpacks to.** The two characters `[]` become an object of about
+90 bytes, so a PDF of 64 KB could unpack to 62 MB, within every limit on size, and then take several gigabytes. Each object is
+therefore charged what it costs in memory while it is read, and again when a page's fonts are built from it, and the file is
+refused past the limit above. **That covers the kinds of file known to do this and is a best effort:** the library that reads PDFs
+has many places where little becomes much, and a new kind of file could still fill the heap. See
+[Security → Reducing the exposure](security.md#uploaded-pdfs-reducing-the-exposure). What a page's
+content holds is let go with every drawing instruction and does not add up, however long the document is. Generated
+documents measured against the 256 MB:
+
+| Document | Objects take |
+| --- | --- |
+| 5,000 pages with 50,000 links and 150,000 structure tags | 175 MB |
+| 20 pages with 8 fonts of 20,000 glyphs each | 100 MB |
+| 50 pages with 300 fonts on each | 55 MB |
+| A form of 20,000 fields | 50 MB |
+| A scanned book of 1,000 pages with its text behind the images | 2 MB |
+| A drawing of 900,000 lines on one page | under 1 MB |
+
+With a smaller heap the limit is lower, and the first of these is refused below 1.5 GB. Three kinds of font could do the same
+with a few hundred bytes and are bounded too: widths given for a range of two billion glyphs, a character map of ranges, and
+a font program that announces more subroutines or tables than a font can have. Such a program is replaced by a standard
+font, and the text is still read.
 
 Apache POI would read these formats too — at seven extra jars and about 14 MB, built on reflection and
 with a long history of parser CVEs. For pulling text out of a handful of known parts, the JDK's own ZIP
@@ -1618,7 +1691,8 @@ goes through PDFBox, which EDDI already depends on.
 | `DELETE` | `/ragstore/rags/{id}/sources/{sourceId}/files/{fileId}?version=N` | EDIT | Remove a file **and the vectors it produced**, at once |
 
 The upload answers `200` with `{"stored": [...], "rejected": [{"fileName", "reason"}]}` when anything
-was stored, and `400` with the same body when nothing was — a batch where one file of thirty failed is
+was stored, and `400` with the same body when nothing was (`429`, with an `error` as well, when the only reason was
+that the server had no room to check the files just then) — a batch where one file of thirty failed is
 a success with a caveat, and a client that treats `4xx` as "nothing happened" would have the operator
 re-uploading files that are already there. `409` means the source is not of type `upload`.
 
@@ -2586,6 +2660,15 @@ Existing rows read as having no work; the columns are added on startup.
   is reaped its claims go back to pending at once (and a claim whose lease has passed can be taken in
   any case). A document processed again after a crash is not embedded twice: its recorded version
   makes it unchanged.
+- **The document a lost run was working on is charged for it.** A row is marked just before its document is
+  processed, and the mark goes when the document is settled or released. A mark found by the next claim
+  means the run ended in the middle, most likely with its process, and counts as an attempt. So a file that
+  ends the server is given up after `eddi.rag.ingestion.work.max-attempts` such losses, with the reason in
+  `last_error`, instead of ending it again after every restart. Each time, the log names the document
+  ("An earlier run of source … was lost while it processed document …"). Documents the dead run had only
+  claimed are not charged, and neither is a shutdown that closes its runs. Work without a row in this table — an
+  upload while it is checked, a crawled page — is not counted; what protects there is that the
+  [limits](#limits-and-why-each-one-is-there) refuse a file before it can take the memory.
 - **Deferring is not failing.** A throttle — the embedding provider's, or Google Drive's — moves the
   document's `not_before` to when the provider takes calls again (`resumeAfter`, or
   `eddi.ingestion.throttle.cooldown` from now when it named no time). Nothing is counted as failed and
@@ -3040,14 +3123,17 @@ is refused where it is met — a Drive listing counts it as an unsupported type,
 (never a temp file): the format the decoder recognises must be the one the file was sniffed as, an
 image above 100 megapixels is refused, and so is one whose decode would take more than 128 MB,
 counted from the decoder's own sample depth — a 16-bit RGBA PNG takes eight bytes a pixel, an RGB
-JPEG three. A TIFF also needs its largest strip or tile in memory: a scan stored as one strip counts
+JPEG three — and including the full-width rows a reader unpacks. Header fields a decoder would
+allocate by are checked against the file first ([Security → Office File, HTML and Image Bounds](security.md#office-file-html-and-image-bounds)).
+A TIFF compressed with JPEG, one with 17 to 31 bits a sample, a BMP that wraps a JPEG or PNG, and a JPEG
+stored in more than 100 passes are refused; convert those to PNG or JPEG. A TIFF also needs its largest strip or tile in memory: a scan stored as one strip counts
 about twice, so a 600 dpi A4 page in RGB is refused (save it with smaller strips, or at 300 dpi). A
 progressive JPEG needs its full-size data in memory while it is read: up to about 40 megapixels
 as cameras and phones store colour, fewer when colour is stored at full resolution. A larger one is refused with
 the way out — save it as a standard (baseline) JPEG or make it smaller. An
-image over 3,072 pixels on its long edge is decoded subsampled, then downscaled and sent as JPEG. At
-most half the CPUs' worth of decodes run at once per node; a decode that waits 30 s for a slot is
-released, not failed. Every image is re-encoded before it leaves the deployment — PNG as PNG, JPEG
+image over 3,072 pixels on its long edge is decoded subsampled, then downscaled and sent as JPEG.
+Images are decoded on the [threads files are parsed on](#limits-and-why-each-one-is-there), for at most
+60 seconds each; an image no thread came free for is released, not failed. Every image is re-encoded before it leaves the deployment — PNG as PNG, JPEG
 as JPEG, the others as PNG — which drops EXIF, GPS, XMP and text chunks; a JPEG's EXIF orientation
 is applied to the pixels first. An upload only reads the header on the request thread, after
 `maxMediaBytes`; the pixels are decoded by the run. Indexing stores nothing but text, vectors and

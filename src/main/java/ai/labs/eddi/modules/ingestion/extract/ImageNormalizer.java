@@ -399,7 +399,7 @@ public final class ImageNormalizer {
             return null;
         }
         byte[] raw = rawBytes(placement, limits.maxEncodedBytes());
-        if (raw == null) {
+        if (raw == null || JpegCoefficients.tooManyScans(raw)) {
             return null;
         }
         return new Encoded(raw, "image/jpeg", header.width(), header.height(), true);
@@ -581,6 +581,9 @@ public final class ImageNormalizer {
                 reader.setInput(input, true, true);
                 long pixels = (long) reader.getWidth(0) * reader.getHeight(0);
                 if (pixels <= 0 || pixels > maxPixels) {
+                    return Optional.empty();
+                }
+                if (format.equals("jpeg") && JpegCoefficients.tooManyScans(image)) {
                     return Optional.empty();
                 }
                 if (format.equals("jpeg")

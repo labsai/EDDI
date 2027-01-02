@@ -6,11 +6,16 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.modules.ingestion.extract.BoundedPdfLoader;
 import ai.labs.eddi.modules.ingestion.extract.BoundedTextStripper;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBusyException;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import ai.labs.eddi.modules.ingestion.extract.PdfDecodeBudget;
 import ai.labs.eddi.modules.ingestion.extract.PdfStreamBudget;
+import ai.labs.eddi.modules.ingestion.extract.PdfStrings;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.io.RandomAccessStreamCache.StreamCacheCreateFunction;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -88,6 +93,11 @@ public class AttachmentTextExtractor {
     static final Duration EXTRACTION_DEADLINE = Duration.ofSeconds(60);
 
     /**
+     * How long a PDF waits for a thread to read it, unless the turn ends before.
+     */
+    static final Duration MAX_WAIT = Duration.ofSeconds(30);
+
+    /**
      * Glyphs one extraction may lay out beyond its character cap — the ingestion
      * extractor's slack: spacing makes the text a little longer than the glyphs, so
      * the cap is still reached; what it bounds is a page claiming millions.
@@ -161,6 +171,40 @@ public class AttachmentTextExtractor {
 
     private <T> T withDecodeBudget(byte[] pdfBytes, String failure, Instant until, PdfOperation<T> operation)
             throws AttachmentExtractionException {
+        return withDecodeBudget(pdfBytes, failure, until, ExtractionPool.currentUser(), operation);
+    }
+
+    /**
+     * On a thread of {@link ExtractionPool#interactive()}, whoever calls: chat
+     * turns and uploads run on virtual threads, which share their carriers with
+     * everything else, and there is no other limit to how many PDFs they would open
+     * at once.
+     */
+    private <T> T withDecodeBudget(byte[] pdfBytes, String failure, Instant until, String user, PdfOperation<T> operation)
+            throws AttachmentExtractionException {
+        record Outcome<R>(R result, AttachmentExtractionException failed) {
+        }
+        Outcome<T> outcome;
+        try {
+            outcome = ExtractionPool.interactive().runFor(user, () -> {
+                try {
+                    return new Outcome<>(read(pdfBytes, failure, until, operation), null);
+                } catch (AttachmentExtractionException e) {
+                    return new Outcome<>(null, e);
+                }
+            }, PRE_SCAN_DURATION.plus(EXTRACTION_DEADLINE), atMost(MAX_WAIT, until));
+        } catch (ExtractionBusyException e) {
+            throw new AttachmentExtractionException(failure + ": too many files are being read right now; try again in a moment", e);
+        } catch (UnreadableDocumentException e) {
+            throw new AttachmentExtractionException(failure + ": " + e.getMessage(), e);
+        }
+        if (outcome.failed() != null) {
+            throw outcome.failed();
+        }
+        return outcome.result();
+    }
+
+    private <T> T read(byte[] pdfBytes, String failure, Instant until, PdfOperation<T> operation) throws AttachmentExtractionException {
         // The limits below are looked at as the read goes, which a small file can
         // finish between two looks: one whose time is up does not start.
         if (until != null && !Instant.now().isBefore(until)) {
@@ -171,7 +215,7 @@ public class AttachmentTextExtractor {
         } catch (UnreadableDocumentException e) {
             throw new AttachmentExtractionException(failure + ": " + e.getMessage(), e);
         }
-        try (var budget = PdfDecodeBudget.open(2 * maxStreamBytes)) {
+        try (var budget = PdfDecodeBudget.open(2 * maxStreamBytes, Instant.now().plus(atMost(EXTRACTION_DEADLINE, until)))) {
             T result;
             try {
                 result = operation.run();
@@ -405,20 +449,49 @@ public class AttachmentTextExtractor {
                 () -> readPdfInfo(pdfBytes, atMost(EXTRACTION_DEADLINE, until)));
     }
 
+    /**
+     * The pages of a PDF by its page list, and nothing else of it: every upload in
+     * a chat asks for it, whatever its agent does with the file.
+     *
+     * @param until
+     *            when the read must end; null for its own limits only
+     * @param user
+     *            whose file it is, see {@link ExtractionPool#runFor}
+     */
+    public int countPages(byte[] pdfBytes, Instant until, String user) throws AttachmentExtractionException {
+        return withDecodeBudget(pdfBytes, "Failed to count the pages of the PDF", until, user, () -> {
+            try (PDDocument document = loadPdf(pdfBytes)) {
+                return countPages(document, atMost(EXTRACTION_DEADLINE, until));
+            }
+        });
+    }
+
+    /** {@link #countPages(byte[], Instant, String)} for the user of this turn. */
+    public int countPages(byte[] pdfBytes, Instant until) throws AttachmentExtractionException {
+        return countPages(pdfBytes, until, ExtractionPool.currentUser());
+    }
+
+    private static int countPages(PDDocument document, Duration deadline) {
+        BoundedPdfLoader.requireReadablePageTree(document, Instant.now().plus(deadline));
+        int pages = document.getNumberOfPages();
+        BoundedPdfLoader.requireWithinCap(document);
+        return pages;
+    }
+
     private static PdfInfo readPdfInfo(byte[] pdfBytes, Duration deadline) throws IOException {
         try (PDDocument document = loadPdf(pdfBytes)) {
-            var info = document.getDocumentInformation();
-            String title = info != null ? info.getTitle() : null;
-            String author = info != null ? info.getAuthor() : null;
-            String subject = info != null ? info.getSubject() : null;
-            String creator = info != null ? info.getCreator() : null;
-            Calendar creationDate = info != null ? info.getCreationDate() : null;
-            BoundedPdfLoader.requireReadablePageTree(document, Instant.now().plus(deadline));
-            int pages = document.getNumberOfPages();
-            BoundedPdfLoader.requireWithinCap(document);
-            return new PdfInfo(pages, title, author, subject, creator, creationDate);
+            int pages = countPages(document, deadline);
+            var information = document.getDocumentInformation();
+            COSDictionary fields = information == null ? null : information.getCOSObject();
+            String created = PdfStrings.text(fields, COSName.CREATION_DATE);
+            return new PdfInfo(pages, PdfStrings.text(fields, COSName.TITLE), PdfStrings.text(fields, COSName.AUTHOR),
+                    PdfStrings.text(fields, COSName.SUBJECT), PdfStrings.text(fields, COSName.CREATOR),
+                    created == null || created.length() > MAX_DATE_CHARS ? null : information.getCreationDate());
         }
     }
+
+    /** A date in a PDF has 23 characters; some writers add a few. */
+    private static final int MAX_DATE_CHARS = 64;
 
     /** {@code text} with {@link #PROTECTED_NOTE} where it applies. */
     private static String noted(PDDocument document, String text) {

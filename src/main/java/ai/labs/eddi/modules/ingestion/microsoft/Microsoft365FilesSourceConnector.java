@@ -23,6 +23,7 @@ import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -561,7 +562,7 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
         String name = item.hints().getOrDefault(HINT_NAME, item.documentId());
         String mimeType;
         try {
-            mimeType = extractors.resolveMimeType(name, content);
+            mimeType = extractors.resolveMimeType(name, content, ExtractionLimits.defaults(), context.timeLeft(), context.stillWanted());
         } catch (UnreadableDocumentException e) {
             throw new SourceException(new SourceError.Permanent(e.getMessage()), e);
         }

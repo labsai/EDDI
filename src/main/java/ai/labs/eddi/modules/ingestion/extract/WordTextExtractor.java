@@ -36,8 +36,9 @@ public class WordTextExtractor implements DocumentTextExtractor {
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
         boolean visibleOnly = limits.visibleTextOnly();
+        ExtractionBudget budget = ExtractionBudget.after(limits.maxDuration(), "Word document");
         OpenXmlPackage archive = OpenXmlPackage.read(content, name -> isWanted(name, visibleOnly), OpenXmlPackage.NO_METADATA,
-                read -> wantedParts(read, visibleOnly), limits);
+                read -> wantedParts(read, visibleOnly), limits, budget);
         String document = archive.mainPart(DOCUMENT_PART);
         if (!archive.has(document)) {
             throw new UnreadableDocumentException("This file is not a Word document (no word/document.xml).");
@@ -48,7 +49,10 @@ public class WordTextExtractor implements DocumentTextExtractor {
         String pendingStyle = null;
         boolean inNumbering = false;
         String stylesPart = visibleOnly ? stylesPart(archive, document) : null;
-        WordStyles styles = archive.has(stylesPart) ? WordStyles.read(archive.part(stylesPart)) : WordStyles.NONE;
+        if (stylesPart != null && !archive.has(stylesPart) && archive.has(OpenXmlPackage.relationshipsOf(document))) {
+            throw unknownStyles(null);
+        }
+        WordStyles styles = archive.has(stylesPart) ? WordStyles.read(archive.part(stylesPart), budget) : WordStyles.NONE;
         // Text of a run marked hidden (w:vanish) or set at one point or less is what a
         // reader never sees, and what a prompt-injection carrier is made of. One entry
         // per open w:r or m:r (a math run carries its own w:rPr): a run nested in it
@@ -65,7 +69,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
         // (w:rPrChange, w:pPrChange).
         int depth = 0;
 
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(document))) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(document), budget)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext() && markdown.length() < limits.maxCharacters()) {
                 int event = xml.next();
@@ -77,7 +81,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                             String text = xml.getElementText();
                             depth--;
                             if (!hidden(runs)) {
-                                paragraph.append(text);
+                                MarkupCompatibilityReader.append(paragraph, text);
                             }
                         }
                         case "r" -> {
@@ -115,7 +119,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                         // on a run without vanish, whose text is therefore shown.
                         case "vanish", "webHidden", "sz", "rStyle" -> {
                             if (visibleOnly && run != null && run.inProperties && depth == run.depth + 2) {
-                                run.set(xml.getLocalName(), OpenXmlPackage.attribute(xml, "val"));
+                                run.set(xml.getLocalName(), name(xml));
                             }
                         }
                         case "pStyle", "numPr" -> {
@@ -123,7 +127,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                                 if ("numPr".equals(xml.getLocalName())) {
                                     inNumbering = true;
                                 } else {
-                                    pendingStyle = OpenXmlPackage.attribute(xml, "val");
+                                    pendingStyle = name(xml);
                                     open.style = pendingStyle;
                                 }
                             }
@@ -132,7 +136,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                         case "txbxContent" -> tables.push(new Table(depth, null, depth));
                         case "tblStyle" -> {
                             // In the table's own w:tblPr, not in a w:tblPrChange.
-                            String style = OpenXmlPackage.attribute(xml, "val");
+                            String style = name(xml);
                             if (style != null && !tables.isEmpty() && depth == tables.peek().depth + 2) {
                                 tables.peek().style = style;
                             }
@@ -184,6 +188,16 @@ public class WordTextExtractor implements DocumentTextExtractor {
         return Extraction.capped(markdown.toString(), limits.maxCharacters());
     }
 
+    /**
+     * The value of a property, held while what it is of is open: a style's name or
+     * a size.
+     */
+    private static String name(XMLStreamReader xml) {
+        String value = OpenXmlPackage.attribute(xml, "val");
+        ExtractionBudget.requireShort(value, OpenXmlPackage.MAX_NAME);
+        return value;
+    }
+
     private static boolean isWanted(String name, boolean visibleOnly) {
         return OpenXmlPackage.PACKAGE_RELATIONSHIPS.equalsIgnoreCase(name) || DOCUMENT_PART.equalsIgnoreCase(name)
                 || visibleOnly && (WordStyles.PART.equalsIgnoreCase(name) || OpenXmlPackage.relationshipsOf(DOCUMENT_PART).equalsIgnoreCase(name));
@@ -207,7 +221,11 @@ public class WordTextExtractor implements DocumentTextExtractor {
 
     /**
      * The document's styles: the part its relationships name, or the usual one when
-     * it has none. Null when they name none or cannot be read.
+     * it has none. Null when they name none.
+     *
+     * @throws UnreadableDocumentException
+     *             when it cannot be told: they are damaged, or name a part that is
+     *             not in the file
      */
     private static String stylesPart(OpenXmlPackage archive, String document) {
         String relationshipsPart = OpenXmlPackage.relationshipsOf(document);
@@ -219,8 +237,13 @@ public class WordTextExtractor implements DocumentTextExtractor {
                     .filter(relationship -> relationship.is("styles"))
                     .map(OpenXmlPackage.Relationship::target).findFirst().orElse(null);
         } catch (XMLStreamException e) {
-            return null;
+            throw unknownStyles(e);
         }
+    }
+
+    private static UnreadableDocumentException unknownStyles(Throwable cause) {
+        return new UnreadableDocumentException("This Word document does not say where its styles are, so it cannot be told which of its "
+                + "text is hidden. Open it in Word, save it again and upload that.", cause);
     }
 
     /** WordprocessingML, transitional and strict. */

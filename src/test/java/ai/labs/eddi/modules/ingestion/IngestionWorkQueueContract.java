@@ -234,6 +234,64 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("a run lost while it processed a document costs that document an attempt, and only that one")
+    default void aLostRunCountsAgainstTheDocumentItWasWorkingOn() {
+        String dead = store().startRun(WORK_SOURCE, Instant.now().minusSeconds(1)).orElseThrow();
+        Instant start = now();
+        store().enqueueWork(WORK_SOURCE, dead, List.of(request("doc-a", "v1"), request("doc-b", "v1")), start);
+        long version = version(claimAll(WORK_SOURCE, dead, start), "doc-a");
+        assertTrue(store().startWork(WORK_SOURCE, "doc-a", dead, version));
+        assertFalse(store().startWork(WORK_SOURCE, "doc-a", "someone-else", version), "only the claimer starts it");
+
+        for (int lost = 1; lost <= 2; lost++) {
+            assertEquals(1, store().reapStaleRuns(WORK_SOURCE, Instant.now()));
+            String next = store().startRun(WORK_SOURCE, Instant.now().minusSeconds(1)).orElseThrow();
+            List<WorkClaim> claims = claimAll(WORK_SOURCE, next, now());
+            WorkClaim working = claims.stream().filter(claim -> claim.documentId().equals("doc-a")).findFirst().orElseThrow();
+            WorkClaim waiting = claims.stream().filter(claim -> claim.documentId().equals("doc-b")).findFirst().orElseThrow();
+            assertEquals(lost, working.attempts());
+            assertTrue(working.interrupted());
+            assertEquals(0, waiting.attempts(), "claimed by the dead run, but not what it was working on");
+            assertFalse(waiting.interrupted());
+            assertTrue(store().startWork(WORK_SOURCE, "doc-a", next, working.workVersion()));
+        }
+    }
+
+    @Test
+    @DisplayName("a started document that is deferred, released, failed or completed is not counted as lost")
+    default void aSettledStartIsNotCounted() {
+        String run = openRun(WORK_SOURCE);
+        Instant start = now();
+        store().enqueueWork(WORK_SOURCE, run, request("doc-a", "v1"), start);
+        WorkClaim claim = claimAll(WORK_SOURCE, run, start).get(0);
+
+        store().startWork(WORK_SOURCE, "doc-a", run, claim.workVersion());
+        store().deferWork(WORK_SOURCE, "doc-a", run, claim.workVersion(), start);
+        claim = claimAll(WORK_SOURCE, run, start).get(0);
+        assertEquals(0, claim.attempts());
+        assertFalse(claim.interrupted());
+
+        store().startWork(WORK_SOURCE, "doc-a", run, claim.workVersion());
+        store().releaseClaims(WORK_SOURCE, run);
+        claim = claimAll(WORK_SOURCE, run, start).get(0);
+        assertEquals(0, claim.attempts());
+        assertFalse(claim.interrupted());
+
+        store().startWork(WORK_SOURCE, "doc-a", run, claim.workVersion());
+        store().failWork(WORK_SOURCE, "doc-a", run, claim.workVersion(), "boom", start, 5);
+        claim = claimAll(WORK_SOURCE, run, start).get(0);
+        assertEquals(1, claim.attempts(), "the failure itself, once");
+        assertFalse(claim.interrupted());
+
+        store().startWork(WORK_SOURCE, "doc-a", run, claim.workVersion());
+        store().completeWork(WORK_SOURCE, "doc-a", run, claim.workVersion());
+        store().enqueueWork(WORK_SOURCE, run, request("doc-a", "v2"), start);
+        claim = claimAll(WORK_SOURCE, run, start).get(0);
+        assertEquals(0, claim.attempts());
+        assertFalse(claim.interrupted());
+    }
+
+    @Test
     @DisplayName("a run that no longer owns the source claims nothing")
     default void claimsAreFenced() {
         String run = openRun(WORK_SOURCE);

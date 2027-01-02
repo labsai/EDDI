@@ -590,6 +590,8 @@ A node of an earlier release reads a file stored in a blob backend as empty. Tha
 
 ## Large documents: cards
 
+PDFs are read a few at a time on threads of their own, one fewer per user than there are. A turn waits up to 30 seconds for one and is then told to try again; an upload waits up to 15 seconds and is otherwise stored without its page count. A PDF whose objects would take too much memory is refused, see [Security → Uploaded PDFs: what the objects take](security.md#uploaded-pdfs-what-the-objects-take).
+
 A whole stored PDF is sent as a **card** instead of the file when it is larger than `eddi.attachments.max-size-bytes` (any agent), or when the agent has the document tools (`documents.structure` not `OFF`) and the PDF is over its `documents.large` threshold (80 pages or 10 MB by default; the operator sets both with `eddi.documents.large.threshold-pages` and `.threshold-bytes`, and a designer may only lower them). An agent without the document tools gets a fixed note for a file too large to load, naming no tool; for any other file an agent that configured nothing keeps today's forms. `readAttachment` answers a PDF too large to load with the same card; other files keep its streamed read up to 32 MB. The forwarder decides on the stored size and the recorded page count only, so a card never loads or opens the file. Details, the status step data and the `attachment_progress` event: [document-handover.md → Large documents: cards and status](document-handover.md#large-documents-cards-and-status).
 
 `GET /conversations/{conversationId}/attachments/{storageRef}/structure` returns where the document's background reading stands:

@@ -61,11 +61,11 @@ final class WordStyles {
         this.defaults = defaults;
     }
 
-    static WordStyles read(byte[] stylesXml) {
+    static WordStyles read(byte[] stylesXml, ExtractionBudget budget) {
         Map<Key, Style> styles = new HashMap<>();
         Map<String, Key> defaultStyles = new HashMap<>();
         Style defaults = new Style();
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(stylesXml)) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(stylesXml, budget)) {
             XMLStreamReader xml = reader.reader();
             // The style that is open, or the defaults.
             Style current = null;
@@ -86,10 +86,12 @@ final class WordStyles {
                     } else if ("style".equals(name)) {
                         // Without a type it is a paragraph style (ECMA-376 Part 1, 17.7.4.17).
                         kind = Objects.requireNonNullElse(OpenXmlPackage.attribute(xml, "type"), PARAGRAPH);
-                        String id = OpenXmlPackage.attribute(xml, "styleId");
+                        String id = budget.keep(OpenXmlPackage.attribute(xml, "styleId"), OpenXmlPackage.MAX_NAME);
                         current = null;
                         if (id != null && (PARAGRAPH.equals(kind) || CHARACTER.equals(kind) || TABLE.equals(kind))) {
                             current = new Style();
+                            // The style, its key, and the same resolved.
+                            budget.charge(4L * ExtractionBudget.ENTRY);
                             styleDepth = depth;
                             Key key = new Key(kind, id);
                             styles.put(key, current);
@@ -101,7 +103,7 @@ final class WordStyles {
                     } else if (current != null && depth == styleDepth + 1) {
                         inRunProperties = "rPr".equals(name);
                         if ("basedOn".equals(name)) {
-                            current.basedOn = new Key(kind, OpenXmlPackage.attribute(xml, "val"));
+                            current.basedOn = new Key(kind, budget.keep(OpenXmlPackage.attribute(xml, "val"), OpenXmlPackage.MAX_NAME));
                         }
                     } else if (current != null && inRunProperties && depth == styleDepth + 2) {
                         if ("vanish".equals(name)) {
@@ -117,8 +119,11 @@ final class WordStyles {
                     depth--;
                 }
             }
-        } catch (XMLStreamException | UnreadableDocumentException e) {
-            return NONE;
+        } catch (XMLStreamException e) {
+            // Taken for a document without styles, it would have text read that they
+            // hide, and Word opens no such file either.
+            throw new UnreadableDocumentException("The styles of this Word document are damaged, so it cannot be told which of its text is "
+                    + "hidden. Open it in Word, save it again and upload that.", e);
         }
         return new WordStyles(styles, defaultStyles, defaults);
     }

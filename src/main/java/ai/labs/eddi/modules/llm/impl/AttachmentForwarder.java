@@ -1454,7 +1454,7 @@ public class AttachmentForwarder {
             LOGGER.debugf("The page count of a stored PDF is not recorded: %s", e.getClass().getSimpleName());
         }
         try {
-            return (until == null ? textExtractor.extractPdfInfo(root) : textExtractor.extractPdfInfo(root, until)).numberOfPages();
+            return textExtractor.countPages(root, until);
         } catch (AttachmentExtractionException e) {
             return null;
         }

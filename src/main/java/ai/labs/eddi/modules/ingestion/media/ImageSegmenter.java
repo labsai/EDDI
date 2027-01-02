@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.media;
 
 import ai.labs.eddi.configs.rag.model.MediaModality;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBudget;
 import ai.labs.eddi.modules.ingestion.extract.JpegCoefficients;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 
@@ -15,6 +16,7 @@ import javax.imageio.ImageReader;
 import javax.imageio.ImageTypeSpecifier;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
+import javax.imageio.event.IIOReadProgressListener;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
@@ -27,6 +29,7 @@ import java.awt.image.SampleModel;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
@@ -48,6 +51,10 @@ import java.util.concurrent.TimeUnit;
  * would take more than {@link #MAX_DECODED_BYTES}: the cap is on bytes, from
  * the decoder's own sample size, because a 16-bit RGBA PNG takes eight bytes a
  * pixel where an RGB JPEG takes three.</li>
+ * <li>What a decoder would allocate by besides the size it reports is checked
+ * first, and a TIFF is read by a directory EDDI wrote
+ * ({@link ImageHeaderGuard}).</li>
+ * <li>A decode past its deadline is stopped, and the image refused.</li>
  * <li>A large image is decoded subsampled
  * ({@link ImageReadParam#setSourceSubsampling}), never at full size and then
  * scaled.</li>
@@ -87,6 +94,18 @@ public final class ImageSegmenter {
 
     /** The canvas the re-encode draws on: four bytes a pixel. */
     private static final int CANVAS_BYTES_PER_PIXEL = 4;
+
+    /**
+     * Rows a reader holds at full width while it subsamples: PNG's current and
+     * previous one, and the same row once more as samples.
+     */
+    private static final int FULL_WIDTH_ROWS = 4;
+
+    /** Two lists of run ends, four bytes each, for every column of a CCITT row. */
+    private static final int FAX_BYTES_PER_COLUMN = 8;
+
+    /** The longest one image may take to decode. */
+    static final Duration MAX_DURATION = Duration.ofSeconds(60);
 
     private static final float JPEG_QUALITY = 0.9f;
 
@@ -130,11 +149,12 @@ public final class ImageSegmenter {
         if (MediaTypes.modalityOf(mimeType) != MediaModality.IMAGE) {
             throw new UnreadableDocumentException("Files of type " + mimeType + " are not images EDDI reads");
         }
-        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(content))) {
+        ImageHeaderGuard.Readable readable = ImageHeaderGuard.forReader(content, mimeType);
+        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(readable.file()))) {
             ImageReader reader = readerFor(input, mimeType);
             try {
                 reader.setInput(input, true, true);
-                return info(reader, mimeType, content);
+                return info(reader, mimeType, readable);
             } finally {
                 reader.dispose();
             }
@@ -155,15 +175,22 @@ public final class ImageSegmenter {
      *             when no decode slot came free in time
      */
     public static List<MediaSegment> segment(byte[] content, String mimeType) {
+        return segment(content, mimeType, MAX_DURATION);
+    }
+
+    /** As above, decoding for at most {@code duration}. */
+    static List<MediaSegment> segment(byte[] content, String mimeType, Duration duration) {
+        ExtractionBudget deadline = ExtractionBudget.after(duration, "image");
         if (MediaTypes.modalityOf(mimeType) != MediaModality.IMAGE) {
             throw new UnreadableDocumentException("Files of type " + mimeType + " are not images EDDI reads");
         }
-        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(content))) {
+        ImageHeaderGuard.Readable readable = ImageHeaderGuard.forReader(content, mimeType);
+        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(readable.file()))) {
             ImageReader reader = readerFor(input, mimeType);
             try {
                 // Without the metadata, whose compressed text only costs time and memory here.
                 reader.setInput(input, true, true);
-                ImageInfo info = info(reader, mimeType, content);
+                ImageInfo info = info(reader, mimeType, readable);
                 int longEdge = Math.max(info.width(), info.height());
                 // Subsampled by a whole factor that keeps the long edge at or above
                 // MAX_EDGE, so the final resize only ever shrinks.
@@ -176,7 +203,7 @@ public final class ImageSegmenter {
                 // and the canvas are the live buffers it bounds.
                 acquireDecodeSlot();
                 try {
-                    BufferedImage decoded = decode(reader, subsampling);
+                    BufferedImage decoded = decode(reader, subsampling, deadline);
                     BufferedImage canvas = canvas(decoded, orientation, "image/jpeg".equals(outMime));
                     encoded = "image/jpeg".equals(outMime) ? jpeg(canvas) : png(canvas);
                 } finally {
@@ -216,7 +243,7 @@ public final class ImageSegmenter {
         return reader;
     }
 
-    private static ImageInfo info(ImageReader reader, String mimeType, byte[] content) throws IOException {
+    private static ImageInfo info(ImageReader reader, String mimeType, ImageHeaderGuard.Readable readable) throws IOException {
         int width = reader.getWidth(0);
         int height = reader.getHeight(0);
         if (width <= 0 || height <= 0) {
@@ -228,7 +255,7 @@ public final class ImageSegmenter {
                     + " pixels, more than the " + (MAX_PIXELS / 1_000_000) + " megapixels EDDI decodes.");
         }
         int bitsPerPixel = bitsPerPixel(reader);
-        requireDecodable(reader, mimeType, width, height, bitsPerPixel, content);
+        requireDecodable(reader, mimeType, width, height, bitsPerPixel, readable);
         return new ImageInfo(mimeType, reader.getFormatName().toLowerCase(Locale.ROOT), width, height, bitsPerPixel);
     }
 
@@ -239,29 +266,35 @@ public final class ImageSegmenter {
     /**
      * Refuses an image whose decode would take more than {@link #MAX_DECODED_BYTES}
      * — from the header, so an upload is refused by the same sum a run would refuse
-     * it by. Counted: the subsampled raster, the canvas, for a TIFF one whole strip
-     * or tile, which its reader decodes at full size before subsampling, and for a
-     * JPEG what its decoder keeps of the full image ({@link JpegCoefficients}).
+     * it by. Counted: the subsampled raster, the canvas, the rows a reader unpacks
+     * at full width — an image one pixel high may be a hundred million wide —, for
+     * a TIFF one whole strip or tile, which its reader decodes at full size before
+     * subsampling, and for a JPEG what its decoder keeps of the full image
+     * ({@link JpegCoefficients}).
      */
     private static void requireDecodable(ImageReader reader, String mimeType, int width, int height,
-                                         int bitsPerPixel, byte[] content)
+                                         int bitsPerPixel, ImageHeaderGuard.Readable readable)
             throws IOException {
         int subsampling = subsampling(width, height);
         long decodedPixels = (long) ceilDiv(width, subsampling) * ceilDiv(height, subsampling);
-        long decodedBytes = decodedPixels * (bytesPerPixel(bitsPerPixel) + CANVAS_BYTES_PER_PIXEL);
+        long decodedBytes = decodedPixels * (bytesPerPixel(bitsPerPixel) + CANVAS_BYTES_PER_PIXEL)
+                + (long) width * bytesPerPixel(bitsPerPixel) * FULL_WIDTH_ROWS;
         if ("image/tiff".equals(mimeType)) {
             // A strip may declare more rows than the image has; its reader clips it. A tile
             // is decoded whole.
             int rows = reader.isImageTiled(0) ? reader.getTileHeight(0) : Math.min(reader.getTileHeight(0), height);
-            long block = (long) Math.max(1, reader.getTileWidth(0)) * Math.max(1, rows);
+            long blockWidth = Math.max(1, reader.getTileWidth(0));
+            long block = blockWidth * Math.max(1, rows);
+            ImageHeaderGuard.TiffLayout layout = readable.tiff();
+            long blockBytesPerPixel = (long) Math.max(bytesPerPixel(bitsPerPixel), layout.bytesPerPixel()) * layout.copies();
             // Divided, not multiplied: a header can declare a tile whose size overflows.
-            decodedBytes = block > MAX_DECODED_BYTES / bytesPerPixel(bitsPerPixel)
+            decodedBytes = block > MAX_DECODED_BYTES / blockBytesPerPixel
                     ? Long.MAX_VALUE
-                    : decodedBytes + block * bytesPerPixel(bitsPerPixel);
+                    : decodedBytes + block * blockBytesPerPixel + (layout.fax() ? blockWidth * FAX_BYTES_PER_COLUMN : 0);
         }
         if ("image/jpeg".equals(mimeType)) {
             // Freed once the raster is read, so it never stands beside the canvas.
-            long coefficients = JpegCoefficients.bytes(content, width, height);
+            long coefficients = JpegCoefficients.bytes(readable.file(), width, height);
             if (coefficients > 0 && decodedBytes <= MAX_DECODED_BYTES
                     && decodedPixels * bytesPerPixel(bitsPerPixel) + coefficients > MAX_DECODED_BYTES) {
                 throw new UnreadableDocumentException("This " + width + " × " + height
@@ -319,12 +352,67 @@ public final class ImageSegmenter {
     }
 
     /** Reads the image; the caller holds a decode slot. */
-    private static BufferedImage decode(ImageReader reader, int subsampling) throws IOException {
+    private static BufferedImage decode(ImageReader reader, int subsampling, ExtractionBudget deadline) throws IOException {
+        reader.addIIOReadProgressListener(new StopAtDeadline(deadline));
         ImageReadParam param = reader.getDefaultReadParam();
         if (subsampling > 1) {
             param.setSourceSubsampling(subsampling, subsampling, 0, 0);
         }
-        return reader.read(0, param);
+        BufferedImage decoded = reader.read(0, param);
+        // An aborted read returns what it had.
+        deadline.check();
+        return decoded;
+    }
+
+    /** Aborts a read past its deadline; the readers report after a row or tile. */
+    private record StopAtDeadline(ExtractionBudget deadline) implements IIOReadProgressListener {
+
+        @Override
+        public void imageProgress(ImageReader source, float percentageDone) {
+            if (deadline.passed()) {
+                source.abort();
+            }
+        }
+
+        @Override
+        public void sequenceStarted(ImageReader source, int minIndex) {
+            // Only the progress within the image matters.
+        }
+
+        @Override
+        public void sequenceComplete(ImageReader source) {
+            // As above.
+        }
+
+        @Override
+        public void imageStarted(ImageReader source, int imageIndex) {
+            // As above.
+        }
+
+        @Override
+        public void imageComplete(ImageReader source) {
+            // As above.
+        }
+
+        @Override
+        public void thumbnailStarted(ImageReader source, int imageIndex, int thumbnailIndex) {
+            // No thumbnail is read.
+        }
+
+        @Override
+        public void thumbnailProgress(ImageReader source, float percentageDone) {
+            // As above.
+        }
+
+        @Override
+        public void thumbnailComplete(ImageReader source) {
+            // As above.
+        }
+
+        @Override
+        public void readAborted(ImageReader source) {
+            // The caller asks the deadline itself.
+        }
     }
 
     /**

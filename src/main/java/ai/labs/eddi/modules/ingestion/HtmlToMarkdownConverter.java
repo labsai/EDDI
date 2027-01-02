@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.modules.ingestion.extract.BoundedHtml;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBudget;
+import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import java.util.ArrayList;
@@ -185,6 +188,26 @@ public class HtmlToMarkdownConverter {
         // text and explicitly same-coloured text go.
         HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.PAGE);
         return convertDocument(doc, baseUrl, maxLength, true);
+    }
+
+    /**
+     * {@link #convert(String, String, int)} for a page or file nobody vouches for:
+     * stopped once {@code budget} is spent, and parsed into a tree of bounded size
+     * ({@link BoundedHtml}).
+     *
+     * @throws UnreadableDocumentException
+     *             when it takes too long or too much memory
+     */
+    public String convert(String html, String baseUrl, int maxLength, ExtractionBudget budget) {
+        if (html == null || html.isBlank()) {
+            return "";
+        }
+        Document doc = BoundedHtml.parse(html, budget);
+        HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.PAGE);
+        budget.check();
+        String markdown = convertDocument(doc, baseUrl, maxLength, true);
+        budget.check();
+        return markdown;
     }
 
     /**

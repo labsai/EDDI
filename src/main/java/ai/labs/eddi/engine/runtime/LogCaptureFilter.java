@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.modules.ingestion.extract.PdfLogLimit;
 import io.quarkus.logging.LoggingFilter;
 import org.jboss.logmanager.ExtLogRecord;
 import org.jboss.logmanager.ExtLogRecord.FormatStyle;
@@ -199,6 +200,12 @@ public final class LogCaptureFilter implements Filter {
 
     @Override
     public boolean isLoggable(LogRecord record) {
+        if (!PdfLogLimit.allows(record.getLoggerName())) {
+            // One hostile PDF can make PDFBox log a million lines. What is over its
+            // share is left out everywhere, the stored log included.
+            return false;
+        }
+
         // Redact BEFORE the console handler formats the record, not on a copy
         // afterwards. Redacting on a copy is what left container stdout — the one
         // destination an operator cannot revoke after the fact — carrying the
@@ -253,7 +260,7 @@ public final class LogCaptureFilter implements Filter {
             LogRecordRedactor.failClosed(record);
         }
 
-        // Always return true — we never suppress log records
+        // Nothing else is ever suppressed
         return true;
     }
 }

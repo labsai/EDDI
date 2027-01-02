@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapExce
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBusyException;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.OutlinePart;
@@ -88,6 +89,8 @@ public class OutlineStage implements DocumentJobStage {
             outline = extractor.outline(pdf, ExtractionLimits.defaults(), context.reading());
         } catch (UnreadableDocumentException e) {
             throw new Refused(e.getMessage());
+        } catch (ExtractionBusyException e) {
+            throw new Postponed("other files are being read");
         }
         withinLimit(outline, context);
         if (!context.mayPublish()) {

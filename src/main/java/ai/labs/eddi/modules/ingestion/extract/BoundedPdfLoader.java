@@ -4,27 +4,49 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import org.apache.pdfbox.cos.COSArray;
+import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSDocument;
+import org.apache.pdfbox.cos.COSInputStream;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSObject;
 import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.cos.ICOSParser;
+import org.apache.pdfbox.filter.DecodeOptions;
+import org.apache.pdfbox.filter.FlateFilterDecoderStream;
 import org.apache.pdfbox.io.IOUtils;
+import org.apache.pdfbox.io.NonSeekableRandomAccessReadInputStream;
 import org.apache.pdfbox.io.RandomAccessRead;
 import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.io.RandomAccessReadView;
 import org.apache.pdfbox.io.RandomAccessStreamCache;
 import org.apache.pdfbox.io.RandomAccessStreamCache.StreamCacheCreateFunction;
+import org.apache.pdfbox.pdfparser.BruteForceParser;
+import org.apache.pdfbox.pdfparser.COSParser;
+import org.apache.pdfbox.pdfparser.PDFObjectStreamParser;
 import org.apache.pdfbox.pdfparser.PDFParser;
+import org.apache.pdfbox.pdfparser.PDFStreamParser;
 import org.apache.pdfbox.pdfparser.XrefTrailerResolver;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.font.PDCIDFont;
+import org.apache.pdfbox.pdmodel.font.PDCIDFontType0;
+import org.apache.pdfbox.pdmodel.font.PDFont;
+import org.apache.pdfbox.pdmodel.font.PDFontLike;
+import org.apache.pdfbox.pdmodel.font.PDType1CFont;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.lang.StackWalker.StackFrame;
+import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.AbstractMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -81,6 +103,15 @@ import java.util.Set;
  * that object streams list to its map; those have no marker, and the {@code /N}
  * total above bounds them. The two are not added together, so that map holds at
  * most about twice the cap.
+ *
+ * <p>
+ * The entries are only the index. What PDFBox builds of the objects themselves
+ * is charged to a {@link PdfStructure} as it is read, by a subclass or a
+ * wrapper at each place where PDFBox starts to parse: the file's body and
+ * trailers ({@link BoundedParser}), the lenient repair ({@link BoundedRepair}),
+ * object streams ({@link BoundedObjectStream}), and content streams and
+ * character maps ({@link CountedStream#createView}). Font programs are checked
+ * by {@link PdfFontGuard}.
  *
  * <p>
  * Every PDF EDDI reads from untrusted bytes is opened here, never with
@@ -169,7 +200,7 @@ public final class BoundedPdfLoader {
             if (lenient && countRepairMarkers(source) > maxXrefEntries) {
                 throw new XrefLimitExceeded();
             }
-            document = new BoundedParser(source, streamCache, maxXrefEntries, maxSections).parse(lenient);
+            document = parse(new BoundedParser(source, streamCache, maxXrefEntries, maxSections), lenient);
         } catch (XrefLimitExceeded e) {
             closeQuietly(source, e);
             throw tooManyObjects(maxXrefEntries, e);
@@ -192,16 +223,37 @@ public final class BoundedPdfLoader {
     }
 
     /**
-     * Refuses a document whose object streams passed the cap while it was read,
-     * even where PDFBox caught the refusal and carried on. Call it after reading a
-     * document this class loaded, before using what was read.
+     * Refuses a document that passed one of the caps, or its time, while it was
+     * read, even where PDFBox caught the refusal and carried on. Call it after
+     * reading a document this class loaded, before using what was read.
      *
      * @throws UnreadableDocumentException
      *             if the document was refused at any point
      */
     public static void requireWithinCap(PDDocument document) {
-        if (document.getDocument() instanceof BoundedDocument bounded && bounded.exceeded) {
-            throw tooManyObjects(bounded.maxEntries, null);
+        if (document.getDocument() instanceof BoundedDocument bounded) {
+            if (bounded.exceeded) {
+                throw tooManyObjects(bounded.maxEntries, null);
+            }
+            bounded.structure.checkWidths();
+            if (bounded.structure.exceeded()) {
+                throw PdfStructure.refusal();
+            }
+        }
+        PdfDecodeBudget.requireInTime();
+    }
+
+    private static PDDocument parse(BoundedParser parser, boolean lenient) throws IOException {
+        boolean parsed = false;
+        try {
+            PDDocument document = parser.parse(lenient);
+            parsed = true;
+            return document;
+        } finally {
+            if (!parsed) {
+                // Nobody gets a document to close.
+                parser.structure().close();
+            }
         }
     }
 
@@ -291,15 +343,221 @@ public final class BoundedPdfLoader {
      * whose document counts the objects its object streams declare.
      */
     private static final class BoundedParser extends PDFParser {
+        private final PdfStructure structure;
+        private final Map<Long, Map<COSObjectKey, COSBase>> objectStreams = new HashMap<>();
+        private int depth;
+
         BoundedParser(RandomAccessRead source, StreamCacheCreateFunction streamCache, long maxEntries,
                 long maxSections)
                 throws IOException {
             // No cache function here: the document PDFParser creates with it is
             // replaced at once, and a null function allocates no cache for it.
             super(source, "", null, null, null);
-            document = new BoundedDocument(new CapturingCache(streamCache), this, maxEntries);
+            var bounded = new BoundedDocument(new CapturingCache(streamCache), this, maxEntries);
+            document = bounded;
+            structure = bounded.structure;
             xrefTrailerResolver = new CountingResolver(maxEntries, maxSections);
+            if (REPAIR == null) {
+                throw new UnreadableDocumentException("PDF files cannot be read on this server right now.");
+            }
+            try {
+                REPAIR.set(this, new BoundedRepair(source, document));
+            } catch (IllegalAccessException e) {
+                throw new UnreadableDocumentException("PDF files cannot be read on this server right now.", e);
+            }
         }
+
+        /** Also once PDFBox let go of the document of a parse that failed. */
+        PdfStructure structure() {
+            return structure;
+        }
+
+        @Override
+        protected COSBase parseDirObject() throws IOException {
+            return counted(document, super.parseDirObject());
+        }
+
+        @Override
+        protected COSString parseCOSString() throws IOException {
+            long start = source.getPosition();
+            return counted(document, super.parseCOSString(), source.getPosition() - start);
+        }
+
+        @Override
+        protected COSName parseCOSName() throws IOException {
+            return counted(document, super.parseCOSName());
+        }
+
+        @Override
+        protected COSDictionary parseCOSDictionary(boolean direct) throws IOException {
+            return counted(document, super.parseCOSDictionary(direct));
+        }
+
+        @Override
+        protected COSObjectKey getObjectKey(long number, int generation) {
+            return counted(document, super.getObjectKey(number, generation));
+        }
+
+        /**
+         * Every object anyone follows a reference to comes through here, whether it
+         * stands in the file's body or in an object stream.
+         */
+        @Override
+        public COSBase dereferenceCOSObject(COSObject reference) throws IOException {
+            depth++;
+            try {
+                return super.dereferenceCOSObject(reference);
+            } finally {
+                if (--depth == 0) {
+                    structure().checkWidths();
+                }
+            }
+        }
+
+        /**
+         * As PDFBox's own, with a parser that counts: all objects of the stream are
+         * parsed at once, and the ones not asked for are kept until they are.
+         */
+        @Override
+        protected COSBase parseObjectStreamObject(long stream, COSObjectKey key) throws IOException {
+            Map<COSObjectKey, COSBase> parsed = objectStreams.computeIfAbsent(stream, number -> new HashMap<>());
+            COSBase object = parsed.remove(key);
+            if (object != null) {
+                return object;
+            }
+            if (document.getObjectFromPool(getObjectKey(stream, 0)).getObject() instanceof COSStream objects) {
+                try {
+                    Map<COSObjectKey, COSBase> all = new BoundedObjectStream(objects, document).parseAllObjects();
+                    object = all.remove(key);
+                    all.forEach(parsed::putIfAbsent);
+                } catch (IOException e) {
+                    if (!isLenient()) {
+                        throw e;
+                    }
+                    LOGGER.debugf("Object stream %d of a PDF could not be parsed: %s", stream, e.getMessage());
+                }
+            }
+            return object;
+        }
+    }
+
+    /**
+     * Where PDFBox keeps the parser it repairs a broken file with. It makes that
+     * one itself, so it is put there beforehand. Without it no PDF is read.
+     */
+    private static final Field REPAIR = repairField();
+
+    private static Field repairField() {
+        try {
+            Field field = COSParser.class.getDeclaredField("bruteForceParser");
+            field.setAccessible(true);
+            return field;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LOGGER.error("Could not bound PDFBox's repair of broken files; PDFs are refused rather than read unbounded", e);
+            return null;
+        }
+    }
+
+    /** PDFBox's repair of a broken file, counting what it parses. */
+    private static final class BoundedRepair extends BruteForceParser {
+        BoundedRepair(RandomAccessRead source, COSDocument document) throws IOException {
+            super(source, document);
+        }
+
+        @Override
+        protected COSBase parseDirObject() throws IOException {
+            return counted(document, super.parseDirObject());
+        }
+
+        @Override
+        protected COSString parseCOSString() throws IOException {
+            long start = source.getPosition();
+            return counted(document, super.parseCOSString(), source.getPosition() - start);
+        }
+
+        @Override
+        protected COSName parseCOSName() throws IOException {
+            return counted(document, super.parseCOSName());
+        }
+
+        @Override
+        protected COSDictionary parseCOSDictionary(boolean direct) throws IOException {
+            return counted(document, super.parseCOSDictionary(direct));
+        }
+
+        @Override
+        protected COSObjectKey getObjectKey(long number, int generation) {
+            return counted(document, super.getObjectKey(number, generation));
+        }
+    }
+
+    /** PDFBox's parser of an object stream, counting what it parses. */
+    private static final class BoundedObjectStream extends PDFObjectStreamParser {
+        BoundedObjectStream(COSStream stream, COSDocument document) throws IOException {
+            super(stream, document);
+        }
+
+        @Override
+        protected COSBase parseDirObject() throws IOException {
+            return counted(document, super.parseDirObject());
+        }
+
+        @Override
+        protected COSString parseCOSString() throws IOException {
+            long start = source.getPosition();
+            return counted(document, super.parseCOSString(), source.getPosition() - start);
+        }
+
+        @Override
+        protected COSName parseCOSName() throws IOException {
+            return counted(document, super.parseCOSName());
+        }
+
+        @Override
+        protected COSDictionary parseCOSDictionary(boolean direct) throws IOException {
+            return counted(document, super.parseCOSDictionary(direct));
+        }
+
+        @Override
+        protected COSObjectKey getObjectKey(long number, int generation) {
+            return counted(document, super.getObjectKey(number, generation));
+        }
+    }
+
+    private static COSBase counted(COSDocument document, COSBase value) {
+        // names are charged where they are read, keys and values alike
+        if (document instanceof BoundedDocument bounded && !(value instanceof COSName)) {
+            bounded.structure.value(value);
+        }
+        return value;
+    }
+
+    private static COSString counted(COSDocument document, COSString string, long read) {
+        if (document instanceof BoundedDocument bounded) {
+            bounded.structure.string(read);
+        }
+        return string;
+    }
+
+    private static COSName counted(COSDocument document, COSName name) {
+        if (document instanceof BoundedDocument bounded && name != null) {
+            bounded.structure.name(name);
+        }
+        return name;
+    }
+
+    private static COSDictionary counted(COSDocument document, COSDictionary dictionary) {
+        if (document instanceof BoundedDocument bounded) {
+            bounded.structure.dictionary(dictionary);
+        }
+        return dictionary;
+    }
+
+    private static COSObjectKey counted(COSDocument document, COSObjectKey key) {
+        if (document instanceof BoundedDocument bounded) {
+            bounded.structure.reference(key.getNumber());
+        }
+        return key;
     }
 
     /**
@@ -340,6 +598,7 @@ public final class BoundedPdfLoader {
         private final ICOSParser parser;
         private final long maxEntries;
         private final Set<Long> counted = new HashSet<>();
+        private final PdfStructure structure = PdfStructure.open();
         private long declared;
         private boolean exceeded;
 
@@ -362,6 +621,12 @@ public final class BoundedPdfLoader {
             dictionary.forEach(stream::setItem);
             stream.setKey(dictionary.getKey());
             return stream;
+        }
+
+        @Override
+        public void close() throws IOException {
+            structure.close();
+            super.close();
         }
 
         /**
@@ -399,8 +664,21 @@ public final class BoundedPdfLoader {
      * from its decoded view, so the stream is counted when that view is opened,
      * before anything is decoded. The refusal is unchecked and not an
      * {@link IOException}, which PDFBox logs and skips around object streams.
+     *
+     * <p>
+     * The view is also where PDFBox starts to parse a content stream, a character
+     * map or a font program, and it parses each with a class of its own that cannot
+     * be replaced. What the bytes are for is therefore decided by who asks for
+     * them, which the file has no say in, and never by what the stream's dictionary
+     * claims.
      */
     private static final class CountedStream extends COSStream {
+        /** What a byte of a Type 1 program becomes: its parser keeps every token. */
+        private static final int TYPE1_COST = 8;
+
+        /** Two bytes for each of 65,536 CIDs. */
+        private static final int MAX_GLYPH_MAP = 131_072;
+
         private final BoundedDocument document;
         private final long startPosition;
 
@@ -414,8 +692,113 @@ public final class BoundedPdfLoader {
         @Override
         public RandomAccessRead createView() throws IOException {
             document.charge(this, startPosition);
-            return super.createView();
+            return switch (reader()) {
+                case PAGE -> content(COSName.FLATE_DECODE.equals(super.getFilters())
+                        // as PDFBox reads a page with this one filter: never whole in memory
+                        ? new NonSeekableRandomAccessReadInputStream(new FlateFilterDecoderStream(createRawInputStream()))
+                        : super.createView());
+                case CONTENT -> content(super.createView());
+                case CHARACTER_MAP -> new PdfStructureReader(super.createView(), document.structure, true);
+                case COMPACT_FONT -> PdfFontGuard.checked(super.createView(), true, document.structure);
+                case FONT -> PdfFontGuard.checked(super.createView(), false, document.structure);
+                case OTHER -> super.createView();
+            };
         }
+
+        private RandomAccessRead content(RandomAccessRead view) {
+            return new PdfStructureReader(view, document.structure, false);
+        }
+
+        /**
+         * PDFBox reads a page whose only filter is Flate past {@link #createView},
+         * unless the filter is given as a list, which means the same.
+         */
+        @Override
+        public COSBase getFilters() {
+            COSBase filters = super.getFilters();
+            if (COSName.FLATE_DECODE.equals(filters) && reader() == Reader.PAGE) {
+                var list = new COSArray();
+                list.add(filters);
+                return list;
+            }
+            return filters;
+        }
+
+        @Override
+        public COSInputStream createInputStream(DecodeOptions options) throws IOException {
+            if (askedBy(PDType1Font.class)) {
+                try (COSInputStream program = super.createInputStream(options)) {
+                    byte[] bytes = program.readAllBytes();
+                    document.structure.page((long) bytes.length * TYPE1_COST);
+                    PdfFontGuard.requireSaneType1(bytes, getInt(COSName.LENGTH1));
+                }
+            } else if (askedBy(PDCIDFont.class)) {
+                // the map from CIDs to glyphs, read into numbers for each font
+                long before = PdfDecodeBudget.remaining();
+                COSInputStream map = super.createInputStream(options);
+                long bytes = Math.max(before - PdfDecodeBudget.remaining(), getLength());
+                if (bytes > 2L * MAX_GLYPH_MAP) {
+                    map.close();
+                    throw new IOException("The font's map of glyphs has more entries than there are glyphs");
+                }
+                document.structure.page(3 * bytes);
+                return map;
+            }
+            return super.createInputStream(options);
+        }
+    }
+
+    /** What PDFBox wants a stream's decoded bytes for. */
+    private enum Reader {
+        /** The whole content of a page that has one stream. */
+        PAGE,
+        /** Content of any other kind, or part of a page's. */
+        CONTENT, CHARACTER_MAP,
+        /** A font program in the compact format, or in OpenType around one. */
+        COMPACT_FONT,
+        /** Any other font program. */
+        FONT, OTHER
+    }
+
+    /** Frames looked at: a page with a list of streams asks through a stream's. */
+    private static final int FRAMES = 40;
+
+    private static final StackWalker CALLERS = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+
+    /** Who asks for the decoded bytes, by the nearest caller that says it. */
+    private static Reader reader() {
+        return CALLERS.walk(frames -> {
+            boolean page = false;
+            for (StackFrame frame : (Iterable<StackFrame>) frames.limit(FRAMES)::iterator) {
+                Class<?> caller = frame.getDeclaringClass();
+                if (PDFStreamParser.class == caller) {
+                    return page ? Reader.PAGE : Reader.CONTENT;
+                }
+                if (PDFObjectStreamParser.class.isAssignableFrom(caller)) {
+                    return Reader.OTHER;
+                }
+                if (PDFont.class == caller) {
+                    return Reader.CHARACTER_MAP;
+                }
+                if (PDType1CFont.class == caller || PDCIDFontType0.class == caller) {
+                    return Reader.COMPACT_FONT;
+                }
+                if (PDFontLike.class.isAssignableFrom(caller)) {
+                    return Reader.FONT;
+                }
+                if (PDPage.class == caller) {
+                    page = !frame.getMethodName().startsWith("lambda");
+                    if (!page) {
+                        return Reader.CONTENT;
+                    }
+                }
+            }
+            return Reader.OTHER;
+        });
+    }
+
+    private static boolean askedBy(Class<?> reader) {
+        return CALLERS.walk(frames -> frames.limit(8).anyMatch(frame -> frame.getDeclaringClass() == reader));
     }
 
     /**

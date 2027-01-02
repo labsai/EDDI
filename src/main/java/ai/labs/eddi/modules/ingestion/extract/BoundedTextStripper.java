@@ -10,8 +10,11 @@ import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
+import org.apache.pdfbox.pdmodel.graphics.form.PDTransparencyGroup;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 
@@ -19,6 +22,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.StringWriter;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -75,6 +79,11 @@ import java.util.TreeMap;
  */
 public final class BoundedTextStripper extends PDFTextStripper {
 
+    /** How deep {@code q} may nest. */
+    private static final int MAX_SAVE_DEPTH = PdfImageCollector.MAX_SAVE_DEPTH;
+
+    private int ignoredSaves;
+
     /** How many content-stream operators run between deadline checks. */
     static final int OPERATORS_PER_DEADLINE_CHECK = 256;
 
@@ -125,6 +134,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
     private final boolean unreadableOnRefusal;
     private long operators;
     private String tripped;
+    /** In characters as they are written, see {@link #written}. */
     private long glyphsLeft;
     private boolean pageWasCut;
     /** Marked-content sequences begun and not yet ended on the current page. */
@@ -338,6 +348,8 @@ public final class BoundedTextStripper extends PDFTextStripper {
         if (glyphsLeft < 0) {
             return;
         }
+        PdfResourceUse.pageStarts(page, false);
+        ignoredSaves = 0;
         chargePageContents(page);
         try {
             super.processPage(page);
@@ -361,6 +373,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
 
     @Override
     public void beginMarkedContentSequence(COSName tag, COSDictionary properties) {
+        spendReplacement(properties);
         markedContentDepth++;
         super.beginMarkedContentSequence(tag, properties);
     }
@@ -407,11 +420,53 @@ public final class BoundedTextStripper extends PDFTextStripper {
 
     @Override
     protected void processTextPosition(TextPosition text) {
-        if (--glyphsLeft < 0) {
-            throw new GlyphsExhausted();
-        }
+        spend(written(text.getUnicode()));
         super.processTextPosition(text);
     }
+
+    private void spend(long characters) {
+        glyphsLeft -= characters;
+        if (glyphsLeft < 0) {
+            throw new GlyphsExhausted();
+        }
+    }
+
+    /**
+     * The characters a glyph is written as, at least one: a code may stand for
+     * hundreds, and PDFBox writes the presentation forms of Arabic out as the
+     * letters they are made of, U+FDFA as eighteen.
+     */
+    static long written(String text) {
+        if (text == null || text.length() <= 1 && (text.isEmpty() || text.charAt(0) < FIRST_FORM)) {
+            return 1;
+        }
+        long characters = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean form = c >= FIRST_FORM && c <= '\uFDFF' || c >= '\uFE70' && c <= '\uFEFF';
+            characters += form ? Math.max(1, Normalizer.normalize(String.valueOf(c), Normalizer.Form.NFKC).length()) : 1;
+        }
+        return characters;
+    }
+
+    private static final char FIRST_FORM = '\uFB00';
+
+    /** What an {@code /ActualText} may say before it counts besides its glyphs. */
+    private static final int FREE_REPLACEMENT = 32;
+
+    /**
+     * A marked-content sequence may say what its glyphs read as, in a string that
+     * any number of them can share. PDFBox turns it into text for each.
+     */
+    private void spendReplacement(COSDictionary properties) {
+        if (properties != null && properties.getDictionaryObject(COSName.ACTUAL_TEXT) instanceof COSString replacement) {
+            int bytes = replacement.getBytes().length;
+            long characters = bytes <= PdfStrings.MAX_BYTES ? written(replacement.getString()) : bytes * LONGEST_FORM;
+            spend(Math.max(0, characters - FREE_REPLACEMENT));
+        }
+    }
+
+    private static final long LONGEST_FORM = 18;
 
     @Override
     protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
@@ -429,7 +484,45 @@ public final class BoundedTextStripper extends PDFTextStripper {
         if (tripped != null) {
             throw refusal();
         }
-        super.processOperator(operator, operands);
+        // Every saved state is a copy of the current one, and "q " is two bytes.
+        if ("q".equals(operator.getName()) && getGraphicsStackSize() >= MAX_SAVE_DEPTH) {
+            ignoredSaves++;
+            return;
+        }
+        if ("Q".equals(operator.getName()) && ignoredSaves > 0) {
+            ignoredSaves--;
+            return;
+        }
+        long held = PdfStructure.operatorStarts();
+        try {
+            PdfResourceUse.use(getResources(), operator, operands, false);
+            super.processOperator(operator, operands);
+        } finally {
+            PdfStructure.operatorEnds(held);
+        }
+    }
+
+    /** A form has saved states of its own: a page's ignored ones do not count. */
+    @Override
+    public void showForm(PDFormXObject form) throws IOException {
+        int outer = ignoredSaves;
+        ignoredSaves = 0;
+        try {
+            super.showForm(form);
+        } finally {
+            ignoredSaves = outer;
+        }
+    }
+
+    @Override
+    public void showTransparencyGroup(PDTransparencyGroup group) throws IOException {
+        int outer = ignoredSaves;
+        ignoredSaves = 0;
+        try {
+            super.showTransparencyGroup(group);
+        } finally {
+            ignoredSaves = outer;
+        }
     }
 
     /**

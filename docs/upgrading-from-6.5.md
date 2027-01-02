@@ -949,6 +949,29 @@ value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.c
 `max-entry-chars` or `max-total-chars` if you need it. See
 [Size limits](passing-context-information.md#size-limits).
 
+### Knowledge bases refuse some images and Office files they used to take
+
+- **Images.** A TIFF compressed with JPEG, one with more than 16 samples a pixel or 17 to 31 bits a sample,
+  one that does not state how long its strips are,
+  a BMP that wraps a JPEG or PNG, and a JPEG stored in more than 100 passes are refused, at upload and by a run. A
+  run that finds such a file retires what was indexed from it, as for any file it cannot read. Convert it to PNG or JPEG.
+- **Word and PowerPoint files** keep to the time limit Excel files already had: 60 seconds in a run. Any Office file
+  that would take far more memory than its size explains is refused as well.
+- **HTML files and crawled pages** of hundreds of thousands of elements, whose tree would take more than 128 MB, are
+  refused or skipped. A page that is one dense table was read at 9.0 MB and refused at 9.2 MB; ordinary articles
+  are read at 20 MB.
+- **PDFs** whose objects would take more than 256 MB of memory (an eighth of the heap, where that is less) are refused, in
+  knowledge bases and in chat. A tagged report of 5,000 pages takes about 175 MB and needs a heap of 1.5 GB. Split a
+  larger one, or save a copy without its structure tags.
+- **Rendered pages** (`documents.images.pageRender`, `documents.tables.image`) leave some things out: the values of form
+  fields, highlights and notes for which the file stores no picture, shadings made of triangles or patches, and clipping by
+  text. A page with very large colour tables, as in some packaging and prepress files, is not rendered. Its text is still read.
+- **Word files with damaged styles** are refused where `visibleTextOnly` is on, as it cannot be told which text they
+  hide. Open the file in Word and save it again. With `visibleTextOnly` off they are read as before.
+- **Uploads can answer `429`** with `Retry-After` when the node is busy checking others; a client that sends many files
+  in parallel should send them again.
+- **Nothing to configure.** See [Security → Office File, HTML and Image Bounds](security.md#office-file-html-and-image-bounds).
+
 ### Saving the model price catalog needs every field
 
 *Affects scripts that call `PUT /administration/model-prices`.* A request with a field missing is refused with `400`.

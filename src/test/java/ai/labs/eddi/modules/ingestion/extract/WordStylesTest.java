@@ -44,7 +44,8 @@ class WordStylesTest {
             }
             xml.append("</w:rPr></w:style>");
         }
-        return WordStyles.read(xml.append("</w:styles>").toString().getBytes(StandardCharsets.UTF_8));
+        return WordStyles.read(xml.append("</w:styles>").toString().getBytes(StandardCharsets.UTF_8),
+                ExtractionBudget.after(Duration.ofMinutes(1), "file"));
     }
 
     @Test

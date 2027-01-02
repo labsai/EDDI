@@ -70,11 +70,13 @@ final class PdfPageDamage {
         }
         boolean endsInOperand = false;
         try {
+            PdfStructure.pageStarts();
             var parser = new PDFStreamParser(page);
             try {
                 int tokens = 0;
                 for (Object token = parser.parseNextToken(); token != null; token = parser.parseNextToken()) {
                     if (token instanceof Operator operator) {
+                        PdfStructure.operatorEnds(PdfStructure.operatorStarts());
                         if (PAINTS.contains(operator.getName())) {
                             return false;
                         }

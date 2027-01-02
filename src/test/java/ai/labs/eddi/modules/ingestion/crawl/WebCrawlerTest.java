@@ -81,6 +81,22 @@ class WebCrawlerTest {
         }
 
         @Test
+        @DisplayName("a page whose tree would take too much memory is left alone, and the crawl goes on")
+        void pageTooLargeInMemory() {
+            FakeSite site = new FakeSite()
+                    .page(SITE + "/", linkTo(SITE + "/bomb", SITE + "/b"))
+                    .page(SITE + "/bomb", "<p>x".repeat(5_000_000))
+                    .page(SITE + "/b", "<html><body>B</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            new WebCrawler(site).crawl(request(SITE + "/"), sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/b"));
+            assertFalse(sink.documentIds().contains(SITE + "/bomb"));
+            assertEquals(1, sink.errors().size());
+        }
+
+        @Test
         @DisplayName("does not follow links past maxDepth")
         void respectsMaxDepth() {
             FakeSite site = new FakeSite()
