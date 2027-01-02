@@ -139,6 +139,7 @@ class RestConversationRatingTest {
         config.setComment(comment);
         config.setReasonTags(List.of("Helpful", "Too slow"));
         when(policy.ratingConfigOf(AGENT, 2)).thenReturn(Optional.of(config));
+        when(policy.requireRatingConfig(any(), any())).thenAnswer(inv -> policy.ratingConfigOf(inv.getArgument(0), inv.getArgument(1)));
 
         when(store.upsert(any())).thenAnswer(call -> {
             ConversationRating r = call.getArgument(0);

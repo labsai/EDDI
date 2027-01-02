@@ -109,10 +109,16 @@ Citations are not part of it (see below).
 
 - **Erasure.** A reply's row, or a rating from a click, could be written just after the user's data was erased. Both
   writes now go through `ErasureGuard` (`TeamsFeedbackErasureWriter`, an `AsyncErasureWriter`): refused after an erasure,
-  taken back when one began meanwhile, waited for by the drain barrier, and verified by the `teamsReplies` step.
+  taken back when one began meanwhile, and waited for by the drain barrier. The `teamsReplies` step verifies the reply
+  rows and every removal still owed; the ratings' own participant deletes the ratings.
 - **A click is stored before it is answered** (`TeamsActivityHandler.handleNow`), and a redelivered one is
   de-duplicated like a message. Before, `200 {}` went out first, so a failed write was lost silently and two quick
   clicks could be stored in the wrong order.
+- **An outage is an error, not a refusal.** A conversation, agent, tombstone or connection that could not be read while
+  a click was handled counted as "not the owner", "ratings off" or "erased", and Teams was told the click had been
+  taken. It is answered with an error now, so the user can click again. A rating over REST gets 500 instead of 409
+  `RATING_DISABLED` in that case (`ConversationRatingPolicy.requireRatingConfig`).
+- A refused click no longer risks deleting the user's earlier rating.
 - **EDDI's own notices** ("produced no text", "was not stored") no longer carry the AI label or buttons.
 - A reply's row outlives the rating window by 30 days, because the window moves with the conversation's last activity.
 - The turn is matched on every key its snapshot shows, not only on the keys both have. Storing the row is tried three times.

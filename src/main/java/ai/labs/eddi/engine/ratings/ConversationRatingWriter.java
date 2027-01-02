@@ -126,7 +126,7 @@ public class ConversationRatingWriter {
 
         // Whether that version takes this rating, and whether it is too late.
         boolean conversationRating = stepIndex == ConversationRating.CONVERSATION_STEP_INDEX;
-        RatingConfig config = ratingPolicy.ratingConfigOf(agentId, agentVersion)
+        RatingConfig config = ratingPolicy.requireRatingConfig(agentId, agentVersion)
                 .orElseThrow(() -> RatingErrors.conflict(RatingErrors.RATING_DISABLED, "Ratings are not enabled for this agent"));
         if (conversationRating ? !config.isConversationRatingEnabled() : !config.isMessageRatingEnabled()) {
             throw RatingErrors.conflict(RatingErrors.RATING_DISABLED,
@@ -161,12 +161,17 @@ public class ConversationRatingWriter {
     /**
      * The owner a live conversation's descriptor records; empty when the
      * conversation is gone or names nobody.
+     *
+     * @throws InternalServerErrorException
+     *             when the descriptor could not be read
      */
     public Optional<String> ownerOf(String conversationId) {
         try {
             ConversationDescriptor descriptor = liveDescriptor(conversationId);
             String owner = descriptor.getUserId();
             return owner == null || owner.isBlank() ? Optional.empty() : Optional.of(owner);
+        } catch (InternalServerErrorException e) {
+            throw e;
         } catch (WebApplicationException e) {
             return Optional.empty();
         }
@@ -180,13 +185,30 @@ public class ConversationRatingWriter {
      */
     public Optional<RatingConfig> ratingConfigOf(String conversationId) {
         try {
+            return requireRatingConfigOf(conversationId);
+        } catch (InternalServerErrorException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * {@link #ratingConfigOf(String)}, but a store that could not be read is
+     * reported rather than taken for "no ratings".
+     *
+     * @throws InternalServerErrorException
+     *             when the conversation or its agent could not be read
+     */
+    public Optional<RatingConfig> requireRatingConfigOf(String conversationId) {
+        try {
             ConversationDescriptor descriptor = liveDescriptor(conversationId);
             ConversationMemorySnapshot snapshot = loadSnapshot(conversationId);
             String agentId = snapshot != null && snapshot.getAgentId() != null ? snapshot.getAgentId() : agentIdOf(descriptor);
             Integer agentVersion = snapshot != null && snapshot.getAgentVersion() != null
                     ? snapshot.getAgentVersion()
                     : agentVersionOf(descriptor);
-            return ratingPolicy.ratingConfigOf(agentId, agentVersion);
+            return ratingPolicy.requireRatingConfig(agentId, agentVersion);
+        } catch (InternalServerErrorException e) {
+            throw e;
         } catch (WebApplicationException e) {
             return Optional.empty();
         }

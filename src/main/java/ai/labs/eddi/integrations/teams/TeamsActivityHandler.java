@@ -279,6 +279,10 @@ public class TeamsActivityHandler {
                     + "was being rotated) — "
                     + "ignoring this activity; the proof is retried within minutes", sanitize(integration.getName()));
             metrics.activity(TeamsMetrics.IDENTITY_UNVERIFIED);
+            if ("invoke".equals(activity.type())) {
+                // The sender waits for the result of a click: an error lets them try again.
+                throw new IllegalStateException("The integration's connection could not be proven right now");
+            }
             return;
         }
         if (identity != ChannelConnectionCredentials.IdentityCheck.HELD) {

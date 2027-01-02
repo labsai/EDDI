@@ -487,6 +487,11 @@ class TeamsActivityHandlerTest {
         verify(threads, never()).open(anyString(), anyString(), anyString());
         assertEquals(1.0, registry.counter("eddi_teams_activities_total", "outcome", TeamsMetrics.IDENTITY_UNVERIFIED).count());
         assertEquals(0.0, registry.counter("eddi_teams_activities_total", "outcome", TeamsMetrics.IDENTITY_MISMATCH).count());
+
+        // A click's sender waits for the result, so they are told.
+        var click = (ObjectNode) message("a:personal-1", "personal", TENANT, "");
+        click.put("type", "invoke").put("name", TeamsFeedback.INVOKE_NAME);
+        assertThrows(IllegalStateException.class, () -> handler.handleNow(APP, click));
     }
 
     @Test

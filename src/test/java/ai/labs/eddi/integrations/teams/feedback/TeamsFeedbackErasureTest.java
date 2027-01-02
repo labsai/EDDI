@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureMetrics;
 import ai.labs.eddi.engine.gdpr.erasure.InMemoryErasureTombstoneStore;
 import ai.labs.eddi.engine.ratings.IConversationRatingStore;
+import jakarta.ws.rs.ClientErrorException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -92,6 +93,30 @@ class TeamsFeedbackErasureTest {
         reset(ratings);
         assertEquals(2, maintenance.erase(USER));
         verify(ratings, times(1)).delete("conv-1", 2);
+    }
+
+    @Test
+    @DisplayName("a refused rating leaves an older one alone, even when the tombstones cannot be read afterwards")
+    void refusalTakesNothingBack() {
+        assertThrows(ClientErrorException.class, () -> writer.guarded(guard, USER, "conv-1", Instant.now(), "rating:conv-1|2", () -> {
+            tombstones.failReads = true;
+            throw new ClientErrorException(409);
+        }));
+        verifyNoInteractions(ratings);
+    }
+
+    @Test
+    @DisplayName("tombstones that cannot be read after the write are an error; a later write clears the removal that left")
+    void unreadableAfterTheWrite() {
+        doThrow(new IllegalStateException("down")).when(ratings).delete("conv-1", 2);
+        assertThrows(IllegalStateException.class,
+                () -> writer.guarded(guard, USER, "conv-1", Instant.now(), "rating:conv-1|2", () -> tombstones.failReads = true));
+        assertEquals(1, tombstones.pendingCount());
+
+        tombstones.failReads = false;
+        assertTrue(writer.guarded(guard, USER, "conv-1", Instant.now(), "rating:conv-1|2", () -> {
+        }));
+        assertEquals(0, tombstones.pendingCount());
     }
 
     @Test

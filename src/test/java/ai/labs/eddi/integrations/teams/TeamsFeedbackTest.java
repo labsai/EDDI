@@ -81,6 +81,7 @@ class TeamsFeedbackTest {
 
     private IConversationMemoryStore memoryStore;
     private IConversationRatingStore ratingStore;
+    private IConversationDescriptorStore descriptorStore;
     private ConversationRatingPolicy policy;
     private final Map<String, TeamsReply> rows = new HashMap<>();
     private ITeamsReplyStore replies;
@@ -99,7 +100,7 @@ class TeamsFeedbackTest {
         memoryStore = mock(IConversationMemoryStore.class);
         ratingStore = mock(IConversationRatingStore.class);
         policy = mock(ConversationRatingPolicy.class);
-        IConversationDescriptorStore descriptorStore = mock(IConversationDescriptorStore.class);
+        descriptorStore = mock(IConversationDescriptorStore.class);
 
         descriptor = new ConversationDescriptor();
         descriptor.setUserId(OWNER);
@@ -126,6 +127,7 @@ class TeamsFeedbackTest {
         config.setMessageRating(messages);
         config.setRatingWindowHours(24);
         when(policy.ratingConfigOf(AGENT, 2)).thenReturn(Optional.of(config));
+        when(policy.requireRatingConfig(any(), any())).thenAnswer(inv -> policy.ratingConfigOf(inv.getArgument(0), inv.getArgument(1)));
         when(ratingStore.upsert(any())).thenAnswer(inv -> inv.getArgument(0));
 
         replies = mock(ITeamsReplyStore.class);
@@ -420,6 +422,28 @@ class TeamsFeedbackTest {
         var click = click(USER, "like", null);
         assertThrows(InternalServerErrorException.class, () -> feedback.handleFeedback(APP, TENANT, click));
         assertEquals(0, count(TeamsMetrics.FEEDBACK_REFUSED));
+    }
+
+    @Test
+    @DisplayName("an unreadable descriptor, agent or tombstone is an error, not a refusal")
+    void outagesAreErrors() throws Exception {
+        rememberLatestReply();
+        var click = click(USER, "like", "{\"feedbackText\":\"good\"}");
+
+        doThrow(new InternalServerErrorException("down")).when(policy).requireRatingConfig(any(), any());
+        assertThrows(InternalServerErrorException.class, () -> feedback.handleFeedback(APP, TENANT, click));
+        doAnswer(inv -> Optional.of(config)).when(policy).requireRatingConfig(any(), any());
+
+        tombstones.failReads = true;
+        assertThrows(IllegalStateException.class, () -> feedback.handleFeedback(APP, TENANT, click));
+        tombstones.failReads = false;
+
+        when(descriptorStore.readDescriptor(CONVERSATION, 0)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        assertThrows(InternalServerErrorException.class, () -> feedback.handleFeedback(APP, TENANT, click));
+
+        verify(ratingStore, never()).upsert(any());
+        assertEquals(0, count(TeamsMetrics.FEEDBACK_REFUSED));
+        assertEquals(0, count(TeamsMetrics.FEEDBACK_NOT_OWNER));
     }
 
     @Test

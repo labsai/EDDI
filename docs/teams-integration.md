@@ -201,7 +201,8 @@ replaces the first rating.
   store nothing. A step is a position in the conversation, as in every rating: if a reply is undone
   in another client and a new turn takes its place, a later click on the old Teams message rates the new reply.
 - **A click is answered once its rating is stored.** When EDDI cannot take or store it, Teams tells the user, who can
-  click again. A click that is refused (not the owner, window closed, ratings off) is acknowledged all the same; that
+  click again (if EDDI answers later than Teams waits, Teams shows an error for a rating that was stored; clicking again
+  does no harm). A click that is refused (not the owner, window closed, ratings off) is acknowledged all the same; that
   shows only in the metrics and the log.
 
 Citations (Teams' numbered sources under an answer) are not sent yet: the knowledge-base sources of an answer are not

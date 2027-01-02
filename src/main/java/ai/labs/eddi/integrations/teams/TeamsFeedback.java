@@ -163,7 +163,7 @@ public class TeamsFeedback {
             ConversationOutput last = stored == null || stored.isEmpty() ? null : stored.getLast();
             return sameTurn(snapshot.getConversationOutputs().getLast(), last) ? tail.outputCount() - 1 : -1;
         } catch (Exception e) {
-            LOGGER.warnf("[TEAMS] Could not read conversation %s for feedback buttons: %s", sanitize(eddiConversationId), e.getMessage());
+            LOGGER.warnf("[TEAMS] Could not read conversation %s for feedback buttons: %s", sanitize(eddiConversationId), sanitize(e.getMessage()));
             return -1;
         }
     }
@@ -214,7 +214,7 @@ public class TeamsFeedback {
             }
         } catch (RuntimeException e) {
             LOGGER.warnf("[TEAMS] Could not remember reply %s for feedback; clicks on its buttons will store nothing: %s", sanitize(messageId),
-                    e.getMessage());
+                    sanitize(e.getMessage()));
         }
     }
 
@@ -303,7 +303,7 @@ public class TeamsFeedback {
         if (comment == null) {
             return null;
         }
-        Optional<RatingConfig> config = ratings.ratingConfigOf(eddiConversationId);
+        Optional<RatingConfig> config = ratings.requireRatingConfigOf(eddiConversationId);
         if (config.isEmpty() || !config.get().isCommentEnabled()) {
             return null;
         }

@@ -210,7 +210,7 @@ public class RestTeamsWebhook {
                 // Busy: counted as such; one WARN per request would flood the log under load.
                 LOGGER.debugf("Teams activity %s refused: %s", sanitize(activityId), e.getMessage());
             } else {
-                LOGGER.warnf("Teams activity %s could not be handed on: %s", sanitize(activityId), e.getMessage());
+                LOGGER.warnf(e, "Teams activity %s could not be handled", sanitize(activityId));
             }
             return Response.status(503).build();
         }

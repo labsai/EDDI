@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.teams.feedback;
 
+import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.gdpr.erasure.AsyncErasureWriter;
 import ai.labs.eddi.engine.gdpr.erasure.DrainBarrier;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
@@ -11,6 +12,7 @@ import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.Admission;
 import ai.labs.eddi.engine.ratings.IConversationRatingStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.WebApplicationException;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -67,28 +69,52 @@ public class TeamsFeedbackErasureWriter implements AsyncErasureWriter {
     /**
      * Runs {@code write} unless the user or the conversation was erased, and takes
      * the row back when an erasure began meanwhile. A write that throws is checked
-     * too: it may have reached the store.
+     * too: it may have reached the store. A write that <em>refuses</em> (a
+     * {@link WebApplicationException} or {@link ProcessingRestrictedException}, as
+     * the rating writer throws before it stores) is not: the row there, if any, is
+     * an older one.
      *
      * @param capturedAt
      *            when the content arose, not when it is written
-     * @return whether the row was written and may stay
+     * @return whether the row was written and may stay; {@code false} only when the
+     *         user or the conversation was erased
+     * @throws IllegalStateException
+     *             when the tombstones could not be read, so nothing was kept: the
+     *             write may be tried again
      */
     public boolean guarded(ErasureGuard guard, String userId, String eddiConversationId, Instant capturedAt, String rowId, Runnable write) {
         boolean[] kept = new boolean[1];
         barrier.execute(Runnable::run, () -> {
             Admission admission = guard.beforeWrite(userId, eddiConversationId, capturedAt);
             if (!admission.allowed()) {
+                requireErased(admission);
                 return;
             }
-            boolean withheld;
             try {
                 write.run();
-            } finally {
-                withheld = guard.afterWrite(NAME, rowId, admission, () -> removeRow(rowId));
+            } catch (WebApplicationException | ProcessingRestrictedException refused) {
+                throw refused;
+            } catch (RuntimeException e) {
+                guard.afterWrite(NAME, rowId, admission, () -> removeRow(rowId));
+                throw e;
             }
-            kept[0] = !withheld;
+            if (guard.afterWrite(NAME, rowId, admission, () -> removeRow(rowId))) {
+                requireErased(guard.beforeWrite(userId, eddiConversationId, capturedAt));
+                return;
+            }
+            // An earlier attempt whose check failed may have left a removal of this row
+            // behind; its retry would delete what was just stored.
+            guard.cancelPendingRemoval(NAME, rowId);
+            kept[0] = true;
         });
         return kept[0];
+    }
+
+    /** Nothing was kept: fine after an erasure, an error when that is not known. */
+    private static void requireErased(Admission admission) {
+        if (admission.allowed() || admission.checkFailed()) {
+            throw new IllegalStateException("Could not check whether the user or conversation was erased; nothing was stored");
+        }
     }
 
     @Override
