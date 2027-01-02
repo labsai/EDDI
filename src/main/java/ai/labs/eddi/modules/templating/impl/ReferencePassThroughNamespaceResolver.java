@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.templating.impl;
 
+import ai.labs.eddi.modules.templating.impl.RuntimeTemplateEngineFactory.TemplateLimitExceededException;
 import com.fasterxml.jackson.annotation.JsonValue;
 import io.quarkus.qute.EvalContext;
 import io.quarkus.qute.NamespaceResolver;
@@ -82,6 +83,9 @@ public abstract class ReferencePassThroughNamespaceResolver implements Namespace
      * part of the name.
      */
     static final class DottedNames implements ValueResolver {
+        /** Tenant and name are at most 128 characters each in the vault. */
+        static final int MAX_LENGTH = 512;
+
         @Override
         public int getPriority() {
             return Integer.MAX_VALUE;
@@ -95,7 +99,14 @@ public abstract class ReferencePassThroughNamespaceResolver implements Namespace
 
         @Override
         public CompletionStage<Object> resolve(EvalContext context) {
-            return CompletableFuture.completedFuture(new Reference(((Reference) context.getBase()).body() + "." + context.getName()));
+            String body = ((Reference) context.getBase()).body() + "." + context.getName();
+            if (body.length() > MAX_LENGTH) {
+                // Each segment copies the name so far, so an unbounded one costs the square
+                // of its length.
+                return CompletableFuture.failedFuture(new TemplateLimitExceededException(
+                        "A reference in a template is longer than " + MAX_LENGTH + " characters, which no vault key, variable or connection is."));
+            }
+            return CompletableFuture.completedFuture(new Reference(body));
         }
     }
 }

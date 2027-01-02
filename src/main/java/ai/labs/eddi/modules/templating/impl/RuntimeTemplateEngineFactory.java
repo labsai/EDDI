@@ -237,7 +237,7 @@ public final class RuntimeTemplateEngineFactory {
         builder.addNamespaceResolver(BoundedResolvers.bound(new BoundedFormat.Namespace(maxChars), maxChars));
         // str:concat / str:join: measured before the generated resolver builds them.
         builder.addNamespaceResolver(new BoundedFormat.ConcatenationPrecheck(maxChars));
-        builder.addValueResolver(new ReferencePassThroughNamespaceResolver.DottedNames());
+        builder.addValueResolver(BoundedResolvers.bound(new ReferencePassThroughNamespaceResolver.DottedNames(), maxChars));
         for (ValueResolver resolver : source.getValueResolvers()) {
             if (resolver instanceof ReflectionValueResolver) {
                 continue;

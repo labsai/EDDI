@@ -18,6 +18,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Configuration references resolved after templating — vault, legacy vault,
@@ -64,6 +65,13 @@ class ConfigReferenceNamespaceResolversTest {
     @DisplayName("a dotted name survives templating verbatim, whatever its segments are called")
     void dottedNamesPassThrough(String template) throws Exception {
         assertEquals(template, engine.processTemplate(template, Map.of("vault", Map.of("a", Map.of("b", "leaked")))));
+    }
+
+    @Test
+    @DisplayName("a name longer than any key is not assembled segment by segment without end")
+    void dottedNameIsBounded() {
+        String template = "${vault:" + "a.".repeat(2_000) + "a}";
+        assertThrows(ITemplatingEngine.TemplateEngineException.class, () -> engine.processTemplate(template, Map.of()));
     }
 
     @Test
