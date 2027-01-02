@@ -10,9 +10,12 @@ import ai.labs.eddi.modules.ingestion.extract.ExtractionBusyException;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import ai.labs.eddi.modules.ingestion.extract.PdfDecodeBudget;
 import ai.labs.eddi.modules.ingestion.extract.PdfStreamBudget;
+import ai.labs.eddi.modules.ingestion.extract.PdfStrings;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.io.RandomAccessStreamCache.StreamCacheCreateFunction;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -442,32 +445,53 @@ public class AttachmentTextExtractor {
      * {@link #extractPdfInfo(byte[])} for a read that must end by {@code until}.
      */
     public PdfInfo extractPdfInfo(byte[] pdfBytes, Instant until) throws AttachmentExtractionException {
-        return extractPdfInfo(pdfBytes, until, ExtractionPool.currentUser());
+        return withDecodeBudget(pdfBytes, "Failed to read PDF information", until,
+                () -> readPdfInfo(pdfBytes, atMost(EXTRACTION_DEADLINE, until)));
     }
 
     /**
-     * {@link #extractPdfInfo(byte[], Instant)} outside a turn, whose user the log
-     * context does not name.
+     * The pages of a PDF by its page list, and nothing else of it: every upload in
+     * a chat asks for it, whatever its agent does with the file.
+     *
+     * @param until
+     *            when the read must end; null for its own limits only
+     * @param user
+     *            whose file it is, see {@link ExtractionPool#runFor}
      */
-    public PdfInfo extractPdfInfo(byte[] pdfBytes, Instant until, String user) throws AttachmentExtractionException {
-        return withDecodeBudget(pdfBytes, "Failed to read PDF information", until, user,
-                () -> readPdfInfo(pdfBytes, atMost(EXTRACTION_DEADLINE, until)));
+    public int countPages(byte[] pdfBytes, Instant until, String user) throws AttachmentExtractionException {
+        return withDecodeBudget(pdfBytes, "Failed to count the pages of the PDF", until, user, () -> {
+            try (PDDocument document = loadPdf(pdfBytes)) {
+                return countPages(document, atMost(EXTRACTION_DEADLINE, until));
+            }
+        });
+    }
+
+    /** {@link #countPages(byte[], Instant, String)} for the user of this turn. */
+    public int countPages(byte[] pdfBytes, Instant until) throws AttachmentExtractionException {
+        return countPages(pdfBytes, until, ExtractionPool.currentUser());
+    }
+
+    private static int countPages(PDDocument document, Duration deadline) {
+        BoundedPdfLoader.requireReadablePageTree(document, Instant.now().plus(deadline));
+        int pages = document.getNumberOfPages();
+        BoundedPdfLoader.requireWithinCap(document);
+        return pages;
     }
 
     private static PdfInfo readPdfInfo(byte[] pdfBytes, Duration deadline) throws IOException {
         try (PDDocument document = loadPdf(pdfBytes)) {
-            var info = document.getDocumentInformation();
-            String title = info != null ? info.getTitle() : null;
-            String author = info != null ? info.getAuthor() : null;
-            String subject = info != null ? info.getSubject() : null;
-            String creator = info != null ? info.getCreator() : null;
-            Calendar creationDate = info != null ? info.getCreationDate() : null;
-            BoundedPdfLoader.requireReadablePageTree(document, Instant.now().plus(deadline));
-            int pages = document.getNumberOfPages();
-            BoundedPdfLoader.requireWithinCap(document);
-            return new PdfInfo(pages, title, author, subject, creator, creationDate);
+            int pages = countPages(document, deadline);
+            var information = document.getDocumentInformation();
+            COSDictionary fields = information == null ? null : information.getCOSObject();
+            String created = PdfStrings.text(fields, COSName.CREATION_DATE);
+            return new PdfInfo(pages, PdfStrings.text(fields, COSName.TITLE), PdfStrings.text(fields, COSName.AUTHOR),
+                    PdfStrings.text(fields, COSName.SUBJECT), PdfStrings.text(fields, COSName.CREATOR),
+                    created == null || created.length() > MAX_DATE_CHARS ? null : information.getCreationDate());
         }
     }
+
+    /** A date in a PDF has 23 characters; some writers add a few. */
+    private static final int MAX_DATE_CHARS = 64;
 
     /** {@code text} with {@link #PROTECTED_NOTE} where it applies. */
     private static String noted(PDDocument document, String text) {

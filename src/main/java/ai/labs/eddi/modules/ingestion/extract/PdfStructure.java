@@ -124,6 +124,8 @@ public final class PdfStructure {
     private final Deque<COSDictionary> widths = new ArrayDeque<>();
     private Map<COSBase, PdfResourceUse.Verdict> usedOnPage = new IdentityHashMap<>();
     private boolean drawn;
+    private long longestString;
+    private long maxString = Long.MAX_VALUE;
     private long kept;
     private long page;
     private long operands;
@@ -282,11 +284,40 @@ public final class PdfStructure {
             case COSFloat _ -> keep(FLOAT);
             // PDFBox keeps one object for each of the small numbers
             case COSInteger integer -> keep(integer.longValue() >= -100 && integer.longValue() <= 256 ? SMALL : INTEGER);
-            case COSString string -> keep(STRING + (long) string.getBytes().length);
+            case COSString _ -> keep(0); // charged by string(), from what was read
             case COSObject _ -> keep(INTEGER);
             case null, default -> keep(SMALL);
         }
     }
+
+    /**
+     * A string that took this many bytes of the file, which is at least as many as
+     * it has. Asking the string itself would copy it.
+     */
+    void string(long read) {
+        keep(STRING + read);
+        longestString = Math.max(longestString, read);
+        if (longestString > maxString) {
+            exceeded = true;
+            throw refusal();
+        }
+    }
+
+    /**
+     * Pages of the document open on this thread are going to be copied. PDFBox
+     * writes a string as digits, in several pieces of its whole length, so one of
+     * more than {@link #MAX_COPIED_STRING} bytes refuses the copy.
+     */
+    static void copied() {
+        PdfStructure current = CURRENT.get();
+        if (current != null) {
+            current.maxString = MAX_COPIED_STRING;
+            current.string(0);
+        }
+    }
+
+    /** Far above a signature or a script, the longest strings of real files. */
+    static final long MAX_COPIED_STRING = 4L * 1024 * 1024;
 
     void name(COSName name) {
         keep(KEY + (names.add(name) ? NAME + name.getName().length() : 0));

@@ -144,3 +144,21 @@ PDFBox builds from them was not.
 [`PdfFontGuard.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfFontGuard.java),
 [`DeadlinePageDrawer.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/DeadlinePageDrawer.java).
 Docs: [security.md](../security.md), [rag.md](../rag.md), [document-handover.md](../document-handover.md).
+
+## 🔒 fix(ingestion): count a PDF's pages without reading its strings, and its text by characters (2027-01-02)
+
+**Repo:** EDDI (`fix/ingestion-hostile-file-bounds`)
+
+- **The page count at chat upload reads the page list only.** It also read the title, author, subject and creator, which can all
+  name one string of 60 MB. Each became a copy of 120 MB, and a 62 KB file ended a 1 GB server.
+- **A short field is cut before it becomes text** (`PdfStrings`): the document information, outline titles, named destinations and the
+  names of embedded files. Twenty file names that shared one string did the same.
+- **A page slice leaves out the document information**, and is refused when its pages hold a string of more than 4 MB, which PDFBox
+  would write out in several copies.
+- **The text limit counts characters as they are written.** One code may stand for 250 characters and U+FDFA is written out as 18, so
+  a file of 1 KB ended a 2304 MB server. A replacement text (`/ActualText`) shared by many glyphs counts for each of them.
+- Left open, to follow: a note on a rendered page whose form values are not in the picture. Nothing tells the reader today.
+
+**Files:** [`PdfStrings.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfStrings.java),
+[`BoundedTextStripper.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/BoundedTextStripper.java),
+[`AttachmentTextExtractor.java`](../../src/main/java/ai/labs/eddi/modules/llm/tools/impl/AttachmentTextExtractor.java).

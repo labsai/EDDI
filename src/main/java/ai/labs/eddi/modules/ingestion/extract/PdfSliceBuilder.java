@@ -195,6 +195,10 @@ public class PdfSliceBuilder {
             COSDictionary catalog = source.getDocumentCatalog().getCOSObject();
             catalog.removeItem(COSName.STRUCT_TREE_ROOT);
             catalog.removeItem(COSName.MARK_INFO);
+            // Nor are the title and the other fields of the document, which would be
+            // written out whole however long they are.
+            source.getDocument().getTrailer().removeItem(COSName.INFO);
+            PdfStructure.copied();
             Splitter splitter = new Splitter() {
                 @Override
                 protected void processPage(PDPage page) throws IOException {

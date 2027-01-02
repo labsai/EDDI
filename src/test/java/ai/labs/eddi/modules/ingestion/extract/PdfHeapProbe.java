@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,7 +36,8 @@ public final class PdfHeapProbe {
     /**
      * @param args
      *            the directory, how many files to read at once, and a directory to
-     *            work in
+     *            work in; and, to read them as chat uploads to a server in use, how
+     *            many megabytes it holds already
      */
     public static void main(String[] args) throws Exception {
         for (Handler handler : Logger.getLogger("").getHandlers()) {
@@ -46,13 +48,20 @@ public final class PdfHeapProbe {
             files = listed.sorted().toList();
         }
         var chat = new AttachmentTextExtractor(50_000);
+        byte[][] held = new byte[args.length > 3 ? 8 * Integer.parseInt(args[3]) : 0][];
+        for (int i = 0; i < held.length; i++) {
+            held[i] = new byte[128 * 1024 - 16];
+        }
         int reads = 0;
         // as a chat turn is run
         try (ExecutorService threads = Executors.newFixedThreadPool(Integer.parseInt(args[1]), Thread.ofVirtual().factory())) {
             List<Future<?>> running = new ArrayList<>();
             for (Path file : files) {
                 byte[] pdf = Files.readAllBytes(file);
-                for (Read read : ways(chat, file, Path.of(args[2]))) {
+                List<Read> ways = held.length == 0
+                        ? ways(chat, file, Path.of(args[2]))
+                        : List.of(upload -> "pages " + chat.countPages(upload, null), upload -> "pages " + chat.countPages(upload, null));
+                for (Read read : ways) {
                     reads++;
                     running.add(threads.submit(() -> System.out.println(file.getFileName() + ": " + outcome(read, pdf))));
                 }
@@ -61,6 +70,8 @@ public final class PdfHeapProbe {
                 one.get();
             }
         }
+        // after the last read, so that what is held stays held
+        System.out.println("held " + Arrays.stream(held).mapToLong(part -> part.length).sum());
         System.out.println("OK reads=" + reads);
     }
 
@@ -70,7 +81,8 @@ public final class PdfHeapProbe {
         var structure = new PdfStructureExtractor();
         var unit = new DocumentUnit("u1", "part", 1, null, 1, 1, 10, 0, 0, 0);
         var page = new PdfPageRenderer.Request(1, null, "page", ImageBlock.Origin.PAGE_RENDER, PdfPageRenderer.size(600, 800, 72, 1_000, 1_000_000));
-        return List.of(pdf -> "pages " + chat.extractPdfInfo(pdf).numberOfPages(),
+        return List.of(pdf -> "pages " + chat.countPages(pdf, null),
+                pdf -> "information " + chat.extractPdfInfo(pdf).numberOfPages(),
                 pdf -> "chat " + chat.extractPdfText(pdf).length(),
                 pdf -> "knowledge base " + ExtractionPool.shared().run(() -> new PdfTextExtractor().extract(pdf, limits), limits.maxDuration(),
                         limits.maxDuration(), () -> true).length(),
@@ -85,7 +97,7 @@ public final class PdfHeapProbe {
     }
 
     /** How many there are. */
-    static final int WAYS = 10;
+    static final int WAYS = 11;
 
     private interface Read {
         String of(byte[] pdf) throws AttachmentExtractionException, IOException;
@@ -94,7 +106,8 @@ public final class PdfHeapProbe {
     private static String outcome(Read read, byte[] pdf) {
         try {
             return read.of(pdf);
-        } catch (AttachmentExtractionException | UnreadableDocumentException | ExtractionBusyException | IOException e) {
+        } catch (AttachmentExtractionException | UnreadableDocumentException | ExtractionBusyException | PdfSliceBuilder.SliceTooLargeException
+                | IOException e) {
             return e.getMessage();
         }
     }

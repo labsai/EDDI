@@ -828,8 +828,7 @@ public class DocumentTools {
             try {
                 byte[] bytes = store.load(root.rootRef(), conversationId);
                 Instant until = time.turnEnds();
-                var info = until == null ? textExtractor.extractPdfInfo(bytes) : textExtractor.extractPdfInfo(bytes, until);
-                store.setPageCount(root.rootRef(), info.numberOfPages());
+                store.setPageCount(root.rootRef(), textExtractor.countPages(bytes, until));
             } catch (IAttachmentStore.AttachmentStoreException | AttachmentExtractionException | RuntimeException uncounted) {
                 throw e;
             }

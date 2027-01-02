@@ -958,7 +958,7 @@ public class RestAttachmentUpload {
             return;
         }
         try {
-            int pages = pageCounter.extractPdfInfo(bytes, Instant.now().plus(PAGE_COUNT_TIME), ownerUserId).numberOfPages();
+            int pages = pageCounter.countPages(bytes, Instant.now().plus(PAGE_COUNT_TIME), ownerUserId);
             if (pages > 0) {
                 // what the file claims, which may be anything; no reader goes past the cap
                 attachmentStore.setPageCount(attachment.storageRef(), Math.min(pages, PdfWindowReader.DEFAULT_MAX_PAGES));

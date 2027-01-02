@@ -19,7 +19,6 @@ import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.cos.COSStream;
-import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
@@ -422,9 +421,9 @@ final class PdfEmbeddedFileCollector {
     static String name(COSBase spec, String key) {
         String raw = null;
         if (spec instanceof COSDictionary dictionary) {
-            raw = dictionary.getString(COSName.UF);
+            raw = PdfStrings.text(dictionary, COSName.UF);
             if (raw == null || raw.isBlank()) {
-                raw = dictionary.getString(COSName.F);
+                raw = PdfStrings.text(dictionary, COSName.F);
             }
         }
         if (raw == null || raw.isBlank()) {
@@ -519,7 +518,7 @@ final class PdfEmbeddedFileCollector {
                     if (!charge()) {
                         return false;
                     }
-                    String key = array.getObject(i) instanceof COSString string ? string.getString() : null;
+                    String key = PdfStrings.text(array.getObject(i));
                     pairs.add(new Pair(key, array.getObject(i + 1)));
                 }
             }

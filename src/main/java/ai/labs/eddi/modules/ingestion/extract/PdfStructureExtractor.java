@@ -2468,7 +2468,7 @@ public class PdfStructureExtractor {
                     if (items % OBJECTS_PER_DEADLINE_CHECK == 0) {
                         requireBefore(deadline);
                     }
-                    var entry = new Entry(cleanTitle(item.getString(COSName.TITLE)), pageOf(item));
+                    var entry = new Entry(cleanTitle(PdfStrings.text(item, COSName.TITLE)), pageOf(item));
                     siblings.parent().children.add(entry);
                     COSDictionary firstChild = item.getCOSDictionary(COSName.FIRST);
                     if (firstChild != null) {
@@ -2567,7 +2567,7 @@ public class PdfStructureExtractor {
             }
             String name = destination instanceof COSName cosName
                     ? cosName.getName()
-                    : destination instanceof COSString string ? string.getString() : null;
+                    : PdfStrings.text(destination);
             return name == null ? 0 : pageOf(namedDestinations().get(name), depth + 1);
         }
 
@@ -2648,7 +2648,7 @@ public class PdfStructureExtractor {
                         return false;
                     }
                     if (pairs.getObject(i) instanceof COSString key) {
-                        namedDestinations.putIfAbsent(key.getString(), pairs.getObject(i + 1));
+                        namedDestinations.putIfAbsent(PdfStrings.text(key), pairs.getObject(i + 1));
                     }
                 }
             }

@@ -13,6 +13,7 @@ import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSObject;
 import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.cos.ICOSParser;
 import org.apache.pdfbox.filter.DecodeOptions;
 import org.apache.pdfbox.filter.FlateFilterDecoderStream;
@@ -377,6 +378,12 @@ public final class BoundedPdfLoader {
         }
 
         @Override
+        protected COSString parseCOSString() throws IOException {
+            long start = source.getPosition();
+            return counted(document, super.parseCOSString(), source.getPosition() - start);
+        }
+
+        @Override
         protected COSName parseCOSName() throws IOException {
             return counted(document, super.parseCOSName());
         }
@@ -463,6 +470,12 @@ public final class BoundedPdfLoader {
         }
 
         @Override
+        protected COSString parseCOSString() throws IOException {
+            long start = source.getPosition();
+            return counted(document, super.parseCOSString(), source.getPosition() - start);
+        }
+
+        @Override
         protected COSName parseCOSName() throws IOException {
             return counted(document, super.parseCOSName());
         }
@@ -490,6 +503,12 @@ public final class BoundedPdfLoader {
         }
 
         @Override
+        protected COSString parseCOSString() throws IOException {
+            long start = source.getPosition();
+            return counted(document, super.parseCOSString(), source.getPosition() - start);
+        }
+
+        @Override
         protected COSName parseCOSName() throws IOException {
             return counted(document, super.parseCOSName());
         }
@@ -511,6 +530,13 @@ public final class BoundedPdfLoader {
             bounded.structure.value(value);
         }
         return value;
+    }
+
+    private static COSString counted(COSDocument document, COSString string, long read) {
+        if (document instanceof BoundedDocument bounded) {
+            bounded.structure.string(read);
+        }
+        return string;
     }
 
     private static COSName counted(COSDocument document, COSName name) {

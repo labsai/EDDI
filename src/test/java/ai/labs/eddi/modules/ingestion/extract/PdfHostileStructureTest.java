@@ -121,6 +121,33 @@ class PdfHostileStructureTest {
     }
 
     @Test
+    @DisplayName("fields that share one string of megabytes are cut, and the page count does not look at them")
+    void sharedStrings() throws Exception {
+        for (Map.Entry<String, byte[]> file : HostilePdfs.sharedStrings().entrySet()) {
+            assertEquals(1, chat.countPages(file.getValue(), null), file.getKey());
+            assertEquals("hi", extracted(file.getValue()), file.getKey());
+        }
+        var information = chat.extractPdfInfo(HostilePdfs.sharedStrings().get(HostilePdfs.INFORMATION));
+        assertEquals(PdfStrings.MAX_BYTES + 1, information.title().length());
+        assertNull(information.creationDate());
+    }
+
+    @Test
+    @DisplayName("text is limited by what is written, not by the glyphs that stand for it")
+    void growingText() throws Exception {
+        for (Map.Entry<String, byte[]> file : HostilePdfs.growing().entrySet()) {
+            int length = extracted(file.getValue()).length();
+            assertTrue(length <= ExtractionLimits.defaults().maxCharacters(), file.getKey() + ": " + length);
+            assertTrue(chat.extractPdfText(file.getValue()).length() < 51_000, file.getKey());
+        }
+        assertEquals(1, BoundedTextStripper.written(null));
+        assertEquals(1, BoundedTextStripper.written("a"));
+        assertEquals(3, BoundedTextStripper.written("ffi"));
+        assertEquals(18, BoundedTextStripper.written("\uFDFA"));
+        assertEquals(1, BoundedTextStripper.written("\uFE8D"), "a letter in the form it has inside a word is one letter");
+    }
+
+    @Test
     @DisplayName("fonts that declare what fonts have are left alone")
     void honestFonts() {
         assertEquals("hi", extracted(HostilePdfs.type1("/Subrs 1 array\n")));

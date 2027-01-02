@@ -963,6 +963,9 @@ value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.c
 - **PDFs** whose objects would take more than 256 MB of memory (an eighth of the heap, where that is less) are refused, in
   knowledge bases and in chat. A tagged report of 5,000 pages takes about 175 MB and needs a heap of 1.5 GB. Split a
   larger one, or save a copy without its structure tags.
+- **Rendered pages** (`documents.images.pageRender`, `documents.tables.image`) leave some things out: the values of form
+  fields, highlights and notes for which the file stores no picture, shadings made of triangles or patches, and clipping by
+  text. A page with very large colour tables, as in some packaging and prepress files, is not rendered. Its text is still read.
 - **Word files with damaged styles** are refused where `visibleTextOnly` is on, as it cannot be told which text they
   hide. Open the file in Word and save it again. With `visibleTextOnly` off they are read as before.
 - **Uploads can answer `429`** with `Retry-After` when the node is busy checking others; a client that sends many files

@@ -86,6 +86,41 @@ public final class HostilePdfs {
     }
 
     /**
+     * Those whose strings are shared: each field, title or glyph that names one
+     * would get a copy of its own.
+     */
+    public static Map<String, byte[]> sharedStrings() {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        String string = "(" + "\u0080".repeat(60 * MB) + ")";
+        String page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>";
+        files.put(INFORMATION, objectStream("6 0 ", 1, string, page, CATALOG,
+                "/Info<</Title 6 0 R/Author 6 0 R/Subject 6 0 R/Creator 6 0 R/CreationDate 6 0 R>>"));
+        files.put("a string beside the catalog", objectStream("1 0 6 " + (CATALOG.length() + 1) + " ", 2, CATALOG + " " + string, page));
+        files.put("a note on the page", objectStream("6 0 ", 1, string, page.replace("/Contents", "/Annots[<</Type/Annot/Subtype/Text"
+                + "/Rect[0 0 9 9]/Contents 6 0 R>>]/Contents")));
+        files.put("names of embedded files", objectStream("6 0 ", 1, string, page, CATALOG.replace("/Pages", "/Names<</EmbeddedFiles<</Names["
+                + "6 0 R<</UF 6 0 R/F 6 0 R/EF<</F 4 0 R>>>>".repeat(20) + "]>>>>/Pages"), ""));
+        return files;
+    }
+
+    /** The one whose page count an upload asks for. */
+    static final String INFORMATION = "the document information";
+
+    /**
+     * Those whose glyphs are written as far more characters than there are glyphs.
+     */
+    public static Map<String, byte[]> growing() {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("a code for 250 ligatures of 18 letters", file("", false, CATALOG, PAGES, page(""),
+                stream("", "BT /F 12 Tf (" + "\1".repeat(200_000) + ") Tj ET"),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 6 0 R>>", stream("", MAP.replace("<00000000> <FFFFFFFF>", "<00> <FF>")
+                        + "1 beginbfchar <01> <" + "FDFA".repeat(250) + "> endbfchar endcmap")));
+        files.put("one replacement of megabytes for each of many glyphs", resources("/Properties<</P 6 0 R>>",
+                "BT /F 12 Tf " + "/Span /P BDC (a) Tj EMC ".repeat(20_000) + "ET ", "<</ActualText(" + "\u0080".repeat(2 * MB) + ")>>"));
+        return files;
+    }
+
+    /**
      * Those that are harmless until the page is drawn, and the ones a drawing must
      * do without: nothing else is wrong with the page.
      */
@@ -345,8 +380,12 @@ public final class HostilePdfs {
      * With objects 1 and 6, or 6 alone, in an object stream: the header names them.
      */
     private static byte[] objectStream(String header, int count, String content, String page) {
+        return objectStream(header, count, content, page, CATALOG, "");
+    }
+
+    private static byte[] objectStream(String header, int count, String content, String page, String root, String trailer) {
         boolean catalog = count == 2;
-        String[] objects = {catalog ? null : CATALOG, PAGES, page, stream("", HI), FONT, null,
+        String[] objects = {catalog ? null : root, PAGES, page, stream("", HI), FONT, null,
                 stream("/Type/ObjStm/N " + count + "/First " + header.length(), header + content)};
         StringBuilder out = new StringBuilder("%PDF-1.5\n");
         ByteBuffer table = ByteBuffer.allocate(6 * 9).position(6);
@@ -360,7 +399,8 @@ public final class HostilePdfs {
         }
         int start = out.length();
         table.put((byte) 1).putInt(start).put((byte) 0);
-        out.append("8 0 obj\n").append(stream("/Type/XRef/Size 9/W[1 4 1]/Root 1 0 R", new String(table.array(), StandardCharsets.ISO_8859_1)))
+        out.append("8 0 obj\n")
+                .append(stream("/Type/XRef/Size 9/W[1 4 1]/Root 1 0 R" + trailer, new String(table.array(), StandardCharsets.ISO_8859_1)))
                 .append("\nendobj\nstartxref\n").append(start).append("\n%%EOF");
         return latin1(out.toString());
     }

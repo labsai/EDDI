@@ -1435,8 +1435,10 @@ everything that resource reaches: again for each resource, and at the size of wh
 | `/Widths` or `/Differences` of a simple font with millions of entries | 4,096; such a font has 256 codes | The file is refused |
 | One list shared by many fonts, a dash pattern in every saved state, a page in a million article threads | Charged for each use, at the size built | The file is refused |
 | A Type 1 program with two billion subroutines, a TrueType font with thousands of character maps or maps that name the same codes again and again, a compact font with thousands of private dictionaries or places outside the program, glyphs whose subroutines call each other twice | What a font can have (`PdfFontGuard`, `PdfGlyphPrograms`) | That program is not used; the text is read with a standard font |
+| One long string that many fields, titles, file names or glyphs share, each getting a copy | 4,096 bytes of it are read for a field (`PdfStrings`); a replacement text counts against the text limit for each use; a page slice copies strings of up to 4 MB | The field is cut; the text ends there; the pages are sent as text instead of a slice |
+| Codes that stand for hundreds of characters, and ligatures written out as up to 18 letters | The text limit counts characters as they are written, not glyphs | The text ends there |
 | Graphics states saved without end (`q q q …`) | 64 deep | The rest is ignored |
-| Sizes a drawn page states for a colour: a sampled function's table, its inputs, the inks of a colour, the components of a profile, a function that is a program of megabytes | 1,000,000 samples, 8 inputs, 32 inks, 1, 3 or 4 components, 64 KB | The page is not rendered; its text is still read |
+| Sizes a drawn page states for a colour: a sampled function's table, its inputs, the inks of a colour, the components of a profile, a function that is a program of megabytes | 1,000,000 samples, 8 inputs, 32 inks, 1, 3 or 4 components, 64 KB. The limits on samples and inputs are the ones a real file is most likely to meet: packaging and prepress PDFs with six or more inks, or very fine tables for four | The page is not rendered; its text is still read |
 | Shadings of triangles or patches (types 4 to 7) | Never drawn | Nothing is drawn in their place |
 | A clip whose lines all cross, or a clip of text | 300 parts; text does not clip | The box around the clip is used |
 | Annotations without a picture of their own | PDFBox would draw one from the file's numbers | They are not rendered |
@@ -1449,13 +1451,14 @@ everything that resource reaches: again for each resource, and at the size of wh
 
 There is no single switch that stops EDDI from reading PDFs itself. What does reduce it:
 
+- **The page count at chat upload is the one path no setting closes.** It is read for every uploaded PDF, whatever the agent does with
+  it. It looks at the page list only.
 - **Knowledge bases** read every PDF they are given. Let only people you trust edit them, and leave `pdf` out of `mimeTypes` for
   Google Drive and SharePoint folders that outsiders can write to.
 - **Agents:** a model that takes PDFs natively gets the file itself, and EDDI does not extract its text. Leave `documents.structure`
   off, and leave the `pdfreader` and `readAttachment` tools out, for agents that do not need them.
 - **Page rendering** is off unless an agent sets `documents.images.pageRender` or `documents.tables.image`. It runs the most
   PDFBox code, so turn it on only where pages must be seen.
-- **The page count at upload** is read whatever the agent does. It looks at the page list and the document information only.
 - **More than one replica**, with automatic restarts, keeps a crash from becoming an outage.
 - **Two people together can hold both chat PDF threads** for up to a minute a file, and on a 1 GB heap one person can, as there is
   only one. Others then wait up to 30 seconds and are told to try again.

@@ -7,14 +7,17 @@ package ai.labs.eddi.modules.llm.tools;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.jboss.logging.MDC;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -136,6 +139,20 @@ class ToolExecutionTimeoutTest {
     private String runBounded(String toolName, Supplier<String> toolExecution, int timeoutMs) {
         return service.executeToolWrapped(ToolInvocation.of(toolName), "args", SCOPE, "conv-1",
                 toolExecution, false, false, false, 60, timeoutMs);
+    }
+
+    @Test
+    @DisplayName("the user of the turn is known on the timeout executor's thread, where the log context is not")
+    void userIsCarriedOntoTheExecutorThread() throws Exception {
+        MDC.put("userId", "alice");
+        Callable<String> turn;
+        try {
+            turn = ExtractionPool.carryUser(() -> runBounded("pdfTool", ExtractionPool::currentUser, (int) FOREVER_MS));
+        } finally {
+            MDC.remove("userId");
+        }
+        assertEquals("alice", turn.call());
+        assertNull(ExtractionPool.currentUser());
     }
 
     @Test

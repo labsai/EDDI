@@ -10,6 +10,7 @@ import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -19,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.StringWriter;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -130,6 +132,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
     private final boolean unreadableOnRefusal;
     private long operators;
     private String tripped;
+    /** In characters as they are written, see {@link #written}. */
     private long glyphsLeft;
     private boolean pageWasCut;
     /** Marked-content sequences begun and not yet ended on the current page. */
@@ -368,6 +371,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
 
     @Override
     public void beginMarkedContentSequence(COSName tag, COSDictionary properties) {
+        spendReplacement(properties);
         markedContentDepth++;
         super.beginMarkedContentSequence(tag, properties);
     }
@@ -414,11 +418,53 @@ public final class BoundedTextStripper extends PDFTextStripper {
 
     @Override
     protected void processTextPosition(TextPosition text) {
-        if (--glyphsLeft < 0) {
-            throw new GlyphsExhausted();
-        }
+        spend(written(text.getUnicode()));
         super.processTextPosition(text);
     }
+
+    private void spend(long characters) {
+        glyphsLeft -= characters;
+        if (glyphsLeft < 0) {
+            throw new GlyphsExhausted();
+        }
+    }
+
+    /**
+     * The characters a glyph is written as, at least one: a code may stand for
+     * hundreds, and PDFBox writes the presentation forms of Arabic out as the
+     * letters they are made of, U+FDFA as eighteen.
+     */
+    static long written(String text) {
+        if (text == null || text.length() <= 1 && (text.isEmpty() || text.charAt(0) < FIRST_FORM)) {
+            return 1;
+        }
+        long characters = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean form = c >= FIRST_FORM && c <= '\uFDFF' || c >= '\uFE70' && c <= '\uFEFF';
+            characters += form ? Math.max(1, Normalizer.normalize(String.valueOf(c), Normalizer.Form.NFKC).length()) : 1;
+        }
+        return characters;
+    }
+
+    private static final char FIRST_FORM = '\uFB00';
+
+    /** What an {@code /ActualText} may say before it counts besides its glyphs. */
+    private static final int FREE_REPLACEMENT = 32;
+
+    /**
+     * A marked-content sequence may say what its glyphs read as, in a string that
+     * any number of them can share. PDFBox turns it into text for each.
+     */
+    private void spendReplacement(COSDictionary properties) {
+        if (properties != null && properties.getDictionaryObject(COSName.ACTUAL_TEXT) instanceof COSString replacement) {
+            int bytes = replacement.getBytes().length;
+            long characters = bytes <= PdfStrings.MAX_BYTES ? written(replacement.getString()) : bytes * LONGEST_FORM;
+            spend(Math.max(0, characters - FREE_REPLACEMENT));
+        }
+    }
+
+    private static final long LONGEST_FORM = 18;
 
     @Override
     protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
