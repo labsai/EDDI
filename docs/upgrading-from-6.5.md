@@ -761,7 +761,7 @@ were never listed: Slack kept routing through the legacy connector, and the inte
 appear in the Manager, the REST listing or `list_channel_integrations`. After this start each
 channel has one integration, owned like the agent it routes to by default (its visibility narrowed
 to `space` unless the agent is `private`), and Slack routes through it: the default target is the
-first agent by id (or, if that agent's connector sets a `groupId`, that group), and every other
+agent that was served before, the one whose deployed version was modified first (or, if that agent's connector sets a `groupId`, that group), and every other
 agent sharing the channel is reached through its trigger keyword, the slug of its name. An agent
 whose name slugs to the reserved `help` gets no trigger; give it another one. The configs the
 earlier run created stay in the database unreferenced; nothing reads them. A channel that already
@@ -771,9 +771,16 @@ If the default agent has no descriptor, the integration is unowned, and under th
 legacy policy other editors can read its configuration (literal Slack credentials are redacted for
 non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; explicit grants still
 apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
-startup continues: check the migration log, fix the cause and restart to retry.
+startup continues: the migration is tried again every ten minutes and at the next start.
 
 ### Slack connectors on an agent need an administrator
+
+**Read this before upgrading if several teams use one Slack app and their agents carry its signing secret as plain text.**
+With workspaces enforced those connectors are not migrated and **stop working** at the first 6.8 start, until an
+administrator deploys each of these agents once. To avoid the gap, prepare it on 6.7, channel by channel: deploy the agent
+without the connector, then create a channel integration for the channel (6.7 refuses it while a connector serves the
+channel). Or replace the plain text by one secret in the shared vault (`${vault:<key>}`, stored by an administrator through
+the secrets API or the Manager) and deploy the agent again: those are migrated.
 
 For agents that still carry a `channels` entry after the migration above
 ([details](slack-integration.md#rules-for-legacy-connectors)):
@@ -784,24 +791,23 @@ For agents that still carry a `channels` entry after the migration above
   when its deployment had failed. Its `botToken` and `signingSecret` now need the agent's vault grant.
 - Two agents whose connectors name the same channel no longer replace one another: the one served first
   keeps the channel, or neither is served. An `ERROR` names both. Remove one of the connectors.
-- An editor can no longer put a connector into service that the version in service does not have (`403`), also one they
-  saved before the upgrade. An administrator deploys that version once.
-- **The migration above does not convert everything.** It takes only what production served: an agent deployed only to
-  `test`, and an older version that is still recorded as deployed, give no integration. With workspaces enforced it skips a
-  connector that shares its channel, its `botToken` or `signingSecret` reference or its Slack workspace with something the
-  agent's owner may not edit, and always one that names a secret the agent is not granted. **Skipped connectors stop
-  working.** If several teams with separate agents use one Slack app, that is all of their connectors, and also those of
-  agents whose owner is an administrator: the migration cannot see that role. Search the log of the first 6.8 start for
-  `is NOT migrated`; each line names the agent, the channel and the conflict. An administrator creates a channel
-  integration for each channel that should go on working. If the vault or Slack does not answer, the channel is left for
-  the next start.
+- **A connector is served only once an administrator has deployed it.** Anybody else may deploy the agent, but its
+  connector stays silent, and the response says so. This also holds for a connector saved before the upgrade, in an older
+  version or in an agent that an open conversation brings back into service.
+- **The migration above converts only what production served and what its author cannot forge events with**
+  ([the rule](slack-integration.md#rules-for-legacy-connectors)). Search the log of the first 6.8 start for
+  `is NOT migrated`: each line names the agent, its owner, the channel and the conflict. If the connector is legitimate, an
+  administrator **deploys that version of the agent** once, and it is served within a minute. If another agent kept the
+  channel, add this agent as a target of the channel's integration instead. Agents deployed only to `test`, and versions
+  below the newest one in production, are not converted and their connectors are not served.
 - **Check what it did convert.** Each created integration is one `WARN` line, `Migrated channel …`, with its owner. An
   administrator can list them later: `GET /channelstore/channels/descriptors` shows name and owner, migrated ones are named
   `slack — <channel id>` unless renamed, and the first row of `GET /channelstore/channels/{id}/changes` says
   `ChannelConnectorMigration`.
 - **Deployments that ran a pre-release build of 6.8** (a `main` build) may have completed the migration before these checks
   existed, and it does not run again. Every connector was converted there, deployed to `test` or not. Go through the list
-  above: delete each integration whose owner may not serve that Slack workspace.
+  above: delete each integration whose owner may not serve that Slack workspace. Connectors put into service on such a build
+  have no approval yet: an administrator deploys those agents once.
 
 ### Channel integrations: restricted secrets
 
@@ -821,7 +827,8 @@ Manager, over REST or MCP. Without workspace enforcement nothing changes.
 
 Only the integration's owner or an administrator may now change its approver list, or its app credentials while it has one
 (`eddi.slack.hitl.notify.default-integration`: administrators only). Lists written before are not judged: check
-`hitlApproverUserIds` of integrations that several people may edit. Nobody can take the name of the default integration, or
+`hitlApproverUserIds` of integrations that several people may edit. An integration without an owner has nobody but an
+administrator to change its list; give it an owner. Nobody can take the name of the default integration, or
 one that somebody else's agent or group names for its approvals, without an administrator.
 
 Slack decisions are now recorded as `decidedBy: slack:<teamId>:<userId>`; adjust reports that match `slack:<userId>`.

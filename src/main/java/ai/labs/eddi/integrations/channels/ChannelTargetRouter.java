@@ -14,7 +14,7 @@ import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WebhookChannelSettings;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
-import ai.labs.eddi.configs.migration.HeldLegacyConnectors;
+import ai.labs.eddi.configs.migration.LegacyConnectorApprovals;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
@@ -919,6 +919,16 @@ public class ChannelTargetRouter {
     }
 
     /**
+     * {@link #isServedByLegacyConnector}, leaving out connectors nobody approved
+     * ({@link LegacyConnectorApprovals}): they keep the channel from everybody but
+     * an administrator, who settles whose it is.
+     */
+    public boolean isServedByApprovedLegacyConnector(String channelType, String platformChannelId) {
+        return platformChannelId != null && CHANNEL_TYPE_SLACK.equalsIgnoreCase(channelType)
+                && anyLegacySlackConnector((agentId, config) -> platformChannelId.equals(config.get("channelId")) && mayServe(agentId, config));
+    }
+
+    /**
      * The deployed agents with a legacy Slack connector that {@code connectors}
      * accepts: it is given the agent's id and the connector's settings as stored.
      * Read live, like {@link #isServedByLegacyConnector} and for the same reason.
@@ -948,7 +958,9 @@ public class ChannelTargetRouter {
             // The newest version too, whatever became of it: one being deployed is about to
             // serve its channel, and one that failed (after a restart, say) must not lose
             // it
-            // to whoever saves an integration meanwhile.
+            // to whoever saves an integration meanwhile. Nor does a connector lose it that
+            // is not approved and so not served: whoever took its Slack identity would own
+            // it.
             agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production).stream()
                     .filter(status -> status.getStatus() != Deployment.Status.READY).forEach(statuses::add);
         } catch (RuntimeException e) {
@@ -971,7 +983,6 @@ public class ChannelTargetRouter {
                     if (connector != null && connector.getType() != null
                             && connector.getType().toString().equalsIgnoreCase(CHANNEL_TYPE_SLACK)
                             && connector.getConfig() != null
-                            && !isHeld(status.getAgentId(), connector.getConfig())
                             && test.test(status.getAgentId(), connector.getConfig())) {
                         return true;
                     }
@@ -2050,16 +2061,17 @@ public class ChannelTargetRouter {
     }
 
     /**
-     * Connectors the startup migration refused to convert. Field-injected so the
-     * constructors keep their shape; null in hand-built tests, where none is held.
+     * Which connectors an administrator has put into service. Field-injected so the
+     * constructors keep their shape; null in hand-built tests, where all are
+     * served.
      */
     @Inject
-    HeldLegacyConnectors heldLegacyConnectors;
+    LegacyConnectorApprovals legacyConnectorApprovals;
 
-    private final Set<String> heldConnectorsLogged = ConcurrentHashMap.newKeySet();
+    private final Set<String> unapprovedConnectorsLogged = ConcurrentHashMap.newKeySet();
 
-    private boolean isHeld(String agentId, Map<String, String> connector) {
-        return heldLegacyConnectors != null && heldLegacyConnectors.isHeld(agentId, connector);
+    private boolean mayServe(String agentId, Map<String, String> connector) {
+        return legacyConnectorApprovals == null || legacyConnectorApprovals.mayServe(agentId, connector);
     }
 
     /** One agent's claim on a channel, and until when it may be served. */
@@ -2295,10 +2307,17 @@ public class ChannelTargetRouter {
         if (previous == null || now - previous.readAt() > KEEP_UNREAD_MS) {
             return;
         }
-        kept.put(previous.agentId(), previous.secretGeneration() == secrets
-                ? previous
-                : new LoadedLegacyAgent(previous.agentId(), previous.agentVersion(), previous.connectors(),
-                        legacyTargets(previous.agentId(), previous.connectors(), coveredChannelKeys), secrets, previous.readAt()));
+        if (previous.secretGeneration() == secrets) {
+            kept.put(previous.agentId(), previous);
+            return;
+        }
+        try {
+            kept.put(previous.agentId(), new LoadedLegacyAgent(previous.agentId(), previous.agentVersion(), previous.connectors(),
+                    legacyTargets(previous.agentId(), previous.connectors(), coveredChannelKeys), secrets, previous.readAt()));
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "The legacy connectors of agent %s could not be read again after a vault change - they are not served",
+                    sanitize(previous.agentId()));
+        }
     }
 
     /** Channel id → target of an agent's legacy Slack connectors. */
@@ -2313,10 +2332,10 @@ public class ChannelTargetRouter {
             if (chId == null || coveredChannelKeys.contains(CHANNEL_TYPE_SLACK + ":" + chId)) {
                 continue;
             }
-            if (isHeld(agentId, connector.getConfig())) {
-                if (heldConnectorsLogged.add(agentId + ":" + chId)) {
-                    LOGGER.warnf("The legacy Slack connector of agent %s for channel %s is not served: the startup migration found that it shares "
-                            + "a Slack identity its owner may not use. An administrator creates a channel integration for the channel",
+            if (!mayServe(agentId, connector.getConfig())) {
+                if (unapprovedConnectorsLogged.add(agentId + ":" + chId)) {
+                    LOGGER.warnf("The legacy Slack connector of agent %s for channel %s is not served: no administrator has put it into service. "
+                            + "An administrator deploys that version of the agent, or creates a channel integration for the channel",
                             sanitize(agentId), sanitize(chId));
                 }
                 continue;

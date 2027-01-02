@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import com.fasterxml.jackson.core.JsonParseException;
 import io.quarkus.security.identity.SecurityIdentity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -199,6 +200,11 @@ class ChannelApproverAuthorityTest {
         assertFalse(authority(null).isNamedByOthers("free"));
         when(caller.current()).thenReturn(CallerSpaces.of("alice", Set.of()));
         assertFalse(authority(null).isNamedByOthers("ops-slack"), "her own agent");
+
+        when(agentStore.read("aabbccddeeff112233445566", 7))
+                .thenThrow(new ResourceStoreException("unreadable", new JsonParseException(null, "corrupt")));
+        when(caller.current()).thenReturn(CallerSpaces.of("bob", Set.of()));
+        assertFalse(authority(null).isNamedByOthers("free"), "one corrupt document blocks nobody's save");
 
         assertTrue(authority("Bobs-Slack").isDeploymentDefault(integration));
         assertFalse(authority(null).isDeploymentDefault(integration));

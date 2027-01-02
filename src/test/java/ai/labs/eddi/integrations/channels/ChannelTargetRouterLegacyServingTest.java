@@ -8,9 +8,14 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
+import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
-import ai.labs.eddi.configs.migration.HeldLegacyConnectors;
+import ai.labs.eddi.configs.migration.LegacyConnectorApprovals;
+import ai.labs.eddi.configs.migration.LegacyConnectorApprovalsTest.InMemoryMigrationLog;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.model.AgentDeploymentStatus;
@@ -20,10 +25,14 @@ import ai.labs.eddi.integrations.slack.SlackInteractivityHandler;
 import ai.labs.eddi.integrations.slack.SlackSignatureVerifier;
 import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import ai.labs.eddi.integrations.slack.rest.RestSlackWebhook;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
+import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -46,6 +55,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -130,21 +140,61 @@ class ChannelTargetRouterLegacyServingTest {
     }
 
     @Test
-    @DisplayName("a connector the startup migration held back is not served and keeps its channel from nobody; a changed one is another one")
-    void heldConnector() throws Exception {
-        var mallory = agent("mallory", Deployment.Status.READY, "xoxb-b", "secret-b");
-        serving.add(mallory);
-        router.heldLegacyConnectors = mock(HeldLegacyConnectors.class);
-        when(router.heldLegacyConnectors.isHeld("mallory", Map.of("channelId", CHANNEL, "botToken", "xoxb-b", "signingSecret", "secret-b")))
-                .thenReturn(true);
+    @DisplayName("a connector nobody approved is not served, but it still keeps its channel and its Slack identity from others")
+    void unapprovedConnectorReserves() throws Exception {
+        serving.add(agent("alice", Deployment.Status.READY, "${vault:corp-bot}", "${vault:corp-signing}"));
+        serving.add(agent("mallory", Deployment.Status.READY, "${vault:corp-bot}", "secret-b"));
+        afterTheMigration();
 
         assertNull(servedAgent());
         assertTrue(router.getSigningSecrets("slack").isEmpty());
-        assertFalse(router.isServedByLegacyConnector("slack", CHANNEL));
+        assertTrue(router.isServedByLegacyConnector("slack", CHANNEL));
+        assertFalse(router.isServedByApprovedLegacyConnector("slack", CHANNEL), "an administrator may settle it");
 
-        agent("mallory", Deployment.Status.READY, "xoxb-b", "another-secret");
+        // N1: Mallory now asks for a channel integration with the same Slack app.
+        var guard = mock(ResourceAccessGuard.class);
+        when(guard.hasAccess("mallory", AccessLevel.EDIT)).thenReturn(true);
+        var store = new RestChannelIntegrationStore(mock(IChannelIntegrationStore.class), mock(IDocumentDescriptorStore.class), guard, null, router);
+        var mine = new ChannelIntegrationConfiguration();
+        mine.setName("mine");
+        mine.setChannelType("slack");
+        mine.setPlatformConfig(Map.of("channelId", "CMALLORY1", "teamId", "TMALLORY1", "botToken", "${vault:corp-bot}", "signingSecret", "secret-b"));
+        var target = new ChannelTarget();
+        target.setName("default");
+        target.setType(ChannelTarget.TargetType.AGENT);
+        target.setTargetId("mallory");
+        mine.setTargets(List.of(target));
+        mine.setDefaultTargetName("default");
+        var refused = assertThrows(BadRequestException.class, () -> store.createChannel(mine));
+        assertEquals(RestChannelIntegrationStore.CODE_SLACK_IDENTITY_NOT_YOURS, ((Map<?, ?>) refused.getResponse().getEntity()).get("error"));
+    }
+
+    private final InMemoryMigrationLog migrationLog = new InMemoryMigrationLog();
+
+    private void afterTheMigration() {
+        migrationLog.completeTheConnectorMigration();
+        var settings = mock(WorkspaceSettings.class);
+        when(settings.isEnforcing()).thenReturn(true);
+        router.legacyConnectorApprovals = new LegacyConnectorApprovals(migrationLog, mock(ISecretProvider.class), settings);
+    }
+
+    @Test
+    @DisplayName("an administrator's deployment releases the connector: the event it signs is taken, and not before; an edited one is not")
+    void approvalReleasesTheConnector() throws Exception {
+        // However the version came into service: an older one after an undeploy, an
+        // on-demand deployment, a saved one behind an integration that is gone again.
+        serving.add(agent("mallory", Deployment.Status.READY, "xoxb-b", "b-known-secret"));
+        afterTheMigration();
+        assertEquals(403, forgedEvent("b-known-secret"));
+
+        router.legacyConnectorApprovals.approve("mallory", Map.of("channelId", CHANNEL, "botToken", "xoxb-b", "signingSecret", "b-known-secret"));
         afterARefresh();
-        assertEquals("mallory", servedAgent());
+        assertEquals(200, forgedEvent("b-known-secret"));
+
+        serving.clear();
+        serving.add(agent("mallory", Deployment.Status.READY, "xoxb-other", "b-known-secret"));
+        afterARefresh();
+        assertEquals(403, forgedEvent("b-known-secret"));
     }
 
     /** A Slack event as its sender signs it. */
@@ -164,21 +214,20 @@ class ChannelTargetRouterLegacyServingTest {
     private final SlackEventHandler events = mock(SlackEventHandler.class);
 
     @Test
-    @DisplayName("an event signed with the connector's own secret that names another user arrives: 403 for a held, refused or colliding one")
+    @DisplayName("an event signed with the connector's own secret that names another user arrives: 403 for an unapproved, refused or colliding one")
     void forgedEventAtTheWebhook() throws Exception {
         // The control: a connector in service takes it.
         serving.add(agent("mallory", Deployment.Status.READY, "xoxb-b", "b-known-secret"));
         assertEquals(200, forgedEvent("b-known-secret"));
         verify(events).handleEventAsync(any(), any(), any(), any());
 
-        // M6: held back by the migration.
-        router.heldLegacyConnectors = mock(HeldLegacyConnectors.class);
-        when(router.heldLegacyConnectors.isHeld(eq("mallory"), any())).thenReturn(true);
+        // M6: nobody approved it.
+        afterTheMigration();
         afterARefresh();
         assertEquals(403, forgedEvent("b-known-secret"));
 
         // M7: the version's deployment was refused.
-        router.heldLegacyConnectors = null;
+        router.legacyConnectorApprovals = null;
         serving.clear();
         serving.add(agent("mallory", Deployment.Status.ERROR, "${vault:locked}", "b-known-secret"));
         afterARefresh();

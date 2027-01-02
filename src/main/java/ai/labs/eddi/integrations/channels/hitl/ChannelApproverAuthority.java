@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.utils.RestUtilities;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -162,24 +163,42 @@ public class ChannelApproverAuthority {
     }
 
     private boolean isNamedByOthers(String type, String name, NameReader reader) {
+        List<DocumentDescriptor> descriptors;
         try {
-            for (DocumentDescriptor descriptor : descriptorStore.readDescriptors(type, "", 0, IDescriptorStore.NO_LIMIT, false)) {
-                if (guard.canAccess(descriptor, AccessLevel.EDIT)) {
-                    continue;
-                }
-                var resource = RestUtilities.extractResourceId(descriptor.getResource());
-                try {
-                    if (resource != null && name.equals(reader.read(resource.getId(), resource.getVersion()))) {
-                        return true;
-                    }
-                } catch (IResourceStore.ResourceNotFoundException gone) {
-                    LOGGER.debugf("%s is listed but no longer stored", sanitize(resource.getId()));
-                }
-            }
-            return false;
+            descriptors = descriptorStore.readDescriptors(type, "", 0, IDescriptorStore.NO_LIMIT, false);
         } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
             throw new IllegalStateException("Could not read which integrations the agents and groups name", e);
         }
+        for (DocumentDescriptor descriptor : descriptors) {
+            var resource = guard.canAccess(descriptor, AccessLevel.EDIT) ? null : RestUtilities.extractResourceId(descriptor.getResource());
+            if (resource == null) {
+                continue;
+            }
+            try {
+                if (name.equals(reader.read(resource.getId(), resource.getVersion()))) {
+                    return true;
+                }
+            } catch (IResourceStore.ResourceNotFoundException gone) {
+                LOGGER.debugf("%s is listed but no longer stored", sanitize(resource.getId()));
+            } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+                if (!isUnreadableDocument(e)) {
+                    throw new IllegalStateException("Could not read which integration " + resource.getId() + " names", e);
+                }
+                // As the uniqueness scans of the channel store: one corrupt document must not
+                // block every save, and it cannot run, so nobody approves anything for it.
+                LOGGER.warnf("%s does not deserialise and is skipped when looking for who names a Slack integration", sanitize(resource.getId()));
+            }
+        }
+        return false;
+    }
+
+    private static boolean isUnreadableDocument(Throwable failure) {
+        for (Throwable t = failure; t != null && t.getCause() != t; t = t.getCause()) {
+            if (t instanceof JsonProcessingException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @FunctionalInterface

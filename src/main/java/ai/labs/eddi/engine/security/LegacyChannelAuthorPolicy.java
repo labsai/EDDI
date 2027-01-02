@@ -140,20 +140,16 @@ public class LegacyChannelAuthorPolicy {
         return contents;
     }
 
-    /**
-     * The Slack connectors of {@code candidate} that {@code served} does not have,
-     * exactly.
-     */
-    public static List<ChannelConnector> addedConnectors(AgentConfiguration candidate, AgentConfiguration served) {
-        List<Map<String, String>> known = contents(served == null ? null : served.getChannels());
-        List<ChannelConnector> added = new ArrayList<>();
-        for (ChannelConnector connector : candidate.getChannels() == null ? List.<ChannelConnector>of() : candidate.getChannels()) {
+    /** The settings of the agent's Slack connectors that name a channel. */
+    public static List<Map<String, String>> slackConnectors(AgentConfiguration agent) {
+        List<Map<String, String>> connectors = new ArrayList<>();
+        for (ChannelConnector connector : agent.getChannels() == null ? List.<ChannelConnector>of() : agent.getChannels()) {
             if (connector != null && connector.getType() != null && "slack".equalsIgnoreCase(connector.getType().toString())
-                    && connector.getConfig() != null && !known.contains(contents(List.of(connector)).get(0))) {
-                added.add(connector);
+                    && connector.getConfig() != null && connector.getConfig().get("channelId") != null) {
+                connectors.add(connector.getConfig());
             }
         }
-        return added;
+        return connectors;
     }
 
     /**

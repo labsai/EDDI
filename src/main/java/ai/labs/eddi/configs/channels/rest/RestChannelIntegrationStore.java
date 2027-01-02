@@ -877,21 +877,23 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         validateConfiguration(channelConfiguration);
         requireUseOnTargets(channelConfiguration);
         requireMemberOfReferencedSpaces(channelConfiguration);
+        // The one version this save is judged against, compared at, audited at and
+        // written to: ?version=0 names the current one, and resolving it again for
+        // the write could land on a version a concurrent save created after the
+        // comparison. Writing the resolved version instead makes such a stale save
+        // the update's 409.
+        Integer baseVersion = id == null || version == null ? version : restVersionInfo.validateParameters(id, version);
+        ChannelIntegrationConfiguration stored = storedConfiguration(id, baseVersion);
+        // Before the lock: it reads every agent and group. Their saves do not take the
+        // lock, so holding it would not make the answer any firmer.
+        refuseReservedName(channelConfiguration, stored);
         synchronized (uniquenessLock) {
-            // The one version this save is judged against, compared at, audited at and
-            // written to: ?version=0 names the current one, and resolving it again for
-            // the write could land on a version a concurrent save (another node, which
-            // this lock does not serialise) created after the comparison. Writing the
-            // resolved version instead makes such a stale save the update's 409.
-            Integer baseVersion = id == null || version == null ? version : restVersionInfo.validateParameters(id, version);
             validateUniqueRoutingKeys(channelConfiguration, id);
-            ChannelIntegrationConfiguration stored = storedConfiguration(id, baseVersion);
             refuseBorrowedSlackIdentity(channelConfiguration, id, stored);
             refuseBorrowedLegacySlackIdentity(channelConfiguration, stored);
             refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
             refuseRestrictedSecrets(channelConfiguration, stored);
-            refuseReservedName(channelConfiguration, stored);
             requireOwnerForApprovers(id, channelConfiguration, stored);
             refuseBorrowedApproval(id, channelConfiguration, stored);
             EmailSenderLists.Change senders = null;
@@ -1005,6 +1007,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         validateConfiguration(channelConfiguration);
         requireUseOnTargets(channelConfiguration);
         requireMemberOfReferencedSpaces(channelConfiguration);
+        refuseReservedName(channelConfiguration, null); // before the lock, as in saveChannel
         synchronized (uniquenessLock) {
             validateUniqueRoutingKeys(channelConfiguration, null);
             refuseBorrowedSlackIdentity(channelConfiguration, null, null);
@@ -1012,7 +1015,6 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             refuseLegacyConnectorTakeover(channelConfiguration, null);
             validateUniqueName(channelConfiguration, null);
             refuseRestrictedSecrets(channelConfiguration, null);
-            refuseReservedName(channelConfiguration, null);
             if (isEmail(channelConfiguration)) {
                 emailSupport().validateAgainstDeployment(channelConfiguration, null);
             }
@@ -1047,6 +1049,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // create runs: duplicating an old version used to restore a route to an
         // agent the caller may not use.
         requireUseOnTargets(config);
+        refuseReservedName(config, null); // before the lock, as in saveChannel
         synchronized (uniquenessLock) {
             // channelId was cleared above, but a type routed by another key (an
             // application id) would otherwise duplicate straight into a collision.
@@ -1055,7 +1058,6 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             refuseBorrowedLegacySlackIdentity(config, null);
             validateUniqueName(config, null);
             refuseRestrictedSecrets(config, null);
-            refuseReservedName(config, null);
             if (isEmail(config)) {
                 // Refused for an email integration: the copy would poll the same mailbox.
                 emailSupport().validateAgainstDeployment(config, null);
@@ -2864,26 +2866,14 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * Whether an integration already serves {@code connector}'s channel with the
-     * connector's own credentials and routes to its agent or group: the one the
-     * startup migration made of it. The router then ignores the connector, so
-     * deploying it puts nothing into service.
+     * Whether an integration serves the Slack channel, so the router ignores every
+     * legacy connector for it.
      */
-    public boolean isCoveredByOwnIntegration(LegacyConnector connector) {
-        var asIntegration = new ChannelIntegrationConfiguration();
-        asIntegration.setPlatformConfig(connector.settings());
-        String channelId = connector.settings().get("channelId");
-        String groupId = connector.settings().get("groupId");
-        boolean[] covered = new boolean[1];
-        forEachOtherIntegration(null, "channel", existing -> {
-            Set<String> targets = targetIds(existing);
-            covered[0] |= "slack".equalsIgnoreCase(existing.getChannelType()) && channelId != null
-                    && channelId.equals(existing.getPlatformConfig().get("channelId"))
-                    && Objects.equals(canonicalCredential(asIntegration, "botToken"), canonicalCredential(existing, "botToken"))
-                    && Objects.equals(canonicalCredential(asIntegration, "signingSecret"), canonicalCredential(existing, "signingSecret"))
-                    && targets.contains(groupId == null || groupId.isBlank() ? connector.agentId() : groupId);
-        });
-        return covered[0];
+    public boolean hasSlackIntegrationFor(String channelId) {
+        boolean[] found = new boolean[1];
+        forEachOtherIntegration(null, "channel", existing -> found[0] |= "slack".equalsIgnoreCase(existing.getChannelType()) && channelId != null
+                && channelId.equals(existing.getPlatformConfig().get("channelId")));
+        return found[0];
     }
 
     /**
@@ -2941,7 +2931,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // deployments, not its cache, and throws when it cannot read them.
         boolean servedByLegacyConnector;
         try {
-            servedByLegacyConnector = channelTargetRouter.isServedByLegacyConnector(config.getChannelType(), channelId);
+            // An administrator settles whose channel it is that an unapproved connector
+            // names: nothing is served there that the integration would replace.
+            servedByLegacyConnector = resourceAccessGuard != null && resourceAccessGuard.isAdmin()
+                    ? channelTargetRouter.isServedByApprovedLegacyConnector(config.getChannelType(), channelId)
+                    : channelTargetRouter.isServedByLegacyConnector(config.getChannelType(), channelId);
         } catch (IllegalStateException e) {
             LOG.warn("Could not check the deployed agents' legacy channel connectors - refusing save", e);
             throw new ServiceUnavailableException("Could not verify that no deployed agent's channel connector serves channelId '"
@@ -2949,7 +2943,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         if (servedByLegacyConnector) {
             throw new BadRequestException("channelId '" + channelId + "' is already served by an agent's legacy channel connector. "
-                    + "Migrate that connector to a channel integration (or remove it) before binding the channel here.");
+                    + "Migrate that connector to a channel integration (or remove it) before binding the channel here. If the connector is not "
+                    + "in service, an administrator can create the integration.");
         }
     }
 

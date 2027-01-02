@@ -17,12 +17,15 @@ and write their shared memories.
   agent as they read it now works, with the hidden credentials put back; it was refused for the marker before.
 - A duplicate or a created import by anybody else comes out **without** the connectors and says so, like its identity
   and signing flag, rather than being refused: a channel is served by one agent, so the copy could not use them.
-- Only an administrator puts a connector into production that the version in service does not have. What a token stands for
-  can change after it was saved, so judging it at the deployment was not enough.
-- `ChannelConnectorMigration` converts only what production served, and with workspaces enforced not a connector that shares
-  a Slack identity its owner may not edit (`RestChannelIntegrationStore.legacyConnectorConflict`), nor one that names a
-  secret its agent is not granted. Converting it would have turned the attack into a supported integration. Those are
-  remembered in the migration log (`HeldLegacyConnectors`, a digest only) and not served.
+- The router serves a connector only with an administrator's approval of exactly it
+  ([`LegacyConnectorApprovals`](../../src/main/java/ai/labs/eddi/configs/migration/LegacyConnectorApprovals.java)): a mark in
+  the migration log, keyed by agent and a digest of the settings, written by an administrator's production deployment. So it
+  does not matter how a version comes into service. An unapproved connector still reserves its channel and Slack identity.
+- `ChannelConnectorMigration` converts only what production served. With workspaces enforced it asks who can know the signing
+  secret: a connector signed with an administrator's shared-vault secret is converted, any other one only when it shares no
+  Slack identity its owner may not edit. Secrets that agent setup or a conversation vaulted for an editor do not count as an
+  administrator's. Two owners on one channel: the one 6.7 served keeps it. Undecided ones are tried again every ten minutes.
+- `PostgresMigrationLogStore.readMigrationLog` throws when it cannot read, as the MongoDB store does. "No entry" was a guess.
 - Two connectors on one channel: the agent served first keeps it, with no such agent nobody is served and the channel's
   events are refused. Before, the order of modification decided.
 
@@ -57,5 +60,6 @@ Slack decisions record the workspace: `decidedBy: slack:<teamId>:<userId>` when 
   their import, sync and editor, and needed a rewrite of stored versions.
 
 ```decision-log
+| 2027-01-01 | The startup migration judges a legacy Slack connector by who can know its signing secret | Whoever knows it can name any user of the workspace; the bot token's grant says nothing about that | Holding every connector that shares an app or a channel: one planted connector would have taken the legitimate one down |
 | 2027-01-01 | A channel integration's approver list decides only for agents its owner may edit, or that name the integration | Creating an integration takes USE only, and its approver list is a free setting | Checking `deciders: ROLE_ONLY` pauses only: an `ANY_PERMITTED_APPROVER` call would have stayed open |
 ```

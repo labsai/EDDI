@@ -1282,6 +1282,11 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             return;
         }
         runDeferredDocumentMigrations();
+        if (channelConnectorMigration.isRetryDue()) {
+            // Slack or the vault did not answer: not left for the next start, since the
+            // connectors concerned are not served meanwhile. The others are complete.
+            runDocumentMigrations();
+        }
         try {
             // The registry before the records, not after, and every undeploy path
             // (REST, the daily retirement, sub-agent teardown, the end-of-discussion

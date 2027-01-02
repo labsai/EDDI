@@ -787,16 +787,23 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
             assertThrows(ServiceUnavailableException.class, () -> conflict("CATTACK01", "xoxb-b", "s"));
         }
 
-        @Test
-        @DisplayName("only an integration with the connector's channel and credentials that routes to its agent is its own")
-        void ownIntegration() throws Exception {
-            var mine = connector("agent-abc", "CVICTIM01", "${vault:slack-bot-token}", "${eddivault:victim-signing}");
-            assertTrue(sut.isCoveredByOwnIntegration(mine));
-            assertFalse(
-                    sut.isCoveredByOwnIntegration(connector("another-agent", "CVICTIM01", "${vault:slack-bot-token}", "${vault:victim-signing}")));
-            assertFalse(sut.isCoveredByOwnIntegration(connector("agent-abc", "CVICTIM01", "${vault:slack-bot-token}", "my-own")));
-            assertFalse(sut.isCoveredByOwnIntegration(connector("agent-abc", "COTHER001", "${vault:slack-bot-token}", "${vault:victim-signing}")));
-        }
+    }
+
+    @Test
+    @DisplayName("a channel an unapproved legacy connector names is refused to everybody but an administrator; a served one to both")
+    void channelOfAnUnapprovedConnector() throws Exception {
+        var router = mock(ChannelTargetRouter.class);
+        when(router.isServedByLegacyConnector("slack", "CHELD0001")).thenReturn(true);
+        sut = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, router);
+        var wanted = slack("corp two", "CHELD0001", "TVICTIM01", "${vault:corp-two}");
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+        assertThrows(BadRequestException.class, () -> sut.createChannel(wanted));
+
+        when(accessGuard.isAdmin()).thenReturn(true);
+        when(accessGuard.seesEverything()).thenReturn(true);
+        assertEquals(201, sut.createChannel(wanted).getStatus());
+        when(router.isServedByApprovedLegacyConnector("slack", "CHELD0001")).thenReturn(true);
+        assertThrows(BadRequestException.class, () -> sut.createChannel(wanted));
     }
 
     /**
