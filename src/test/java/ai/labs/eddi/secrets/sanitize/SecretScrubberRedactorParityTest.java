@@ -132,6 +132,20 @@ class SecretScrubberRedactorParityTest {
         }
     }
 
+    @Test
+    @DisplayName("a body that is JSON only once rendered loses its literals on both paths, and nothing else")
+    void bodyWithABareExpression() throws Exception {
+        ObjectNode document = mapper.createObjectNode();
+        document.putObject("request").put("body", "{\"n\": {properties.n},\"password\":\"letmein\",\"pwd\":4711,\"token\":\"{properties.t}\"}");
+        String json = mapper.writeValueAsString(document);
+
+        for (var side : List.of(List.of(scrubber.scrubJson(json), SecretScrubber.REDACTED),
+                List.of(ConfigSecretRedactor.redactJson(json, Set.of()), ConfigSecretRedactor.REDACTED))) {
+            assertEquals("{\"n\": {properties.n},\"password\":\"" + side.get(1) + "\",\"pwd\":\"" + side.get(1) + "\",\"token\":\"{properties.t}\"}",
+                    mapper.readTree(side.get(0)).at("/request/body").asText());
+        }
+    }
+
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"v1/items", " v1/items", "{properties.base}/items", "{properties.base ?: 'v1'}/items", "/v1/items"})
     @DisplayName("L8: a credential query value in a relative path is hidden by both, however the path begins")

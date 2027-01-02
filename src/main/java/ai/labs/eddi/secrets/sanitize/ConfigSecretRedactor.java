@@ -361,6 +361,10 @@ public final class ConfigSecretRedactor {
         if ("body".equals(normalizedName)) {
             String scanned = scanText(value);
             String structured = maskCredentialFieldsOfJsonBody(scanned);
+            if (structured == null && !isJsonBody(scanned)) {
+                // {"n": {properties.n}, "password": "hunter2"} is JSON only once rendered.
+                structured = ConfiguredBodyMask.withoutLiterals(scanned, REDACTED);
+            }
             return changedOrNull(value, structured != null ? structured : scanned);
         }
         return null;
@@ -832,10 +836,7 @@ public final class ConfigSecretRedactor {
         }
         if (body != null && !body.isBlank()) {
             addReplacedParts(body, scanText(body), found);
-            JsonNode tree = jsonBody(body);
-            if (tree != null) {
-                collectBodyLiterals(tree, null, found);
-            }
+            ConfiguredBodyMask.literalsOf(body).forEach(literal -> addLiteral(literal.name(), literal.value(), found));
         }
         return found;
     }
@@ -868,16 +869,6 @@ public final class ConfigSecretRedactor {
             // The URI carries it as written, the query map and an echo decoded.
             addLiteral(name, raw, found);
             addLiteral(name, UriRedactor.decodeQueryComponent(raw), found);
-        }
-    }
-
-    private static void collectBodyLiterals(JsonNode node, String name, RequestLiterals found) {
-        if (node instanceof ObjectNode object) {
-            object.properties().forEach(field -> collectBodyLiterals(field.getValue(), field.getKey(), found));
-        } else if (node instanceof ArrayNode array) {
-            array.forEach(element -> collectBodyLiterals(element, name, found));
-        } else if (isScalar(node) && isMaskableCredential(name, node.asText())) {
-            addLiteral(name, node.asText(), found);
         }
     }
 

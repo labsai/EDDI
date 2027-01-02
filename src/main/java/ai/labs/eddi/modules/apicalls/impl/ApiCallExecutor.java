@@ -1123,7 +1123,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                     body == null ? null : body.toString(),
                     !canExecuteDivergeFromResolve(call),
                     built.request().getDefaultUserAgent())
-                    .showingBody(built.shownBody().text())
+                    .showingBody(built.shownBody().toApprover())
                     .withoutConfiguredLiterals(configuredLiterals(targetServerUrl, call.getRequest()))
                     .withoutResolvedSecrets(built.resolvedSecrets());
         } catch (ConfigReferenceRefusedException refused) {
@@ -1795,11 +1795,15 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * The rendered body without the credentials the configuration holds in it.
      *
      * @param text
-     *            {@code null} when it holds none: the body is shown as it is sent
+     *            for the record and the log; {@code null} when there is nothing to
+     *            hide: the body is shown as it is sent
+     * @param toApprover
+     *            the same for the approval preview, which shows what the call takes
+     *            from its arguments under a credential name
      * @param literalsHidden
      *            see {@link ConfiguredBodyMask#located()}
      */
-    record ShownBody(String text, boolean literalsHidden) {
+    record ShownBody(String text, String toApprover, boolean literalsHidden) {
 
         /** Puts this body in place of the sent one in {@link IRequest#toMap()}. */
         Map<String, Object> in(Map<String, Object> requestMap) {
@@ -2085,7 +2089,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
         requestBody = resolveGuardedVariables(requestConfig.getBody(), requestBody, "a request body", templateDataObjects, conversationProperties,
                 memory);
         requestBody = resolveSecrets(requestBody, resolvedSecrets, "a request body");
-        var shownBody = new ShownBody(bodyMask.holdsCredential() ? bodyMask.shown(requestBody) : null, bodyMask.located());
+        var shownBody = bodyMask.holdsCredential()
+                ? new ShownBody(bodyMask.shown(requestBody), bodyMask.shownToApprover(requestBody), bodyMask.located())
+                : new ShownBody(null, null, bodyMask.located());
         requestBody = bodyMask.sent(requestBody);
 
         // SSRF protection (opt-in): validate the fully-resolved target and disable

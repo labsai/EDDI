@@ -34,6 +34,7 @@ import ai.labs.eddi.modules.templating.impl.extensions.TemplateHelperStandIns;
 import ai.labs.eddi.secrets.LiteralCredentialGuard;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.secrets.sanitize.ConfiguredBodyMask;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -456,6 +457,76 @@ class ConfiguredCredentialRecordTest {
         assertEquals("grant_type=password&user=svc", bodyViews("grant_type=password&user=svc").get("record"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"abc{", "{", "{{", "}", "}abc", "#", "/", "!", "{}", "{ x", "abc\\\\", "\\\\{", "\\\\{{", "{\\u0041", "|}", "-",
+            "$", "${", "{\\\"a"})
+    @DisplayName("a credential value may begin or end with anything: the marks beside it complete no template syntax")
+    void valuesThatTouchTemplateSyntax(String value) throws Exception {
+        String template = "{\"password\":\"" + value + "\",\"text\":\"plain\",\"n\":{properties.count ?: 7}}";
+        String unmarked = prePostUtils.templateValues(template, Map.of());
+
+        Map<String, String> views = bodyViews(template);
+
+        assertEquals(unmarked, sent.get(IRequest.KEY_BODY));
+        views.forEach((view, body) -> assertTrue(body.contains("\"password\":\"<REDACTED>\",\"text\":\"plain\""), view + ": " + body));
+    }
+
+    @Test
+    @DisplayName("a section that drops the opening or the closing mark leaves no mark in any view or on the wire")
+    void sectionThatDropsAMark() throws Exception {
+        for (String template : List.of("{\"a\":\"{#if properties.no}\",\"password\":\"lit{/if}\",\"z\":1}",
+                "{\"password\":\"lit{#if properties.no}\",\"a\":\"b{/if}\",\"z\":1}")) {
+            bodyViews(template).forEach((view, body) -> assertFalse(body.contains("eddiMark") || body.contains("lit\""), view + ": " + body));
+            assertFalse(sent.get(IRequest.KEY_BODY).toString().contains("eddiMark"), sent.toString());
+        }
+    }
+
+    @Test
+    @DisplayName("a mark that leaked is worthless: a call whose data brings one is refused, and nothing is substituted for it")
+    void leakedMarks() {
+        String template = "{\"pwd\":471193,\"password\":\"letmein\",\"text\":\"{memory.current.input}\"}";
+        String marked = ConfiguredBodyMask.of(template).template();
+        String number = marked.replaceFirst(".*\"pwd\":([0-9]+).*", "$1");
+        String open = marked.replaceFirst(".*\"password\":\"(.*)letmein.*", "$1");
+        String close = marked.replaceFirst(".*letmein([^\"]*)\".*", "$1");
+        for (String typed : List.of(number, "x\",\"y\":" + number + ",\"z\":\"", number.substring(0, number.length() - 1) + "9", open, close,
+                open + close)) {
+            userInput = typed;
+            var refused = assertThrows(LifecycleException.class, () -> recordOf(withBody(template)), typed);
+            assertTrue(refused.getMessage().contains("text that EDDI reserves"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("eddiMark") || refused.getMessage().contains("471193"), refused.getMessage());
+        }
+        assertFalse(sent.containsKey(IRequest.KEY_BODY), "nothing was built: " + sent);
+    }
+
+    @Test
+    @DisplayName("a value that only refers to one is hidden in record and log however the body breaks, and shown to an approver")
+    void referencedValueInABrokenBody() throws Exception {
+        userInput = "say \"hi";
+        Map<String, String> views = bodyViews("{\"pwd\":\"${vars:version}\",\"token\":\"{properties.project}\",\"text\":\"{memory.current.input}\"}");
+        assertEquals("{\"pwd\":\"v1\",\"token\":\"ACME-17\",\"text\":\"say \"hi\"}", sent.get(IRequest.KEY_BODY));
+        assertEquals(sent.get(IRequest.KEY_BODY), views.remove("preview"));
+        views.forEach((view, body) -> assertTrue(body.contains("{\"pwd\":\"<REDACTED>\",\"token\":\"<REDACTED>\",\"text\":\"say \"hi"),
+                view + ": " + body));
+
+        // A bare expression leaves no room for a mark: the strict rule applies.
+        bodyViews("{\"pwd\":{properties.pin ?: 4711},\"password\":\"letmein\",\"text\":\"{memory.current.input}\"}").forEach((view, body) -> {
+            assertFalse(body.contains("letmein"), view + ": " + body);
+            assertTrue("preview".equals(view) || body.contains("body withheld"), view + ": " + body);
+        });
+    }
+
+    @Test
+    @DisplayName("a render error cut anywhere, inside a mark or a stand-in too, shows nothing of either")
+    void cutRenderError() {
+        String marked = ConfiguredBodyMask.of("{\"pwd\":471193,\"password\":\"letmein\",\"token\":\"{properties.t}\"}").template();
+        for (int cut = 0; cut <= marked.length(); cut++) {
+            String message = ConfiguredBodyMask.clean("Template preview: " + marked.substring(0, cut) + "…");
+            assertFalse(message.contains("letmein") || message.contains("eddiMark") || message.matches("(?s).*[0-9]{8}.*"), message);
+        }
+        assertEquals("nothing marked 12345678901", ConfiguredBodyMask.clean("nothing marked 12345678901"));
+    }
+
     @Test
     @DisplayName("a template that fails to render: the error quotes no literal and no mark")
     void failedRender() throws Exception {
@@ -590,6 +661,20 @@ class ConfiguredCredentialRecordTest {
         var refused = assertThrows(ConfigReferenceRefusedException.class, () -> executor.resolve(configuration.getHttpCalls().getFirst(),
                 memory, new HashMap<>(), configuration.getTargetServerUrl()));
         assertTrue(refused.getMessage().contains("targetServerUrl"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("N4: a body that is JSON only once rendered counts for the guard, and its literals are hidden from an editor")
+    void bareExpressionBesideALiteral() throws Exception {
+        guarded(true, false);
+        var configuration = withBody(
+                "{\"n\":{properties.n},\"o\":{json:serialize(properties.project)},\"password\":\"letmein\",\"token\":\"{properties.t}\"}");
+        configuration.setTargetServerUrl("${vars:partner-base}");
+        assertThrows(LifecycleException.class, () -> recordOf(configuration));
+
+        String shown = ConfigSecretRedactor.redact(configuration, ApiCallsConfiguration.class).getHttpCalls().getFirst().getRequest().getBody();
+        assertEquals("{\"n\":{properties.n},\"o\":{json:serialize(properties.project)},\"password\":\"" + ConfigSecretRedactor.REDACTED
+                + "\",\"token\":\"{properties.t}\"}", shown);
     }
 
     @Test

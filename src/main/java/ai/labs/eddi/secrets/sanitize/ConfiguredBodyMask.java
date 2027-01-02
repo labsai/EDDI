@@ -10,7 +10,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -31,24 +30,35 @@ import java.util.regex.Pattern;
  * <ul>
  * <li>A text value keeps its content, between two marks. A template in it
  * renders as always, and the whole value is hidden, as the configuration read
- * hides it.</li>
+ * hides it. A value that is only references and templates is no literal; it has
+ * marks of its own, because an approver is shown what the call takes from its
+ * arguments ({@link #shownToApprover}).</li>
  * <li>A bare number or boolean is replaced by a number that stands for it, so
  * that a marked JSON body is still JSON ({@code ToolArgumentBodyEscaper.Guard}
  * parses it).</li>
  * </ul>
- * The marks are random per process, letters and digits only, and the same for
- * every render of a body: the compiled-template cache keeps working. They never
- * leave the executor: an exception that quotes a marked template is cleaned
- * with {@link #clean}.
+ * The marks are random per process and the same for every render of a body: the
+ * compiled-template cache keeps working. They are not meant to leave the
+ * executor ({@link #clean}), and one that did is worth nothing: a render with
+ * more marks than the template holds got them from its data and is refused
+ * ({@link #sent}).
  */
 public final class ConfiguredBodyMask {
 
+    private static final String PREFIX = "eddiMark";
     private static final String NONCE = new BigInteger(128, new SecureRandom()).setBit(128).toString();
-    private static final String OPEN = "eddiMark" + NONCE + "o";
-    private static final String CLOSE = "eddiMark" + NONCE + "c";
+    // A hyphen at both ends: it stands next to author text, and "{" in front of a
+    // letter would begin a template expression.
+    private static final String OPEN = mark('o');
+    private static final String CLOSE = mark('c');
+    private static final String RUNTIME_OPEN = mark('a');
+    private static final String RUNTIME_CLOSE = mark('b');
     /** Followed by {@link #INDEX_DIGITS} digits. */
     private static final String NUMBER = "7" + new BigInteger(128, new SecureRandom()).setBit(128);
     private static final int INDEX_DIGITS = 6;
+
+    /** A mark or a stand-in, or the beginning of one that a message cut off. */
+    private static final Pattern REMAINS = Pattern.compile("-?" + PREFIX + "[0-9]*+[a-z]?+-?+|" + NUMBER.substring(0, 8) + "[0-9]*+");
 
     private static final String HIDDEN = SecretRedactionFilter.REDACTED;
 
@@ -58,44 +68,62 @@ public final class ConfiguredBodyMask {
     private final String template;
     private final List<String> numbers;
     private final boolean located;
-    private final boolean holdsCredential;
+    /** The marks in the template, each kind of text mark as often as its pair. */
+    private final int literals;
+    private final int runtimeValues;
 
-    private ConfiguredBodyMask(String template, List<String> numbers, boolean located, boolean holdsCredential) {
-        this.holdsCredential = holdsCredential;
+    private ConfiguredBodyMask(String template, List<String> numbers, boolean located, int literals, int runtimeValues) {
         this.template = template;
         this.numbers = numbers;
         this.located = located;
+        this.literals = literals;
+        this.runtimeValues = runtimeValues;
+    }
+
+    private static String mark(char kind) {
+        return "-" + PREFIX + NONCE + kind + "-";
     }
 
     /** For a configured body; {@code null} is a body without anything to mark. */
     public static ConfiguredBodyMask of(String body) {
-        if (body == null) {
-            return new ConfiguredBodyMask(null, List.of(), true, false);
+        List<Value> values = body == null ? List.of() : configuredValues(body);
+        if (values == null) {
+            return new ConfiguredBodyMask(body, List.of(), false, 0, 0);
         }
-        // An expression in the place of a value ({"n": {properties.n}}) is no JSON; a
-        // number of the same length is, and leaves every other position as it is.
-        Matcher expressions = EXPRESSION.matcher(body);
-        String json = expressions.replaceAll(expression -> "1".repeat(expression.group().length()));
-        if (!ConfigSecretRedactor.isJsonBody(json)) {
-            return new ConfiguredBodyMask(body, List.of(), false, false);
-        }
-        StringBuilder marked = new StringBuilder(body.length() + 64);
+        StringBuilder marked = new StringBuilder(body == null ? 0 : body.length() + 64);
         List<String> numbers = new ArrayList<>();
+        int literals = 0;
+        int runtimeValues = 0;
+        boolean located = true;
         int copied = 0;
-        for (Value value : credentialValues(json, body)) {
-            marked.append(body, copied, value.start());
+        for (Value value : values) {
             String text = body.substring(value.start(), value.end());
+            if (!value.quoted() && text.indexOf('{') >= 0) {
+                // {"pin": {properties.pin}}: no place for a mark in a JSON value.
+                located = false;
+                continue;
+            }
+            marked.append(body, copied, value.start());
             if (value.quoted()) {
-                marked.append('"').append(OPEN).append(text, 1, text.length() - 1).append(CLOSE).append('"');
-            } else if (text.indexOf('{') >= 0) {
-                return new ConfiguredBodyMask(body, List.of(), false, false); // a number with a template in it
+                marked.append('"').append(value.literal() ? OPEN : RUNTIME_OPEN).append(text, 1, text.length() - 1)
+                        .append(value.literal() ? CLOSE : RUNTIME_CLOSE).append('"');
+                if (value.literal()) {
+                    literals++;
+                } else {
+                    runtimeValues++;
+                }
             } else {
-                marked.append(NUMBER).append(String.format("%0" + INDEX_DIGITS + "d", numbers.size()));
+                marked.append(standIn(numbers.size()));
                 numbers.add(text);
             }
             copied = value.end();
         }
-        return new ConfiguredBodyMask(marked.append(body, copied, body.length()).toString(), numbers, true, copied > 0);
+        return new ConfiguredBodyMask(body == null ? null : marked.append(body, copied, body.length()).toString(), numbers, located, literals,
+                runtimeValues);
+    }
+
+    private static String standIn(int index) {
+        return NUMBER + String.format("%0" + INDEX_DIGITS + "d", index);
     }
 
     /** The configured body, marked: what is rendered. */
@@ -105,64 +133,153 @@ public final class ConfiguredBodyMask {
 
     /** Whether anything was marked. */
     public boolean holdsCredential() {
-        return holdsCredential;
+        return literals + runtimeValues + numbers.size() > 0;
     }
 
     /**
-     * Whether the place of every value is known. Not for a body that is no JSON
-     * even with its expressions read as values (a section around a field, a form):
-     * nothing is marked in it, and its record is judged like an old one.
+     * Whether the place of every value under a credential name is known and marked.
+     * Not for a body that is no JSON even with its expressions read as values (a
+     * section around a field, a form), nor for one with a bare expression as such a
+     * value: its record is judged like an old one.
      */
     public boolean located() {
         return located;
     }
 
-    /** The rendered body as it is sent. */
+    /**
+     * The rendered body as it is sent.
+     *
+     * @throws IllegalArgumentException
+     *             when it holds a mark more often than the template: something the
+     *             call substituted brought it, to be replaced by a credential or
+     *             taken for the end of one
+     */
     public String sent(String rendered) {
-        return rendered == null ? null : replaceNumbers(rendered.replace(OPEN, "").replace(CLOSE, ""), false);
+        if (rendered == null) {
+            return null;
+        }
+        boolean foreign = count(rendered, OPEN) > literals || count(rendered, CLOSE) > literals || count(rendered, RUNTIME_OPEN) > runtimeValues
+                || count(rendered, RUNTIME_CLOSE) > runtimeValues || count(rendered, NUMBER) > numbers.size();
+        for (int i = 0; i < numbers.size() && !foreign; i++) {
+            foreign = count(rendered, standIn(i)) > 1;
+        }
+        if (foreign) {
+            throw new IllegalArgumentException("The request was not sent: a value substituted into its body contains text that EDDI reserves.");
+        }
+        return replaceNumbers(withoutMarks(rendered), false);
     }
 
-    /** The rendered body as it is recorded and shown. */
+    private static int count(String text, String part) {
+        int count = 0;
+        for (int at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + part.length())) {
+            count++;
+        }
+        return count;
+    }
+
+    /** The rendered body as it is recorded and logged. */
     public String shown(String rendered) {
-        return rendered == null ? null : replaceNumbers(hideText(rendered), true);
+        return rendered == null ? null : replaceNumbers(withoutMarks(hide(hide(rendered, OPEN, CLOSE), RUNTIME_OPEN, RUNTIME_CLOSE)), true);
+    }
+
+    /**
+     * The rendered body as an approver sees it: without the configured literals,
+     * but with what the call takes from its arguments.
+     */
+    public String shownToApprover(String rendered) {
+        return rendered == null ? null : replaceNumbers(withoutMarks(hide(rendered, OPEN, CLOSE)), true);
+    }
+
+    /**
+     * A section around a field can leave one mark of a pair: it goes all the same.
+     */
+    private static String withoutMarks(String text) {
+        return text.replace(OPEN, "").replace(CLOSE, "").replace(RUNTIME_OPEN, "").replace(RUNTIME_CLOSE, "");
     }
 
     private String replaceNumbers(String text, boolean hide) {
-        if (numbers.isEmpty() && !hide) {
+        if (numbers.isEmpty()) {
             return text;
         }
         StringBuilder out = new StringBuilder(text.length());
         int copied = 0;
         for (int at = text.indexOf(NUMBER); at >= 0; at = text.indexOf(NUMBER, copied)) {
             int end = Math.min(text.length(), at + NUMBER.length() + INDEX_DIGITS);
+            String index = text.substring(at + NUMBER.length(), end);
+            int number = DIGITS.matcher(index).matches() ? Integer.parseInt(index) : numbers.size();
             out.append(text, copied, at);
-            out.append(hide ? "\"" + HIDDEN + "\"" : numbers.get(Integer.parseInt(text.substring(at + NUMBER.length(), end))));
+            // An index of no number is no stand-in of this body.
+            out.append(hide || number >= numbers.size() ? "\"" + HIDDEN + "\"" : numbers.get(number));
             copied = end;
         }
         return out.append(text, copied, text.length()).toString();
     }
 
-    private static String hideText(String text) {
+    private static final Pattern DIGITS = Pattern.compile("[0-9]{" + INDEX_DIGITS + "}");
+
+    private static String hide(String text, String opening, String closing) {
         StringBuilder out = new StringBuilder(text.length());
         int copied = 0;
-        for (int at = text.indexOf(OPEN); at >= 0; at = text.indexOf(OPEN, copied)) {
-            int close = text.indexOf(CLOSE, at);
+        for (int at = text.indexOf(opening); at >= 0; at = text.indexOf(opening, copied)) {
+            int close = text.indexOf(closing, at);
             out.append(text, copied, at).append(HIDDEN);
             // A message may quote a marked template cut short: hidden to its end.
-            copied = close < 0 ? text.length() : close + CLOSE.length();
+            copied = close < 0 ? text.length() : close + closing.length();
         }
         return out.append(text, copied, text.length()).toString();
     }
 
     /**
      * Any text that may quote a marked template, such as the message of a failed
-     * render, with what was marked hidden and no mark left in it.
+     * render, with what was marked hidden and nothing of a mark left in it, also
+     * where the message was cut inside one.
      */
     public static String clean(String text) {
-        if (text == null || !text.contains("eddiMark") && !text.contains(NUMBER)) {
+        if (text == null || !REMAINS.matcher(text).find()) {
             return text;
         }
-        return new ConfiguredBodyMask(null, List.of(), true, false).shown(text).replace(CLOSE, "");
+        return REMAINS.matcher(hide(hide(text, OPEN, CLOSE), RUNTIME_OPEN, RUNTIME_CLOSE)).replaceAll(HIDDEN);
+    }
+
+    /** A configured literal and the field (or the array) it stands under. */
+    record Literal(String name, String value) {
+    }
+
+    /** The credential literals of a configured body, whatever their length. */
+    static List<Literal> literalsOf(String body) {
+        List<Value> values = configuredValues(body);
+        return values == null
+                ? List.of()
+                : values.stream().filter(Value::literal).map(value -> new Literal(value.name(), value.text())).toList();
+    }
+
+    /**
+     * A configured body with its credential literals replaced by {@code marker}, or
+     * {@code null} when the places of its values cannot be told.
+     */
+    static String withoutLiterals(String body, String marker) {
+        List<Value> values = configuredValues(body);
+        return values == null ? null : replaced(body, values, marker);
+    }
+
+    private static String replaced(String json, List<Value> values, String marker) {
+        StringBuilder out = new StringBuilder(json.length());
+        int copied = 0;
+        for (Value value : values) {
+            if (value.literal()) {
+                out.append(json, copied, value.start()).append('"').append(marker).append('"');
+                copied = value.end();
+            }
+        }
+        return out.append(json, copied, json.length()).toString();
+    }
+
+    /** {@link #credentialValues} of a body template, or {@code null}. */
+    private static List<Value> configuredValues(String body) {
+        // An expression in the place of a value ({"n": {properties.n}}) is no JSON; a
+        // number of the same length is, and leaves every other position as it is.
+        String json = EXPRESSION.matcher(body).replaceAll(expression -> "1".repeat(expression.group().length()));
+        return ConfigSecretRedactor.isJsonBody(json) ? credentialValues(json, body) : null;
     }
 
     /**
@@ -170,17 +287,17 @@ public final class ConfiguredBodyMask {
      * replaced in its place: each one, also where a key repeats.
      */
     static String maskCredentialValues(String json) {
-        StringBuilder out = new StringBuilder(json.length());
-        int copied = 0;
-        for (Value value : credentialValues(json, json)) {
-            out.append(json, copied, value.start()).append('"').append(HIDDEN).append('"');
-            copied = value.end();
-        }
-        return out.append(json, copied, json.length()).toString();
+        return replaced(json, credentialValues(json, json), HIDDEN);
     }
 
-    /** One scalar of a document, its quotes included. */
-    private record Value(int start, int end, boolean quoted) {
+    /**
+     * One scalar under a credential name, its quotes included.
+     *
+     * @param literal
+     *            whether the configuration read hides it; otherwise it is only
+     *            references, templates and the words around them
+     */
+    private record Value(int start, int end, boolean quoted, String name, String text, boolean literal) {
     }
 
     private static final class Container {
@@ -195,9 +312,8 @@ public final class ConfiguredBodyMask {
     }
 
     /**
-     * Where the credential values are, by the rule of the configuration read
-     * ({@link ConfigSecretRedactor#isMaskableCredential}). One pass over a document
-     * that is known to be valid.
+     * Every value under a credential name, by the rules of the configuration read.
+     * One pass over a document that is known to be valid.
      *
      * @param original
      *            the text the values are judged in, position for position
@@ -227,8 +343,8 @@ public final class ConfiguredBodyMask {
                 String text = c == '"' ? ConfigSecretRedactor.decoded(original.substring(at + 1, end - 1)) : original.substring(at, end);
                 if (in.object && in.name == null) {
                     in.name = text;
-                } else if ((c == '"' || !"null".equals(text)) && ConfigSecretRedactor.isMaskableCredential(in.name, text)) {
-                    found.add(new Value(at, end, c == '"'));
+                } else if ((c == '"' || !"null".equals(text)) && !text.isBlank() && ConfigSecretRedactor.isCredentialName(in.name)) {
+                    found.add(new Value(at, end, c == '"', in.name, text, ConfigSecretRedactor.isMaskableCredential(in.name, text)));
                 }
                 at = end;
             }

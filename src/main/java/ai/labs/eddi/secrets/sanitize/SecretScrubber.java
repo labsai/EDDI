@@ -830,6 +830,12 @@ public class SecretScrubber {
                 // an unchanged document keeps its surrounding whitespace as well
                 return document.equals(trimmed) ? textValue : document;
             }
+            // A body that is JSON only once rendered: by position, as the editor read.
+            String scrubbed = ConfiguredBodyMask.withoutLiterals(trimmed, REDACTED);
+            if (scrubbed != null && !scrubbed.equals(trimmed)) {
+                String freeText = redactFreeText(scrubbed);
+                return freeText != null ? freeText : scrubbed;
+            }
         }
         int queryStart = queryStart(textValue);
         if (queryStart > 0 && (textValue.startsWith("/") || urlField && !looksLikeUrl(textValue))) {

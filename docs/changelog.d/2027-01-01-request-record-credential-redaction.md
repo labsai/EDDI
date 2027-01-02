@@ -41,6 +41,12 @@ but an administrator on `GET`, came back another way.
   it: a quote, a repeated field. The body is rendered once; the request is sent without the marks, and
   the record, preview and log line have the marked values replaced. Two renders could differ
   (`{uuidUtils:generateUUID()}`).
+- The marks are random per process. A call whose data brings one is refused, so a mark that leaked
+  could not be used to have a credential put into another field.
+- A body that becomes JSON only when it is rendered (`{"n":{properties.n},"password":"…"}`) is now
+  read by position in the configuration read, the variable guard and the export as well.
+- An argument that is itself a JSON document is redacted decoded, so `"pass\u0077ord"` inside it
+  hides nothing from approval cards, traces and audit samples.
 - Where the places are not known (a stored record, a body whose configured form is not JSON), a body
   that does not parse or repeats a field is withheld whole when it names a credential field. New
   records carry `configuredLiteralsHidden` to tell them apart.
