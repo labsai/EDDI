@@ -197,9 +197,13 @@ class DocumentSummaryToolsTest {
     }
 
     private String askedAsLargeDocument() {
+        return askedAsLargeDocument(EffectiveDocumentsConfig.defaults().large(), 1);
+    }
+
+    private String askedAsLargeDocument(EffectiveDocumentsConfig.Large threshold, long memoryGuardBytes) {
         summariesPerTurn = 10;
-        DocumentTools large = documentTools().withLargeDocuments(new DocumentProcessing(() -> jobs, () -> store, () -> 50),
-                EffectiveDocumentsConfig.defaults().large(), 1);
+        DocumentTools large = documentTools().withLargeDocuments(new DocumentProcessing(() -> jobs, () -> store, () -> 50), threshold,
+                memoryGuardBytes);
         return tools(template(LLM, 5.0), large).summarizeDocument("book.pdf", null, null);
     }
 
@@ -235,6 +239,20 @@ class DocumentSummaryToolsTest {
             assertTrue(answer.endsWith(". Ask again in a later turn."), answer);
             assertFalse(answer.contains("describeDocument"), answer);
         }
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("a reading state that cannot be read now is named for a file too large to load; a smaller one can still be described")
+    void readingStateUnavailable() {
+        when(jobs.statusOfRootWithout(eq(BOOK), any())).thenThrow(new IllegalStateException("the job store is away"));
+
+        assertEquals(PAGES_UNKNOWN + "Processing: the processing status could not be read. Ask again in a later turn.", askedAsLargeDocument());
+
+        EffectiveDocumentsConfig.Large defaults = EffectiveDocumentsConfig.defaults().large();
+        EffectiveDocumentsConfig.Large largeBySize = new EffectiveDocumentsConfig.Large(defaults.thresholdPages(), 1, defaults.processOnUpload(),
+                defaults.onReady(), defaults.summary());
+        assertEquals(PAGES_UNKNOWN + "Call describeDocument first, then ask again.", askedAsLargeDocument(largeBySize, 1_000));
         verify(jobs, never()).request(any());
     }
 

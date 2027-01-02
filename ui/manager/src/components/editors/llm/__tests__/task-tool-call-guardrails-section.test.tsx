@@ -66,6 +66,7 @@ describe("TaskToolCallGuardrailsSection", () => {
       "judge",
       "json-object",
       "expression",
+      "near-copy",
       "disclosure",
     ]);
   });

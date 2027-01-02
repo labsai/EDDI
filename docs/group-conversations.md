@@ -961,6 +961,10 @@ TEXT as plain text. The panel follows a running discussion through the polled
 status read, which carries `artifacts`; the `artifact_updated` event itself has
 metadata only.
 
+Artifacts belong to one discussion. For claims and their sources that outlive it
+and can be shared with other teams, see [Evidence sheets](evidence-sheets.md)
+(`evidenceConfig`).
+
 ## Preset Templates (I10)
 
 Enterprises understand "research pod" and "decision board", not

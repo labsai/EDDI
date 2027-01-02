@@ -21,6 +21,7 @@ export const GUARDRAIL_TYPES = [
   "judge",
   "json-object",
   "expression",
+  "near-copy",
   "disclosure",
 ] as const;
 export type GuardrailTypeName = (typeof GUARDRAIL_TYPES)[number];
@@ -142,6 +143,7 @@ const PHASES_BY_TYPE: Record<GuardrailTypeName, GuardrailPhaseName[]> = {
   judge: ["output", "tool_call"],
   "json-object": ["output", "tool_call"],
   expression: ["output", "tool_call"],
+  "near-copy": ["output", "tool_call"],
   disclosure: ["output", "tool_call"],
 };
 
@@ -326,6 +328,8 @@ export function withType(g: GuardrailConfig, type: string): GuardrailConfig {
   const failMode = g.parameters?.failMode;
   const repromptMessage = g.parameters?.repromptMessage;
   let next: GuardrailConfig = type === "disclosure" ? withAction({ ...rest, type }, DISCLOSURE_ACTION) : { ...rest, type };
+  // near-copy cannot redact (the deploy is refused); no action means block.
+  if (type === "near-copy" && next.action === "redact") delete next.action;
   if (failMode) next = withParameter(next, "failMode", failMode);
   if (repromptMessage) next = withParameter(next, "repromptMessage", repromptMessage);
   return next;
@@ -680,6 +684,12 @@ export const TYPE_TEXT: Record<GuardrailTypeName, [string, string, string, strin
     "Expression check",
     "llmEditor.grTypeExpressionDesc",
     "Evaluates your boolean expression over the JSON answer, e.g. sum(lines[*].amount) == total. When it is false, a reprompt tells the model your fix text and nothing else.",
+  ],
+  "near-copy": [
+    "llmEditor.grTypeNearCopy",
+    "Near-copy check",
+    "llmEditor.grTypeNearCopyDesc",
+    "Finds text that repeats retrieved context or a tool result word for word (12 words in a row unless configured). It does not find paraphrase or translation.",
   ],
   disclosure: [
     "toolCallGuardrails.typeDisclosure",
