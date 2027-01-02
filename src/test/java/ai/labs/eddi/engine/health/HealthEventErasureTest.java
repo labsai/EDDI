@@ -383,7 +383,7 @@ class HealthEventErasureTest {
             when(outcomes.sessions(any(HealthSessionQuery.class)))
                     .thenReturn(List.of(session("c1", 0, "late", started), session("c1", 1, "late", started)));
             List<Integer> written = new ArrayList<>();
-            export.forEachSession("agent", window, Set.of(2), List.of("api"), s -> {
+            export.forEachSession("agent", window, Set.of(2), List.of("api"), (s, refs) -> {
                 written.add(s.sessionNo());
                 // The erasure begins while the first row is being written out.
                 guard.tombstoneUser("late", List.of("c1"));
@@ -401,12 +401,12 @@ class HealthEventErasureTest {
             Instant started = NOW.minus(Duration.ofHours(2));
             when(outcomes.sessions(any(HealthSessionQuery.class))).thenReturn(List.of(session("c1", 0, "u", started)));
             List<Integer> written = new ArrayList<>();
-            export.forEachSession("agent", window, Set.of(2), List.of("api"), s -> written.add(s.sessionNo()));
+            export.forEachSession("agent", window, Set.of(2), List.of("api"), (s, refs) -> written.add(s.sessionNo()));
             assertEquals(List.of(), written);
 
             // A check within the bound hands the row on.
             export.verdictMaxAgeNanos = 50;
-            export.forEachSession("agent", window, Set.of(2), List.of("api"), s -> written.add(s.sessionNo()));
+            export.forEachSession("agent", window, Set.of(2), List.of("api"), (s, refs) -> written.add(s.sessionNo()));
             assertEquals(List.of(0), written);
         }
     }

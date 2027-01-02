@@ -11,7 +11,6 @@ import ai.labs.eddi.engine.alerts.model.AlertRule;
 import ai.labs.eddi.engine.alerts.model.AlertScope;
 import ai.labs.eddi.engine.alerts.model.AlertSource;
 import ai.labs.eddi.engine.alerts.model.MatchOp;
-import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationProperties;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
@@ -199,13 +198,14 @@ class OutputMatchHookTest {
         AlertEngine real = new AlertEngine(cache, store, mock(AlertDeliveryService.class), AlertSettings.defaults(),
                 new AlertMetrics(new SimpleMeterRegistry()), review, null, null, Clock.fixed(NOW, ZoneOffset.UTC));
         String longValue = "z".repeat(400);
-        TurnSnapshot snapshot = new TurnSnapshot(CONVERSATION, AGENT, 2, Map.of("note", longValue), null, null);
+        TurnSnapshot snapshot = new TurnSnapshot(CONVERSATION, AGENT, 2, Map.of("note", longValue), null, null, null, null,
+                List.of(Set.of(2)));
         ArgumentCaptor<AlertEvent> inserted = ArgumentCaptor.forClass(AlertEvent.class);
 
         when(cache.rulesFor(AGENT)).thenReturn(List.of(outputRule("properties.note", MatchOp.EXISTS, null, true)));
-        when(review.reviewOf(AGENT, 2)).thenReturn(Optional.empty());
+        when(review.reviewableTurns(AGENT)).thenReturn(versions -> false);
         real.evaluateOutput(snapshot);
-        when(review.reviewOf(AGENT, 2)).thenReturn(Optional.of(new AgentConfiguration.ConversationReview()));
+        when(review.reviewableTurns(AGENT)).thenReturn(Set.of(2)::equals);
         real.evaluateOutput(snapshot);
         when(cache.rulesFor(AGENT)).thenReturn(List.of(outputRule("properties.note", MatchOp.EXISTS, null, false)));
         real.evaluateOutput(snapshot);
@@ -219,6 +219,39 @@ class OutputMatchHookTest {
         assertEquals(280, withReview.value().codePointCount(0, withReview.value().length()));
         assertNull(notAsked.value());
         assertTrue(!inserted.getAllValues().get(0).summary().contains("zzz"));
+    }
+
+    @Test
+    @DisplayName("a property's value needs every turn to be open to review, an action's only this one; the alert fires regardless")
+    void propertyValueNeedsEveryTurn() {
+        IAlertEventStore store = mock(IAlertEventStore.class);
+        when(store.insert(any())).thenAnswer(inv -> Optional.of(((AlertEvent) inv.getArgument(0)).withId("6aba70011a25f8be7920e0e1")));
+        when(store.updateDelivery(any(), anyLong())).thenAnswer(inv -> Optional.of(inv.getArgument(0)));
+        when(store.incrementWindow(any(), any(), any())).thenReturn(1L);
+        ConversationReviewPolicy review = mock(ConversationReviewPolicy.class);
+        when(review.reviewableTurns(AGENT)).thenReturn(Set.of(2)::equals);
+        AlertEngine real = new AlertEngine(cache, store, mock(AlertDeliveryService.class), AlertSettings.defaults(),
+                new AlertMetrics(new SimpleMeterRegistry()), review, null, null, Clock.fixed(NOW, ZoneOffset.UTC));
+        ArgumentCaptor<AlertEvent> inserted = ArgumentCaptor.forClass(AlertEvent.class);
+
+        // Set on v1, still there on the first turns of v2.
+        for (List<Set<Integer>> turns : List.of(List.of(Set.of(1), Set.of(2)), List.of(Set.of(2), Set.of(1, 2)), List.<Set<Integer>>of())) {
+            when(cache.rulesFor(AGENT)).thenReturn(List.of(outputRule("properties.note", MatchOp.EXISTS, null, true)));
+            real.evaluateOutput(new TurnSnapshot(CONVERSATION, AGENT, 2, Map.of("note", "my diagnosis"), null, null, null, null, turns));
+        }
+        when(cache.rulesFor(AGENT)).thenReturn(List.of(outputRule("actions", MatchOp.EXISTS, null, true)));
+        real.evaluateOutput(new TurnSnapshot(CONVERSATION, AGENT, 2, Map.of(), null, List.of("handoff"), null, null,
+                List.of(Set.of(1), Set.of(2))));
+        real.evaluateOutput(new TurnSnapshot(CONVERSATION, AGENT, 2, Map.of(), null, List.of("handoff"), null, null,
+                List.of(Set.of(2), Set.of(1, 2))));
+
+        verify(store, times(5)).insert(inserted.capture());
+        var values = inserted.getAllValues().stream().map(event -> event.match().value()).toList();
+        assertNull(values.get(0));
+        assertNull(values.get(1));
+        assertNull(values.get(2), "unknown versions deny");
+        assertTrue(values.get(3).contains("handoff"));
+        assertNull(values.get(4), "the turn the conversation moved on");
     }
 
     @Test

@@ -894,6 +894,7 @@ class RestConversationStoreTest {
             assertFalse(owners.getConversationProperties().isEmpty(), "the owner keeps their properties");
 
             when(conversationAccessGuard.requireConversationRead("conv-1")).thenReturn(new ConversationAccessGuard.ConversationRead("alice", true));
+            when(conversationAccessGuard.retainReviewableSteps(any())).thenReturn(new ConversationAccessGuard.ReviewScope(List.of(0), 1));
             var reviewers = restConversationStore.readSimpleConversationLog("conv-1", true, false, null);
             assertTrue(reviewers.getConversationProperties() == null || reviewers.getConversationProperties().isEmpty(),
                     "long-term memory is not the reviewer's to read");

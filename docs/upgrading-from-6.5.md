@@ -362,6 +362,33 @@ Manager and Chat UI. Nothing to do besides pulling the new image.
 
 The EDDI image adds the flag to `JDK_JAVA_OPTIONS`, and the Keycloak service in the compose `auth` overlay, Helm (chart 2.14.3) and the kustomize `auth` overlay sets it on `JAVA_OPTS_APPEND`. This is an interim mitigation for a pre-authentication code-execution flaw in the JDK's Base64 decoder, until the base images ship a fixed JDK. They do now: EDDI images built from these pins and the demo image run OpenJDK 25.0.5.1, and the bundled Keycloak moves to 26.8.2, pinned by digest, with OpenJDK 21.0.13.1 (Helm chart 2.14.4). The flag stays as a second line of defence. If you set `JDK_JAVA_OPTIONS` yourself, add the flag to your value. If you run 6.7.0 or earlier and cannot upgrade yet, add it by hand. [Security → Java4Shell](security.md#jvm-advisory-java4shell-cve-2026-114938) has the details and how to check that the running JVM has it.
 
+### Conversation review shows only the turns that ran with review enabled
+
+Reviewers see less than before in conversations that moved between agent versions. Conversation review
+used to be decided on the version a conversation runs on *now*, so switching review on in a newer
+compatible version also opened the turns from before, once the conversation had moved to it. It is now
+decided turn by turn: a reviewer sees the turns that ran on a version with review enabled, a
+conversation without such a turn is no longer listed to them, and a partly reviewable one is listed
+without its title. The message a conversation moved on is withheld too. Owners and administrators see
+everything, as before. Nothing has to be migrated.
+
+Two places that show single values follow the same rule. An `OUTPUT_MATCH` alert with `includeValue`
+on a `properties.*` path, and the `refs` of the Agent Health sessions export, now carry the value only
+when every turn of the conversation is reviewable; the alert still fires and the row is still exported.
+
+A reviewer's listing examines at most 500 conversations per request, and withheld ones count. If
+reviewable conversations sit behind more than that many withheld ones, pages come back short or empty:
+pass `agentVersion` with the reviewing version to narrow the query.
+See [Workspaces → Conversation review](workspaces.md#conversation-review).
+
+### The chat notice also names sampled audit
+
+An agent whose deployed version has a `hitlConfig.oversight.sampledAudit` rule now returns a
+`reviewNotice` from `GET /agents/{agentId}/profile` and the catalog, also without `conversationReview`:
+a sample of its tool calls (at `rate` 1.0, up to every one) may be read. People see that line in the chat windows from now on. With both
+configured, the notice holds both sentences. `eddi.hitl.samples.enabled=false` turns sampling, and this
+sentence, off.
+
 ### The default `websearch` price now follows the search provider
 
 Cost tracking used to charge every `websearch` call $0.001 whatever the provider. The default now

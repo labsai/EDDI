@@ -110,6 +110,16 @@ After an allowed call ran, the recorder checks the agent's `sampledAudit` rules.
 - **Not steerable** — neither the model nor the agent can compute the HMAC or choose the step index.
 - **Fair** — uniform across conversations, capped per category per day.
 
+**Who reads samples, and who is told.** A sample is an excerpt of somebody's conversation. Administrators and every
+`eddi-approver` read the samples of all agents — the approver role is the deployment's oversight reviewer — and editors
+those of agents they hold `EDIT` on (every agent while workspaces are not enforced). `conversationReview` is not needed.
+The person chatting is told: while the deployed version has a rule with a rate above 0, the `reviewNotice` of
+`GET /agents/{agentId}/profile` and of the [catalog](catalog.md) says that a sample of the agent's tool calls may be read
+(or, when a rule's `rate` is 1.0, up to every one of them), and the chat windows show it. Only the agent the person talks
+to is announced: when it delegates to another agent with `sampledAudit`, that agent's samples hold the person's data too,
+and no notice says so — which agents a turn may reach is decided while it runs. Name it in the first agent's greeting. Slack, Teams, `/v1` and MCP clients cannot show it; say it in the agent's greeting there.
+See [Workspaces → Conversation review](workspaces.md#conversation-review).
+
 Not sampled: calls without an id, calls that produced no result (refused, rate-limited, quota-refused, failed), calls
 answered by an [agent-test](agent-testing.md) mock, group member turns, and everything when
 `eddi.hitl.samples.enabled=false`. Writes go to a bounded queue off the turn's thread; a full queue drops the sample

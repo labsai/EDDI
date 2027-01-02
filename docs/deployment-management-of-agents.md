@@ -293,7 +293,9 @@ Each step records the version that ran it as step data `agent:version`, and the 
 a move records `agent:switch = {"from": 4, "to": 5}`. The conversation's descriptor, its
 `agentVersion` in snapshots, `{conversationInfo.agentVersion}` in templates and the audit ledger
 all name the version the turn actually ran on. Moves are logged at INFO and counted in
-`eddi_conversation_agent_version_switch_count`.
+`eddi_conversation_agent_version_switch_count`. A step run again on another version also keeps the
+earlier ones (`agent:rerunOf = [4]`, `0` for one that was not recorded): [conversation review](workspaces.md#conversation-review) is
+decided on every version a step ran on.
 
 ### What "compatible" means
 

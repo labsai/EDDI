@@ -63,7 +63,7 @@ public class McpAlertTools {
             + "Each event names the rule, the agent and version, the conversation id, what matched, its delivery status per target "
             + "(Slack, webhook) and whether it was acknowledged. No user ids. Conversation content appears only as a rating comment "
             + "cut to 280 characters, or an OUTPUT_MATCH value cut to 280 characters — and that value only when the rule sets "
-            + "includeValue and the agent version has conversation review on. acknowledged=false lists the open inbox.")
+            + "includeValue and conversation review is on for the turn (for a property: for every turn of the conversation). acknowledged=false lists the open inbox.")
     public String listAlertEvents(@ToolArg(description = "Agent id. Required unless you are an administrator (an editor gets AGENT_ID_REQUIRED "
             + "without it, and needs EDIT permission on the agent)", required = false) String agentId,
                                   @ToolArg(description = "Only the events of this rule", required = false) String ruleId,

@@ -4,7 +4,6 @@
  */
 package ai.labs.eddi.engine.security;
 
-import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
@@ -12,6 +11,10 @@ import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.ConversationDescriptorMemo;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.model.StepAgentVersions;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.utils.RestUtilities;
 import io.quarkus.security.ForbiddenException;
@@ -24,7 +27,15 @@ import jakarta.ws.rs.NotFoundException;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.Stack;
+import java.util.function.Predicate;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -437,8 +448,8 @@ public class ConversationAccessGuard {
 
     /**
      * As {@link #requireConversationOwner}, but also admits somebody who maintains
-     * the agent the conversation ran on, when that agent version opted in to
-     * conversation review — see {@link ConversationReviewPolicy}.
+     * the conversation's agent, when at least one of its turns ran on a version
+     * that opted in to conversation review — see {@link ConversationReviewPolicy}.
      * <p>
      * For <b>reading</b> only. Continuing, deleting or otherwise acting on a
      * conversation stays with its owner, so every write path keeps calling
@@ -457,8 +468,9 @@ public class ConversationAccessGuard {
      * @param review
      *            {@code true} when the caller was admitted as a reviewing
      *            maintainer rather than as the owner or an administrator — the
-     *            caller then sees the dialogue and nothing of the person's stored
-     *            properties
+     *            caller then sees the dialogue of the reviewable turns only
+     *            ({@link #retainReviewableSteps}) and nothing of the person's
+     *            stored properties
      */
     public record ConversationRead(String ownerId, boolean review) {
     }
@@ -477,11 +489,10 @@ public class ConversationAccessGuard {
             }
             try {
                 var descriptor = conversationDescriptorStore.readDescriptor(conversationId, 0);
-                URI agentResource = descriptor == null ? null : reviewedAgentResource(descriptor, conversationId);
-                if (agentResource != null && policy.mayReview(agentResource)) {
+                if (descriptor != null && canReviewConversation(conversationId, descriptor)) {
                     LOGGER.infof("[REVIEW] '%s' read conversation %s of agent %s (conversation review is enabled for it)",
                             sanitize(identity.getPrincipal() == null ? null : identity.getPrincipal().getName()), sanitize(conversationId),
-                            sanitize(String.valueOf(agentResource)));
+                            sanitize(reviewedAgentId(descriptor, conversationId)));
                     return new ConversationRead(ownerOf(descriptor, conversationId, null), true);
                 }
             } catch (ResourceNotFoundException | ResourceStoreException e) {
@@ -492,30 +503,25 @@ public class ConversationAccessGuard {
     }
 
     /**
-     * The agent resource a review read is checked against: the descriptor's, else —
-     * for a legacy descriptor an earlier 6.x rewrote without it — the agent and
-     * version the conversation memory records, built exactly as the listing builds
-     * it ({@code RestConversationStore.conversationAdmits}), so a conversation the
-     * listing showed a reviewer can also be opened. A version the memory does not
-     * record yields a URI without one, which the version-specific review check
-     * refuses. {@code null} when neither source names an agent.
+     * The agent a review read is checked against: the descriptor's, else — for a
+     * legacy descriptor an earlier 6.x rewrote without it — the one the
+     * conversation memory records, as the listing resolves it
+     * ({@code RestConversationStore.conversationAdmits}), so a conversation the
+     * listing showed a reviewer can also be opened. {@code null} when neither names
+     * an agent. Its version is deliberately not used: it is the one the
+     * conversation runs on now.
      */
-    private URI reviewedAgentResource(ConversationDescriptor descriptor, String conversationId) {
+    private String reviewedAgentId(ConversationDescriptor descriptor, String conversationId) {
         if (descriptor.getAgentResource() != null) {
-            return descriptor.getAgentResource();
+            IResourceId resourceId = RestUtilities.extractResourceId(descriptor.getAgentResource());
+            return resourceId == null ? null : resourceId.getId();
         }
         if (conversationMemoryStoreInstance == null || !conversationMemoryStoreInstance.isResolvable()) {
             return null;
         }
         try {
             var summary = conversationMemoryStoreInstance.get().loadListingSummaries(List.of(conversationId)).get(conversationId);
-            if (summary == null || summary.agentId() == null || summary.agentId().isBlank()) {
-                return null;
-            }
-            return summary.agentVersion() == null
-                    ? RestUtilities.createURI(IRestAgentStore.resourceURI, summary.agentId())
-                    : RestUtilities.createURI(IRestAgentStore.resourceURI, summary.agentId(), IRestAgentStore.versionQueryParam,
-                            summary.agentVersion());
+            return summary == null || summary.agentId() == null || summary.agentId().isBlank() ? null : summary.agentId();
         } catch (Exception e) {
             LOGGER.debugf("Could not read the agent of conversation %s from its memory: %s", sanitize(conversationId),
                     sanitize(e.getMessage()));
@@ -524,12 +530,141 @@ public class ConversationAccessGuard {
     }
 
     /**
-     * Whether the caller may review conversations that ran on this agent resource —
-     * the listing counterpart of {@link #requireConversationReader}.
+     * How much of a conversation a reviewer may read.
+     *
+     * @param stepIndexes
+     *            the positions of the steps they may, from 0, ascending
+     * @param total
+     *            how many steps it has
      */
-    public boolean canReview(URI agentResource) {
+    public record ReviewScope(List<Integer> stepIndexes, int total) {
+
+        public ReviewScope {
+            stepIndexes = List.copyOf(stepIndexes);
+        }
+
+        /** Whether nothing of the conversation has to be withheld. */
+        public boolean complete() {
+            return withheld() == 0;
+        }
+
+        /** How many steps are withheld. */
+        public int withheld() {
+            return total - stepIndexes.size();
+        }
+    }
+
+    /**
+     * What the caller may review of these conversations with one agent — the
+     * listing counterpart of {@link #requireConversationReader}. Decided on the
+     * version each step records, never on the one the conversation runs on now.
+     *
+     * @return an entry per conversation with at least one reviewable step; empty
+     *         for a caller who does not maintain the agent, and when the steps
+     *         cannot be read
+     */
+    public Map<String, ReviewScope> reviewScopes(String agentId, Collection<String> conversationIds) {
         ConversationReviewPolicy policy = reviewPolicy();
-        return policy != null && policy.mayReview(agentResource);
+        if (policy == null || agentId == null || conversationIds.isEmpty() || conversationMemoryStoreInstance == null
+                || !conversationMemoryStoreInstance.isResolvable() || !mayReviewAgent(agentId)) {
+            return Map.of();
+        }
+        Map<String, List<Set<Integer>>> stepVersions;
+        try {
+            stepVersions = conversationMemoryStoreInstance.get().loadStepAgentVersions(conversationIds);
+        } catch (ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not read which versions the conversations of agent %s ran on; none is open to review: %s", sanitize(agentId),
+                    sanitize(e.getMessage()));
+            return Map.of();
+        }
+        // One test for all of them, so each version is asked for once.
+        Predicate<Set<Integer>> reviewable = policy.reviewableTurns(agentId);
+        Map<String, ReviewScope> scopes = new HashMap<>();
+        stepVersions.forEach((conversationId, steps) -> {
+            ReviewScope scope = scopeOf(steps, reviewable);
+            if (!scope.stepIndexes().isEmpty()) {
+                scopes.put(conversationId, scope);
+            }
+        });
+        return scopes;
+    }
+
+    private static ReviewScope scopeOf(List<Set<Integer>> steps, Predicate<Set<Integer>> reviewable) {
+        List<Integer> indexes = new ArrayList<>();
+        for (int index = 0; index < steps.size(); index++) {
+            if (reviewable.test(steps.get(index))) {
+                indexes.add(index);
+            }
+        }
+        return new ReviewScope(indexes, steps.size());
+    }
+
+    /**
+     * Whether the caller may review at least one step of this conversation.
+     */
+    public boolean canReviewConversation(String conversationId, ConversationDescriptor descriptor) {
+        return reviewScope(conversationId, descriptor).isPresent();
+    }
+
+    /**
+     * What the caller may review of this conversation; empty when nothing.
+     */
+    public Optional<ReviewScope> reviewScope(String conversationId, ConversationDescriptor descriptor) {
+        String agentId = reviewedAgentId(descriptor, conversationId);
+        return Optional.ofNullable(reviewScopes(agentId, List.of(conversationId)).get(conversationId));
+    }
+
+    /**
+     * Cuts a freshly loaded conversation down to what a reviewer may read: the
+     * steps that ran on versions with review enabled, and their outputs. What the
+     * conversation holds about other steps goes too — the undone ones, and a
+     * pending approval when the last step is withheld. Outputs are matched to steps
+     * by position, so a document whose lists differ in length gives no outputs at
+     * all.
+     * <p>
+     * Changes {@code snapshot}; never store it afterwards.
+     *
+     * @return where the kept steps stood, and how many there were
+     * @throws ForbiddenException
+     *             when no step may be read
+     */
+    public ReviewScope retainReviewableSteps(ConversationMemorySnapshot snapshot) {
+        String agentId = snapshot.getAgentId();
+        List<ConversationStepSnapshot> steps = snapshot.getConversationSteps();
+        List<ConversationOutput> outputs = snapshot.getConversationOutputs();
+        boolean paired = steps.size() == outputs.size();
+        List<ConversationStepSnapshot> keptSteps = new ArrayList<>();
+        List<ConversationOutput> keptOutputs = new ArrayList<>();
+        ReviewScope scope = maintainsAgent(agentId)
+                ? scopeOf(StepAgentVersions.ofSteps(steps), reviewPolicy().reviewableTurns(agentId))
+                : new ReviewScope(List.of(), steps.size());
+        if (scope.stepIndexes().isEmpty()) {
+            throw new ForbiddenException("Access denied: no turn of this conversation is open to review");
+        }
+        for (int index : scope.stepIndexes()) {
+            keptSteps.add(steps.get(index));
+            if (paired) {
+                keptOutputs.add(outputs.get(index));
+            }
+        }
+        snapshot.setConversationSteps(keptSteps);
+        snapshot.setConversationOutputs(keptOutputs);
+        snapshot.setRedoCache(new Stack<>());
+        if (scope.stepIndexes().getLast() != scope.total() - 1) {
+            snapshot.setHitlPausedAt(null);
+            snapshot.setHitlPauseType(null);
+            snapshot.setHitlPendingToolCalls(null);
+        }
+        return scope;
+    }
+
+    /**
+     * Whether the caller can have anything to review with this agent: they maintain
+     * it, and one of its versions may have review enabled. Reads no conversation,
+     * so a listing asks it before it looks at other people's.
+     */
+    public boolean mayReviewAgent(String agentId) {
+        return maintainsAgent(agentId) && reviewPolicy().mayHaveReviewableTurns(agentId);
     }
 
     /**

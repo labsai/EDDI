@@ -341,7 +341,7 @@ public class Conversation implements IConversation {
         } finally {
             startTurn = false;
             TurnExecutions.stamp(conversationMemory.getCurrentStep(), discardedExecutions);
-            recordAgentVersion();
+            recordAgentVersion(false);
             checkActionsForConversationEnd();
         }
     }
@@ -850,6 +850,7 @@ public class Conversation implements IConversation {
             throw new ConversationNotReadyException("The last step was rejected by the email approval gate and cannot be re-run.");
         }
 
+        var stepBefore = conversationMemory.getCurrentStep();
         try {
             setConversationState(ConversationState.IN_PROGRESS);
             newTurn = startNewStep;
@@ -880,7 +881,9 @@ public class Conversation implements IConversation {
             // positions — detailed snapshots are read by index — and on every run: a
             // rerun re-executes the step, possibly on another version than the first.
             TurnExecutions.stamp(conversationMemory.getCurrentStep(), discardedExecutions);
-            recordAgentVersion();
+            // Still the step from before: a rerun — or a turn that failed before it got
+            // its own step, which must not pass the older one off as new either.
+            recordAgentVersion(conversationMemory.getCurrentStep() == stepBefore);
             checkActionsForConversationEnd();
 
             if (getConversationState() == ConversationState.IN_PROGRESS) {
@@ -1002,18 +1005,48 @@ public class Conversation implements IConversation {
      * Records which agent version runs the current step, and — on the first step
      * after the conversation moved to another compatible version — where it moved
      * from. See {@link MemoryKeys#AGENT_VERSION}.
+     *
+     * @param existingStep
+     *            whether the step was there before this run, so that it may hold
+     *            what an earlier version was told
      */
-    private void recordAgentVersion() {
+    private void recordAgentVersion(boolean existingStep) {
         Integer agentVersion = conversationMemory.getAgentVersion();
         if (agentVersion == null) {
             return;
         }
         var currentStep = conversationMemory.getCurrentStep();
+        List<Integer> ranBefore = existingStep ? versionsBeforeRerun(currentStep, agentVersion) : List.of();
         currentStep.set(MemoryKeys.AGENT_VERSION, agentVersion);
         Integer previousVersion = conversationMemory.takePreviousAgentVersion();
         if (previousVersion != null) {
             currentStep.set(MemoryKeys.AGENT_VERSION_CHANGE, Map.of("from", previousVersion, "to", agentVersion));
         }
+        if (!ranBefore.isEmpty()) {
+            currentStep.set(MemoryKeys.AGENT_VERSIONS_BEFORE_RERUN, ranBefore);
+        }
+    }
+
+    /**
+     * The versions other than {@code agentVersion} an existing step belongs to:
+     * those it ran on, and the one it was written to when the conversation moved on
+     * it, which a further move is about to overwrite. See
+     * {@link MemoryKeys#AGENT_VERSIONS_BEFORE_RERUN}.
+     */
+    private static List<Integer> versionsBeforeRerun(IConversationMemory.IConversationStep step, Integer agentVersion) {
+        Set<Integer> versions = new LinkedHashSet<>();
+        IData<List<Integer>> earlier = step.getLatestData(MemoryKeys.AGENT_VERSIONS_BEFORE_RERUN);
+        if (earlier != null && earlier.getResult() != null) {
+            versions.addAll(earlier.getResult());
+        }
+        IData<Map<String, Integer>> move = step.getLatestData(MemoryKeys.AGENT_VERSION_CHANGE);
+        if (move != null && move.getResult() != null && move.getResult().get("from") != null) {
+            versions.add(move.getResult().get("from"));
+        }
+        IData<Integer> last = step.getLatestData(MemoryKeys.AGENT_VERSION);
+        versions.add(last == null || last.getResult() == null ? MemoryKeys.UNKNOWN_AGENT_VERSION : last.getResult());
+        versions.remove(agentVersion);
+        return new ArrayList<>(versions);
     }
 
     /**

@@ -49,7 +49,9 @@ public interface IRestAgentProfile {
      *            its description, or null
      * @param reviewNotice
      *            what to tell the person chatting when the deployed version lets
-     *            its maintainers read conversations; null when it does not
+     *            its maintainers read conversations, or puts a sample of its tool
+     *            calls before people ({@code hitlConfig.oversight.sampledAudit}),
+     *            or both; null when it does neither
      * @param rating
      *            how the deployed version asks for ratings; null when ratings are
      *            off, and then a client shows no rating controls

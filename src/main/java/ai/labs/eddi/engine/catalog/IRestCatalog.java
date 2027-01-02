@@ -52,7 +52,8 @@ public interface IRestCatalog {
      * @param reviewNotice
      *            as {@code GET /agents/{agentId}/profile}: what to tell the person
      *            chatting when the deployed version lets its maintainers read
-     *            conversations; null when it does not
+     *            conversations or samples its tool calls for review; null when it
+     *            does neither
      * @param rating
      *            as the profile: the rating controls of the deployed version, or
      *            null when ratings are off

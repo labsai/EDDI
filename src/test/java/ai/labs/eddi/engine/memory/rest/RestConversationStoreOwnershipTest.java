@@ -30,8 +30,10 @@ import org.mockito.ArgumentCaptor;
 import java.net.URI;
 import java.security.Principal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.security.ForbiddenException;
@@ -142,9 +144,12 @@ class RestConversationStoreOwnershipTest {
         }
         var guard = spy(new ConversationAccessGuard(identity, new OwnershipValidator(true),
                 mock(IConversationDescriptorStore.class)));
-        lenient().doReturn(maintainer).when(guard).maintainsAgent(anyString());
+        lenient().doReturn(maintainer).when(guard).mayReviewAgent(anyString());
         if (maintainer) {
-            lenient().doReturn(true).when(guard).canReview(any());
+            // Every turn open to review; which ones are is ConversationReviewTest's.
+            lenient().doAnswer(invocation -> invocation.<Collection<String>>getArgument(1).stream()
+                    .collect(Collectors.toMap(id -> id, id -> new ConversationAccessGuard.ReviewScope(List.of(0), 1)))).when(guard)
+                    .reviewScopes(anyString(), any());
         }
         var built = new RestConversationStore(documentDescriptorStore, conversationDescriptorStore,
                 conversationMemoryStore, conversationService, userMemoryStore, runtime, guard, mock(ResourceAccessGuard.class),

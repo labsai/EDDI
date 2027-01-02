@@ -96,7 +96,8 @@ version, the conversation id with a Manager link, and *what* matched — the rul
 own constants and the error kind. Conversation content appears in two cases only,
 each cut to 280 characters: a rating comment (the person addressed it to the team,
 as the rating card says), and an `OUTPUT_MATCH` value when the rule sets
-`includeValue` and the agent version has conversation review on. GDPR erasure of a
+`includeValue` and conversation review opens the turns it can come from
+(see OUTPUT_MATCH below). GDPR erasure of a
 user blanks the comment excerpt in every alert event about their ratings.
 
 ## Writing a rule
@@ -206,10 +207,14 @@ plan:
 **What the alert says.** By default the path, the operator and your constant
 (`matched: ["properties.escalate eq true"]`) — never the runtime value. With
 `"includeValue": true` the value that matched is added as `match.value` (cut to 280
-characters), **only when the agent version the conversation ran on has
-[conversation review](workspaces.md) enabled**: the value comes from the conversation,
-so it is shown only where the people running the agent may read conversations anyway.
-Without review the flag is ignored.
+characters), **only when the people running the agent may read it by
+[conversation review](workspaces.md#conversation-review)**: for `output.json.*` and
+`actions` this turn must be reviewable, for `properties.*` every turn of the conversation.
+Otherwise the flag is ignored: the alert still fires, without the value. The rule for
+properties exists because a property does not say which turn set it. It does not cover
+long-term memory: a long-term property saved in an earlier conversation, also one on a
+version without review, is loaded into a new conversation, and when every turn of that one
+is reviewable, an alert on `properties.<key>` shows the saved value.
 
 **Cost on a clean turn.** The turn hook checks an in-memory cache: an agent without
 enabled `OUTPUT_MATCH` rules costs one lookup and nothing else. For an agent with such
@@ -384,9 +389,8 @@ the conversation id, the error kind or the rating's score, scale and tags, and t
 rule's own criteria that matched. Conversation content appears in two cases only,
 each cut to 280 characters: the rating comment, which the person addressed to the
 team running the agent (the rating card says so), and the value an `OUTPUT_MATCH`
-rule matched — only when the rule sets `includeValue` and the agent version has
-conversation review on, so it is shown only where the people running the agent may
-read conversations anyway.
+rule matched — only when the rule sets `includeValue` and conversation review opens
+the turns the value can come from (see OUTPUT_MATCH above).
 
 **What is stored.** A stored event keeps two user ids: the administrator or editor
 who acknowledged it (`acknowledgedBy` — shown in the inbox to the people running
