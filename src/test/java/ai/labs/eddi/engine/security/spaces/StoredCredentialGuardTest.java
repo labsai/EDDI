@@ -30,6 +30,7 @@ import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.mcpcalls.rest.RestMcpCallsStore;
 import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.parser.model.ParserConfiguration;
+import ai.labs.eddi.configs.parser.rest.RestParserStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.rest.RestRagStore;
@@ -367,6 +368,34 @@ class StoredCredentialGuardTest {
                     String copy = storedCopy(store);
                     assertEquals(owner, copy.contains(KEY), copy);
                 }
+            }
+        }
+
+        @Test
+        @DisplayName("of a parser, and of a workflow or agent holding the key itself, comes without it below EDIT")
+        void parserAndInlineCredentials() throws Exception {
+            var created = resourceId(CREATED, 1);
+            when(parsers.create(any())).thenReturn(created);
+            stored(parsers, PARSER, parse("""
+                    {"config":{"semanticFallback":{"embeddingParameters":{"apiKey":"%s"}}}}""".formatted(KEY), ParserConfiguration.class));
+            stored(workflows, WORKFLOW, parse("""
+                    {"workflowSteps":[{"type":"eddi://ai.labs.parser","config":
+                    {"semanticFallback":{"embeddingParameters":{"apiKey":"%s"}}}}]}""".formatted(KEY), WorkflowConfiguration.class));
+            stored(agents, AGENT, parse("""
+                    {"userMemoryConfig":{"dream":{"parameters":{"apiKey":"%s"}}}}""".formatted(KEY), AgentConfiguration.class));
+            var bob = as("bob");
+
+            List<Response> copied = List.of(new RestParserStore(parsers, descriptors, bob).duplicateParser(PARSER, 1),
+                    workflowStore(bob).duplicateWorkflow(WORKFLOW, 1, false), agentStore(bob).duplicateAgent(AGENT, 1, false));
+
+            for (Response response : copied) {
+                assertEquals(201, response.getStatus());
+                assertEquals(StoredCredentials.CREDENTIALS_DROPPED, response.getHeaderString(StoredCredentials.WARNINGS_HEADER));
+            }
+            for (IResourceStore<?> store : List.of(parsers, workflows, agents)) {
+                String copy = storedCopy(store);
+                assertTrue(copy.contains("apiKey"), copy);
+                assertFalse(copy.contains(KEY), copy);
             }
         }
 

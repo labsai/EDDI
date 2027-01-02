@@ -793,6 +793,11 @@ shallow copy, which is such a reference; duplicate the agent, or call the API wi
   put that document back. Remove the reference first, or let an administrator import.
 - **Configurations without a recorded owner are not protected by this.** Under `legacy-visibility=shared` every editor
   may edit them, and so use what they store. Assign owners, or set `admin-only`.
+- **Undeploying an old agent does not fully stop the key.** An existing conversation deploys its agent version again on
+  demand. Revoking the key at the provider does stop it.
+- **API clients:** when credentials were left out, `POST /workflowstore/workflows/{id}` answers with an object
+  (`resourceUri`, `warnings`) instead of the bare URI. The `Location` and `X-Resource-URI` headers are unchanged; take the
+  id from them.
 - **Owners of published or shared configurations: move plain-text keys into the vault or a connection, then replace
   (rotate) the keys.** Copies and agents made before the upgrade keep using the old key until it is revoked at the
   provider. Keep the secret's grant to the agents that should use it.

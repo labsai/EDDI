@@ -36,16 +36,11 @@ another space could send their own prompts with the owner's LLM key. Now a store
 
 - What `ConfigSecretRedactor` does not find is still copied and usable: a short password or a `passphrase` in a body
   with unquoted `{…}`, `password=…` in a form body, XML bodies, a secret in a URL path, a key in a prompt. The plain read
-  shows these too. `fix/request-record-credential-redaction` improves templated bodies.
+  shows these too.
 - The Manager does not show the warning after a duplicate yet.
 - A summary model or document index named without a version follows a literal its owner stores later, until the next
   deploy.
-
-### Overlap
-
-`fix/restricted-provider-doors` checks `VIEW` and the provider in the same places; both checks stay. On import and sync
-its `dropUnusable` runs before this guard, its `restoreLlm` does not call this guard, and `duplicateLlm` uses
-`copy.document()` with the provider check inside `LenientConfigWrite`.
+- Undeploying an old agent does not fully stop the key: an existing conversation deploys its version again on demand.
 
 **Files:** [`StoredCredentials.java`](../../src/main/java/ai/labs/eddi/configs/rest/StoredCredentials.java),
 [`StoredCredentialGuard.java`](../../src/main/java/ai/labs/eddi/engine/security/spaces/StoredCredentialGuard.java),
