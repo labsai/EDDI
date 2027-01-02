@@ -107,6 +107,33 @@ class ConversationAgentVersionTest {
     }
 
     @Test
+    @DisplayName("a rerun of a step that recorded no version records that its earlier one is unknown")
+    void rerunOfUnversionedStep() throws Exception {
+        conversation.init(new HashMap<>());
+        conversation.say("before versions were recorded", new HashMap<>());
+        memory.getCurrentStep().removeData(MemoryKeys.AGENT_VERSION.key());
+
+        memory.switchAgentVersion(6);
+        conversation.rerun(new HashMap<>());
+
+        assertEquals(6, versionOfCurrentStep());
+        assertEquals(List.of(MemoryKeys.UNKNOWN_AGENT_VERSION), versionsBeforeRerun());
+    }
+
+    @Test
+    @DisplayName("a rerun of the step a conversation moved on keeps the version it was written to")
+    void rerunOfMovingStep() throws Exception {
+        conversation.init(new HashMap<>());
+        memory.switchAgentVersion(6);
+        conversation.say("hello", new HashMap<>());
+
+        memory.switchAgentVersion(7);
+        conversation.rerun(new HashMap<>());
+
+        assertEquals(List.of(5, 6), versionsBeforeRerun(), "the second move overwrites where the first came from");
+    }
+
+    @Test
     @DisplayName("a rerun on the same version records no earlier one")
     void rerunOnSameVersion() throws Exception {
         conversation.init(new HashMap<>());

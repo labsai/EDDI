@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.ratings.model.RatingSort;
 import ai.labs.eddi.engine.ratings.model.RatingSummary;
 import ai.labs.eddi.engine.ratings.model.ReviewStatus;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.engine.security.ConversationAccessGuard.ReviewScope;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.WebApplicationException;
@@ -207,7 +208,8 @@ class RestConversationRatingAdminTest {
             when(descriptorStore.readDescriptor("c1", 0)).thenReturn(reviewable);
             when(descriptorStore.readDescriptor("c2", 0)).thenReturn(privateOne);
             when(descriptorStore.readDescriptor("purged", 0)).thenThrow(new ResourceNotFoundException("gone"));
-            when(conversationGuard.canReviewConversation("c1", reviewable)).thenReturn(true);
+            when(conversationGuard.reviewScope("c1", reviewable)).thenReturn(Optional.of(new ReviewScope(List.of(2, 3), 4)));
+            when(conversationGuard.reviewScope("c2", privateOne)).thenReturn(Optional.empty());
             when(store.query(any(), any(), anyInt(), anyInt()))
                     .thenReturn(List.of(rating("c1", null), rating("c2", null), rating("purged", null)));
 
@@ -217,6 +219,32 @@ class RestConversationRatingAdminTest {
             assertFalse(rows.get(1).canOpenTranscript(), "no review, not the owner: the comment is visible, the dialogue is not");
             assertFalse(rows.get(2).canOpenTranscript(), "the conversation is gone");
         }
+    }
+
+    @Test
+    @DisplayName("the ratings of one conversation leave out replies the reviewer is not shown; the agent's list keeps them")
+    void ratingsOfWithheldReplies() throws Exception {
+        asEditor();
+        ConversationDescriptor descriptor = new ConversationDescriptor();
+        descriptor.setUserId("alice");
+        when(descriptorStore.readDescriptor("c1", 0)).thenReturn(descriptor);
+        when(conversationGuard.reviewScope("c1", descriptor)).thenReturn(Optional.of(new ReviewScope(List.of(2, 3), 4)));
+        when(store.query(any(), any(), anyInt(), anyInt())).thenReturn(List.of(message(1), message(2), rating("c1", "whole")));
+        when(store.count(any())).thenReturn(3L);
+
+        RatingQueryParams ofConversation = RatingQueryParams.ofAgent(AGENT);
+        ofConversation.conversationId = "c1";
+        RatingPage page = rest.listRatings(ofConversation, null, 0, 20);
+
+        assertEquals(List.of(2, -1), page.ratings().stream().map(RatingRow::stepIndex).toList());
+        assertEquals(2, page.total());
+        assertEquals(3, rest.listRatings(RatingQueryParams.ofAgent(AGENT), null, 0, 20).ratings().size());
+    }
+
+    /** A rating of the reply at {@code stepIndex}. */
+    private static ConversationRating message(int stepIndex) {
+        return new ConversationRating("r-" + stepIndex, "c1", stepIndex, AGENT, 1, "production", "chat-ui", "alice", Scale.FIVE_STAR, 2, 0.25,
+                List.of(), null, NOW, NOW);
     }
 
     @Nested

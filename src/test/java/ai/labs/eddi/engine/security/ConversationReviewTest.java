@@ -71,6 +71,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -118,9 +119,24 @@ class ConversationReviewTest {
         return configuration;
     }
 
+    private static IResourceStore.IResourceId currentVersion(int version) {
+        // No mock: this is called inside a when(...).
+        return new IResourceStore.IResourceId() {
+            @Override
+            public String getId() {
+                return AGENT;
+            }
+
+            @Override
+            public Integer getVersion() {
+                return version;
+            }
+        };
+    }
+
     /** Whether the caller may review a turn that ran on this version. */
     private boolean reviews(int version) {
-        return policy.maintains(AGENT) && policy.isStepReviewable(AGENT, Set.of(version));
+        return policy.maintains(AGENT) && policy.reviewableTurns(AGENT).test(Set.of(version));
     }
 
     /** As {@link #reviewing}, or not, with a sampled-audit rule. */
@@ -141,9 +157,18 @@ class ConversationReviewTest {
     }
 
     /** One turn: what was said, and the versions the step records. */
-    private record Turn(String input, Integer version, Integer ranBefore) {
+    private record Turn(String input, Integer version, Integer ranBefore, Object movedFrom) {
         Turn(String input, Integer version) {
-            this(input, version, null);
+            this(input, version, null, null);
+        }
+
+        static Turn rerun(String input, Integer version, Integer ranBefore) {
+            return new Turn(input, version, ranBefore, null);
+        }
+
+        /** The turn a conversation moved on. */
+        static Turn moving(String input, Object from, Integer version) {
+            return new Turn(input, version, null, from);
         }
     }
 
@@ -166,6 +191,9 @@ class ConversationReviewTest {
             }
             if (turn.ranBefore() != null) {
                 data.getLifecycleTasks().add(datum("agent:rerunOf", List.of(turn.ranBefore())));
+            }
+            if (turn.movedFrom() != null) {
+                data.getLifecycleTasks().add(datum("agent:switch", Map.of("from", turn.movedFrom(), "to", turn.version())));
             }
             var step = new ConversationStepSnapshot();
             step.getWorkflows().add(data);
@@ -193,11 +221,11 @@ class ConversationReviewTest {
         void unknownOrMixedVersions() throws Exception {
             when(agentStore.read(AGENT, 9)).thenThrow(new IResourceStore.ResourceNotFoundException("purged"));
 
-            assertFalse(policy.isStepReviewable(AGENT, Set.of()));
-            assertFalse(policy.isStepReviewable(AGENT, null));
-            assertFalse(policy.isStepReviewable(AGENT, Set.of(1, 2)), "a rerun on v2 still holds what was written to v1");
-            assertFalse(policy.isStepReviewable(AGENT, Set.of(9)), "the configuration cannot be read any more");
-            assertTrue(policy.isStepReviewable(AGENT, Set.of(2)));
+            assertFalse(policy.reviewableTurns(AGENT).test(Set.of()));
+            assertFalse(policy.reviewableTurns(AGENT).test(null));
+            assertFalse(policy.reviewableTurns(AGENT).test(Set.of(1, 2)), "a rerun on v2 still holds what was written to v1");
+            assertFalse(policy.reviewableTurns(AGENT).test(Set.of(9)), "the configuration cannot be read any more");
+            assertTrue(policy.reviewableTurns(AGENT).test(Set.of(2)));
         }
 
         @Test
@@ -207,11 +235,68 @@ class ConversationReviewTest {
             when(agentStore.read(AGENT, 4)).thenReturn(sampling(true, 1.0, true));
             when(agentStore.read(AGENT, 5)).thenReturn(sampling(false, 0.0, true));
 
-            assertEquals(Optional.of(ConversationReviewPolicy.SAMPLED_AUDIT_NOTICE), policy.noticeFor(AGENT, 3));
-            assertEquals(Optional.of("The support team reads these. " + ConversationReviewPolicy.SAMPLED_AUDIT_WITH_RESULTS_NOTICE),
+            assertEquals(Optional.of(ConversationReviewPolicy.samplingNotice(false, false)), policy.noticeFor(AGENT, 3));
+            assertEquals(Optional.of("The support team reads these. " + ConversationReviewPolicy.samplingNotice(true, true)),
                     policy.noticeFor(AGENT, 4));
             assertEquals(Optional.empty(), policy.noticeFor(AGENT, 5), "a rate of 0 samples nothing");
             assertTrue(policy.reviewOf(AGENT, 3).isEmpty(), "sampling opens no conversation to review");
+            assertTrue(policy.noticeFor(AGENT, 3).orElseThrow().startsWith("A sample of"));
+            assertTrue(policy.noticeFor(AGENT, 4).orElseThrow().contains("every one of them"), "rate 1.0 is no sample");
+        }
+
+        @Test
+        @DisplayName("a version that is not stored any more is read once, denies, and keeps the notice")
+        void missingVersionIsRemembered() throws Exception {
+            when(agentStore.read(AGENT, 9)).thenThrow(new IResourceStore.ResourceNotFoundException("purged"));
+
+            for (int i = 0; i < 3; i++) {
+                assertFalse(policy.reviewableTurns(AGENT).test(Set.of(9)));
+            }
+
+            verify(agentStore, times(1)).read(AGENT, 9);
+            assertEquals(Optional.of(ConversationReviewPolicy.DEFAULT_NOTICE), policy.noticeFor(AGENT, 9));
+        }
+
+        @Test
+        @DisplayName("one call asks for an unreadable version once, however many turns ran on it")
+        void unreadableVersionOncePerCall() throws Exception {
+            when(agentStore.read(AGENT, 8)).thenThrow(new RuntimeException("store down"));
+            var reviewable = policy.reviewableTurns(AGENT);
+
+            for (int i = 0; i < 200; i++) {
+                assertFalse(reviewable.test(Set.of(8)));
+            }
+
+            verify(agentStore, times(1)).read(AGENT, 8);
+        }
+
+        @Test
+        @DisplayName("knows an agent none of whose versions has review on, and never guesses")
+        void agentWithoutReview() throws Exception {
+            when(agentStore.getCurrentResourceId(AGENT)).thenReturn(currentVersion(1));
+            assertFalse(policy.mayHaveReviewableTurns(AGENT));
+
+            when(agentStore.getCurrentResourceId(AGENT)).thenReturn(currentVersion(2));
+            assertTrue(policy.mayHaveReviewableTurns(AGENT));
+
+            when(agentStore.read(AGENT, 1)).thenReturn(new AgentConfiguration());
+            when(agentStore.getCurrentResourceId("other")).thenReturn(currentVersion(1));
+            when(agentStore.read("other", 1)).thenThrow(new RuntimeException("store down"));
+            assertTrue(policy.mayHaveReviewableTurns("other"), "not certain: the turns decide");
+        }
+
+        @Test
+        @DisplayName("a conversation is entirely reviewable only when every turn is")
+        void entirelyReviewable() throws Exception {
+            var memories = mock(IConversationMemoryStore.class);
+            when(memories.loadStepAgentVersions(any())).thenReturn(Map.of("all", List.of(Set.of(2), Set.of(2)), "moved",
+                    List.of(Set.of(1), Set.of(2)), "unknown", List.of(Set.of(), Set.of(2)), "empty", List.of()));
+            policy.conversationMemoryStoreInstance = instanceOf(memories);
+
+            assertEquals(Set.of("all"), policy.entirelyReviewable(AGENT, List.of("all", "moved", "unknown", "empty", "gone")));
+
+            doThrow(new ResourceStoreException("down")).when(memories).loadStepAgentVersions(any());
+            assertEquals(Set.of(), policy.entirelyReviewable(AGENT, List.of("all")));
         }
 
         @Test
@@ -222,7 +307,7 @@ class ConversationReviewTest {
 
             assertEquals(Optional.empty(), policy.noticeFor(AGENT, 3));
             when(policy.oversightSettings.samplesEnabled()).thenReturn(true);
-            assertEquals(Optional.of(ConversationReviewPolicy.SAMPLED_AUDIT_NOTICE), policy.noticeFor(AGENT, 3));
+            assertEquals(Optional.of(ConversationReviewPolicy.samplingNotice(true, false)), policy.noticeFor(AGENT, 3));
         }
 
         @Test
@@ -352,7 +437,7 @@ class ConversationReviewTest {
             when(descriptors.readDescriptor(CONVERSATION, 0)).thenAnswer(invocation -> descriptor());
             when(descriptors.readDescriptors(anyString(), any(), eq(0), anyInt(), anyBoolean(), any()))
                     .thenAnswer(invocation -> List.of(descriptor()));
-            stored = memory(2, new Turn(SECRET, 1), new Turn("hello on v2", 2));
+            stored = memory(2, new Turn(SECRET, 1), Turn.moving(SECRET, 1, 2), new Turn("hello on v2", 2));
             stored.getConversationProperties().put("salary", new Property("salary", SECRET, Property.Scope.conversation));
         }
 
@@ -394,6 +479,43 @@ class ConversationReviewTest {
         }
 
         @Test
+        @DisplayName("says how many turns are withheld, and where the shown ones stood in the conversation")
+        void keepsOriginalPositions() throws Exception {
+            stored = memory(2, new Turn("start", 1), new Turn(SECRET, 1), new Turn("a", 2), new Turn(SECRET, null), new Turn("b", 2));
+
+            var all = storeAs("bob").readSimpleConversationLog(CONVERSATION, false, false, null);
+            assertEquals(List.of(2, 4), all.getReviewedStepIndexes());
+            assertEquals(3, all.getWithheldStepCount());
+
+            stored = memory(2, new Turn("start", 1), new Turn("a", 2), new Turn("b", 2));
+            var current = storeAs("bob").readSimpleConversationLog(CONVERSATION, false, true, null);
+            assertEquals(List.of(2), current.getReviewedStepIndexes());
+            assertEquals(1, current.getConversationSteps().size());
+        }
+
+        @Test
+        @DisplayName("a move between two reviewing versions hides nothing; one from an unreadable version hides the turn")
+        void movesBetweenVersions() throws Exception {
+            when(agentStore.read(AGENT, 3)).thenReturn(reviewing(null));
+            stored = memory(3, new Turn("first", 2), Turn.moving("second", 2, 3));
+            assertEquals(2, storeAs("bob").readSimpleConversationLog(CONVERSATION, false, false, null).getConversationOutputs().size());
+
+            stored = memory(3, new Turn("first", 2), Turn.moving(SECRET, "garbage", 3));
+            assertEquals(1, storeAs("bob").readSimpleConversationLog(CONVERSATION, false, false, null).getConversationOutputs().size());
+        }
+
+        @Test
+        @DisplayName("an agent without a reviewing version: no conversation is looked at, and the query asks for the caller's own only")
+        void noReviewNoReads() throws Exception {
+            when(agentStore.getCurrentResourceId(AGENT)).thenReturn(currentVersion(1));
+
+            assertTrue(list(storeAs("bob"), null).isEmpty());
+
+            verify(memories, never()).loadStepAgentVersions(any());
+            verify(memories, never()).loadConversationMemorySnapshot(anyString());
+        }
+
+        @Test
         @DisplayName("lists it to a reviewer without its title, counting only the turns they can open")
         void listedWithoutTitle() throws Exception {
             var rows = list(storeAs("bob"), null);
@@ -425,11 +547,13 @@ class ConversationReviewTest {
         void ownerAndAdminSeeEverything() throws Exception {
             for (var store : List.of(storeAs("alice"), storeAs("root", "eddi-admin"))) {
                 var read = store.readSimpleConversationLog(CONVERSATION, false, false, null);
-                assertEquals(2, read.getConversationOutputs().size());
+                assertEquals(3, read.getConversationOutputs().size());
+                assertNull(read.getWithheldStepCount());
+                assertNull(read.getReviewedStepIndexes());
                 assertTrue(read.getConversationProperties().containsKey("salary"));
                 var row = list(store, null).getFirst();
                 assertEquals(SECRET, row.getTitle());
-                assertEquals(2, row.getConversationStepSize());
+                assertEquals(3, row.getConversationStepSize());
             }
         }
 
@@ -445,7 +569,7 @@ class ConversationReviewTest {
         @Test
         @DisplayName("withholds a turn without a recorded version, and one rerun on v2 after it was written to v1")
         void unknownAndRerunTurnsWithheld() throws Exception {
-            stored = memory(2, new Turn(SECRET, null), new Turn(SECRET, 2, 1), new Turn("hello on v2", 2));
+            stored = memory(2, new Turn(SECRET, null), Turn.rerun(SECRET, 2, 1), new Turn("hello on v2", 2));
 
             var read = storeAs("bob").readSimpleConversationLog(CONVERSATION, false, false, null);
 
@@ -635,7 +759,7 @@ class ConversationReviewTest {
             var profile = new RestAgentProfile(guard, mock(IDocumentDescriptorStore.class), factory, policy, new ConversationRatingPolicy(agentStore))
                     .readProfile(AGENT, null);
 
-            assertEquals(ConversationReviewPolicy.SAMPLED_AUDIT_WITH_RESULTS_NOTICE, profile.reviewNotice());
+            assertEquals(ConversationReviewPolicy.samplingNotice(true, true), profile.reviewNotice());
         }
 
         @Test

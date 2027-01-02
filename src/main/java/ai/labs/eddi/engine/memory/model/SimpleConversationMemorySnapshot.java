@@ -108,6 +108,35 @@ public class SimpleConversationMemorySnapshot implements Cloneable {
      */
     private Map<String, Property> conversationProperties = new LinkedHashMap<>();
     private List<SimpleConversationStep> conversationSteps = new LinkedList<>();
+    /**
+     * For a reader some of whose steps were withheld (conversation review): entry
+     * {@code i} is the position, from 0, that {@code conversationSteps[i]} — and
+     * {@code conversationOutputs[i]}, when outputs are given — has in the whole
+     * conversation, the number a rating's {@code stepIndex} names. Absent when
+     * nothing was withheld; the position in the list is then the position in the
+     * conversation.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<Integer> reviewedStepIndexes;
+    /** How many steps were withheld; absent when none were. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer withheldStepCount;
+
+    public List<Integer> getReviewedStepIndexes() {
+        return reviewedStepIndexes;
+    }
+
+    public void setReviewedStepIndexes(List<Integer> reviewedStepIndexes) {
+        this.reviewedStepIndexes = reviewedStepIndexes;
+    }
+
+    public Integer getWithheldStepCount() {
+        return withheldStepCount;
+    }
+
+    public void setWithheldStepCount(Integer withheldStepCount) {
+        this.withheldStepCount = withheldStepCount;
+    }
 
     public static class SimpleConversationStep {
         private List<ConversationStepData> conversationStep = new LinkedList<>();

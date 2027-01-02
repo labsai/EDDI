@@ -893,6 +893,8 @@ class MongoConversationMemoryStoreTest {
             var moved = createSnapshot(null, "versionAgent", 2, "version-user", ConversationState.READY);
             moved.getConversationSteps().add(step(Map.of("input:initial", "hi", "agent:version", 1)));
             moved.getConversationSteps().add(step(Map.of("input:initial", "no version", "agent:switch", Map.of("from", 1, "to", 2))));
+            moved.getConversationSteps().add(step(Map.of("agent:version", 2, "agent:switch", Map.of("from", 1, "to", 2))));
+            moved.getConversationSteps().add(step(Map.of("agent:version", 2, "agent:switch", Map.of("from", "garbage", "to", 2))));
             moved.getConversationSteps().add(step(Map.of("agent:version", 2, "agent:rerunOf", List.of(1))));
             moved.getConversationSteps().add(step(Map.of("agent:version", "garbage")));
             moved.getConversationSteps().add(step(Map.of("agent:version", 2)));
@@ -903,7 +905,7 @@ class MongoConversationMemoryStoreTest {
             var versions = store.loadStepAgentVersions(List.of(movedId, emptyId, "0123456789abcdef01234567", "not-an-id"));
 
             assertEquals(Set.of(movedId, emptyId), versions.keySet());
-            assertEquals(List.of(Set.of(1), Set.of(), Set.of(1, 2), Set.of(), Set.of(2)), versions.get(movedId));
+            assertEquals(List.of(Set.of(1), Set.of(1), Set.of(1, 2), Set.of(), Set.of(1, 2), Set.of(), Set.of(2)), versions.get(movedId));
             assertEquals(List.of(), versions.get(emptyId));
             assertEquals(StepAgentVersions.ofSteps(store.loadConversationMemorySnapshot(movedId).getConversationSteps()), versions.get(movedId));
         }

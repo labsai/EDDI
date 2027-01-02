@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -178,9 +179,10 @@ public class AlertEngine {
 
     /**
      * Matches a finished turn against the agent's OUTPUT_MATCH rules. The runtime
-     * value goes into the alert only when the rule asks for it and the agent
-     * version the conversation ran on has conversation review enabled; otherwise
-     * the alert names the path, the comparison and the rule's constant only.
+     * value goes into the alert only when the rule asks for it and the maintainers
+     * could read it by conversation review (see {@link #valueReviewable});
+     * otherwise the alert names the path, the comparison and the rule's constant
+     * only.
      */
     public void evaluateOutput(TurnSnapshot snapshot) {
         ruleCache.loadOutputNeeds(snapshot.agentId());
@@ -193,7 +195,7 @@ public class AlertEngine {
             Admission admission = null;
             // Content of an erased conversation, or captured before an erasure of its
             // user, is never stored (the durable tombstones of ErasureGuard).
-            if (Boolean.TRUE.equals(rule.condition().includeValue()) && reviewEnabled(snapshot)) {
+            if (Boolean.TRUE.equals(rule.condition().includeValue()) && valueReviewable(rule.condition().path(), snapshot)) {
                 admission = admit(snapshot.userId(), snapshot.conversationId(), snapshot.capturedAt());
                 if (allowed(admission)) {
                     value = OutputMatcher.resolve(rule.condition().path(), snapshot)
@@ -242,8 +244,19 @@ public class AlertEngine {
                 () -> AlertErasureWriter.removeContent(eventStore, stored.id(), clock.instant()));
     }
 
-    private boolean reviewEnabled(TurnSnapshot snapshot) {
-        return reviewPolicy != null && reviewPolicy.reviewOf(snapshot.agentId(), snapshot.agentVersion()).isPresent();
+    /**
+     * Whether a matched value may be stored: what this turn said or did, when the
+     * turn is open to conversation review; a property only when every turn of the
+     * conversation is. A property does not say which turn set it, and it may come
+     * from the person's long-term memory.
+     */
+    private boolean valueReviewable(String path, TurnSnapshot snapshot) {
+        List<Set<Integer>> turns = snapshot.stepVersions();
+        if (reviewPolicy == null || path == null || turns.isEmpty()) {
+            return false;
+        }
+        List<Set<Integer>> from = path.startsWith(OutputMatcher.PROPERTIES_PREFIX) ? turns : List.of(turns.getLast());
+        return from.stream().allMatch(reviewPolicy.reviewableTurns(snapshot.agentId()));
     }
 
     /**

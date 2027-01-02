@@ -144,11 +144,11 @@ class RestConversationStoreOwnershipTest {
         }
         var guard = spy(new ConversationAccessGuard(identity, new OwnershipValidator(true),
                 mock(IConversationDescriptorStore.class)));
-        lenient().doReturn(maintainer).when(guard).maintainsAgent(anyString());
+        lenient().doReturn(maintainer).when(guard).mayReviewAgent(anyString());
         if (maintainer) {
             // Every turn open to review; which ones are is ConversationReviewTest's.
             lenient().doAnswer(invocation -> invocation.<Collection<String>>getArgument(1).stream()
-                    .collect(Collectors.toMap(id -> id, id -> new ConversationAccessGuard.ReviewScope(1, 1)))).when(guard)
+                    .collect(Collectors.toMap(id -> id, id -> new ConversationAccessGuard.ReviewScope(List.of(0), 1)))).when(guard)
                     .reviewScopes(anyString(), any());
         }
         var built = new RestConversationStore(documentDescriptorStore, conversationDescriptorStore,

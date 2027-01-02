@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.StepAgentVersions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -111,7 +112,7 @@ public class OutputMatchHook {
         // The owner travels only to be recorded with a stored value, for GDPR erasure;
         // it is never shown or sent.
         return new TurnSnapshot(memory.getConversationId(), memory.getAgentId(), memory.getAgentVersion(), Map.copyOf(properties), output,
-                actions, memory.getUserId(), Instant.now());
+                actions, memory.getUserId(), Instant.now(), StepAgentVersions.ofLive(memory));
     }
 
     /**

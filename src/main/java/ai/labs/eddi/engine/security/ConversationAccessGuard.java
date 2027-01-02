@@ -32,8 +32,10 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.Stack;
+import java.util.function.Predicate;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -530,16 +532,25 @@ public class ConversationAccessGuard {
     /**
      * How much of a conversation a reviewer may read.
      *
-     * @param reviewable
-     *            how many of its steps
+     * @param stepIndexes
+     *            the positions of the steps they may, from 0, ascending
      * @param total
      *            how many steps it has
      */
-    public record ReviewScope(int reviewable, int total) {
+    public record ReviewScope(List<Integer> stepIndexes, int total) {
+
+        public ReviewScope {
+            stepIndexes = List.copyOf(stepIndexes);
+        }
 
         /** Whether nothing of the conversation has to be withheld. */
         public boolean complete() {
-            return reviewable == total;
+            return withheld() == 0;
+        }
+
+        /** How many steps are withheld. */
+        public int withheld() {
+            return total - stepIndexes.size();
         }
     }
 
@@ -555,7 +566,7 @@ public class ConversationAccessGuard {
     public Map<String, ReviewScope> reviewScopes(String agentId, Collection<String> conversationIds) {
         ConversationReviewPolicy policy = reviewPolicy();
         if (policy == null || agentId == null || conversationIds.isEmpty() || conversationMemoryStoreInstance == null
-                || !conversationMemoryStoreInstance.isResolvable() || !policy.maintains(agentId)) {
+                || !conversationMemoryStoreInstance.isResolvable() || !mayReviewAgent(agentId)) {
             return Map.of();
         }
         Map<String, List<Set<Integer>>> stepVersions;
@@ -566,23 +577,41 @@ public class ConversationAccessGuard {
                     sanitize(e.getMessage()));
             return Map.of();
         }
+        // One test for all of them, so each version is asked for once.
+        Predicate<Set<Integer>> reviewable = policy.reviewableTurns(agentId);
         Map<String, ReviewScope> scopes = new HashMap<>();
         stepVersions.forEach((conversationId, steps) -> {
-            int reviewable = (int) steps.stream().filter(versions -> policy.isStepReviewable(agentId, versions)).count();
-            if (reviewable > 0) {
-                scopes.put(conversationId, new ReviewScope(reviewable, steps.size()));
+            ReviewScope scope = scopeOf(steps, reviewable);
+            if (!scope.stepIndexes().isEmpty()) {
+                scopes.put(conversationId, scope);
             }
         });
         return scopes;
+    }
+
+    private static ReviewScope scopeOf(List<Set<Integer>> steps, Predicate<Set<Integer>> reviewable) {
+        List<Integer> indexes = new ArrayList<>();
+        for (int index = 0; index < steps.size(); index++) {
+            if (reviewable.test(steps.get(index))) {
+                indexes.add(index);
+            }
+        }
+        return new ReviewScope(indexes, steps.size());
     }
 
     /**
      * Whether the caller may review at least one step of this conversation.
      */
     public boolean canReviewConversation(String conversationId, ConversationDescriptor descriptor) {
+        return reviewScope(conversationId, descriptor).isPresent();
+    }
+
+    /**
+     * What the caller may review of this conversation; empty when nothing.
+     */
+    public Optional<ReviewScope> reviewScope(String conversationId, ConversationDescriptor descriptor) {
         String agentId = reviewedAgentId(descriptor, conversationId);
-        // maintainsAgent first: it costs no read of the conversation.
-        return maintainsAgent(agentId) && reviewScopes(agentId, List.of(conversationId)).containsKey(conversationId);
+        return Optional.ofNullable(reviewScopes(agentId, List.of(conversationId)).get(conversationId));
     }
 
     /**
@@ -595,40 +624,47 @@ public class ConversationAccessGuard {
      * <p>
      * Changes {@code snapshot}; never store it afterwards.
      *
+     * @return where the kept steps stood, and how many there were
      * @throws ForbiddenException
      *             when no step may be read
      */
-    public void retainReviewableSteps(ConversationMemorySnapshot snapshot) {
-        ConversationReviewPolicy policy = reviewPolicy();
+    public ReviewScope retainReviewableSteps(ConversationMemorySnapshot snapshot) {
         String agentId = snapshot.getAgentId();
         List<ConversationStepSnapshot> steps = snapshot.getConversationSteps();
         List<ConversationOutput> outputs = snapshot.getConversationOutputs();
         boolean paired = steps.size() == outputs.size();
         List<ConversationStepSnapshot> keptSteps = new ArrayList<>();
         List<ConversationOutput> keptOutputs = new ArrayList<>();
-        boolean lastKept = false;
-        if (maintainsAgent(agentId)) {
-            for (int index = 0; index < steps.size(); index++) {
-                lastKept = policy.isStepReviewable(agentId, StepAgentVersions.of(steps.get(index)));
-                if (lastKept) {
-                    keptSteps.add(steps.get(index));
-                    if (paired) {
-                        keptOutputs.add(outputs.get(index));
-                    }
-                }
-            }
-        }
-        if (keptSteps.isEmpty()) {
+        ReviewScope scope = maintainsAgent(agentId)
+                ? scopeOf(StepAgentVersions.ofSteps(steps), reviewPolicy().reviewableTurns(agentId))
+                : new ReviewScope(List.of(), steps.size());
+        if (scope.stepIndexes().isEmpty()) {
             throw new ForbiddenException("Access denied: no turn of this conversation is open to review");
+        }
+        for (int index : scope.stepIndexes()) {
+            keptSteps.add(steps.get(index));
+            if (paired) {
+                keptOutputs.add(outputs.get(index));
+            }
         }
         snapshot.setConversationSteps(keptSteps);
         snapshot.setConversationOutputs(keptOutputs);
         snapshot.setRedoCache(new Stack<>());
-        if (!lastKept) {
+        if (scope.stepIndexes().getLast() != scope.total() - 1) {
             snapshot.setHitlPausedAt(null);
             snapshot.setHitlPauseType(null);
             snapshot.setHitlPendingToolCalls(null);
         }
+        return scope;
+    }
+
+    /**
+     * Whether the caller can have anything to review with this agent: they maintain
+     * it, and one of its versions may have review enabled. Reads no conversation,
+     * so a listing asks it before it looks at other people's.
+     */
+    public boolean mayReviewAgent(String agentId) {
+        return maintainsAgent(agentId) && reviewPolicy().mayHaveReviewableTurns(agentId);
     }
 
     /**

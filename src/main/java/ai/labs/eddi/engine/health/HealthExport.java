@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.health;
 
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.security.ConversationReviewPolicy;
 import ai.labs.eddi.engine.health.HealthMeasures.OutcomeStats;
 import ai.labs.eddi.engine.health.HealthPeriods.Window;
 import ai.labs.eddi.engine.health.model.HealthEventCount;
@@ -38,6 +39,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 
 /**
  * {@code GET /agents/{agentId}/health/export} (contract §8, H5): an agent's
@@ -53,7 +55,9 @@ import java.util.function.LongSupplier;
  * drill-down's rows, plus the business references they carried in the form they
  * are stored — hashed when the agent hashes them), newest first, at most
  * {@link #MAX_SESSIONS}. Follows the drill-down rule (the caller checks it):
- * {@code EDIT} on the agent and conversation review enabled.</li>
+ * {@code EDIT} on the agent and conversation review enabled. The references are
+ * property values and do not say which turn set them, so a row carries them
+ * only when every turn of its conversation is open to review.</li>
  * </ul>
  * CSV has a header row and a fixed column order ({@link #DAILY_COLUMNS},
  * {@link #SESSION_COLUMNS}; the daily event columns follow the declared types),
@@ -128,6 +132,13 @@ public class HealthExport {
      */
     @Inject
     ErasureGuard erasureGuard;
+
+    /**
+     * Decides which sessions are exported with their business references.
+     * Field-injected and null-checked for the same reason; without it none is.
+     */
+    @Inject
+    ConversationReviewPolicy reviewPolicy;
 
     @Inject
     public HealthExport(IHealthDailyStore dailyStore, IHealthOutcomeStore outcomeStore, Instance<IHealthEventStore> eventStore,
@@ -307,7 +318,7 @@ public class HealthExport {
             return out -> {
                 Writer w = new OutputStreamWriter(out, StandardCharsets.UTF_8);
                 csvRow(w, SESSION_COLUMNS);
-                forEachSession(agentId, window, versions, origins, o -> csvRow(w, sessionValues(o)));
+                forEachSession(agentId, window, versions, origins, (o, refs) -> csvRow(w, sessionValues(o, refs)));
                 w.flush();
             };
         }
@@ -316,12 +327,12 @@ public class HealthExport {
                 g.writeStartObject();
                 header(g, agentId, "sessions", window, null, origins);
                 g.writeArrayFieldStart("items");
-                boolean truncated = forEachSession(agentId, window, versions, origins, o -> {
-                    List<Object> values = sessionValues(o);
+                boolean truncated = forEachSession(agentId, window, versions, origins, (o, refs) -> {
+                    List<Object> values = sessionValues(o, refs);
                     g.writeStartObject();
                     for (int i = 0; i < SESSION_COLUMNS.size(); i++) {
                         g.writeFieldName(SESSION_COLUMNS.get(i));
-                        value(g, "refs".equals(SESSION_COLUMNS.get(i)) ? o.refs() : values.get(i));
+                        value(g, "refs".equals(SESSION_COLUMNS.get(i)) ? refs : values.get(i));
                     }
                     g.writeEndObject();
                 });
@@ -334,7 +345,7 @@ public class HealthExport {
 
     @FunctionalInterface
     interface RowWriter {
-        void write(HealthOutcome session) throws IOException;
+        void write(HealthOutcome session, List<String> refs) throws IOException;
     }
 
     /** @return whether {@link #MAX_SESSIONS} cut the export short */
@@ -351,12 +362,13 @@ public class HealthExport {
             int consumed = Math.min(size, page.size());
             // Per page, and per verdict at most VERDICT_MAX_AGE old.
             Map<String, Verdict> withheld = new HashMap<>();
+            Set<String> withRefs = showingRefs(agentId, page.subList(0, consumed));
             for (int i = 0; i < consumed; i++) {
                 HealthOutcome session = page.get(i);
                 if (withheld(session, page, withheld)) {
                     continue;
                 }
-                writer.write(session);
+                writer.write(session, withRefs.contains(session.conversationId()) ? session.refs() : List.of());
                 written++;
             }
             offset += consumed;
@@ -365,6 +377,15 @@ public class HealthExport {
             }
         }
         return true;
+    }
+
+    /** The conversations of this page whose references may be exported. */
+    private Set<String> showingRefs(String agentId, List<HealthOutcome> page) {
+        if (reviewPolicy == null) {
+            return Set.of();
+        }
+        return reviewPolicy.entirelyReviewable(agentId,
+                page.stream().filter(session -> !session.refs().isEmpty()).map(HealthOutcome::conversationId).collect(Collectors.toSet()));
     }
 
     /**
@@ -405,7 +426,7 @@ public class HealthExport {
         return verdict.erased();
     }
 
-    static List<Object> sessionValues(HealthOutcome o) {
+    static List<Object> sessionValues(HealthOutcome o, List<String> refs) {
         List<Object> values = new ArrayList<>(SESSION_COLUMNS.size());
         values.add(o.conversationId());
         values.add(o.sessionNo());
@@ -420,7 +441,7 @@ public class HealthExport {
         values.add(o.turns());
         values.add(o.costUsd());
         values.add(o.failures());
-        values.add(String.join(" ", o.refs()));
+        values.add(String.join(" ", refs));
         return values;
     }
 

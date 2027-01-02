@@ -393,8 +393,8 @@ public class RestConversationStore implements IRestConversationStore {
         final boolean withoutMembers = Boolean.TRUE.equals(excludeGroupMembers);
         final boolean seesAllConversations = conversationAccessGuard.seesAllConversations();
         final String onlyOwner = Boolean.TRUE.equals(mine) ? conversationAccessGuard.ownConversationsOwner() : null;
-        // Whether the caller maintains the agent asked for, decided once per listing
-        // rather than once per row.
+        // Whether the caller may have anything to review with the agent asked for,
+        // decided once per listing rather than once per row.
         final Map<String, Boolean> maintained = new HashMap<>();
         final List<QueryFilters> restrictions = listingRestrictions(seesAllConversations, onlyOwner, withoutMembers, agentId,
                 agentVersion, viewState);
@@ -458,7 +458,8 @@ public class RestConversationStore implements IRestConversationStore {
                     // and so exempt from the budget — is only known after the batch's
                     // summary read, and stopping mid-batch would let the next batch start
                     // after rows nobody examined. A batch may therefore run past the
-                    // budget by its own size; its foreign rows cost no conversation read.
+                    // budget by its own size; its foreign rows cost no conversation read, except
+                    // those of an agent the caller reviews.
                     scannedDescriptors++;
                     String candidateId = recordedOwnerAdmits(conversationDescriptor, seesAllConversations, onlyOwner, withoutMembers,
                             agentId, maintained);
@@ -933,7 +934,7 @@ public class RestConversationStore implements IRestConversationStore {
         }
         if (onlyOwner != null || isNullOrEmpty(agentId)) {
             restrictions.addAll(ownerScope(seesAllConversations, onlyOwner));
-        } else if (!seesAllConversations && !conversationAccessGuard.maintainsAgent(agentId)) {
+        } else if (!seesAllConversations && !conversationAccessGuard.mayReviewAgent(agentId)) {
             // A caller who cannot review this agent lists only their own
             // conversations, so the query says so. Without it, the first page held
             // every owner's matches: a search matching only somebody else's
@@ -1022,10 +1023,11 @@ public class RestConversationStore implements IRestConversationStore {
 
     /**
      * Whether a conversation the caller does not own may still be a candidate
-     * because they maintain its agent. Only when the listing asks for one agent: a
-     * reviewer browsing "all conversations" would otherwise have every agent's
-     * access checked for every row of the store. It is listed only if one of its
-     * steps is open to review — {@link #showToReviewer}.
+     * because they maintain its agent and a version of it has review enabled. Only
+     * when the listing asks for one agent: a reviewer browsing "all conversations"
+     * would otherwise have every agent's access checked for every row of the store.
+     * It is listed only if one of its steps is open to review —
+     * {@link #showToReviewer}.
      */
     private boolean maintains(URI agentResource, String agentIdFilter, Map<String, Boolean> cache) {
         if (isNullOrEmpty(agentIdFilter) || agentResource == null) {
@@ -1035,7 +1037,7 @@ public class RestConversationStore implements IRestConversationStore {
         if (resourceId == null || !agentIdFilter.equals(resourceId.getId())) {
             return false;
         }
-        return cache.computeIfAbsent(agentIdFilter, conversationAccessGuard::maintainsAgent);
+        return cache.computeIfAbsent(agentIdFilter, conversationAccessGuard::mayReviewAgent);
     }
 
     /**
@@ -1069,7 +1071,7 @@ public class RestConversationStore implements IRestConversationStore {
         if (!scope.complete()) {
             conversationDescriptor.setTitle(null);
             conversationDescriptor.setTitleSource(null);
-            conversationDescriptor.setConversationStepSize(scope.reviewable());
+            conversationDescriptor.setConversationStepSize(scope.stepIndexes().size());
         }
         return true;
     }
@@ -1129,13 +1131,18 @@ public class RestConversationStore implements IRestConversationStore {
             // before the projection, so nothing it derives (error, cost, the current step)
             // comes from a withheld turn.
             var stored = requireSnapshot(conversationId);
-            if (review) {
-                conversationAccessGuard.retainReviewableSteps(stored);
-            }
+            ReviewScope scope = review ? conversationAccessGuard.retainReviewableSteps(stored) : null;
             var snapshot = convertSimpleConversationMemory(stored, review ? false : returnDetailed,
                     returnCurrentStepOnly);
             if (review) {
                 snapshot.setConversationProperties(null);
+                if (scope != null && !scope.complete()) {
+                    // The lists are shorter than the conversation: say where each step stood,
+                    // or a rating of step 7 would be read as one of the seventh step shown.
+                    List<Integer> indexes = scope.stepIndexes();
+                    snapshot.setReviewedStepIndexes(returnCurrentStepOnly ? List.of(indexes.getLast()) : indexes);
+                    snapshot.setWithheldStepCount(scope.withheld());
+                }
             }
             return ConfigurationDetailAudience.of(identity, resourceAccessGuard).render(snapshot);
 

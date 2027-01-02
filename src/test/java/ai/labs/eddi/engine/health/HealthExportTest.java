@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
 import ai.labs.eddi.engine.health.report.HealthReports.Measure;
+import ai.labs.eddi.engine.security.ConversationReviewPolicy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
@@ -77,6 +78,8 @@ class HealthExportTest {
         when(instance.isResolvable()).thenReturn(true);
         when(instance.get()).thenReturn(events);
         export = new HealthExport(daily, outcomes, instance, policy, HealthSettings.defaults());
+        export.reviewPolicy = mock(ConversationReviewPolicy.class);
+        when(export.reviewPolicy.entirelyReviewable("agent", Set.of("c1"))).thenReturn(Set.of("c1"));
         when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(aggregate(TODAY, "api", 5, 0.5), aggregate(TODAY, "schedule", 7, 9.0)));
         when(outcomes.counts(any(), eq(true), anyString())).thenReturn(List.of(new HealthOutcomeCount(TODAY, null, "RESOLVED", "external_event",
                 true, false, 3, 6), new HealthOutcomeCount(TODAY, null, "ASSUMED_RESOLVED", "silence", true, false, 1, 2)));
@@ -174,6 +177,15 @@ class HealthExportTest {
         assertEquals(2, json.get("items").get(0).get("refs").size());
         assertFalse(json.get("truncated").asBoolean());
         assertNull(json.get("items").get(0).get("userId"));
+
+        // A reference is a property value: it may be from a turn that is not open to
+        // review.
+        when(export.reviewPolicy.entirelyReviewable("agent", Set.of("c1"))).thenReturn(Set.of());
+        String partly = write(export.sessions("agent", WINDOW, Set.of(2), List.of("api"), "csv"));
+        assertTrue(partly.split("\r\n")[1].startsWith("c1,0,"), "the session is still exported");
+        assertFalse(partly.contains("A-1") || partly.contains("ticketId"), partly);
+        JsonNode partlyJson = new ObjectMapper().readTree(write(export.sessions("agent", WINDOW, Set.of(2), List.of("api"), "json")));
+        assertEquals(0, partlyJson.get("items").get(0).get("refs").size());
     }
 
     @Test

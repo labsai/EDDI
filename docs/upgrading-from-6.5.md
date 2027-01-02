@@ -369,14 +369,23 @@ used to be decided on the version a conversation runs on *now*, so switching rev
 compatible version also opened the turns from before, once the conversation had moved to it. It is now
 decided turn by turn: a reviewer sees the turns that ran on a version with review enabled, a
 conversation without such a turn is no longer listed to them, and a partly reviewable one is listed
-without its title. Owners and administrators see everything, as before. Nothing has to be migrated.
+without its title. The message a conversation moved on is withheld too. Owners and administrators see
+everything, as before. Nothing has to be migrated.
+
+Two places that show single values follow the same rule. An `OUTPUT_MATCH` alert with `includeValue`
+on a `properties.*` path, and the `refs` of the Agent Health sessions export, now carry the value only
+when every turn of the conversation is reviewable; the alert still fires and the row is still exported.
+
+A reviewer's listing examines at most 500 conversations per request, and withheld ones count. If
+reviewable conversations sit behind more than that many withheld ones, pages come back short or empty:
+pass `agentVersion` with the reviewing version to narrow the query.
 See [Workspaces → Conversation review](workspaces.md#conversation-review).
 
 ### The chat notice also names sampled audit
 
 An agent whose deployed version has a `hitlConfig.oversight.sampledAudit` rule now returns a
 `reviewNotice` from `GET /agents/{agentId}/profile` and the catalog, also without `conversationReview`:
-a sample of its tool calls may be read. People see that line in the chat windows from now on. With both
+a sample of its tool calls (at `rate` 1.0, up to every one) may be read. People see that line in the chat windows from now on. With both
 configured, the notice holds both sentences. `eddi.hitl.samples.enabled=false` turns sampling, and this
 sentence, off.
 

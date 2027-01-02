@@ -4,7 +4,6 @@
  */
 package ai.labs.eddi.engine.alerts;
 
-import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.engine.alerts.model.AlertCondition;
 import ai.labs.eddi.engine.alerts.model.AlertEvent;
 import ai.labs.eddi.engine.alerts.model.AlertMatch;
@@ -35,6 +34,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static ai.labs.eddi.engine.alerts.AlertTestData.AGENT;
 import static ai.labs.eddi.engine.alerts.AlertTestData.CONVERSATION;
@@ -154,8 +154,9 @@ class AlertPrivacyRaceTest {
 
         private AlertEvent insertedFor(Boolean includeValue, boolean reviewOn) {
             when(cache.rulesFor(AGENT)).thenReturn(List.of(outputRule(includeValue)));
-            when(review.reviewOf(AGENT, 2)).thenReturn(reviewOn ? Optional.of(new AgentConfiguration.ConversationReview()) : Optional.empty());
-            engine.evaluateOutput(new TurnSnapshot(CONVERSATION, AGENT, 2, Map.of("note", "call me at once"), null, null, OWNER));
+            when(review.reviewableTurns(AGENT)).thenReturn(versions -> reviewOn);
+            engine.evaluateOutput(new TurnSnapshot(CONVERSATION, AGENT, 2, Map.of("note", "call me at once"), null, null, OWNER, null,
+                    List.of(Set.of(2))));
             ArgumentCaptor<AlertEvent> inserted = ArgumentCaptor.forClass(AlertEvent.class);
             verify(store).insert(inserted.capture());
             return inserted.getValue();
@@ -221,11 +222,11 @@ class AlertPrivacyRaceTest {
             engine = new AlertEngine(cache, store, delivery, AlertSettings.defaults(), new AlertMetrics(new SimpleMeterRegistry()), review,
                     ratings, guard, Clock.fixed(NOW, ZoneOffset.UTC));
             when(cache.rulesFor(AGENT)).thenReturn(List.of(outputRule()));
-            when(review.reviewOf(AGENT, 2)).thenReturn(Optional.of(new AgentConfiguration.ConversationReview()));
+            when(review.reviewableTurns(AGENT)).thenReturn(versions -> true);
         }
 
         private TurnSnapshot capturedAt(String conversationId, Instant at) {
-            return new TurnSnapshot(conversationId, AGENT, 2, Map.of("note", "call me at once"), null, null, OWNER, at);
+            return new TurnSnapshot(conversationId, AGENT, 2, Map.of("note", "call me at once"), null, null, OWNER, at, List.of(Set.of(2)));
         }
 
         private AlertEvent inserted() {

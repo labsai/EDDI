@@ -206,10 +206,11 @@ plan:
 **What the alert says.** By default the path, the operator and your constant
 (`matched: ["properties.escalate eq true"]`) — never the runtime value. With
 `"includeValue": true` the value that matched is added as `match.value` (cut to 280
-characters), **only when the agent version the conversation ran on has
-[conversation review](workspaces.md) enabled**: the value comes from the conversation,
-so it is shown only where the people running the agent may read conversations anyway.
-Without review the flag is ignored.
+characters), **only when the people running the agent may read it by
+[conversation review](workspaces.md#conversation-review)**: for `output.json.*` and
+`actions` this turn must be reviewable, for `properties.*` every turn of the conversation.
+A property does not say which turn set it, and may come from the person's long-term
+memory. Otherwise the flag is ignored: the alert still fires, without the value.
 
 **Cost on a clean turn.** The turn hook checks an in-memory cache: an agent without
 enabled `OUTPUT_MATCH` rules costs one lookup and nothing else. For an agent with such
@@ -384,9 +385,8 @@ the conversation id, the error kind or the rating's score, scale and tags, and t
 rule's own criteria that matched. Conversation content appears in two cases only,
 each cut to 280 characters: the rating comment, which the person addressed to the
 team running the agent (the rating card says so), and the value an `OUTPUT_MATCH`
-rule matched — only when the rule sets `includeValue` and the agent version has
-conversation review on, so it is shown only where the people running the agent may
-read conversations anyway.
+rule matched — only when the rule sets `includeValue` and conversation review opens
+the turns the value can come from (see OUTPUT_MATCH above).
 
 **What is stored.** A stored event keeps two user ids: the administrator or editor
 who acknowledged it (`acknowledgedBy` — shown in the inbox to the people running

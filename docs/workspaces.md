@@ -709,7 +709,7 @@ hash in practice cannot.
 ### Conversation review
 
 Conversations stay private to the person chatting — the agent's owner cannot
-read them. There are three exceptions:
+read them. The exceptions:
 
 - **An administrator.** `eddi-admin` passes the same owner-or-admin check as the
   owner, on every conversation, whether or not the agent opted in to review, and
@@ -722,9 +722,22 @@ read them. There are three exceptions:
   person typed is often in there. Samples are read by administrators, by the
   people who may edit the agent, and by every `eddi-approver` — for all agents,
   whatever the workspaces say. `conversationReview` is not needed for it.
+- **Single values the agent's maintainers asked for.** An
+  [`OUTPUT_MATCH` alert](alerts.md) with `includeValue` holds the value it
+  matched, and the Agent Health [sessions export](agent-health.md) the business
+  references (`externalRefs`) of a session. Both follow conversation review: a
+  value from a turn's output or actions needs that turn to be reviewable, and a
+  conversation property — which does not say which turn set it, and may come from
+  the person's long-term memory — needs **every** turn of the conversation to be.
+- **A rating's comment**, which the person writes
+  [to the team running the agent](conversation-ratings.md).
 
 The chat notice below names conversation review and sampled audit, each when the
-deployed version has it.
+deployed version has it. It speaks for the agent the person is talking to only:
+when that agent [delegates](group-conversations.md) to another one,
+review and sampling configured on the other agent apply to the delegated
+conversation, and nothing announces them. Say so in the first agent's `notice` or
+greeting.
 
 An agent can opt in to review:
 
@@ -752,23 +765,30 @@ that ran on a version with review enabled:
 - Every step records the version that ran it. A step that records none (older
   than 6.5), or whose version's configuration can no longer be read, is withheld.
   So is a step that was run again on a reviewing version after it was written to
-  one without review.
+  one without review (or to one nobody recorded), and the message a conversation
+  moved on: the person wrote it while still talking to the older version.
 - A conversation is listed, and can be opened from a rating, only when it has at
   least one reviewable turn. When others are withheld, its row has no title — the
   title is written from the conversation — and counts only the turns the reviewer
   can open.
 - Withheld turns leave nothing behind in the read: no undone turns, no pending
-  approval, no share of the cost. What a reviewable answer itself says is shown
+  approval, no share of the cost. The response says how many there were
+  (`withheldStepCount`) and where the shown ones stood (`reviewedStepIndexes`).
+  What a reviewable answer itself says is shown
   as it was given, even where it refers to an earlier turn.
 
 Every chat window — the Manager and the Chat UI — shows the notice before the
 first message (without a custom `notice`, a default sentence), from
 `GET /agents/{agentId}/profile`, which anybody who may chat with the agent can
-read. A chat window that is already open when its conversation moves to a
-reviewing version shows the notice once it reads the profile again; the turn's
-response names the version it ran on (`agentVersion`). Slack, Teams, `/v1` and
-MCP never show the notice, so an agent reachable there should say it in its
-greeting.
+read.
+
+**What the server cannot know** is when somebody has seen the notice. After the
+message a conversation moved on, its turns are reviewable, even if they were
+typed in a chat window that has been open since before and has not read the
+profile again. Slack, Teams, `/v1` and MCP never show the notice at all. Before
+switching review on for an agent in use, tell its users another way, or save the
+version as not compatible: open conversations then stay on the old one. For the
+channels without a notice, say it in the agent's greeting.
 
 `GET /agents/{agentId}/usage` (`VIEW` on the agent) answers how many
 conversations an agent has had, how many are active and how many distinct

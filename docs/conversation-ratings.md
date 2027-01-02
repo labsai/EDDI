@@ -150,7 +150,8 @@ and comment with no user reference. (Without workspace enforcement every editor
 conversation still exists and the existing conversation-read rule admits the
 caller — owner, administrator, or a maintainer of the agent when at least one turn
 ran on a version with [conversation review](workspaces.md#conversation-review) enabled. Without review, a maintainer sees
-"rated 2/5: *kept looping*" but not the dialogue. The comment is something the
+"rated 2/5: *kept looping*" but not the dialogue. A list filtered by `conversationId`
+leaves out the ratings of replies a reviewer is not shown in that transcript. The comment is something the
 user wrote *to the team running the agent*, so it is visible to them.
 
 | Method | Path | Purpose |

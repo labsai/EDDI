@@ -95,13 +95,20 @@ public class RestConversationRatingAdmin implements IRestConversationRatingAdmin
         int size = limit == null ? 20 : Math.max(1, Math.min(MAX_PAGE_SIZE, limit));
 
         boolean includeUserId = accessGuard.isAdmin();
-        Map<String, Boolean> transcriptAccess = new HashMap<>();
+        Map<String, TranscriptAccess> transcriptAccess = new HashMap<>();
         List<RatingRow> rows = new ArrayList<>();
+        long hidden = 0;
         for (ConversationRating rating : ratingStore.query(filter, order, start, size)) {
-            boolean canOpen = transcriptAccess.computeIfAbsent(rating.conversationId(), this::canOpenTranscript);
-            rows.add(toRow(rating, includeUserId, canOpen));
+            TranscriptAccess access = transcriptAccess.computeIfAbsent(rating.conversationId(), this::transcriptAccess);
+            if (filter.conversationId() != null && rating.kind() == RatingKind.MESSAGE && access.withholds(rating.stepIndex())) {
+                // The ratings of one conversation are shown on its transcript: one of a reply
+                // the caller is not shown there has no place, and would land on another.
+                hidden++;
+                continue;
+            }
+            rows.add(toRow(rating, includeUserId, access.open()));
         }
-        return new RatingPage(ratingStore.count(filter), start, size, rows);
+        return new RatingPage(ratingStore.count(filter) - hidden, start, size, rows);
     }
 
     @Override
@@ -183,7 +190,7 @@ public class RestConversationRatingAdmin implements IRestConversationRatingAdmin
                 reviewedBy, reviewedAt, note)
                 .orElseThrow(() -> RatingErrors.conflict(RatingErrors.RATING_CHANGED,
                         "The rating was changed or withdrawn meanwhile; reload it and review again"));
-        return toRow(updated, accessGuard.isAdmin(), canOpenTranscript(updated.conversationId()));
+        return toRow(updated, accessGuard.isAdmin(), transcriptAccess(updated.conversationId()).open());
     }
 
     @Override
@@ -240,26 +247,44 @@ public class RestConversationRatingAdmin implements IRestConversationRatingAdmin
     }
 
     /**
-     * Whether the caller may open the rated conversation: it still exists, and the
-     * conversation-read rule admits them — owner, administrator, or a maintainer of
-     * its agent when one of its turns ran on a version with conversation review
-     * enabled.
+     * @param open
+     *            whether the caller may open the conversation
+     * @param shownSteps
+     *            the steps they are then shown; null for all of them
      */
-    boolean canOpenTranscript(String conversationId) {
+    record TranscriptAccess(boolean open, List<Integer> shownSteps) {
+        static final TranscriptAccess NONE = new TranscriptAccess(false, null);
+        static final TranscriptAccess FULL = new TranscriptAccess(true, null);
+
+        boolean withholds(int stepIndex) {
+            return shownSteps != null && !shownSteps.contains(stepIndex);
+        }
+    }
+
+    /**
+     * Whether, and how far, the caller may open the rated conversation: it still
+     * exists, and the conversation-read rule admits them — owner, administrator, or
+     * a maintainer of its agent when one of its turns ran on a version with
+     * conversation review enabled.
+     */
+    TranscriptAccess transcriptAccess(String conversationId) {
         ConversationDescriptor descriptor;
         try {
             descriptor = descriptorStore.readDescriptor(conversationId, 0);
         } catch (ResourceNotFoundException e) {
-            return false;
+            return TranscriptAccess.NONE;
         } catch (ResourceStoreException | RuntimeException e) {
             LOGGER.debugf("Could not check transcript access to %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
-            return false;
+            return TranscriptAccess.NONE;
         }
         if (descriptor == null) {
-            return false;
+            return TranscriptAccess.NONE;
         }
-        return conversationAccessGuard.canAccessConversation(descriptor.getUserId())
-                || conversationAccessGuard.canReviewConversation(conversationId, descriptor);
+        if (conversationAccessGuard.canAccessConversation(descriptor.getUserId())) {
+            return TranscriptAccess.FULL;
+        }
+        return conversationAccessGuard.reviewScope(conversationId, descriptor)
+                .map(scope -> new TranscriptAccess(true, scope.stepIndexes())).orElse(TranscriptAccess.NONE);
     }
 
     private static RatingRow toRow(ConversationRating rating, boolean includeUserId, boolean canOpenTranscript) {

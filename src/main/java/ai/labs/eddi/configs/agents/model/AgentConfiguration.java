@@ -544,7 +544,13 @@ public class AgentConfiguration {
      * Decided turn by turn: only turns that ran on a version with review enabled
      * are readable, so switching it on later does not expose what was said before
      * anybody was told — also not in a conversation that then moves to the new
-     * version. A turn that does not record its version is not readable.
+     * version, and not the message it moved on, which was written before. A turn
+     * that does not record its version is not readable.
+     * <p>
+     * <b>The limit:</b> the server cannot know when a client shows the notice. The
+     * turns after the one a conversation moved on are readable, although a chat
+     * window left open since before shows the notice only once it reads the profile
+     * again, and the channels above never do.
      * <p>
      * Every review read is logged with who read what. Reviewers can read; they
      * cannot continue, delete or otherwise act on somebody else's conversation.
