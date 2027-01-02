@@ -241,10 +241,37 @@ class ToolCallGuardrailsDecodedArgumentTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"{\"x\":NaN,\"c\":\"acme\"}", "{\"c\":\"ok\"} {\"c\":\"acme\"}", "{\"c\":\"acme\n\"}", "/**/{\"c\":\"acme\"}",
-                "```json\n{\"c\":\"acme\"}\n```", "1\n{\"c\":\"acme\"}", "body={\"c\":\"acme\"}", "{broken acme",
-                "\uFEFF{\"c\":\"acme\"}"})
-        @DisplayName("a pointer into such text screens all of it")
+        @ValueSource(strings = {"{\"x\":NaN,\"c\":\"acme\"}", "{\"c\":\"ok\"} {\"c\":\"acme\"}", "{\"c\":\"acme\n\"}", "{broken",
+                "\uFEFF{\"c\":\"acme\"}", "{\"c\":\"acme\",\"c\":\"ok\"}"})
+        @DisplayName("a pointer into a broken document cannot decide, and the refusal says why")
+        void pointerIntoBroken(String text) throws Exception {
+            for (String action : List.of("block", "redact")) {
+                var result = screen(encoded(text), acme(action, "/requestBody/c"));
+                assertRefused(result);
+                assertEquals("arguments_unparseable", MAPPER.readTree(result.refused().getFirst().result()).get("code").textValue());
+            }
+            assertEquals(1, screen(encoded(text), acme("require_approval", "/requestBody/c")).approvals().size());
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+                {"amount":1,"amount":9999}      | amount  | ^9999$
+                {"private":true,"private":false} | private | ^false$
+                {"x":NaN,"amount":9999}         | amount  | ^9999$
+                {"x":NaN,"branch":"main"}       | branch  | ^main$
+                {"amount":9999}                 | amount  | ^9999$
+                """)
+        @DisplayName("a pattern anchored to the field's value is not avoided by breaking the document")
+        void anchored(String document, String field, String pattern) throws Exception {
+            String pointer = "/requestBody/" + field;
+            assertRefused(screen(encoded(document), entry("regex-filter", "block", Map.of("patterns", pattern), pointer)));
+            assertEquals(1, screen(encoded(document), entry("regex-filter", "require_approval", Map.of("patterns", pattern), pointer))
+                    .approvals().size());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/**/{\"c\":\"acme\"}", "```json\n{\"c\":\"acme\"}\n```", "1\n{\"c\":\"acme\"}", "body={\"c\":\"acme\"}", "see acme"})
+        @DisplayName("a pointer into other text screens all of it")
         void pointerInto(String text) throws Exception {
             assertRefused(screen(encoded(text), acme("block", "/requestBody/c")));
             String redacted = sent(screen(encoded(text), acme("redact", "/requestBody/c")));
@@ -265,8 +292,11 @@ class ToolCallGuardrailsDecodedArgumentTest {
                 {"role":"~0061dmin"}       | "role":\\s*"admin"
                 {"role": "~0061dmin"}      | "role": "admin"
                 {"q":"a~0022b~005c","path":"\\/~0065tc"} | "path":"/etc"
+                {"path":"C:\\\\Windows"}   | "path":\\s*"C:\\\\\\\\Windows
+                {"path":"C:~005cWindows"}  | "path":\\s*"C:\\\\\\\\Windows
+                {"t":"a~000ab"}            | "t":"a\\\\nb"
                 """)
-        @DisplayName("an escape does not hide a word from them, also one level down")
+        @DisplayName("an escape does not hide a character from them, also one level down")
         void escaped(String template, String pattern) throws Exception {
             String document = template.replace("~", "\\" + "u");
             for (String arguments : List.of(encoded(document), encoded(MAPPER.writeValueAsString(Map.of("inner", document))))) {
@@ -335,6 +365,19 @@ class ToolCallGuardrailsDecodedArgumentTest {
                 assertEquals("we met [REDACTED]", body(redacted).get("comment").textValue());
                 assertTrue(redacted.contains("1.50"), redacted);
                 assertNull(approved(redacted, acme("redact", fields)), "what the approver saw is what runs");
+            }
+        }
+
+        @Test
+        @DisplayName("a pointer into thousands of encoded documents")
+        void pointerIntoManyDocuments() throws Exception {
+            var documents = MAPPER.createArrayNode();
+            for (int i = 0; i < 9000; i++) {
+                documents.add("{\"c\":\"acme\"}");
+            }
+            String redacted = sent(screen(encoded(documents.toString()), acme("redact", "/requestBody/*/c")));
+            for (JsonNode document : body(redacted)) {
+                assertEquals("{\"c\":\"[REDACTED]\"}", document.textValue());
             }
         }
 
@@ -434,8 +477,9 @@ class ToolCallGuardrailsDecodedArgumentTest {
         @Test
         @DisplayName("a pointer into plain text screens the text, for other types nothing")
         void pointerIntoPlainText() throws Exception {
-            assertEquals(encoded("[1] see b"), sent(screen(encoded("[1] see b"), acme("block", "/requestBody/0"))));
-            assertRefused(screen(encoded("[1] see acme"), acme("block", "/requestBody/0")));
+            assertEquals(encoded("see b"), sent(screen(encoded("see b"), acme("block", "/requestBody/0"))));
+            assertRefused(screen(encoded("see acme"), acme("block", "/requestBody/0")));
+            assertRefused(screen(encoded("[1] see b"), acme("block", "/requestBody/0")));
             var label = entry("disclosure", "redact", Map.of("text", "[AI]"), "/requestBody/c");
             assertEquals(encoded("see b"), sent(screen(encoded("see b"), label)));
         }

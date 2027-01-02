@@ -960,8 +960,9 @@ Read the catalog with `GET`, change it and send all of it back.
 `prompt-injection` entries now also match member names, text written with JSON escapes and undeclared argument
 names, so a call that used to pass may be blocked, redacted or paused. A `redact` finding on a member name refuses
 the call. Arguments that are malformed, too large, too deeply nested or make a pattern run out of time are refused by
-`redact` too (before, it only warned), and `failMode: open` no longer lets them through. Check patterns that could match a field name, such as
-`\bemail\b`. See [JSON inside a string](tool-call-guardrails.md#json-inside-a-string).
+`redact` too (before, it only warned), and `failMode: open` no longer lets them through. An entry with `fields` now
+also screens a plain text its pointer cannot go into, so one shared by several tools can refuse calls it used to skip.
+Check patterns that could match a field name, such as `\bemail\b`. See [JSON inside a string](tool-call-guardrails.md#json-inside-a-string).
 
 ### Date filters on knowledge bases need a re-ingest
 

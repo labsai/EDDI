@@ -46,9 +46,8 @@ import java.util.Set;
  * Bounded: at most {@link #MAX_LEAVES} fields and {@link #MAX_CHARS} characters
  * of text per call, more for a pattern guardrail ({@link #MAX_PATTERN_LEAVES}).
  * Past either the call is too large to screen ({@link TooLargeException}),
- * which the caller treats as "could not decide" — the guardrail's
- * {@code failMode} applies, so a {@code block} entry refuses the call rather
- * than letting it through unscreened.
+ * which the caller never lets through unscreened: the call is refused, or a
+ * human asked, whatever the guardrail's {@code failMode}.
  * <p>
  * A string that holds a JSON document is sent as that document, so for a
  * guardrail that matches patterns ({@link ContentGuardrail#screensDecodedText})
@@ -257,10 +256,12 @@ public final class ArgumentFields {
 
         /**
          * The same, for a guardrail that matches patterns when {@code patterns} is
-         * true. It may screen more fields, and a pointer that cannot enter a string (it
-         * is not exactly one JSON document) selects that whole string: the field may be
-         * in there for a receiver that reads it. Any other guardrail would misjudge
-         * text that is not the field it was pointed at.
+         * true. It may screen more fields, and a pointer into text that is no JSON
+         * document (plain text, or a document with something in front) selects the
+         * whole text: the field may be in there for a receiver that reads it. Text that
+         * starts like a document but is not exactly one throws for every guardrail:
+         * there a field exists, and a pattern for its value ({@code ^9999$}) would not
+         * match the text around it.
          */
         public List<Field> select(List<String> fields, boolean patterns) throws TooLargeException, UnparseableException {
             if (root == null) {
@@ -307,13 +308,12 @@ public final class ArgumentFields {
                 if (shared == null) {
                     JsonNode decoded = strictContainer(node.textValue());
                     if (decoded == null) {
-                        if (out.patterns) {
-                            out.add(new Field(this, pointer, parent, key, false, embedded));
-                            return;
-                        }
                         String inside = stripped(node.textValue());
                         if (inside.startsWith("{") || inside.startsWith("[")) {
                             throw new UnparseableException();
+                        }
+                        if (out.patterns) {
+                            out.add(new Field(this, pointer, parent, key, false, embedded));
                         }
                         return;
                     }
@@ -395,17 +395,17 @@ public final class ArgumentFields {
          * document around it.
          */
         private void flush(Embedded within) {
-            while (true) {
-                Embedded next = null;
-                for (Embedded candidate : dirty) {
-                    if ((within == null || candidate.isIn(within)) && (next == null || candidate.depth > next.depth)) {
-                        next = candidate;
+            int deepest = -1;
+            for (Embedded document : dirty) {
+                deepest = Math.max(deepest, document.depth);
+            }
+            for (int depth = deepest; depth >= 0; depth--) {
+                // A copy: encoding takes one out and may add the one around it.
+                for (Embedded document : List.copyOf(dirty)) {
+                    if (document.depth == depth && (within == null || document.isIn(within))) {
+                        document.encode(this);
                     }
                 }
-                if (next == null) {
-                    return;
-                }
-                next.encode(this);
             }
         }
 
@@ -520,9 +520,19 @@ public final class ArgumentFields {
             char kind = text.charAt(i + 1);
             int value = kind == '/' ? '/' : kind == 'u' ? codeUnit(text, i + 2) : -1;
             int end = i + (kind == 'u' && value >= 0 ? 6 : 2);
-            if (value >= 0x20 && value != '"' && value != '\\') {
+            String plain = value < 0 ? null : switch (value) {
+                case '"' -> "\\\"";
+                case '\\' -> "\\\\";
+                case '\b' -> "\\b";
+                case '\f' -> "\\f";
+                case '\n' -> "\\n";
+                case '\r' -> "\\r";
+                case '\t' -> "\\t";
+                default -> value < 0x20 ? null : String.valueOf((char) value);
+            };
+            if (plain != null) {
                 out = out == null ? new StringBuilder(text.length()) : out;
-                out.append(text, copied, i).append((char) value);
+                out.append(text, copied, i).append(plain);
                 copied = end;
             }
             i = text.indexOf('\\', end);

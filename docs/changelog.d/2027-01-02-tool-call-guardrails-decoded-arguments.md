@@ -18,16 +18,18 @@ in JSON. Of the top-level argument names, those the tool does not declare are sc
 ### Design decisions
 
 - Both forms are screened. The decoded values come first, so a redaction changes a value and the
-  document stays valid JSON; the string as written follows, for patterns that match JSON syntax, and once more with its unicode
-  escapes written out, so that `"amount":\s*9999` also finds an escaped `amount`.
+  document stays valid JSON; the string as written follows, for patterns that match JSON syntax, and
+  once more with its unicode escapes written out, so that `"amount":\s*9999` also finds an escaped
+  `amount`.
 - A member name is not renamed: a `redact` finding on one blocks the call, and so does a rewrite that
   would leave broken JSON.
 - Text that is not one strict document (repeated name, trailing text, cut off) is read token by token,
   so both values of a repeated name are seen. Then it is screened with every JSON escape decoded
   wherever it stands, because a receiver's parser may accept what EDDI's refuses (`NaN`, comments, a
-  code fence). A pointer that cannot enter such text screens all of it.
-- Undecidability the arguments themselves cause (malformed, past a bound, too deep, text that makes the patterns time out) no longer follows
-  `failMode`: `block`, `redact` and `reprompt` refuse, `require_approval` pauses. A model could switch
+  code fence). A pointer into text that starts like a document but is not one cannot decide; into any
+  other text, a pattern type screens all of it.
+- Undecidability the arguments themselves cause (malformed, past a bound, too deep, text that makes
+  the patterns time out) no longer follows `failMode`, and the refusal names it in `code`: `block`, `redact` and `reprompt` refuse, `require_approval` pauses. A model could switch
   a `redact` off with a trailing comma, which the built-in tools' executor repairs. `failMode` still
   decides when the check itself fails.
 - A document is encoded once after all its redactions, and redactions of one field for one reason are
@@ -38,6 +40,9 @@ in JSON. Of the top-level argument names, those the tool does not declare are sc
 - The Platform Operator's prompt describes the new rule.
 - Only the three pattern types read the parts. A custom type opts in with
   `ContentGuardrail.screensDecodedText()`.
+
+Not covered here: a secret written with unicode escapes inside an encoded argument is not recognised
+on approval cards, traces and audit samples (`JsonArgumentRedactor`); fixed on another branch.
 
 **Files:** [`ArgumentFields.java`](../../src/main/java/ai/labs/eddi/modules/llm/guardrails/ArgumentFields.java),
 [`ToolCallGuardrails.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/ToolCallGuardrails.java),

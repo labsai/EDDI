@@ -23,6 +23,7 @@ import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.guardrails.ToolCallGuardrailScreener;
 import ai.labs.eddi.modules.llm.guardrails.ToolCallGuardrailScreener.Decision;
 import ai.labs.eddi.modules.llm.guardrails.ToolCallGuardrailScreener.Mode;
+import ai.labs.eddi.modules.llm.guardrails.impl.RegexFilterGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.ToolCallGuardrailConfig;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -124,6 +125,13 @@ public class ToolCallGuardrails {
 
     /** Bound on the compiled-pattern cache. */
     private static final int MAX_CACHED_PATTERNS = 2000;
+
+    /**
+     * The reasons a refused call names: what was wrong is the arguments' own shape,
+     * which only the model can change.
+     */
+    private static final Set<String> TOLD_REASONS = Set.of(RegexFilterGuardrail.REASON_TIMEOUT, ToolCallGuardrailScreener.REASON_TOO_LARGE,
+            ToolCallGuardrailScreener.REASON_UNPARSEABLE, ToolCallGuardrailScreener.REASON_REWRITE_NOT_APPLICABLE);
 
     private static final Pattern SAFE_TOOL_NAME = Pattern.compile("[A-Za-z0-9_.:/{}\\-]{1,120}");
 
@@ -586,6 +594,10 @@ public class ToolCallGuardrails {
         envelope.put("guardrail", ToolCallGuardrailScreener.safe(entry.getType(), "guardrail"));
         envelope.put("field", field);
         envelope.put("issues", result.issues());
+        if (TOLD_REASONS.contains(result.reason())) {
+            // No author's issue code says what to change: these do.
+            envelope.put("code", result.reason());
+        }
         envelope.put("message", result.message() != null ? result.message() : ToolCallGuardrailScreener.blockMessage(entry));
         envelope.put("retryAllowed", result.decision() == Decision.REPROMPT);
         try {

@@ -13,16 +13,16 @@ Available since EDDI 6.7. Absent or empty, nothing runs: the tool loop is exactl
 | `tools` | yes | The calls the entry applies to, in the [tool-approval pattern language](hitl.md#pattern-language): `mcp:add_issue_comment`, `http.post:/issues/*`, `builtin:*`, a bare tool name. The same matcher as `toolApprovals`, so a pattern means the same thing in both places. While EDDI versions are mixed (rolling upgrade or rollback), do not rely on `mcp.readonly:` here: a version without that selector never applies the entry, so the arguments go unscreened there. Name the tools as `mcp:<tool>`. |
 | `fields` | no | JSON pointers (RFC 6901) into the arguments: `/body`, `/items/0/text`. A segment that is exactly `*` means every element of an array or member of an object (`/items/*/text`). `""` is the whole arguments document as JSON — for `expression` and `json-object`. **Absent: every string in the arguments**, with the JSON inside them [decoded](#json-inside-a-string) for the pattern types. |
 
-**A pointer that matches nothing screens nothing.** A pointer the arguments do not contain selects no field, so the entry has nothing to run on for that call: it does not run, and `failMode` does not apply (it only covers a check that ran and could not decide). A pointer that does not fit a tool's argument shape therefore leaves that call unscreened by the entry. Check each pointer against the tool's argument schema, and for a tool whose shape you are unsure of, leave `fields` out so every string is screened.
+**A pointer that matches nothing screens nothing.** A pointer the arguments do not contain selects no field, so the entry has nothing to run on for that call: it does not run, and `failMode` does not apply (it only covers a check that ran and could not decide). A pointer that does not fit a tool's argument shape therefore leaves that call unscreened by the entry (except where a pattern type's pointer meets a text it cannot go into, see below). Check each pointer against the tool's argument schema, and for a tool whose shape you are unsure of, leave `fields` out so every string is screened.
 
-**A pointer follows an argument sent as a JSON string.** A tool whose argument schema declares an object or array accepts that argument JSON-encoded as a string, and sends it decoded; a tool whose schema holds a free-form object is even offered such a parameter as a string. A pointer that reaches that string and goes on (`/requestBody/comment` when `requestBody` arrived as `"{\"comment\": ...}"`) continues into the decoded object, so the field is screened like any other, and a redaction is encoded back into the string. A pointer that ends at the string screens the string itself, and for the pattern types what it decodes to. When the string is not exactly one JSON document (plain text, malformed, a repeated member name, text around it), a pointer cannot go into it. The pattern types then screen the whole string. Any other type would misjudge it, so text that starts like an object or array is "could not decide" for them, and other text is not screened.
+**A pointer follows an argument sent as a JSON string.** A tool whose argument schema declares an object or array accepts that argument JSON-encoded as a string, and sends it decoded; a tool whose schema holds a free-form object is even offered such a parameter as a string. A pointer that reaches that string and goes on (`/requestBody/comment` when `requestBody` arrived as `"{\"comment\": ...}"`) continues into the decoded object, so the field is screened like any other, and a redaction is encoded back into the string. A pointer that ends at the string screens the string itself, and for the pattern types what it decodes to. When the string is not exactly one JSON document, a pointer cannot go into it. Text that starts like an object or array (malformed, a repeated member name, text after it, but also prose such as `[1] see ...`) is then "could not decide" for every type. Any other text (plain text, a document with something in front of it) the pattern types screen as a whole, so an entry shared by several tools also applies to a tool whose argument is plain text; the other types would misjudge it and do not screen it.
 
 ### JSON inside a string
 
 Many tools take a whole JSON document as one string: every OpenAPI-generated API tool (`requestBody`), a typed tool's object or array, many MCP tools. Whoever receives the document decodes it, so a word written with a JSON escape (`\u0061cme`) arrives as plain text. The pattern types — `regex-filter`, `pii-redaction`, `prompt-injection` — therefore screen such a string in both forms:
 
 - **What it decodes to**: every string value in the document, and every member name, each as a text of its own. JSON inside that JSON is decoded too, three levels in all.
-- **The string as it is written**, and again with its unicode escapes written out, so a pattern for the JSON text itself (`"amount":\s*9999`), or for a number in it, works however the model spells the word. White space and the escapes of quotes, backslashes and line breaks stay as they are.
+- **The string as it is written**, and again with its unicode escapes written out, so a pattern for the JSON text itself (`"amount":\s*9999`), or for a number in it, works however the model spells the word. White space stays as it is, and quotes, backslashes and line breaks are in their short form (`\"`, `\\`, `\n`). Prefer a pointer where you can: `/requestBody/amount` finds the value however the document is spaced, while `{"amount" : 9999}` does not match that pattern.
 
 This holds without `fields`, and for a pointer that ends at the string, at an object or array around it, or at `""`. A call is screened the same way before the approval and after it.
 
@@ -40,6 +40,7 @@ The other types read the argument as a whole and get the string as it is; a `jud
 - look-alikes: zero-width characters inside a word, full-width letters, letters of another alphabet;
 - a value split over two fields, a number spelled another way (`9.999e3`), a paraphrase;
 - for a pointer, a member name in another case (`Comment` for `/requestBody/comment`), which some receivers accept: leave `fields` out for those;
+- without `fields`, or in text with something in front of the document: a value in a document EDDI cannot parse, for a pattern anchored with `^` or `$`;
 - a punctuation mark or slash escaped more than three times over (`etc`, eight backslashes, `/passwd`).
 
 Entries run in the order written. For each call, every entry whose `tools` match it screens each of its `fields`; a redaction by one entry is what the next entry sees.
@@ -162,6 +163,8 @@ Streaming needs nothing: tool-call arguments are never streamed to a client. Cas
  "issues":["UNAPPROVED_CLAIM"],"message":"Remove every product claim that is not in the approved list.","retryAllowed":true}
 ```
 
+When the call was refused because of the shape of its arguments, `code` says what to change: `arguments_unparseable`, `arguments_too_large`, `pattern_timeout`, or `rewrite_not_applicable` (a redaction that could not be made in place).
+
 Only configuration and EDDI vocabulary: your block message or fix text, the issue codes you declared, the configured field pointer (`*` when the entry screens every string). Reasons and issue codes are filtered to a short token shape (lower-case letters, digits and `_:,.-`, at most 120 characters), which keeps free text and long excerpts out. That is a shape check, not a vocabulary: a custom guardrail that returned the screened value itself as its reason, in token shape, would be recorded. The built-in types never do. **The built-in types never echo the screened arguments** — not to the model, the audit ledger, the event stream or the log — and a custom guardrail type is responsible for the same.
 
 ## Limits and cost
@@ -189,7 +192,7 @@ Every finding is recorded like any other guardrail outcome, with phase `tool_cal
 - `eddi_guardrail_triggered_total{phase="tool_call"}`;
 - a `tool_call_guardrail` step in the tool trace.
 
-Findings in one field for one reason are one record, event and step; the record and the step carry `count` when several values were redacted.
+Findings of an entry with the same field label and reason are one record, event and step: one per pointer, and without `fields` (label `*`) one for the whole call. The record and the step carry `count`, the total, when several values were redacted.
 
 Per screened call, `eddi_guardrail_toolcall_decisions_total{stage, outcome}` counts `allowed`, `rewritten`, `blocked`, `reprompted`, `approval_required` and `undecided` — `stage="live"` counts every screened call before the approval gate, gated or not, and `stage="resume"` counts approved calls as they are re-screened, edited or not (an unchanged one with the deterministic types only). So `live/blocked` also includes calls that would never have needed approval, and `resume/blocked` can include an approved call whose arguments were not changed. The labels do not tell those cases apart. No tool tag: tool names are unbounded.
 
