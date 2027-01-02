@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.alerts;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.gdpr.erasure.DrainBarrier;
 import ai.labs.eddi.engine.ratings.ConversationRatingSaved;
 import jakarta.annotation.PreDestroy;
@@ -17,7 +18,6 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -56,12 +56,8 @@ public class AlertDispatcher {
         this.engine = engine;
         this.metrics = metrics;
         this.settings = settings;
-        AtomicInteger threads = new AtomicInteger();
-        this.executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(settings.queueCapacity()), task -> {
-            Thread thread = new Thread(task, "eddi-alerts-" + threads.incrementAndGet());
-            thread.setDaemon(true);
-            return thread;
-        }, new ThreadPoolExecutor.AbortPolicy());
+        this.executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(settings.queueCapacity()),
+                PoolThreads.numbered("eddi-alerts-"), new ThreadPoolExecutor.AbortPolicy());
         metrics.registerQueueDepth(executor);
     }
 

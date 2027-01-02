@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.hitl.oversight.samples;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.configs.hitl.model.OversightConfig;
 import ai.labs.eddi.configs.hitl.model.SampledAuditConfig;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
@@ -108,11 +109,8 @@ public class SampledAuditRecorder implements AllowedToolCallObserver {
     }
 
     private static ThreadPoolExecutor newWriter() {
-        var executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(QUEUE_CAPACITY), runnable -> {
-            Thread thread = new Thread(runnable, "eddi-audit-sample-writer");
-            thread.setDaemon(true);
-            return thread;
-        }, new ThreadPoolExecutor.AbortPolicy());
+        var executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(QUEUE_CAPACITY),
+                PoolThreads.named("eddi-audit-sample-writer"), new ThreadPoolExecutor.AbortPolicy());
         executor.allowCoreThreadTimeOut(false);
         return executor;
     }

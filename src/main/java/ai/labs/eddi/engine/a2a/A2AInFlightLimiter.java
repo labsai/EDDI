@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.a2a;
 
+import ai.labs.eddi.utils.PoolThreads;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
@@ -54,11 +55,7 @@ public class A2AInFlightLimiter {
             MeterRegistry meterRegistry) {
         this.capacity = maxConcurrent > 0 ? maxConcurrent : DEFAULT_MAX_CONCURRENT;
         this.slots = new Semaphore(capacity);
-        this.leaseTimer = new ScheduledThreadPoolExecutor(1, runnable -> {
-            Thread thread = new Thread(runnable, "a2a-slot-lease");
-            thread.setDaemon(true);
-            return thread;
-        });
+        this.leaseTimer = new ScheduledThreadPoolExecutor(1, PoolThreads.named("a2a-slot-lease"));
         this.leaseTimer.setRemoveOnCancelPolicy(true);
         if (meterRegistry != null) {
             Gauge.builder("eddi.a2a.in_flight", this, A2AInFlightLimiter::inFlight)

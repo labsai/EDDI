@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.alerts;
 
+import ai.labs.eddi.utils.PoolThreads;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -13,7 +14,6 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The first delivery of a freshly written alert, on its own threads — outside
@@ -47,13 +47,9 @@ public class AlertDeliveryStage {
     @Inject
     public AlertDeliveryStage(AlertMetrics metrics, AlertSettings settings) {
         this.metrics = metrics;
-        AtomicInteger threads = new AtomicInteger();
         this.executor = new ThreadPoolExecutor(THREADS, THREADS, 0L, TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(Math.max(1, settings.queueCapacity())), task -> {
-                    Thread thread = new Thread(task, "eddi-alerts-delivery-" + threads.incrementAndGet());
-                    thread.setDaemon(true);
-                    return thread;
-                }, new ThreadPoolExecutor.AbortPolicy());
+                new ArrayBlockingQueue<>(Math.max(1, settings.queueCapacity())), PoolThreads.numbered("eddi-alerts-delivery-"),
+                new ThreadPoolExecutor.AbortPolicy());
     }
 
     /**

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.alerts.model.ErrorKind;
 import ai.labs.eddi.engine.gdpr.erasure.DrainBarrier;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
@@ -31,7 +32,6 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -149,12 +149,8 @@ public class HealthTurnRecorder {
         this.metrics = metrics;
         this.dirtyDays = dirtyDays;
         this.clock = clock;
-        AtomicInteger threads = new AtomicInteger();
-        this.executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(settings.queueCapacity()), task -> {
-            Thread thread = new Thread(task, "eddi-health-" + threads.incrementAndGet());
-            thread.setDaemon(true);
-            return thread;
-        }, new ThreadPoolExecutor.AbortPolicy());
+        this.executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(settings.queueCapacity()),
+                PoolThreads.numbered("eddi-health-"), new ThreadPoolExecutor.AbortPolicy());
         metrics.registerQueueDepth(executor);
     }
 

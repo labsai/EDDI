@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.utils.LogSanitizer;
 import org.jboss.logging.Logger;
@@ -95,11 +96,7 @@ final class MaintenanceClaimLease implements AutoCloseable {
                     if (current == null) {
                         // A few threads, not one: a renewal that waits on a locked run row must
                         // not hold up the other claims' renewals.
-                        var pool = new ScheduledThreadPoolExecutor(HEARTBEAT_THREADS, runnable -> {
-                            Thread thread = new Thread(runnable, "eddi-ingestion-claim-heartbeat");
-                            thread.setDaemon(true);
-                            return thread;
-                        });
+                        var pool = new ScheduledThreadPoolExecutor(HEARTBEAT_THREADS, PoolThreads.named("eddi-ingestion-claim-heartbeat"));
                         pool.setRemoveOnCancelPolicy(true);
                         current = pool;
                         executor = current;

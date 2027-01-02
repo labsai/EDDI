@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.model.LogEntry;
 import io.quarkus.runtime.Startup;
@@ -170,11 +171,7 @@ public class BoundedLogStore {
 
         // Start async DB writer if enabled
         if (dbEnabled) {
-            dbWriter = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "log-db-writer");
-                t.setDaemon(true);
-                return t;
-            });
+            dbWriter = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("log-db-writer"));
             dbWriter.scheduleAtFixedRate(this::flushToDb, dbFlushIntervalSeconds, dbFlushIntervalSeconds, TimeUnit.SECONDS);
             log.infov("BoundedLogStore: DB persistence enabled (flush every {0}s, min level: {1})", dbFlushIntervalSeconds, dbPersistMinLevel);
         } else {

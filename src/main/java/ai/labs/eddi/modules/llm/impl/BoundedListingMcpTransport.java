@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.utils.PoolThreads;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
@@ -109,11 +110,7 @@ final class BoundedListingMcpTransport implements McpTransport {
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlineTimer();
 
     private static ScheduledThreadPoolExecutor deadlineTimer() {
-        var timer = new ScheduledThreadPoolExecutor(1, runnable -> {
-            Thread thread = new Thread(runnable, "mcp-listing-deadline");
-            thread.setDaemon(true);
-            return thread;
-        });
+        var timer = new ScheduledThreadPoolExecutor(1, PoolThreads.named("mcp-listing-deadline"));
         timer.setRemoveOnCancelPolicy(true);
         return timer;
     }

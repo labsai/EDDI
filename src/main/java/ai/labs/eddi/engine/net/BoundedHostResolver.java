@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.net;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 
 import java.net.InetAddress;
@@ -84,11 +85,8 @@ public final class BoundedHostResolver implements UrlValidationUtils.HostResolve
     }
 
     private static ExecutorService newPool() {
-        var executor = new ThreadPoolExecutor(2, 8, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32), runnable -> {
-            Thread thread = new Thread(runnable, "eddi-dns-lookup");
-            thread.setDaemon(true);
-            return thread;
-        }, new ThreadPoolExecutor.AbortPolicy());
+        var executor = new ThreadPoolExecutor(2, 8, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32), PoolThreads.named("eddi-dns-lookup"),
+                new ThreadPoolExecutor.AbortPolicy());
         executor.allowCoreThreadTimeOut(true);
         return executor;
     }

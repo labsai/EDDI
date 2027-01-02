@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.httpclient.outbound;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.tracing.TracePropagation;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundEngine.Hop;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundEngine.Received;
@@ -159,11 +160,7 @@ public class OutboundHttp {
      * Closes a body whose read has stalled past its budget — a server that sent its
      * headers and then nothing never returns from a read on its own.
      */
-    private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "outbound-http-watchdog");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(PoolThreads.named("outbound-http-watchdog"));
 
     /**
      * Outbound W3C trace propagation. Field-injected and null-tolerant: a

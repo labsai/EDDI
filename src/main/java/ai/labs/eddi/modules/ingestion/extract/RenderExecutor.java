@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.org.OrgPropagation;
 
 import java.time.Duration;
@@ -83,13 +84,8 @@ public final class RenderExecutor {
         if (threads < 1 || queue < 1) {
             throw new IllegalArgumentException("threads and queue must be positive");
         }
-        AtomicInteger number = new AtomicInteger();
         return new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(queue),
-                runnable -> {
-                    Thread thread = new Thread(runnable, "eddi-pdf-render-" + number.incrementAndGet());
-                    thread.setDaemon(true);
-                    return thread;
-                }, new ThreadPoolExecutor.AbortPolicy());
+                PoolThreads.numbered("eddi-pdf-render-"), new ThreadPoolExecutor.AbortPolicy());
     }
 
     /** The executor every page render of this process runs on. */

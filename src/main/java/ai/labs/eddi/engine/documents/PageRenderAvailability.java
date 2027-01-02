@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.utils.PoolThreads;
 import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer;
@@ -33,9 +34,7 @@ public class PageRenderAvailability {
     }
 
     private void startProbe() {
-        Thread probe = new Thread(OrgPropagation.wrap((Runnable) () -> report(PdfPageRenderer::availability)), "eddi-pdf-render-probe");
-        probe.setDaemon(true);
-        probe.start();
+        PoolThreads.named("eddi-pdf-render-probe").newThread(OrgPropagation.wrap((Runnable) () -> report(PdfPageRenderer::availability))).start();
     }
 
     /**
