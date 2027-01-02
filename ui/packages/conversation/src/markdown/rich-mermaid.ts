@@ -6,7 +6,7 @@
 
 import DOMPurify from "dompurify";
 import mermaid, { type MermaidConfig } from "mermaid";
-import { CSS_ATTRIBUTES, assertNoCssAddress, assertNoPictures, assertNoRemoteContent, loadsThroughCss } from "./mermaid-guard";
+import { CSS_ATTRIBUTES, assertDrawableLength, assertNoCssAddress, assertNoPictures, assertNoRemoteContent, loadsThroughCss } from "./mermaid-guard";
 
 /** What every diagram is drawn with, whatever its own configuration says. */
 const LOCKED: MermaidConfig = {
@@ -43,8 +43,9 @@ let counter = 0;
 let queue: Promise<unknown> = Promise.resolve();
 
 /**
- * Render one diagram's source to SVG markup. Throws on a syntax error, and a
- * `DiagramRefusedError` for a diagram that would load something.
+ * Render one diagram's source to SVG markup. Throws on a syntax error, a
+ * `DiagramRefusedError` for a diagram that would load something, and a
+ * `DiagramTooLongError` for a source above the limit.
  */
 export function renderMermaid(source: string, dark: boolean): Promise<string> {
   const drawn = queue.then(() => draw(source, dark));
@@ -53,6 +54,7 @@ export function renderMermaid(source: string, dark: boolean): Promise<string> {
 }
 
 async function draw(source: string, dark: boolean): Promise<string> {
+  assertDrawableLength(source);
   assertNoCssAddress(source);
   const theme = dark ? "dark" : "default";
   if (initialisedFor !== theme) {

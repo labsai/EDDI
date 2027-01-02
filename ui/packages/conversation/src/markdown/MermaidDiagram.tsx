@@ -3,7 +3,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { CopyButton } from "./CopyButton";
-import { DiagramRefusedError } from "./mermaid-guard";
+import { DiagramRefusedError, DiagramTooLongError } from "./mermaid-guard";
 import { useConversationText } from "../react/hooks";
 
 type MermaidRenderer = (source: string, dark: boolean) => Promise<string>;
@@ -22,16 +22,24 @@ function isDark(): boolean {
 /** How long a diagram's source must stay unchanged before it is drawn (a streaming reply grows). */
 const DIAGRAM_SETTLE_MS = 400;
 
+/** The note under a diagram that is not drawn on purpose. */
+type Refusal = "conversation.diagram.refused" | "conversation.diagram.tooLong";
+
+function refusalOf(error: unknown): Refusal | null {
+  if (error instanceof DiagramRefusedError) return "conversation.diagram.refused";
+  return error instanceof DiagramTooLongError ? "conversation.diagram.tooLong" : null;
+}
+
 /**
  * The code block shows until Mermaid has loaded and drawn the diagram, and
  * stays when the source does not parse — a reply still streaming its diagram,
  * or a model's broken one. It also stays, with a line saying why, when the
- * diagram would load content from elsewhere (mermaid-guard.ts).
+ * diagram would load content from elsewhere or is too long (mermaid-guard.ts).
  */
 export function MermaidDiagram({ source, fallback }: { source: string; fallback: ReactNode }) {
   const t = useConversationText();
   const [svg, setSvg] = useState<string | null>(null);
-  const [refused, setRefused] = useState(false);
+  const [refused, setRefused] = useState<Refusal | null>(null);
   useEffect(() => {
     let live = true;
     const timer = setTimeout(() => {
@@ -40,15 +48,15 @@ export function MermaidDiagram({ source, fallback }: { source: string; fallback:
         .then((markup) => {
           if (!live) return;
           setSvg(markup);
-          setRefused(false);
+          setRefused(null);
         })
         .catch((error: unknown) => {
-          const isRefusal = error instanceof DiagramRefusedError;
+          const refusal = refusalOf(error);
           if (live) {
             setSvg(null);
-            setRefused(isRefusal);
+            setRefused(refusal);
           }
-          if (isRefusal) return;
+          if (refusal) return;
           // A failed chunk load may succeed next time.
           mermaidPromise = null;
         });
@@ -64,7 +72,7 @@ export function MermaidDiagram({ source, fallback }: { source: string; fallback:
         {fallback}
         {refused && (
           <p className="mermaid-diagram__note" role="note" data-testid="mermaid-diagram-refused">
-            {t("conversation.diagram.refused")}
+            {t(refused)}
           </p>
         )}
       </>

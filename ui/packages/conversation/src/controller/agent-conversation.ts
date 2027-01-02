@@ -42,6 +42,7 @@ import {
   type InputField,
 } from "@eddi/core";
 import { englishText, type Translate } from "../i18n/text";
+import { comparable } from "./comparable-text";
 import { skippedTurnMessage, startFailureMessage, turnFailureMessage } from "./notices";
 import {
   classifyTurnFailure,
@@ -490,19 +491,6 @@ function statusOf(err: unknown): number | null {
   if (err instanceof ApiError) return err.status;
   const status = (err as { status?: unknown } | null)?.status;
   return typeof status === "number" ? status : null;
-}
-
-/**
- * A text for comparing a streamed reply with its final one: reasoning blocks
- * (`<think>…</think>`, `<reasoning>…</reasoning>`) and the difference in
- * whitespace and case do not count as a difference.
- */
-function comparable(text: string): string {
-  return text
-    .replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
 }
 
 /** The JSON object a frame carries, or null. */

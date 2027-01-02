@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { assertNoCssAddress, assertNoPictures, assertNoRemoteContent, DiagramRefusedError } from "./mermaid-guard";
+import {
+  assertDrawableLength, assertNoCssAddress, assertNoPictures, assertNoRemoteContent, DiagramRefusedError, DiagramTooLongError, loadsThroughCss,
+  MAX_DIAGRAM_CHARS,
+} from "./mermaid-guard";
 
 const HOST = "https://pictures.example/a.png";
 
@@ -32,6 +35,54 @@ describe("assertNoCssAddress", () => {
     ["a line break in a label", "flowchart LR\nA[one\\ntwo]-->B"],
   ])("accepts %s", (_, source) => {
     expect(() => assertNoCssAddress(source)).not.toThrow();
+  });
+});
+
+describe("loadsThroughCss — linear time", () => {
+  // The pattern as it was while it took quadratic time, kept only as the reference answer.
+  const REFERENCE = /(?<![\w-])(?:url\(\s*(?!["']?\s*(?:#|data:|\)))|(?:-webkit-)?image-set\()/i;
+
+  it("answers what the quadratic pattern answered, for every short argument", () => {
+    const tokens = [" ", "\u00a0", "\n", '"', "'", "#", "data:", ")", "x", "-", "url(", "image-set("];
+    let texts = ["url(", "-url(", "URL("];
+    for (let length = 1; length <= 4; length++) {
+      texts = texts.flatMap((text) => tokens.map((token) => text + token));
+      const differing = texts.filter((text) => loadsThroughCss(text) !== REFERENCE.test(text));
+      expect(differing).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["an address", 'url(', "//x.example/a)", true],
+    ["nothing", "url(", ")", false],
+    ["a reference inside the drawing", "url(", "#a)", false],
+    ["a quoted reference after blanks", "url(", '"#a")', true],
+    ["a quoted reference before blanks", 'url("', '#a")', false],
+    ["an unclosed call", "url(", "", true],
+  ])("reads %s behind 100,000 blanks as behind three, and at once", (_, before, after, loads) => {
+    const withBlanks = (count: number, prefix = "") => `${prefix}${before}${" ".repeat(count)}${after}`;
+    const start = performance.now();
+    for (const prefix of ["", "\\ "]) {
+      expect(loadsThroughCss(withBlanks(3, prefix))).toBe(loads);
+      expect(loadsThroughCss(withBlanks(100_000, prefix))).toBe(loads);
+    }
+    // Each of these took seconds.
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it("reads many runs of blanks, and the payload that froze the page, at once", () => {
+    const start = performance.now();
+    expect(loadsThroughCss(`url(${" ".repeat(10_000)})`.repeat(10))).toBe(false);
+    expect(loadsThroughCss(`${`url(${" ".repeat(10_000)})`.repeat(10)}url(x)`)).toBe(true);
+    expect(loadsThroughCss(`graph TD\nA["\\url(${" ".repeat(49_900)})"]`)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+});
+
+describe("assertDrawableLength", () => {
+  it("accepts a source up to the limit and refuses a longer one", () => {
+    expect(() => assertDrawableLength("x".repeat(MAX_DIAGRAM_CHARS))).not.toThrow();
+    expect(() => assertDrawableLength("x".repeat(MAX_DIAGRAM_CHARS + 1))).toThrow(DiagramTooLongError);
   });
 });
 

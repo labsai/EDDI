@@ -16,6 +16,10 @@
      spellings of one key.
    - assertNoRemoteContent: the finished SVG, before it is put on the page.
 
+   Every check reads text that can be made to hurt, on the page's main thread, so
+   each takes time in proportion to its input, and assertDrawableLength bounds
+   that input before any of them runs.
+
    Labels are HTML and are cleaned by Mermaid itself, with the configuration in
    rich-mermaid.ts. */
 
@@ -25,6 +29,26 @@ export class DiagramRefusedError extends Error {
     super(`Diagram not drawn: it would load content from elsewhere (${what})`);
     this.name = "DiagramRefusedError";
   }
+}
+
+/** The diagram's source is longer than {@link MAX_DIAGRAM_CHARS}; it is shown as source, with a note. */
+export class DiagramTooLongError extends Error {
+  constructor() {
+    super(`Diagram not drawn: its source is longer than ${MAX_DIAGRAM_CHARS} characters`);
+    this.name = "DiagramTooLongError";
+  }
+}
+
+/**
+ * The longest source that is drawn. Several hundred lines, more than a diagram
+ * anyone can read, and below Mermaid's own `maxTextSize` (50,000), which applies
+ * only once Mermaid has the text.
+ */
+export const MAX_DIAGRAM_CHARS = 20_000;
+
+/** Refuse a source too long to be a diagram, before anything else reads it. */
+export function assertDrawableLength(source: string): void {
+  if (source.length > MAX_DIAGRAM_CHARS) throw new DiagramTooLongError();
 }
 
 const codePoint = (hex: string): string => {
@@ -45,8 +69,15 @@ function resolveStringEscapes(text: string): string {
   });
 }
 
-/** A CSS function that loads something: an address other than `#…` (this document), `data:` or nothing, or an image set, which may list several. */
-const LOADING_CSS = /(?<![\w-])(?:url\(\s*(?!["']?\s*(?:#|data:|\)))|(?:-webkit-)?image-set\()/i;
+/**
+ * A CSS function that loads something: an address other than `#…` (this document),
+ * `data:` or nothing, or an image set, which may list several. A quoted address
+ * after a blank (`url( "#a")`) is refused whatever it is.
+ *
+ * No `\s*` in front of the lookahead: it would be tried again at every blank,
+ * which is quadratic in a run of them, and would change no answer.
+ */
+const LOADING_CSS = /(?<![\w-])(?:url\((?!["']?\s*(?:#|data:|\)))|(?:-webkit-)?image-set\()/i;
 
 /** Whether a piece of CSS, or a text holding some, would load something. */
 export function loadsThroughCss(text: string): boolean {

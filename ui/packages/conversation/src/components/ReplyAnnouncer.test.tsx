@@ -57,6 +57,48 @@ describe("nextAnnouncement", () => {
   });
 });
 
+describe("speakable — linear time", () => {
+  // The patterns as they were while they took quadratic time, kept only as the reference answer.
+  const OLD_SEPARATOR = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$/;
+  const reference = (line: string) =>
+    [line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")]
+      .map((text) => (OLD_SEPARATOR.test(text) ? " " : text))[0]!
+      .replace(/^[ \t]*(>[ \t]?)+/gm, "")
+      .replace(/^[ \t]{0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/gm, (_m, heading?: string) => heading ?? "")
+      .replace(/[*_~`]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  it.each([
+    ["links", ["a", "!", "[", "]", "(", ")"], 6],
+    ["headings", ["a", "#", " ", "\t", "\u2028"], 7],
+    ["table separators", ["|", "-", ":", " ", "x"], 7],
+  ])("says what the quadratic patterns said, for every short line of %s", (_, tokens, longest) => {
+    let lines = [""];
+    for (let length = 1; length <= longest; length++) {
+      lines = lines.flatMap((line) => tokens.map((token) => line + token));
+      expect(lines.filter((line) => speakable(line) !== reference(line))).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["opening brackets", "[".repeat(100_000)],
+    ["links that never close", "[](".repeat(33_000)],
+    ["a heading with a run of blanks", `# a${" ".repeat(100_000)}x`],
+    ["a line of blanks", `${" ".repeat(100_000)}x`],
+    ["a table row with a run of blanks", `-|-${" ".repeat(100_000)}x`],
+  ])("reads %s at once", (_, hostile) => {
+    const start = performance.now();
+    speakable(hostile);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it("looks past a long code block, and marks a reply it did not read to the end", () => {
+    expect(speakable(`\`\`\`js\n${"x;\n".repeat(20_000)}\`\`\`\nDone.`)).toBe("Done.");
+    expect(speakable(`[short](${"u".repeat(30_000)}) and more`)).toMatch(/…$/);
+  });
+});
+
 describe("ReplyAnnouncer", () => {
   it("is a polite status region that ignores what was on screen at mount", () => {
     const { rerender } = render(<ReplyAnnouncer messages={[agent("old", "Earlier")]} speaker={speaker} />);
