@@ -322,22 +322,33 @@ public final class PdfWindowReader {
 
     /**
      * Opens {@code pdf}, runs {@code op} on pages {@code firstPage..lastPage}, and
-     * closes it, all on the calling thread under this window's budget and deadline
-     * — the earlier of its own and the read's. The page range is the operation's to
-     * honour; it is checked to be a range, not against the document.
+     * closes it, all on one thread of {@link ExtractionPool#shared()} under this
+     * window's budget and deadline — the earlier of its own and the read's. The
+     * page range is the operation's to honour; it is checked to be a range, not
+     * against the document.
      *
      * @throws UnreadableDocumentException
      *             when the window cannot be read within its bounds, or the read's
      *             deadline has passed
+     * @throws ExtractionBusyException
+     *             when no thread came free before that deadline
      */
     public <T> T withWindow(Path pdf, int firstPage, int lastPage, WindowOp<T> op) {
         if (firstPage < 1 || lastPage < firstPage) {
             throw new IllegalArgumentException("Not a page range: " + firstPage + ".." + lastPage);
         }
         requireBeforeReadDeadline();
+        // Background work: it waits as long as the read may take, behind the
+        // knowledge bases and never in front of a chat turn.
+        return ExtractionPool.shared().run(() -> read(pdf, firstPage, lastPage, op), options.windowDeadline(),
+                Duration.between(Instant.now(), readDeadline), () -> true);
+    }
+
+    private <T> T read(Path pdf, int firstPage, int lastPage, WindowOp<T> op) {
+        requireBeforeReadDeadline();
         Instant own = after(options.windowDeadline());
         Window window = new Window(firstPage, lastPage, own.isBefore(readDeadline) ? own : readDeadline);
-        try (var budget = PdfDecodeBudget.open(options.maxDecodedBytes())) {
+        try (var budget = PdfDecodeBudget.open(options.maxDecodedBytes(), window.deadline())) {
             T result;
             try {
                 result = open(pdf, window, op);

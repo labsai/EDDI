@@ -1408,16 +1408,38 @@ Object streams fall under the same cap, before their header is read. PDFBox read
 
 PDFBox's lenient repair is held to the same cap. The repair scans the whole file for `N 0 obj` markers and keeps what it finds in maps of its own before it hands anything to the resolver, and it runs not only for a broken table: an intact file triggers it as soon as a page names an object the table lacks, after the resolver is gone, so that path was never refused at all. Before a lenient parse, `BoundedPdfLoader` counts in one pass the markers that scan could store an entry for: `obj` after whitespace for its object map and, counted apart, `xref` after whitespace and `/XRef` for its lists of table offsets. A file with more than 500,000 of either is refused. The repair also adds the objects that object streams list to its map. Those have no marker and are held by the separate `/N` total, so that map can reach about twice the cap, not more. Most files have no more markers than table entries and are unaffected, but a file can have more: old object bodies no table lists any longer, an embedded PDF stored uncompressed, or a stray `obj` in uncompressed content. Such a file is refused past 500,000 markers even if its table is small. In a standalone measurement, a 20 MB file of markers behind one dangling reference used to load and hold about 150 MB; it is now refused in under 0.1 s. A file just under the cap still loads: a full rebuild of about 480,000 objects holds about 170 MB, which fits a 256 MB heap with little room and is what the cap itself allows.
 
+### Uploaded PDFs: what the objects take
+
+The limits on unpacked size do not bound memory: PDFBox makes about 90 bytes of the two bytes `[]`. A PDF of 64 KB, with 62 MB of them in
+one array, ended a server of any ordinary heap size, and a page count at chat upload was enough to read it. `PdfStructure`
+charges every object its cost in memory while PDFBox reads it, at the places where PDFBox starts to parse: the file's body and
+trailers, its repair of broken files, object streams, page content, forms, patterns and Type 3 glyphs, and character maps. The
+limit is 256 MB for one document, or an eighth of the heap where that is less, and at least 96 MB. It does not depend on the
+kind of thread, unlike the allocation counter used for Office files, which counts nothing on a virtual thread and now refuses
+to be used on one.
+
+| Risk | Bound | On exceeding it |
+|---|---|---|
+| Millions of small objects in an array, dictionary, object stream, trailer, form or one drawing instruction | The cost of all objects held at once | The file is refused |
+| A CID font's widths for a range (`/W [0 2000000000 500]`) | 131,072 glyphs in one range, each charged | The file is refused |
+| A character map's ranges, each one entry for every code | Charged by the codes they stand for | The file is refused |
+| A Type 1 program with two billion subroutines, a TrueType font with thousands of character maps, a compact font with thousands of private dictionaries | What a font can have (`PdfFontGuard`) | That program is not used; the text is read with a standard font |
+| Graphics states saved without end (`q q q …`) | 64 deep | The rest is ignored |
+| One instruction that takes minutes to read | The deadline is asked every 4,096 bytes or objects, not only between instructions | The file is refused |
+| A log line for each of a million mistakes | 50 lines from PDFBox per document, then one with the number left out | The lines are dropped, on the console and in the stored log |
+| Names and instructions PDFBox remembers for the life of the process | Both tables are emptied past 50,000 | - |
+| Many PDFs at once | Every PDF is parsed on a bounded pool: `ExtractionPool` for knowledge bases and background jobs, a second one for chat turns, tools and chat uploads, and the page renderer's two threads | A chat turn waits up to 30 s, then is told to try again; an upload is stored without a page count |
+
 ---
 
 ## Office File, HTML and Image Bounds
 
-A knowledge base parses files its editors upload, files anyone may have put into an indexed Google Drive or SharePoint folder, and the pages of crawled sites. A small file can ask a parser for far more than it is long: a 250 KB Word file kept one busy for hours, a 2 KB one made it hold 5 GB, and a 400-byte TIFF made the JDK allocate 2 GiB. An allocation that fails ends a server started with `-XX:+ExitOnOutOfMemoryError`, as the container image is, so every limit refuses the file before the allocation. Chat attachments and personal library files do not reach these parsers; images inside a PDF read in chat reach the JPEG decoder, which has the same limit on passes there.
+A knowledge base parses files its editors upload, files anyone may have put into an indexed Google Drive or SharePoint folder, and the pages of crawled sites. A small file can ask a parser for far more than it is long: a 250 KB Word file kept one busy for hours, a 2 KB one made it hold 5 GB, and a 400-byte TIFF made the JDK allocate 2 GiB. An allocation that fails ends a server started with `-XX:+ExitOnOutOfMemoryError`, as the container image is, so every limit refuses the file before the allocation. The web page reader tool parses pages under the same limit. Chat attachments and personal library files do not reach these parsers; images inside a PDF read in chat reach the JPEG decoder, which has the same limit on passes there.
 
 | Risk | Bound | On exceeding it |
 |---|---|---|
 | Time spent in an Office file or page | 60 s in a run, 10 s at upload (`ExtractionBudget`), asked while an archive is unpacked, between XML events, and each time a parser reads on within one | The file is refused |
-| What a file makes the reader keep | Every string and entry kept from an Office file is charged as it is read, at most 96 MB together; names, namespace addresses, part paths and relationship targets have at most about 1,000 characters; one element 8 MB | The whole file is refused, never read in part: without its styles, a Word file would show the text they hide |
+| What a file makes the reader keep | Every string and entry kept from an Office file is charged as it is read, at most 96 MB together; names, namespace addresses, part paths and relationship targets have at most about 1,000 characters; one element 8 MB | The whole file is refused, never read in part: without its styles, a Word file would show the text they hide. With `visibleTextOnly`, a Word file whose styles are damaged, or not where it says, is refused for the same reason |
 | Memory taken in a way nobody listed | All the reading thread allocates, as the JVM counts it: 192 MB and 200 bytes for each unpacked byte of an Office file, 128 MB for the tree of an HTML page or sitemap (`BoundedHtml`) | The file is refused; a crawled page is skipped |
 | Prefixes looked up against every namespace declaration in scope | 256 words in one `mc:Ignorable`, `mc:ProcessContent` or `Requires`, each distinct prefix looked up once; 1,000 declarations in scope | Refused as damaged |
 | Slow files taking the threads chat runs on | Parsing and image decoding run on `ExtractionPool`: one to four platform threads per node, by processors and heap. A parser that ignores its limit is interrupted 5 s later and its caller released | Other ingestion waits; chat does not |

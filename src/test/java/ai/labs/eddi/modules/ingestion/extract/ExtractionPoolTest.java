@@ -190,4 +190,33 @@ class ExtractionPoolTest {
         assertFalse(ran.get());
         assertEquals(0, pool.queued());
     }
+
+    @Test
+    @DisplayName("one user's files never take every thread, and wait for each other without stopping anyone else's")
+    void oneUserNeverHasEveryThread() throws Exception {
+        List<Future<String>> mine = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            mine.add(virtual.submit(() -> pool.runFor("alice", this::spin, LONG, LONG)));
+        }
+        for (int i = 0; i < 400 && pool.active() == 0; i++) {
+            Thread.sleep(25);
+        }
+        assertEquals("read", virtual.submit(() -> pool.runFor("bob", () -> "read", LONG, LONG)).get());
+        assertEquals(1, pool.active());
+        assertThrows(ExtractionBusyException.class, () -> pool.runFor("alice", () -> "read", LONG, Duration.ofMillis(50)));
+
+        release.set(true);
+        for (Future<String> one : mine) {
+            assertEquals("spun", one.get());
+        }
+    }
+
+    @Test
+    @DisplayName("the chat's pool takes a third of the heap")
+    void interactiveThreads() {
+        long megabyte = 1024L * 1024;
+        assertEquals(2, ExtractionPool.interactiveThreads(4, 2_304 * megabyte));
+        assertEquals(1, ExtractionPool.interactiveThreads(4, 1_024 * megabyte));
+        assertEquals(4, ExtractionPool.interactiveThreads(32, 32_768 * megabyte));
+    }
 }

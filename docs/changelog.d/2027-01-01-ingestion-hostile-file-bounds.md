@@ -58,3 +58,48 @@ Two findings of the security review, both proven on a running 6.8 image with the
 [`MarkupCompatibilityReader.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/MarkupCompatibilityReader.java),
 [`IngestionPipeline.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/IngestionPipeline.java).
 Docs: [rag.md](../rag.md), [security.md](../security.md), [upgrading-from-6.5.md](../upgrading-from-6.5.md).
+
+## 🔒 fix(ingestion): limit what PDFBox builds out of one PDF, in chat too (2027-01-02)
+
+**Repo:** EDDI (`fix/ingestion-hostile-file-bounds`)
+
+Found by the review of the entry above, and older than it.
+
+### What was wrong
+
+- **A 64 KB PDF ended the server**, and any signed-in chat user could send it: the page count at chat upload was enough. The
+  limits were on unpacked bytes, and PDFBox makes about 90 bytes of the two bytes `[]`.
+- Looking for more of the kind found files of about 1 KB that did the same: a font's widths for two billion glyphs, a
+  Type 1 font announcing two billion subroutines, and nine million saved graphics states. Also character maps of ranges,
+  TrueType fonts with one table named thousands of times, and compact fonts with thousands of private parts.
+- The deadline was looked at between drawing instructions only, and a page could make PDFBox log a million lines.
+- With `visibleTextOnly`, a Word file with damaged styles was read as one without, which showed the text they hide.
+
+### What changed
+
+- **`PdfStructure` charges every object its memory while it is read**, at most 256 MB for a document or an eighth of the heap.
+  It is asked at each place PDFBox starts to parse, all inside `BoundedPdfLoader`, so every reader has it.
+- **`PdfFontGuard`** checks font programs. A hostile one is not used, and the text is still read.
+- **The deadline holds inside an instruction**, and PDFBox logs 50 lines at most about one document.
+- **Every PDF is parsed on a bounded pool.** Chat has one of its own, `ExtractionPool.interactive()`, so that it does not
+  wait behind knowledge bases.
+- **A Word file whose styles cannot be read is refused** where hidden text must stay out, also when it names a styles
+  part that is not there.
+- The web page reader tool parses under the limits of crawled pages.
+
+### Design decisions
+
+- The charge is by character, inside strings and inline images too. A second parser that disagreed with PDFBox by one
+  byte could be made to overlook the rest.
+- What a stream's bytes are for is decided by which PDFBox class asks for them, not by what the stream says of itself.
+- PDFBox keeps every name and instruction any file ever used. Both tables are emptied past 50,000.
+- Known limits: a TIFF with its own YCbCr coefficients, reference levels or colour profile is shown in slightly other colours,
+  since those fields are not passed on. The HTML of a mail is limited to 2 million characters only, which can take 85 MB.
+
+**Files:** [`PdfStructure.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfStructure.java),
+[`PdfStructureReader.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfStructureReader.java),
+[`PdfFontGuard.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfFontGuard.java),
+[`PdfLogLimit.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/PdfLogLimit.java),
+[`BoundedPdfLoader.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/BoundedPdfLoader.java),
+[`ExtractionPool.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/ExtractionPool.java).
+Docs: [rag.md](../rag.md), [security.md](../security.md), [upgrading-from-6.5.md](../upgrading-from-6.5.md).

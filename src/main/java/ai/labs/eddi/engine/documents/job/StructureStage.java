@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBusyException;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.OutlinePart;
@@ -146,6 +147,8 @@ public class StructureStage implements DocumentJobStage {
         for (int attempt = 1; attempt <= WINDOW_TRIES; attempt++) {
             try {
                 return extractor.window(pdf, pages, first, last, ExtractionLimits.defaults(), context.reading());
+            } catch (ExtractionBusyException e) {
+                throw new Postponed("other files are being read");
             } catch (UnreadableDocumentException | IllegalStateException e) {
                 LOGGER.debugf("Window %d-%d of document job %s could not be read (attempt %d): %s", first, last, sanitize(context.job().id()),
                         attempt, sanitize(e.getMessage()));

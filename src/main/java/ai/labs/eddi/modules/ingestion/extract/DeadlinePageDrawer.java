@@ -111,6 +111,15 @@ final class DeadlinePageDrawer extends PageDrawer {
 
     @Override
     protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
+        long held = PdfStructure.operatorStarts();
+        try {
+            carryOut(operator, operands);
+        } finally {
+            PdfStructure.operatorEnds(held);
+        }
+    }
+
+    private void carryOut(Operator operator, List<COSBase> operands) throws IOException {
         tick();
         String name = operator.getName();
         if (SAVE.equals(name) && getGraphicsStackSize() >= MAX_SAVE_DEPTH) {

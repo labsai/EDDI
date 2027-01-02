@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.SequenceInputStream;
 import java.lang.reflect.Field;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 
@@ -87,10 +88,34 @@ public final class PdfDecodeBudget {
      *             read at all rather than read without a bound
      */
     public static Budget open(long maxDecodedBytes) {
+        return open(maxDecodedBytes, Instant.MAX);
+    }
+
+    /**
+     * {@link #open(long)} with the time the read must end by, which is kept to
+     * while PDFBox decodes and parses, not only between two operators of a page.
+     */
+    public static Budget open(long maxDecodedBytes, Instant deadline) {
         install();
-        var budget = new Budget(maxDecodedBytes);
+        var budget = new Budget(maxDecodedBytes, deadline);
         CURRENT.set(budget);
+        PdfLogLimit.begin();
         return budget;
+    }
+
+    /**
+     * Throws once the time of this thread's budget is up, or its thread was
+     * interrupted. Once it has thrown it does so every time, should PDFBox have
+     * caught the first.
+     *
+     * @throws UnreadableDocumentException
+     *             when the time is up
+     */
+    static void requireInTime() {
+        Budget budget = CURRENT.get();
+        if (budget != null && budget.late()) {
+            throw new UnreadableDocumentException(BoundedTextStripper.TOO_LONG);
+        }
     }
 
     /**
@@ -152,12 +177,23 @@ public final class PdfDecodeBudget {
 
     /** One document's allowance. */
     public static final class Budget implements AutoCloseable {
-        private final long max;
-        private long used;
-        private boolean exceeded;
+        private static final long BYTES_PER_CHECK = 1024L * 1024;
 
-        private Budget(long max) {
+        private final long max;
+        private final Instant deadline;
+        private long used;
+        private long checkedAt;
+        private boolean exceeded;
+        private boolean late;
+
+        private Budget(long max, Instant deadline) {
             this.max = max;
+            this.deadline = deadline;
+        }
+
+        private boolean late() {
+            late |= Thread.currentThread().isInterrupted() || Instant.now().isAfter(deadline);
+            return late;
         }
 
         public boolean exceeded() {
@@ -176,11 +212,16 @@ public final class PdfDecodeBudget {
             if (exceeded) {
                 throw new BudgetExceeded();
             }
+            if (used - checkedAt >= BYTES_PER_CHECK) {
+                checkedAt = used;
+                requireInTime();
+            }
         }
 
         @Override
         public void close() {
             CURRENT.remove();
+            PdfLogLimit.end();
         }
     }
 

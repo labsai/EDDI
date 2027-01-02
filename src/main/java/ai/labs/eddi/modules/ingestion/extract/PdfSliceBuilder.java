@@ -20,6 +20,7 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -117,13 +118,25 @@ public class PdfSliceBuilder {
         if (workDir == null) {
             throw new IllegalArgumentException("A slice needs a work directory");
         }
+        try {
+            return ExtractionPool.interactive().runFor(ExtractionPool.currentUser(),
+                    () -> build(pdf, firstPage, lastPage, maxBytes, workDir, preFilter), limits.maxDuration(), MAX_WAIT);
+        } catch (ExtractionBusyException e) {
+            throw new UnreadableDocumentException("Too many files are being read right now. Try again in a moment.", e);
+        }
+    }
+
+    /** How long a slice waits for a thread. */
+    private static final Duration MAX_WAIT = Duration.ofSeconds(30);
+
+    private Path build(byte[] pdf, int firstPage, int lastPage, long maxBytes, Path workDir, boolean preFilter) {
         Instant deadline = Instant.now().plus(limits.maxDuration());
         if (preFilter) {
             PdfStreamBudget.requireWithin(pdf, limits.maxUncompressedBytes(), deadline);
         }
         Path file = createFile(workDir);
         boolean done = false;
-        try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
+        try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes(), deadline)) {
             try {
                 write(pdf, firstPage, lastPage, maxBytes, file, deadline);
             } catch (StackOverflowError e) {

@@ -83,7 +83,7 @@ public class PdfTextExtractor implements DocumentTextExtractor {
             PdfStreamBudget.requireWithin(content, limits.maxUncompressedBytes(), deadline);
         }
 
-        try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
+        try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes(), deadline)) {
             String text;
             try {
                 text = read(content, limits, deadline);

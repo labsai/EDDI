@@ -1547,8 +1547,10 @@ into a browser — so extraction is bounded in these ways:
   pictures inside hardly more than itself. Crawled pages and sitemaps are parsed under the same limit; a page
   over it is left as it was and counted as an error.
 - **Files are parsed on a few threads of their own**, shared by every run and upload of a node: half the
-  processors, at least one and at most four, and no more than fit half the heap at 320 MB each (three with the
-  chart's default heap of 2,304 MB, one with 1 GB). This covers text extraction, telling the Office
+  processors, at least one and at most four, and no more than fit half the heap at 320 MB each (two with the
+  chart's defaults of four processors and 2,304 MB, one with 1 GB). The number follows from the machine and cannot be
+  set. PDFs of chat turns and chat uploads have as many threads again, out of a third of the heap (two and one in the
+  same examples), so that they do not wait behind a knowledge base; while there is more than one, no user has them all. This covers text extraction, telling the Office
   formats apart, image decoding, and the parsing of crawled pages and sitemaps. Ingestion runs and chat turns are
   virtual threads over the same few processor threads, and parsing never gives one back until it is done, so
   parsing on the run's own thread let as many slow files as there are processors stop every chat. Now they
@@ -1564,10 +1566,31 @@ What one file holds at most while it is read, besides the file itself:
 | HTML | about 300 MB | the text decoded (up to two bytes a character), a tree of 128 MB, the text written out again without what is hidden |
 | Plain text, CSV | five times the file (125 MB at the default `maxFileBytes`) | the text decoded twice |
 | Images | 128 MB, and a second copy of a TIFF | the raster and the canvas it is drawn on |
-| PDF | 128 MB decoded and 64 MB of scratch space, and up to about 170 MB for a file that declares the most objects allowed | see above |
+| PDF | 320 MB | 256 MB of objects, or an eighth of the heap where that is less (96 MB at least); one stream of 64 MB unpacked beside them |
 
-A test reads files that fill the Office, HTML and text limits in a JVM with a 448 MB heap. The PDF figures are the sum of
-its limits, not a measurement.
+A test reads files that fill the Office, HTML and text limits in a JVM with a 448 MB heap, and others read hostile PDFs in
+448 MB one at a time and in 1 GB eight at a time, for knowledge bases and for chat. The worst PDF found, with the full 256 MB
+of objects, was refused by a JVM of 416 MB in all and not by one of 352 MB.
+
+**What counts in a PDF is what it holds, not what it unpacks to.** The two characters `[]` become an object of about
+90 bytes, so a PDF of 64 KB could unpack to 62 MB, within every limit on size, and then take several gigabytes. Each object is
+therefore charged what it costs in memory while it is read, and the file is refused past the limit above. What a page's
+content holds is let go with every drawing instruction and does not add up, however long the document is. Generated
+documents measured against the 256 MB:
+
+| Document | Objects take |
+| --- | --- |
+| 5,000 pages with 50,000 links and 150,000 structure tags | 175 MB |
+| 20 pages with 8 fonts of 20,000 glyphs each | 100 MB |
+| 50 pages with 300 fonts on each | 55 MB |
+| A form of 20,000 fields | 50 MB |
+| A scanned book of 1,000 pages with its text behind the images | 2 MB |
+| A drawing of 900,000 lines on one page | under 1 MB |
+
+With a smaller heap the limit is lower, and the first of these is refused below 1.5 GB. Three kinds of font could do the same
+with a few hundred bytes and are bounded too: widths given for a range of two billion glyphs, a character map of ranges, and
+a font program that announces more subroutines or tables than a font can have. Such a program is replaced by a standard
+font, and the text is still read.
 
 Apache POI would read these formats too — at seven extra jars and about 14 MB, built on reflection and
 with a long history of parser CVEs. For pulling text out of a handful of known parts, the JDK's own ZIP

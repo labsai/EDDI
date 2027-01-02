@@ -56,6 +56,8 @@ import java.io.InputStream;
 import java.io.PushbackInputStream;
 import java.net.URI;
 import java.nio.file.Files;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -386,7 +388,7 @@ public class RestAttachmentUpload {
                     asyncResponse.resume(dropped);
                     return;
                 }
-                recordPageCount(attachment, bytes);
+                recordPageCount(attachment, bytes, ownerUserId);
 
                 LOGGER.infof("Attachment uploaded for conversation '%s': %s (%s, %d bytes) → %s",
                         sanitize(conversationId), sanitize(fileName), attachment.mimeType(),
@@ -569,7 +571,7 @@ public class RestAttachmentUpload {
             if (dropped != null) {
                 return dropped;
             }
-            recordPageCount(attachment, bytes);
+            recordPageCount(attachment, bytes, ownerUserId);
             LOGGER.infof("Attachment fetched by URL for conversation '%s': %s (%s, %d bytes) → %s", sanitize(conversationId),
                     sanitize(fileName), attachment.mimeType(), attachment.sizeBytes(), attachment.storageRef());
             return Response.status(Response.Status.CREATED).entity(attachmentBody(attachment, null)).build();
@@ -937,19 +939,25 @@ public class RestAttachmentUpload {
     }
 
     /**
+     * How long an upload waits for its page count, a free thread included: it is
+     * done without one.
+     */
+    private static final Duration PAGE_COUNT_TIME = Duration.ofSeconds(15);
+
+    /**
      * Records the page count of an uploaded PDF (WP-4.4a): the card rule compares
      * it with {@code large.thresholdPages} without loading the file, and an unknown
      * count leaves only the size to decide. The bytes are already in memory and
      * within {@code eddi.attachments.max-size-bytes}; the bounded extractor reads
      * them. Never fails the upload.
      */
-    private void recordPageCount(Attachment attachment, byte[] bytes) {
+    private void recordPageCount(Attachment attachment, byte[] bytes, String ownerUserId) {
         if (pageCounter == null || attachment == null || attachment.storageRef() == null || attachment.mimeType() == null
                 || !attachment.mimeType().strip().toLowerCase(Locale.ROOT).startsWith("application/pdf")) {
             return;
         }
         try {
-            int pages = pageCounter.extractPdfInfo(bytes).numberOfPages();
+            int pages = pageCounter.extractPdfInfo(bytes, Instant.now().plus(PAGE_COUNT_TIME), ownerUserId).numberOfPages();
             if (pages > 0) {
                 attachmentStore.setPageCount(attachment.storageRef(), pages);
             }

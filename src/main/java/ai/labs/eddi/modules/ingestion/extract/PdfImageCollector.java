@@ -359,6 +359,7 @@ public final class PdfImageCollector {
                 // Page content PDFBox reads without a counted filter (unfiltered, or a
                 // single Flate stream it inflates on the fly) is charged up front, as the
                 // text path charges it: no page program is parsed outside the budget
+                PdfStructure.pageStarts();
                 BoundedTextStripper.chargePageContents(page);
                 processPage(page);
                 return true;
@@ -374,6 +375,15 @@ public final class PdfImageCollector {
 
         @Override
         protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
+            long held = PdfStructure.operatorStarts();
+            try {
+                carryOut(operator, operands);
+            } finally {
+                PdfStructure.operatorEnds(held);
+            }
+        }
+
+        private void carryOut(Operator operator, List<COSBase> operands) throws IOException {
             operators++;
             if (operators % OPERATORS_PER_DEADLINE_CHECK == 0 || Thread.currentThread().isInterrupted()) {
                 requireBefore(deadline);

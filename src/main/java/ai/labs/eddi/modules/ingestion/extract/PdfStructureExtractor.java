@@ -993,14 +993,35 @@ public class PdfStructureExtractor {
      * budget armed on this thread for the whole read and checked again however it
      * ended, the parser's scratch space capped, encryption refused, the page tree
      * walked ahead of PDFBox and its pages numbered.
+     *
+     * <p>
+     * On a thread of {@link ExtractionPool#interactive()}: a chat turn waits for
+     * it.
+     *
+     * @throws ExtractionBusyException
+     *             when no thread came free in time
      */
     private static <T> T guarded(byte[] pdf, ExtractionLimits bounds, boolean preFilter, DocumentWork<T> work) {
+        return ExtractionPool.interactive().runFor(ExtractionPool.currentUser(), () -> read(pdf, bounds, preFilter, work),
+                bounds.maxDuration().plus(CALLBACKS), bounds.maxDuration().compareTo(MAX_WAIT) < 0 ? bounds.maxDuration() : MAX_WAIT);
+    }
+
+    /** How long a read waits for a thread. */
+    private static final Duration MAX_WAIT = Duration.ofSeconds(30);
+
+    /**
+     * What a read may take past its own limit before it is given up: storing the
+     * figures of a page is part of it.
+     */
+    private static final Duration CALLBACKS = Duration.ofMinutes(1);
+
+    private static <T> T read(byte[] pdf, ExtractionLimits bounds, boolean preFilter, DocumentWork<T> work) {
         Instant deadline = Instant.now().plus(bounds.maxDuration());
         if (preFilter) {
             PdfStreamBudget.requireWithin(pdf, bounds.maxUncompressedBytes(), deadline);
         }
         T result;
-        try (var budget = PdfDecodeBudget.open(bounds.maxDecodedBytes())) {
+        try (var budget = PdfDecodeBudget.open(bounds.maxDecodedBytes(), deadline)) {
             try {
                 result = open(pdf, bounds, deadline, work);
             } catch (StackOverflowError e) {

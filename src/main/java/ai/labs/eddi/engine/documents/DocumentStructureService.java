@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.SelectorException.Reason;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBusyException;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer;
@@ -595,6 +596,8 @@ public class DocumentStructureService {
         List<Block> blocks;
         try {
             blocks = extractor.blocks(bytes, unit, options, passLimits(limits, time));
+        } catch (ExtractionBusyException e) {
+            throw new SelectorException(Reason.UNREADABLE, BUSY, e);
         } catch (UnreadableDocumentException e) {
             // The extractor's messages describe the file, never quote it.
             throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);
@@ -618,6 +621,9 @@ public class DocumentStructureService {
         return new UnitBlocks(blocks, sink != null ? sink.refs : Map.of(), audioSink != null ? audioSink.refs : Map.of(), errors,
                 tableRefs);
     }
+
+    /** Says nothing about the file, so it is never kept with it. */
+    private static final String BUSY = "Too many files are being read right now. Try again in a moment.";
 
     // --- WP-8.3: structural tables and their files ---
 
@@ -1002,6 +1008,9 @@ public class DocumentStructureService {
         try {
             census = extractor.imageCensus(bytes, passLimits(null, time));
             warning = census.truncated() ? WARNING_IMAGES_PARTLY_COUNTED : null;
+        } catch (ExtractionBusyException e) {
+            // Nothing was learnt about the file: the next read asks again.
+            return manifest;
         } catch (UnreadableDocumentException e) {
             LOGGER.debugf("The images of a stored PDF could not be counted: %s", LogSanitizer.sanitize(e.getMessage()));
             census = new PdfStructureExtractor.ImageCensus(List.of(), new int[0], true);
@@ -1096,6 +1105,9 @@ public class DocumentStructureService {
                     settings.embeddedFilesMaxEnumerated());
             files = listed.files();
             warning = listed.truncated() ? WARNING_FILES_PARTLY_LISTED : null;
+        } catch (ExtractionBusyException e) {
+            // Nothing was learnt about the file: the next read asks again.
+            return manifest;
         } catch (UnreadableDocumentException e) {
             LOGGER.debugf("The embedded files of a stored PDF could not be listed: %s", LogSanitizer.sanitize(e.getMessage()));
             files = List.of();
@@ -1650,6 +1662,8 @@ public class DocumentStructureService {
             SplitStrategy used = manifest.splitUsed() != null ? manifest.splitUsed() : config.strategy();
             meterRegistry.timer(METER_STRUCTURE_DURATION, "strategy", used != null ? used.name() : "UNKNOWN")
                     .record(Duration.ofNanos(System.nanoTime() - started));
+        } catch (ExtractionBusyException e) {
+            throw new SelectorException(Reason.UNREADABLE, BUSY, e);
         } catch (UnreadableDocumentException e) {
             // The extractor's messages describe the file, never quote it.
             throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);

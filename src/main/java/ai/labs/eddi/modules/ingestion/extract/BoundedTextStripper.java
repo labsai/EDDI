@@ -75,6 +75,11 @@ import java.util.TreeMap;
  */
 public final class BoundedTextStripper extends PDFTextStripper {
 
+    /** How deep {@code q} may nest. */
+    private static final int MAX_SAVE_DEPTH = PdfImageCollector.MAX_SAVE_DEPTH;
+
+    private int ignoredSaves;
+
     /** How many content-stream operators run between deadline checks. */
     static final int OPERATORS_PER_DEADLINE_CHECK = 256;
 
@@ -338,6 +343,8 @@ public final class BoundedTextStripper extends PDFTextStripper {
         if (glyphsLeft < 0) {
             return;
         }
+        PdfStructure.pageStarts();
+        ignoredSaves = 0;
         chargePageContents(page);
         try {
             super.processPage(page);
@@ -429,7 +436,21 @@ public final class BoundedTextStripper extends PDFTextStripper {
         if (tripped != null) {
             throw refusal();
         }
-        super.processOperator(operator, operands);
+        // Every saved state is a copy of the current one, and "q " is two bytes.
+        if ("q".equals(operator.getName()) && getGraphicsStackSize() >= MAX_SAVE_DEPTH) {
+            ignoredSaves++;
+            return;
+        }
+        if ("Q".equals(operator.getName()) && ignoredSaves > 0) {
+            ignoredSaves--;
+            return;
+        }
+        long held = PdfStructure.operatorStarts();
+        try {
+            super.processOperator(operator, operands);
+        } finally {
+            PdfStructure.operatorEnds(held);
+        }
     }
 
     /**

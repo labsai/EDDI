@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.logging.Filter;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
+import ai.labs.eddi.modules.ingestion.extract.PdfLogLimit;
 
 /**
  * Quarkus-native logging filter that intercepts every log record in the JBoss
@@ -199,6 +200,12 @@ public final class LogCaptureFilter implements Filter {
 
     @Override
     public boolean isLoggable(LogRecord record) {
+        if (!PdfLogLimit.allows(record.getLoggerName())) {
+            // One hostile PDF can make PDFBox log a million lines. What is over its
+            // share is left out everywhere, the stored log included.
+            return false;
+        }
+
         // Redact BEFORE the console handler formats the record, not on a copy
         // afterwards. Redacting on a copy is what left container stdout — the one
         // destination an operator cannot revoke after the fact — carrying the
@@ -253,7 +260,7 @@ public final class LogCaptureFilter implements Filter {
             LogRecordRedactor.failClosed(record);
         }
 
-        // Always return true — we never suppress log records
+        // Nothing else is ever suppressed
         return true;
     }
 }

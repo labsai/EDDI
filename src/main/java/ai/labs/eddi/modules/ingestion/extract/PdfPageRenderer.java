@@ -421,15 +421,19 @@ public final class PdfPageRenderer {
         Instant deadline = clock.instant().plus(given);
         try {
             PDDocument document;
-            try (var loading = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
-                document = BoundedPdfLoader.load(pdf, MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache);
+            try (var loading = PdfDecodeBudget.open(limits.maxDecodedBytes(), wallClock(deadline))) {
+                PDDocument opened = null;
                 try {
+                    opened = BoundedPdfLoader.load(pdf, MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache);
+                    document = opened;
                     if (document.isEncrypted()) {
                         throw new UnreadableDocumentException(PdfWindowReader.PROTECTED);
                     }
                     PdfStructureExtractor.requireReadablePageTree(document, deadline);
                 } catch (RuntimeException e) {
-                    document.close();
+                    if (opened != null) {
+                        opened.close();
+                    }
                     if (!abandoned.getAsBoolean() && clock.instant().isAfter(deadline)) {
                         // Not a fault of the file's: said, so that the next reads do not all pay for it
                         progress.opened(given, deadline);
@@ -459,7 +463,7 @@ public final class PdfPageRenderer {
                     }
                     progress.begin();
                     Rendered one;
-                    try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
+                    try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes(), wallClock(deadline))) {
                         int skippedBefore = renderer.skippedImages();
                         one = renderOne(document, renderer, request, abandoned, deadline, imageLimits);
                         if (one.failure() == null && budget.exceeded()) {
@@ -488,6 +492,11 @@ public final class PdfPageRenderer {
         } catch (StackOverflowError e) {
             throw new UnreadableDocumentException("This PDF's structure is nested too deeply to be rendered.");
         }
+    }
+
+    /** The deadline on the clock the decode budget reads. */
+    private Instant wallClock(Instant deadline) {
+        return Instant.now().plus(Duration.between(clock.instant(), deadline));
     }
 
     /**
@@ -523,6 +532,7 @@ public final class PdfPageRenderer {
             if (request.region() != null) {
                 graphics.translate(-request.region().x() * size.scale(), -request.region().y() * size.scale());
             }
+            PdfStructure.pageStarts();
             renderer.forPage(request.page());
             renderer.renderPageToGraphics(request.page() - 1, graphics, size.scale());
             if (clock.instant().isAfter(deadline)) {

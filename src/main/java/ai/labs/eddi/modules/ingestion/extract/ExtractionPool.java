@@ -7,6 +7,8 @@ package ai.labs.eddi.modules.ingestion.extract;
 import ai.labs.eddi.engine.org.OrgPropagation;
 
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -19,6 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import org.jboss.logging.MDC;
 
 /**
  * The threads an uploaded or listed file is parsed on: a small, fixed number of
@@ -40,6 +43,12 @@ import java.util.function.Supplier;
  * always gets an answer. Work nobody waits for any more is interrupted too.
  *
  * <p>
+ * There are two: {@link #shared()} for knowledge bases and background work,
+ * whose files may take minutes, and {@link #interactive()} for the PDFs of chat
+ * turns and chat uploads, which would otherwise wait behind them. There one
+ * user never has every thread, as long as there is more than one.
+ *
+ * <p>
  * The queue has no bound of its own because every entry has a caller blocked on
  * it: one per run in flight, and the few uploads that are admitted at once.
  */
@@ -49,10 +58,9 @@ public final class ExtractionPool {
     static final int MAX_THREADS = 4;
 
     /**
-     * The most one Office file, page, text or image holds while it is read;
-     * docs/rag.md has the sum for each. {@link ExtractionBudget},
-     * {@link BoundedHtml} and the image limits keep to it, and a PDF has limits of
-     * its own of about that size.
+     * The most one file holds while it is read, itself not counted; docs/rag.md has
+     * the sum for each format. {@link ExtractionBudget}, {@link BoundedHtml},
+     * {@link PdfStructure} and the image limits keep to it.
      */
     static final long MAX_BYTES_PER_FILE = 320L * 1024 * 1024;
 
@@ -61,6 +69,16 @@ public final class ExtractionPool {
      * more than hold half the heap between them.
      */
     static final int SHARED_THREADS = threads(Runtime.getRuntime().availableProcessors(), Runtime.getRuntime().maxMemory());
+
+    /**
+     * As {@link #SHARED_THREADS}, out of a further third of the heap. Only PDFs are
+     * read on them.
+     */
+    static final int INTERACTIVE_THREADS = interactiveThreads(Runtime.getRuntime().availableProcessors(), Runtime.getRuntime().maxMemory());
+
+    static int interactiveThreads(int processors, long heap) {
+        return (int) Math.clamp(Math.min(processors / 2, heap / 3 / MAX_BYTES_PER_FILE), 1, MAX_THREADS);
+    }
 
     static int threads(int processors, long heap) {
         return (int) Math.clamp(Math.min(processors / 2, heap / 2 / MAX_BYTES_PER_FILE), 1, MAX_THREADS);
@@ -78,8 +96,13 @@ public final class ExtractionPool {
 
     private static final ExtractionPool SHARED = new ExtractionPool(SHARED_THREADS, GRACE);
 
+    private static final ExtractionPool INTERACTIVE = new ExtractionPool(INTERACTIVE_THREADS, GRACE, "eddi-pdf-");
+
     private final ThreadPoolExecutor executor;
     private final Duration grace;
+    private final int perUser;
+    /** Files each user has in hand here, on a thread or waiting for one. */
+    private final Map<String, Integer> users = new HashMap<>();
 
     /** Marks the pool's own threads. */
     private static final class Worker extends Thread {
@@ -90,15 +113,73 @@ public final class ExtractionPool {
     }
 
     ExtractionPool(int threads, Duration grace) {
+        this(threads, grace, "eddi-extraction-");
+    }
+
+    private ExtractionPool(int threads, Duration grace, String name) {
         AtomicInteger number = new AtomicInteger();
         this.executor = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(),
-                runnable -> new Worker(runnable, "eddi-extraction-" + number.incrementAndGet()));
+                runnable -> new Worker(runnable, name + number.incrementAndGet()));
         this.grace = grace;
+        this.perUser = Math.max(1, threads - 1);
     }
 
     /** The pool every extraction of this process runs on. */
     public static ExtractionPool shared() {
         return SHARED;
+    }
+
+    /** The pool PDFs are read on while someone waits for the answer. */
+    public static ExtractionPool interactive() {
+        return INTERACTIVE;
+    }
+
+    /**
+     * {@link #run(Supplier, Duration, Duration, BooleanSupplier)} for a user, who
+     * waits for their own earlier files before they wait for a thread.
+     *
+     * @param user
+     *            whose file it is; null when nobody is known, which no limit
+     *            applies to
+     */
+    public <T> T runFor(String user, Supplier<T> work, Duration limit, Duration wait) {
+        if (user == null || Thread.currentThread() instanceof Worker) {
+            return run(work, limit, wait, () -> true);
+        }
+        long end = System.nanoTime() + wait.toNanos();
+        enter(user, end);
+        try {
+            return run(work, limit, Duration.ofNanos(Math.max(0, end - System.nanoTime())), () -> true);
+        } finally {
+            leave(user);
+        }
+    }
+
+    /** The user the current thread's log context names, if any. */
+    public static String currentUser() {
+        Object user = MDC.get("userId");
+        return user == null ? null : user.toString();
+    }
+
+    private synchronized void enter(String user, long end) {
+        try {
+            while (users.getOrDefault(user, 0) >= perUser) {
+                long left = end - System.nanoTime();
+                if (left <= 0) {
+                    throw new ExtractionBusyException("Other files of the same user are still being read");
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, left);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ExtractionBusyException("Interrupted while waiting to read a file");
+        }
+        users.merge(user, 1, Integer::sum);
+    }
+
+    private synchronized void leave(String user) {
+        users.computeIfPresent(user, (name, files) -> files == 1 ? null : files - 1);
+        notifyAll();
     }
 
     /**

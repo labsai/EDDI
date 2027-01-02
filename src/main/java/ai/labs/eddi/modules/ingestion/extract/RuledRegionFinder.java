@@ -270,6 +270,7 @@ public final class RuledRegionFinder {
         /** @return false when the operator cap stopped the scan */
         boolean scan() throws IOException {
             try {
+                PdfStructure.pageStarts();
                 BoundedTextStripper.chargePageContents(getPage());
                 processPage(getPage());
                 return true;
@@ -289,6 +290,15 @@ public final class RuledRegionFinder {
 
         @Override
         protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
+            long held = PdfStructure.operatorStarts();
+            try {
+                carryOut(operator, operands);
+            } finally {
+                PdfStructure.operatorEnds(held);
+            }
+        }
+
+        private void carryOut(Operator operator, List<COSBase> operands) throws IOException {
             operators[0]++;
             if (operators[0] % OPERATORS_PER_DEADLINE_CHECK == 0 || Thread.currentThread().isInterrupted()) {
                 requireBefore(deadline);

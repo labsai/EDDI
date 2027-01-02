@@ -70,12 +70,20 @@ public final class ExtractionBudget {
     }
 
     /**
+     * For the thread that calls, which must be a platform thread: the JVM does not
+     * count what a virtual one allocates, and the third limit would be none.
+     *
      * @param duration
      *            how long the extraction may take from now on
      * @param what
      *            what the uploader calls the file ("workbook"), for the message
+     * @throws IllegalStateException
+     *             on a virtual thread
      */
     public static ExtractionBudget after(Duration duration, String what) {
+        if (Thread.currentThread().isVirtual()) {
+            throw new IllegalStateException("The memory a virtual thread takes is not counted: read files on ExtractionPool");
+        }
         return new ExtractionBudget(duration, what);
     }
 

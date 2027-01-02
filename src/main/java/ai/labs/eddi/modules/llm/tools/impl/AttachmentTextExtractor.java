@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.modules.ingestion.extract.BoundedPdfLoader;
 import ai.labs.eddi.modules.ingestion.extract.BoundedTextStripper;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBusyException;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import ai.labs.eddi.modules.ingestion.extract.PdfDecodeBudget;
 import ai.labs.eddi.modules.ingestion.extract.PdfStreamBudget;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
@@ -88,6 +90,11 @@ public class AttachmentTextExtractor {
     static final Duration EXTRACTION_DEADLINE = Duration.ofSeconds(60);
 
     /**
+     * How long a PDF waits for a thread to read it, unless the turn ends before.
+     */
+    static final Duration MAX_WAIT = Duration.ofSeconds(30);
+
+    /**
      * Glyphs one extraction may lay out beyond its character cap — the ingestion
      * extractor's slack: spacing makes the text a little longer than the glyphs, so
      * the cap is still reached; what it bounds is a page claiming millions.
@@ -161,6 +168,40 @@ public class AttachmentTextExtractor {
 
     private <T> T withDecodeBudget(byte[] pdfBytes, String failure, Instant until, PdfOperation<T> operation)
             throws AttachmentExtractionException {
+        return withDecodeBudget(pdfBytes, failure, until, ExtractionPool.currentUser(), operation);
+    }
+
+    /**
+     * On a thread of {@link ExtractionPool#interactive()}, whoever calls: chat
+     * turns and uploads run on virtual threads, which share their carriers with
+     * everything else, and there is no other limit to how many PDFs they would open
+     * at once.
+     */
+    private <T> T withDecodeBudget(byte[] pdfBytes, String failure, Instant until, String user, PdfOperation<T> operation)
+            throws AttachmentExtractionException {
+        record Outcome<R>(R result, AttachmentExtractionException failed) {
+        }
+        Outcome<T> outcome;
+        try {
+            outcome = ExtractionPool.interactive().runFor(user, () -> {
+                try {
+                    return new Outcome<>(read(pdfBytes, failure, until, operation), null);
+                } catch (AttachmentExtractionException e) {
+                    return new Outcome<>(null, e);
+                }
+            }, PRE_SCAN_DURATION.plus(EXTRACTION_DEADLINE), atMost(MAX_WAIT, until));
+        } catch (ExtractionBusyException e) {
+            throw new AttachmentExtractionException(failure + ": too many files are being read right now; try again in a moment", e);
+        } catch (UnreadableDocumentException e) {
+            throw new AttachmentExtractionException(failure + ": " + e.getMessage(), e);
+        }
+        if (outcome.failed() != null) {
+            throw outcome.failed();
+        }
+        return outcome.result();
+    }
+
+    private <T> T read(byte[] pdfBytes, String failure, Instant until, PdfOperation<T> operation) throws AttachmentExtractionException {
         // The limits below are looked at as the read goes, which a small file can
         // finish between two looks: one whose time is up does not start.
         if (until != null && !Instant.now().isBefore(until)) {
@@ -171,7 +212,7 @@ public class AttachmentTextExtractor {
         } catch (UnreadableDocumentException e) {
             throw new AttachmentExtractionException(failure + ": " + e.getMessage(), e);
         }
-        try (var budget = PdfDecodeBudget.open(2 * maxStreamBytes)) {
+        try (var budget = PdfDecodeBudget.open(2 * maxStreamBytes, Instant.now().plus(atMost(EXTRACTION_DEADLINE, until)))) {
             T result;
             try {
                 result = operation.run();
@@ -401,7 +442,15 @@ public class AttachmentTextExtractor {
      * {@link #extractPdfInfo(byte[])} for a read that must end by {@code until}.
      */
     public PdfInfo extractPdfInfo(byte[] pdfBytes, Instant until) throws AttachmentExtractionException {
-        return withDecodeBudget(pdfBytes, "Failed to read PDF information", until,
+        return extractPdfInfo(pdfBytes, until, ExtractionPool.currentUser());
+    }
+
+    /**
+     * {@link #extractPdfInfo(byte[], Instant)} outside a turn, whose user the log
+     * context does not name.
+     */
+    public PdfInfo extractPdfInfo(byte[] pdfBytes, Instant until, String user) throws AttachmentExtractionException {
+        return withDecodeBudget(pdfBytes, "Failed to read PDF information", until, user,
                 () -> readPdfInfo(pdfBytes, atMost(EXTRACTION_DEADLINE, until)));
     }
 
