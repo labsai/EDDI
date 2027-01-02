@@ -987,28 +987,57 @@ class UserMemoryToolTest {
         Instant base = Instant.now();
         var after = new ArrayList<>(fourExisting(base));
         after.add(storedAt("drink", "agent-2", base.minusSeconds(1))); // the other conversation's insert
-        after.add(storedAt("food", "agent-1", base)); // ours, the newest
+        after.add(new UserMemoryEntry("id-food", "user-1", "food", "pasta", "fact", Visibility.self, "agent-1", List.of(), "conv-1", false, 0,
+                base, base)); // ours, the newest
         when(store.getAllEntries("user-1")).thenReturn(fourExisting(base), after);
         when(store.countEntries("user-1")).thenReturn(4L, 6L);
         when(store.upsert(any())).thenReturn("id-food");
+        when(store.deleteEntryIfUnchanged(anyString(), any())).thenReturn(true);
 
         String result = tool.rememberFact("food", "pasta", "fact", "self");
 
         assertTrue(result.contains("NOT saved"), result);
         assertTrue(result.contains("(6/5)"), "reports the observed count over the cap, like the other capacity messages: " + result);
-        verify(store).deleteEntry("id-food");
-        verify(store, never()).deleteEntry("id-drink");
+        assertTrue(result.contains("retry"), result);
+        verify(store).deleteEntryIfUnchanged(eq("id-food"), eq(base));
+        verify(store, never()).deleteEntry(anyString());
     }
 
     @Test
-    void rememberFact_concurrentInsertOvershootsTheCap_theOlderInsertIsKept() throws Exception {
+    void rememberFact_concurrentInsertOvershootsTheCap_olderInsertAlsoWithdrawnInRejectMode() throws Exception {
+        config.setMaxEntriesPerUser(5);
+        config.setOnCapReached("reject");
+        tool = new UserMemoryTool(store, "user-1", "agent-1", "conv-1", List.of(), config);
+        Instant base = Instant.now();
+        Instant earlier = base.minusSeconds(1);
+        var after = new ArrayList<>(fourExisting(base));
+        after.add(new UserMemoryEntry("id-food", "user-1", "food", "pasta", "fact", Visibility.self, "agent-1", List.of(), "conv-1", false, 0,
+                earlier, earlier)); // earlier timestamp, committed later
+        after.add(storedAt("drink", "agent-2", base));
+        when(store.getAllEntries("user-1")).thenReturn(fourExisting(base), after);
+        when(store.countEntries("user-1")).thenReturn(4L, 6L);
+        when(store.upsert(any())).thenReturn("id-food");
+        when(store.deleteEntryIfUnchanged(anyString(), any())).thenReturn(true);
+
+        String result = tool.rememberFact("food", "pasta", "fact", "self");
+
+        assertTrue(result.contains("NOT saved"), result);
+        assertTrue(result.contains("(6/5)"), result);
+        assertTrue(result.contains("retry"), result);
+        verify(store).deleteEntryIfUnchanged(eq("id-food"), eq(earlier));
+        verify(store, never()).deleteEntry(anyString());
+    }
+
+    @Test
+    void rememberFact_concurrentInsertOvershootsTheCap_doesNotDeleteLaterOverwrite() throws Exception {
         config.setMaxEntriesPerUser(5);
         config.setOnCapReached("reject");
         tool = new UserMemoryTool(store, "user-1", "agent-1", "conv-1", List.of(), config);
         Instant base = Instant.now();
         var after = new ArrayList<>(fourExisting(base));
-        after.add(storedAt("food", "agent-1", base.minusSeconds(1))); // ours landed first
-        after.add(storedAt("drink", "agent-2", base)); // the other one is over the cap and settles it
+        after.add(storedAt("drink", "agent-2", base.minusSeconds(1)));
+        after.add(new UserMemoryEntry("id-food", "user-1", "food", "sushi", "fact", Visibility.self, "agent-1", List.of(), "conv-2", false, 0,
+                base, base));
         when(store.getAllEntries("user-1")).thenReturn(fourExisting(base), after);
         when(store.countEntries("user-1")).thenReturn(4L, 6L);
         when(store.upsert(any())).thenReturn("id-food");
@@ -1016,6 +1045,7 @@ class UserMemoryToolTest {
         String result = tool.rememberFact("food", "pasta", "fact", "self");
 
         assertTrue(result.contains("✅ Remembered"), result);
+        verify(store, never()).deleteEntryIfUnchanged(anyString(), any());
         verify(store, never()).deleteEntry(anyString());
     }
 

@@ -446,7 +446,7 @@ public class UserMemoryTool {
             if (existing == null) {
                 // The write stood: now make the room it needed.
                 evictPlanned(evictions);
-                String overCap = settleCapacityAfterInsert(trimmedKey, vis);
+                String overCap = settleCapacityAfterInsert(trimmedKey, vis, entry);
                 if (overCap != null) {
                     return overCap;
                 }
@@ -910,7 +910,7 @@ public class UserMemoryTool {
      *
      * @return a refusal when this write was undone, otherwise null
      */
-    private String settleCapacityAfterInsert(String key, Visibility vis) throws IResourceStore.ResourceStoreException {
+    private String settleCapacityAfterInsert(String key, Visibility vis, UserMemoryEntry written) throws IResourceStore.ResourceStoreException {
         int cap = config.getMaxEntriesPerUser();
         long count = store.countEntries(userId);
         if (count <= cap) {
@@ -919,6 +919,11 @@ public class UserMemoryTool {
         UserMemoryEntry inserted = findUpsertTarget(key, vis);
         if (inserted == null || inserted.id() == null) {
             return null; // already gone — nothing of ours is over the cap
+        }
+        if (!ON_CAP_EVICT_OLDEST.equals(config.getOnCapReached())) {
+            // Match HealthReportLinks: ranking by created_at lets an earlier
+            // timestamp committed later overshoot the cap.
+            return withdrawOverCap(inserted, written, count, cap);
         }
         List<UserMemoryEntry> newestFirst = new ArrayList<>(store.getAllEntries(userId).stream().filter(e -> e.id() != null).toList());
         newestFirst.sort(Comparator.comparing(UserMemoryEntry::createdAt, Comparator.nullsLast(Comparator.<Instant>reverseOrder()))
@@ -940,9 +945,17 @@ public class UserMemoryTool {
                 return null;
             }
         }
-        store.deleteEntry(inserted.id());
+        return withdrawOverCap(inserted, written, count, cap);
+    }
+
+    private String withdrawOverCap(UserMemoryEntry inserted, UserMemoryEntry written, long count, int cap)
+            throws IResourceStore.ResourceStoreException {
+        if (!isThisWrite(inserted, written) || !store.deleteEntryIfUnchanged(inserted.id(), inserted.updatedAt())) {
+            return null; // another conversation replaced this key; do not delete its write
+        }
         return ("⚠️ Memory capacity reached (%d/%d): another conversation of this user stored a memory at the same moment, and this "
-                + "fact was NOT saved. Tell the user; it can be saved once a memory is removed.").formatted(count, cap);
+                + "fact was NOT saved. Tell the user they can retry; a memory only needs removing if the retry still hits the cap.")
+                .formatted(count, cap);
     }
 
     /**
