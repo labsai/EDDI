@@ -115,6 +115,16 @@ not filed later.
 | `PUT /groupstore/groups/{groupId}/evidence/{sheetId}/claims/{claimId}/status` | edit |
 | `DELETE /groupstore/groups/{groupId}/evidence/{sheetId}` | edit |
 
+These requests also need the `eddi-admin` or `eddi-editor` role. The access to the
+group is checked only with `eddi.workspaces.enabled=true`; it is off by default, and
+then every editor can read, change and delete the sheets of every group (see
+[Workspaces](workspaces.md)).
+
+The tools act for the group, not for the person in the discussion. Anyone who may
+start a discussion with the group can, through its members, have sheets read, written
+or retracted, and can see what a member quotes from a sheet another group shares.
+Turn on `allowEvidenceTools` only for groups whose users may do that.
+
 The status request takes `{"status": "RETRACTED", "note": "...", "expectedVersion": 4}`;
 `note` and `expectedVersion` are optional.
 
