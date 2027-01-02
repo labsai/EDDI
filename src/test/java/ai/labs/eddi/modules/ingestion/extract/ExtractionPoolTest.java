@@ -202,6 +202,10 @@ class ExtractionPoolTest {
             Thread.sleep(25);
         }
         assertEquals("read", virtual.submit(() -> pool.runFor("bob", () -> "read", LONG, LONG)).get());
+        // Bob's result is there a moment before his thread counts as idle.
+        for (int i = 0; i < 400 && pool.active() > 1; i++) {
+            Thread.sleep(25);
+        }
         assertEquals(1, pool.active());
         assertThrows(ExtractionBusyException.class, () -> pool.runFor("alice", () -> "read", LONG, Duration.ofMillis(50)));
 
