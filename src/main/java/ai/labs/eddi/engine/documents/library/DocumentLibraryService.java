@@ -182,6 +182,11 @@ public class DocumentLibraryService {
          * a library no job reads it any more, so what is unread would stay unread.
          */
         STILL_READING,
+        /**
+         * A large file that nobody has read, of a user whose data may not be processed
+         * (GDPR Art. 18): its reading cannot start, so waiting does not help.
+         */
+        PROCESSING_RESTRICTED,
         /** The store failed or refused the input. */
         UNAVAILABLE;
 
@@ -314,39 +319,48 @@ public class DocumentLibraryService {
     }
 
     /**
+     * Whether {@link #save} and {@link #saveToTeam} refuse this file because its
+     * background reading has not ended, or because that cannot be checked. Asks for
+     * no reading, and never throws: for a caller that has not decided to save yet.
+     */
+    public boolean waitsForReading(String rootRef, Caller caller) {
+        try {
+            DocumentProcessing processing = store() == null ? null : readByAJob(store(), rootRef, caller);
+            return processing != null && !processing.status(rootRef).phase().terminal();
+        } catch (AttachmentStoreException | RuntimeException e) {
+            return true;
+        }
+    }
+
+    /**
      * Refuses a PDF that only a background job can read while that job is not done,
      * and asks for the job when nobody has: in a library no job reads it any more.
      * A reading that ended, well or not, holds nothing up, and neither does a
      * deployment without jobs. A file this conversation does not own is left to the
      * store's own refusal.
      */
-    private void requireRead(IAttachmentStore store, String rootRef, Caller caller) throws LibraryRefusal {
-        boolean direct = directProcessing != null;
-        if (!direct && (processingInstance == null || !processingInstance.isResolvable())) {
-            return;
-        }
-        DocumentProcessing processing = direct ? directProcessing : processingInstance.get();
-        long readDirectlyUpTo = direct ? directReadDirectlyUpTo : settingsInstance.get().attachmentMaxSizeBytes();
+    public void requireRead(String rootRef, Caller caller) throws LibraryRefusal {
+        DocumentProcessing processing;
         try {
-            Attachment file = store.getMetadata(rootRef, caller.conversationId());
-            if (file == null || file.sizeBytes() <= readDirectlyUpTo || !PDF.equalsIgnoreCase(file.mimeType()) || !processing.available()) {
-                return;
-            }
-            OwnerRef owner = store.ownerOf(rootRef, caller.conversationId());
-            if (owner == null || owner.scope() != OwnerScope.CONVERSATION || !caller.conversationId().equals(file.conversationId())) {
-                return;
-            }
-        } catch (AttachmentNotFoundException | AttachmentAccessDeniedException e) {
-            return;
+            processing = readByAJob(requireStore(), rootRef, caller);
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.warnf("Could not check a large file before a library save: %s", e.getClass().getSimpleName());
             throw refuse(Reason.UNAVAILABLE, "The file could not be saved to the library right now.");
         }
+        if (processing == null) {
+            return;
+        }
+        String userId = caller.user().userId();
         Status status = processing.status(rootRef);
         if (status.phase() == Phase.NOT_STARTED) {
-            status = processing.request(rootRef, caller.conversationId(), caller.user().userId());
+            status = processing.request(rootRef, caller.conversationId(), userId);
         }
         if (status.phase() == Phase.UNAVAILABLE) {
+            if (processing.restricted(userId)) {
+                throw refuse(Reason.PROCESSING_RESTRICTED, "This large document has not been read, so it cannot be put into a library, and its "
+                        + "reading cannot start because processing of the user's data is restricted (GDPR Art. 18). Trying again does not help "
+                        + "while that restriction is in place; the file stays in this conversation.");
+            }
             throw refuse(Reason.STILL_READING, "This large document has not been read yet, and it can be saved only once it is; saved now, "
                     + "it could not be read any more. Its reading could not be started or checked just now: " + status.sentence()
                     + " Try again later.");
@@ -354,6 +368,32 @@ public class DocumentLibraryService {
         if (!status.phase().terminal()) {
             throw refuse(Reason.STILL_READING, "This large document is still being read, and it can be saved once that is done; saved now, "
                     + "the unread part could not be read any more. Reading: " + status.sentence() + " Try again later.");
+        }
+    }
+
+    /**
+     * What reads {@code rootRef} in the background, or {@code null} when the file
+     * needs no such reading.
+     */
+    private DocumentProcessing readByAJob(IAttachmentStore store, String rootRef, Caller caller)
+            throws AttachmentStoreException {
+        boolean direct = directProcessing != null;
+        if (!direct && (processingInstance == null || !processingInstance.isResolvable())) {
+            return null;
+        }
+        DocumentProcessing processing = direct ? directProcessing : processingInstance.get();
+        long readDirectlyUpTo = direct ? directReadDirectlyUpTo : settingsInstance.get().attachmentMaxSizeBytes();
+        try {
+            Attachment file = store.getMetadata(rootRef, caller.conversationId());
+            if (file == null || file.sizeBytes() <= readDirectlyUpTo || !PDF.equalsIgnoreCase(file.mimeType()) || !processing.available()) {
+                return null;
+            }
+            OwnerRef owner = store.ownerOf(rootRef, caller.conversationId());
+            return owner != null && owner.scope() == OwnerScope.CONVERSATION && caller.conversationId().equals(file.conversationId())
+                    ? processing
+                    : null;
+        } catch (AttachmentNotFoundException | AttachmentAccessDeniedException e) {
+            return null;
         }
     }
 
@@ -722,7 +762,7 @@ public class DocumentLibraryService {
         IAttachmentStore store = requireStore();
         requireNoA2aPeer(caller.conversationId(),
                 "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
-        requireRead(store, rootRef, caller);
+        requireRead(rootRef, caller);
         Scope effectiveScope = scope != null ? scope : Scope.SELF;
         String cleanTitle = sanitizeTitle(title);
         boolean fromFileName = cleanTitle.isEmpty();
@@ -1102,7 +1142,7 @@ public class DocumentLibraryService {
         IAttachmentStore store = requireStore();
         requireNoA2aPeer(caller.conversationId(),
                 "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
-        requireRead(store, rootRef, caller);
+        requireRead(rootRef, caller);
         String cleanTitle = sanitizeTitle(title);
         boolean fromFileName = cleanTitle.isEmpty();
         if (fromFileName) {

@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.api.IGroupConversationService.DiscussionRefusedExcept
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.SelectorException;
@@ -52,10 +53,10 @@ import java.util.function.Supplier;
  * <li>The discussion must hold <b>exactly one stored PDF</b>. Zero or several:
  * a note, and the split contributes nothing (the group behaves as without
  * it).</li>
- * <li>A file owned by a personal or team library is refused when the group has
- * a HUMAN member outside its owner ({@link DiscussionPeople}): a USER file's
- * HUMAN members must be its owner; a TEAM file refuses any HUMAN member until
- * team membership can be verified (fail closed).</li>
+ * <li>A file owned by a personal or team library is refused when the discussion
+ * reaches a person outside its owner ({@link DiscussionPeople}): a USER file's
+ * people must be its owner; a TEAM file refuses anybody until team membership
+ * can be verified (fail closed).</li>
  * <li>The manifest under the group's split ({@link StructureAvailability}); its
  * leaf chapters are fitted to the team ({@link DocumentSplitPlanner}).</li>
  * <li>Each task's description is the author's {@code perUnitInstruction}
@@ -350,30 +351,47 @@ public class DocumentSplitSource {
 
     /**
      * B6 of the design: a file in a personal or team library does not reach a
-     * person outside its owner through a discussion.
+     * person outside its owner through a discussion. A file the discussion owns has
+     * no such rule, so the nested groups are not read for it.
      */
     private void refuseHumanOutsideOwner(GroupConversation gc, AgentGroupConfiguration config, Attachment file)
             throws GroupDiscussionException {
-        Ruling ruling = DiscussionPeople.of(config, gc.getGroupId(), nestedGroups).with(gc)
-                .mayReceiveLibraryFile(() -> owners != null ? owners.ownerOf(file.getStorageRef(), gc.getId()) : null);
+        OwnerRef owner = ownerOf(gc, file);
+        if (owner != null && owner.scope() == OwnerScope.CONVERSATION) {
+            return;
+        }
+        Ruling ruling = DiscussionPeople.of(config, gc.getGroupId(), nestedGroups, gc.runsAsMembersTurn()).with(gc)
+                .mayReceiveLibraryFile(() -> owner);
+        // Only a member of this group is named: its readers may not know who is in a
+        // nested group or who may be asked.
         String who = ruling.person() != null && ruling.person().displayName() != null
                 ? "HUMAN member '" + ruling.person().displayName() + "'"
-                : "a HUMAN member";
+                : "a person the discussion includes or may ask";
         switch (ruling.verdict()) {
             case ALLOWED -> {
                 // Nobody outside its owner.
             }
             case PEOPLE_UNKNOWN -> throw new GroupDiscussionException(
                     "Document split refused: the document is in a library or its owner could not be determined, and a nested group could not be "
-                            + "read to see whether it has HUMAN members");
+                            + "read to see whom the document would reach");
             // Fail closed: without knowing the owner, a person cannot be shown to be it.
             case OWNER_UNKNOWN -> throw new GroupDiscussionException(
-                    "Document split refused: the owner of the document could not be determined, and the group has HUMAN members");
+                    "Document split refused: the owner of the document could not be determined, and the discussion includes or may ask a person");
             case TEAM_FILE -> throw new GroupDiscussionException(
                     "Document split refused: the document is in a team library, and team membership of " + who
                             + " cannot be verified in this version");
             case NOT_THE_OWNER -> throw new GroupDiscussionException(
                     "Document split refused: the document is in a personal library, and " + who + " is not its owner");
+        }
+    }
+
+    /** The file's owner, or {@code null} when it cannot be read. */
+    private OwnerRef ownerOf(GroupConversation gc, Attachment file) {
+        try {
+            return owners != null ? owners.ownerOf(file.getStorageRef(), gc.getId()) : null;
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("The owner of a document could not be read: %s", e.getClass().getSimpleName());
+            return null;
         }
     }
 

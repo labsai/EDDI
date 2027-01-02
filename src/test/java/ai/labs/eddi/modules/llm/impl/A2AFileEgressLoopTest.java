@@ -15,8 +15,10 @@ import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution.ActingAs;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproverCheck;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
@@ -256,8 +258,44 @@ class A2AFileEgressLoopTest {
         assertTrue(next.messages().toString().contains(A2AToolsProvider.REFUSED_CHANGED), next.messages().toString());
     }
 
-    /** Approves {@code calls}; returns what the model is asked next. */
+    @Test
+    @DisplayName("an approver cannot amend a call that carries files: refused before the pause is used up, and not run if it got further")
+    void amendedCallIsRefused() throws Exception {
+        var calls = pausedBatch().getCalls();
+        for (String amended : List.of("{\"message\":\"hi, please\",\"attachments\":[\"report.pdf\"]}", "{\"message\":\"hi, please\"}")) {
+            var batch = new PendingToolCallBatch();
+            batch.setCalls(calls);
+            assertThrows(IllegalArgumentException.class, () -> MandatoryApproverCheck.refuseAmendments(batch, approval(amended)));
+
+            ChatRequest next = resumeApproved(calls, amended);
+
+            assertTrue(next.messages().toString().contains("cannot run with amended arguments"), next.messages().toString());
+        }
+        verify(a2aToolProviderManager, never()).executeWithFiles(any(), anyString(), anyList());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    /** An approval of call c1, with other arguments unless {@code null}. */
+    private static HitlDecision approval(String amendedArguments) {
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        decision.setDecidedBy("approver-1");
+        decision.setMandatoryApprovalsByCallId(Map.of("c1", new MandatoryApprovalAttribution("approver-1", null, ActingAs.APPROVER)));
+        if (amendedArguments != null) {
+            var call = new ToolCallDecision();
+            call.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+            call.setAmendedArguments(amendedArguments);
+            decision.setToolDecisions(Map.of("c1", call));
+        }
+        return decision;
+    }
+
     private ChatRequest resumeApproved(List<PendingToolCallBatch.PendingToolCall> calls) throws Exception {
+        return resumeApproved(calls, null);
+    }
+
+    /** Approves {@code calls}; returns what the model is asked next. */
+    private ChatRequest resumeApproved(List<PendingToolCallBatch.PendingToolCall> calls, String amendedArguments) throws Exception {
         when(journalStore.tryClaim(anyString(), eq("epoch-1"), eq("c1"), eq(TOOL), anyString())).thenReturn(true);
         ChatModel chatModel = mock(ChatModel.class);
         when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("done"));
@@ -276,12 +314,7 @@ class A2AFileEgressLoopTest {
         batch.setChatTranscriptJson(serialized.json());
         batch.setTranscriptOmitted(serialized.omitted());
 
-        var decision = new HitlDecision();
-        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
-        decision.setDecidedBy("approver-1");
-        decision.setMandatoryApprovalsByCallId(Map.of("c1", new MandatoryApprovalAttribution("approver-1", null, ActingAs.APPROVER)));
-
-        orchestrator.resumeToolLoop(chatModel, task(), memory, batch, decision, true);
+        orchestrator.resumeToolLoop(chatModel, task(), memory, batch, approval(amendedArguments), true);
 
         ArgumentCaptor<ChatRequest> next = ArgumentCaptor.forClass(ChatRequest.class);
         verify(chatModel).chat(next.capture());

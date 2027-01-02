@@ -16,11 +16,12 @@ import io.smallrye.mutiny.Uni;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.util.List;
 import java.util.Set;
 
 /**
- * Test-only sign-in: the caller and its roles are read from two request
- * headers. It stands in for the identity provider in tests that need several
+ * Test-only sign-in: the caller, their roles and groups are read from
+ * request headers. It stands in for the identity provider in tests that need several
  * accounts with different roles and no Keycloak.
  * <p>
  * The bean exists only in an application built with
@@ -34,6 +35,8 @@ public class TestHeaderIdentityMechanism implements HttpAuthenticationMechanism 
 
     public static final String USER_HEADER = "X-Test-User";
     public static final String ROLES_HEADER = "X-Test-Roles";
+    /** The caller's groups, where a token would carry its {@code groups} claim. */
+    public static final String GROUPS_HEADER = "X-Test-Groups";
 
     @Override
     public Uni<SecurityIdentity> authenticate(RoutingContext context, IdentityProviderManager identityProviderManager) {
@@ -49,6 +52,10 @@ public class TestHeaderIdentityMechanism implements HttpAuthenticationMechanism 
                     identity.addRole(role.trim());
                 }
             }
+        }
+        String groups = context.request().getHeader(GROUPS_HEADER);
+        if (groups != null && !groups.isBlank()) {
+            identity.addAttribute("groups", List.of(groups.split(",")));
         }
         return Uni.createFrom().item(identity.build());
     }

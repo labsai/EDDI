@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -359,5 +360,14 @@ class DocumentProcessingTest {
                 .thenReturn(List.of(job(State.CANCELLED, DocumentProcessing.STAGES, "It was cancelled.")));
 
         assertEquals("failed: time was up", processing.ended(ROOT));
+    }
+
+    @Test
+    @DisplayName("whether a user's data may not be processed is the job service's answer")
+    void restricted() {
+        when(jobs.processingRestricted("u")).thenReturn(true);
+        assertTrue(processing.restricted("u"));
+        assertFalse(processing.restricted("v"));
+        assertFalse(new DocumentProcessing(() -> null, () -> store, () -> 50).restricted("u"));
     }
 }

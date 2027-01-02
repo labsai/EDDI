@@ -551,6 +551,33 @@ class DocumentLibraryServiceTest {
         }
 
         @Test
+        @DisplayName("a user whose data may not be processed is told that, not to try again")
+        void restrictedUser() throws Exception {
+            when(processing.status(REPORT)).thenReturn(at(Phase.NOT_STARTED));
+            when(processing.request(REPORT, CONV, "alice")).thenReturn(at(Phase.UNAVAILABLE));
+            when(processing.restricted("alice")).thenReturn(true);
+
+            LibraryRefusal refusal = refusedSave();
+
+            assertEquals(Reason.PROCESSING_RESTRICTED, refusal.reason());
+            assertTrue(refusal.getMessage().contains("Art. 18"), refusal.getMessage());
+            assertFalse(refusal.getMessage().contains("Try again later"), refusal.getMessage());
+            verify(store, never()).promote(anyString(), anyString(), any(), any());
+        }
+
+        @Test
+        @DisplayName("whether a file waits is told without starting its reading, and a file that cannot be checked waits")
+        void waitsForReading() throws Exception {
+            for (Phase phase : Phase.values()) {
+                when(processing.status(REPORT)).thenReturn(at(phase));
+                assertEquals(!phase.terminal(), service.waitsForReading(REPORT, caller(AGENT, CONV)), phase.name());
+            }
+            verify(processing, never()).request(any(), any(), any());
+            doThrow(new AttachmentStoreException("down")).when(store).getMetadata(REPORT, CONV);
+            assertTrue(service.waitsForReading(REPORT, caller(AGENT, CONV)));
+        }
+
+        @Test
         @DisplayName("once the reading ended, whatever came of it, the document is saved")
         void savedOnceEnded() throws Exception {
             for (Phase phase : List.of(Phase.READY, Phase.PARTIAL, Phase.FAILED, Phase.CANCELLED)) {

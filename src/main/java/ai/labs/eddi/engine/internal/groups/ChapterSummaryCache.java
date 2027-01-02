@@ -128,8 +128,8 @@ public class ChapterSummaryCache {
                 return Optional.empty();
             }
             String text = new String(attachments.load(hit.get().storageRef(), gc.getId()), StandardCharsets.UTF_8);
-            // An entry of an older release has no first line; the store found it under
-            // this key, so it is the same result.
+            // An entry written by a development build before 6.8.0 has no first line; the
+            // store found it under this key, so it is the same result.
             String header = header(key);
             text = text.startsWith(header) ? text.substring(header.length()) : text;
             return text.isBlank() ? Optional.empty() : Optional.of(text);

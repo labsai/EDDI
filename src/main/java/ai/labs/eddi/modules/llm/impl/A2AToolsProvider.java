@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.ApproverRule;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproverCheck;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
@@ -75,8 +76,8 @@ class A2AToolsProvider implements ToolSourceProvider {
     static final String ATTACHMENTS_DESCRIPTION = "Names of files from this conversation to send along, exactly as they are listed "
             + "(whole files only). A call that sends files waits for a human approval before anything leaves.";
 
-    static final String REFUSED_CHANGED = "the files this call names, or the request itself, are not what was approved any more, so nothing was "
-            + "sent; make the call again to ask for a new approval";
+    static final String REFUSED_CHANGED = "the files this call names, or the request itself, changed since the approval was asked, or could not be "
+            + "checked then, so nothing was sent; make the call again to ask for a new approval";
 
     static final String REFUSED_NO_FILES = "Error: this tool does not send files; call it again without 'attachments'.";
 
@@ -310,8 +311,9 @@ class A2AToolsProvider implements ToolSourceProvider {
 
         /**
          * Whether the files the approver was asked about are still the ones those names
-         * stand for. Read from the arguments that were approved, so it also holds for a
-         * call the approver amended: a name they kept is still that file.
+         * stand for. The approver cannot amend such a call: the approval is mandatory,
+         * and amended arguments are refused before the pause is used up
+         * ({@link MandatoryApproverCheck#refuseAmendments}).
          */
         boolean stillApproved(ToolExecutionRequest call) {
             ApprovedCallScope.ApprovedCall approved = ApprovedCallScope.approvedCall(memory.getConversationId());

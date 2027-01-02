@@ -157,8 +157,8 @@ class ChapterSummaryCacheTest {
     }
 
     @Test
-    @DisplayName("an entry of an older release, which does not name its key, is still a hit")
-    void entryOfAnOlderRelease_found() throws Exception {
+    @DisplayName("an entry without the line that names its key is still a hit")
+    void entryWithoutItsKey_found() throws Exception {
         TaskItem task = task(ROOT_ALICE, "Summarize");
         store.storeDerived("Alice's summary".getBytes(StandardCharsets.UTF_8), "text/plain", "chapter-summary.txt",
                 Derivation.of(ROOT_ALICE, Derivation.Kind.SUMMARY, key(MEMBER, task).unitId()), "conv-alice");

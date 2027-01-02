@@ -1549,6 +1549,7 @@
       "full": "La biblioteca está llena. Retire los documentos que ya no necesite. Su espacio se libera cuando se eliminan definitivamente.",
       "scopeNotOffered": "Esta forma de guardar está desactivada aquí. Elija otra visibilidad.",
       "stillReading": "Este documento todavía se está leyendo. Los documentos grandes tardan un rato: inténtelo de nuevo cuando termine.",
+      "processingRestricted": "Este documento grande aún no se ha leído, y no se puede leer mientras el tratamiento de sus datos esté limitado. Permanece en este chat.",
       "withheld": "Este archivo fue retenido por un control de seguridad y no se puede guardar.",
       "agentConversation": "No se pueden guardar archivos de una conversación iniciada por otro agente.",
       "sameTeam": "El documento ya está en ese equipo.",

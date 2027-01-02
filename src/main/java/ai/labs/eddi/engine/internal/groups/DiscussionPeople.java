@@ -9,12 +9,13 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.validation.GroupGapsValidation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import org.jboss.logging.Logger;
 
-import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,11 +27,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 /**
  * The people a group discussion can show a file to, and the one rule about them
  * that {@code shareWithGroup}, {@code delegateToGroup} and
- * {@code documentSplit} apply: a file reaches a discussion with HUMAN members
- * only when each of them is its owner.
+ * {@code documentSplit} apply: a file reaches a discussion with people only
+ * when each of them is its owner.
  * <p>
  * The people are the HUMAN members of the group and of its nested groups, those
- * added while the discussion runs, and those the discussion has recorded
+ * the group may ask without their being members
+ * ({@link GroupGapsValidation#peopleWhoMayBeAsked}: the facilitator's
+ * {@code escalateTo} and whoever decides a tie), those added while the
+ * discussion runs, the one it waits for, and those it has recorded
  * ({@link GroupConversation#getHumanMemberIds()}): somebody taken out of the
  * group since has still taken part. A nested group that cannot be read leaves
  * the list incomplete, and then no file that needs the rule passes.
@@ -43,16 +47,20 @@ public final class DiscussionPeople {
 
     private static final int MAX_NESTING = 8;
 
-    /** A HUMAN member; the name is null for one only the record knows. */
+    /**
+     * A person the discussion reaches. The name is set for a member of the
+     * discussion's own group only: who is in a nested group, or may be asked, is
+     * not for every reader of a refusal.
+     */
     public record Person(String principalId, String displayName) {
     }
 
     /** The answer for one file, with the text a model may read. */
     public enum Verdict {
         ALLOWED(null), PEOPLE_UNKNOWN("the people in this group cannot be determined just now"), OWNER_UNKNOWN(
-                "the owner of this file cannot be determined, and the discussion includes a person"), TEAM_FILE(
+                "the owner of this file cannot be determined, and the discussion includes or may ask a person"), TEAM_FILE(
                         "this is a team file, and the team membership of the people in this discussion cannot be verified"), NOT_THE_OWNER(
-                                "the discussion includes a person who is not this file's owner");
+                                "the discussion includes or may ask a person who is not this file's owner");
 
         private final String text;
 
@@ -85,39 +93,43 @@ public final class DiscussionPeople {
     }
 
     private final Map<String, Person> people = new LinkedHashMap<>();
-    private final boolean complete;
+    /** The group's configuration, for a vote that names no decider; may be null. */
+    private final AgentGroupConfiguration group;
+    private boolean complete;
 
-    private DiscussionPeople(boolean complete) {
+    private DiscussionPeople(AgentGroupConfiguration group, boolean complete) {
+        this.group = group;
         this.complete = complete;
     }
 
     /** Nobody can tell who is in the group. */
     public static DiscussionPeople unknown() {
-        return new DiscussionPeople(false);
-    }
-
-    /** The people among {@code members}, which already names nested ones. */
-    public static DiscussionPeople among(List<GroupMember> members) {
-        var people = new DiscussionPeople(true);
-        people.addHumans(members);
-        return people;
-    }
-
-    /** The people of {@code group} and its nested groups. */
-    public static DiscussionPeople of(AgentGroupConfiguration group, String groupId, GroupLookup nested) {
-        List<GroupMember> roster = new ArrayList<>();
-        var people = new DiscussionPeople(collect(group, groupId, nested, roster, new HashSet<>(), 0));
-        people.addHumans(roster);
-        return people;
+        return new DiscussionPeople(null, false);
     }
 
     /**
-     * The members of {@code group} and of its nested groups, or null when one of
-     * them cannot be read.
+     * The people of {@code group} and its nested groups, for a discussion of its
+     * own: a root one or a delegated one.
      */
-    public static List<GroupMember> roster(AgentGroupConfiguration group, String groupId, GroupLookup nested) {
-        List<GroupMember> roster = new ArrayList<>();
-        return collect(group, groupId, nested, roster, new HashSet<>(), 0) ? roster : null;
+    public static DiscussionPeople of(AgentGroupConfiguration group, String groupId, GroupLookup nested) {
+        return of(group, groupId, nested, false);
+    }
+
+    /**
+     * The people of {@code group} and its nested groups.
+     *
+     * @param runsAsMembersTurn
+     *            {@link GroupConversation#runsAsMembersTurn()} of the discussion
+     */
+    public static DiscussionPeople of(AgentGroupConfiguration group, String groupId, GroupLookup nested, boolean runsAsMembersTurn) {
+        var people = new DiscussionPeople(group, true);
+        people.complete = people.collect(group, groupId, nested, new HashSet<>(), 0, runsAsMembersTurn);
+        return people;
+    }
+
+    /** Whether every group could be read, so that nobody is missing. */
+    public boolean complete() {
+        return complete;
     }
 
     /** Reads groups from {@code store}; a failure is logged and answers null. */
@@ -136,45 +148,69 @@ public final class DiscussionPeople {
         };
     }
 
-    private static boolean collect(AgentGroupConfiguration group, String groupId, GroupLookup nested, List<GroupMember> out, Set<String> seen,
-                                   int depth) {
-        if (group == null || depth > MAX_NESTING) {
-            return false;
-        }
-        if (!seen.add(groupId) || group.getMembers() == null) {
+    private boolean collect(AgentGroupConfiguration config, String groupId, GroupLookup nested, Set<String> seen, int depth,
+                            boolean runsAsMembersTurn) {
+        if (!seen.add(groupId)) {
             return true;
         }
-        boolean complete = true;
-        for (GroupMember member : group.getMembers()) {
-            if (member == null) {
-                continue;
-            }
-            out.add(member);
-            if (member.memberType() == MemberType.GROUP) {
-                complete &= collect(nested != null ? nested.read(member.agentId()) : null, member.agentId(), nested, out, seen, depth + 1);
-            }
+        if (config == null || depth > MAX_NESTING) {
+            return false;
         }
-        return complete;
-    }
-
-    /** These people and the ones {@code discussion} added or recorded. */
-    public DiscussionPeople with(GroupConversation discussion) {
-        var all = new DiscussionPeople(complete);
-        all.people.putAll(people);
-        if (discussion != null) {
-            all.addHumans(discussion.getDynamicMembers());
-            if (discussion.getHumanMemberIds() != null) {
-                discussion.getHumanMemberIds().forEach(id -> all.people.putIfAbsent(id, new Person(id, null)));
+        addHumans(config.getMembers(), depth == 0);
+        addUnnamed(GroupGapsValidation.peopleWhoMayBeAsked(config, runsAsMembersTurn));
+        boolean all = true;
+        for (GroupMember member : config.getMembers() != null ? config.getMembers() : List.<GroupMember>of()) {
+            if (member != null && member.memberType() == MemberType.GROUP) {
+                all &= collect(nested != null ? nested.read(member.agentId()) : null, member.agentId(), nested, seen, depth + 1, true);
             }
         }
         return all;
     }
 
-    private void addHumans(List<GroupMember> members) {
-        if (members != null) {
-            members.stream().filter(GroupHumanTasks::isHuman)
-                    .forEach(m -> people.putIfAbsent(m.agentId(), new Person(m.agentId(), m.displayName())));
+    /** These people and those of {@code other}. */
+    public DiscussionPeople and(DiscussionPeople other) {
+        var all = new DiscussionPeople(group, complete && other.complete);
+        all.people.putAll(people);
+        other.people.values().forEach(all::add);
+        return all;
+    }
+
+    /**
+     * These people and the ones {@code discussion} added, recorded or may still
+     * ask: whoever decides a tie in the phases it stored to run on, which an edit
+     * of the group does not change, and whoever it is waiting for.
+     */
+    public DiscussionPeople with(GroupConversation discussion) {
+        var all = new DiscussionPeople(group, complete);
+        all.people.putAll(people);
+        if (discussion != null) {
+            all.addHumans(discussion.getDynamicMembers(), true);
+            all.addUnnamed(discussion.getHumanMemberIds());
+            all.addUnnamed(GroupGapsValidation.tieDeciders(discussion.getRuntimePhases(),
+                    discussion.getGoverningConfig() != null ? discussion.getGoverningConfig() : group));
+            var pending = discussion.getPendingHumanInput();
+            if (pending != null && pending.memberId() != null && !pending.memberId().isBlank()) {
+                all.add(new Person(pending.memberId(), null));
+            }
         }
+        return all;
+    }
+
+    private void addHumans(List<GroupMember> members, boolean named) {
+        if (members != null) {
+            members.stream().filter(GroupHumanTasks::isHuman).forEach(m -> add(new Person(m.agentId(), named ? m.displayName() : null)));
+        }
+    }
+
+    private void addUnnamed(Collection<String> principalIds) {
+        if (principalIds != null) {
+            principalIds.forEach(id -> add(new Person(id, null)));
+        }
+    }
+
+    /** Somebody known twice keeps the name they have as a direct member. */
+    private void add(Person person) {
+        people.merge(person.principalId(), person, (known, same) -> known.displayName() != null ? known : same);
     }
 
     /** The rule for every file, one a conversation owns included. */

@@ -26,6 +26,9 @@ import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
@@ -445,5 +448,78 @@ class TeamHandoffAttachmentsTest {
         String empty = run(tool, call("eng", "Plain too", "[]"));
         assertTrue(empty.startsWith("Handed off as \"Plain too\""), empty);
         assertFalse(empty.contains("file"), empty);
+    }
+
+    private static Status at(Phase phase) {
+        return new Status(phase, 3, 10, List.of(), phase.label() + ": 3 of 10 pages read.");
+    }
+
+    /** The handbook is a large PDF that only a background job can read. */
+    private DocumentProcessing largeHandbook() {
+        DocumentProcessing processing = mock(DocumentProcessing.class);
+        when(processing.available()).thenReturn(true);
+        library.withProcessing(processing, 1000);
+        return processing;
+    }
+
+    private void assertNothingFiled() throws Exception {
+        assertEquals(0, workspace(TARGET).getBacklog().size());
+        assertEquals(OwnerScope.CONVERSATION, ownerScope());
+    }
+
+    @Test
+    @DisplayName("a large file nobody has read: no handoff and no confirmation, its reading starts, and the same call goes once it is read")
+    void unreadFileHandsNothingOff() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        when(processing.status(FILE)).thenReturn(at(Phase.NOT_STARTED));
+        when(processing.request(FILE, CONV, "alice")).thenReturn(at(Phase.QUEUED));
+        ToolExecutionRequest request = call("eng", "Review the handbook", "[\"handbook.pdf\"]");
+
+        String refused = run(tool(files()), request);
+
+        assertTrue(refused.startsWith("Nothing was handed off. Not attached: 'handbook.pdf'"), refused);
+        assertTrue(refused.contains("still being read"), refused);
+        verify(processing).request(FILE, CONV, "alice");
+        assertNothingFiled();
+
+        when(processing.status(FILE)).thenReturn(at(Phase.READY));
+        String filed = approvedRun(tool(files()), request, byUser());
+        assertTrue(filed.startsWith("Handed off as \"Review the handbook\""), filed);
+        assertTrue(filed.contains("named in the handoff: 'handbook.pdf'"), filed);
+    }
+
+    @Test
+    @DisplayName("the file turns out unread after the confirmation: nothing is filed and no other file moves, so the repeat is no duplicate")
+    void unreadBetweenApprovalAndFiling() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE, FILE_2);
+        ToolExecutionRequest request = call("eng", "Review both", "[\"annex.pdf\",\"handbook.pdf\"]");
+        // Read when the call was checked, no more when its files are attached.
+        when(processing.status(FILE)).thenReturn(at(Phase.READY), at(Phase.RUNNING));
+
+        String refused = approvedRun(tool(files()), request, byUser());
+
+        assertTrue(refused.contains("nothing was handed off"), refused);
+        assertTrue(refused.contains("Not attached: 'handbook.pdf'"), refused);
+        assertNothingFiled();
+        assertEquals(OwnerScope.CONVERSATION, store.ownerOf(FILE_2, CONV).scope(), "the other file stays too");
+
+        when(processing.status(FILE)).thenReturn(at(Phase.READY));
+        String filed = approvedRun(tool(files()), request, byUser());
+        assertTrue(filed.startsWith("Handed off as \"Review both\""), filed);
+        assertEquals(1, workspace(TARGET).getBacklog().size());
+    }
+
+    @Test
+    @DisplayName("the add itself finds the file unread: nothing is filed")
+    void unreadAtTheAdd() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        when(processing.status(FILE)).thenReturn(at(Phase.READY), at(Phase.READY), at(Phase.RUNNING));
+
+        String refused = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), byUser());
+
+        assertTrue(refused.contains("nothing was handed off"), refused);
+        assertNothingFiled();
     }
 }

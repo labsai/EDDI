@@ -12,18 +12,25 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentBounds;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople.Verdict;
 import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.internal.groups.PeopleFixtures;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -289,5 +296,42 @@ class GroupShareToolsProviderTest {
     void noStoreAtAssembly() {
         provider().contribute(ctx(task(true), GC_ID));
         verifyNoInteractions(attachmentStore);
+    }
+
+    /** What the assembled tool answers for alice's library file. */
+    private String shareLibraryFile() throws Exception {
+        String report = "6560a1b2c3d4e5f6a7b8c9d0";
+        attachmentStore = new InMemoryAttachmentStore().put(report, "report.pdf", "application/pdf", 1_000, MEMBER)
+                .owner(report, new OwnerRef(OwnerScope.USER, "space-1", "alice"));
+        memory = new ConversationMemory(MEMBER, "agent-a", 1, "user-1");
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, report))));
+        var contribution = provider().contribute(ctx(task(true), GC_ID));
+        return contribution.executors().get("shareWithGroup").execute(ToolExecutionRequest.builder().id("c1").name("shareWithGroup")
+                .arguments("{\"attachments\":[\"report.pdf\"]}").build(), MEMBER);
+    }
+
+    @Test
+    @DisplayName("a library file is not shared when the facilitator may escalate to an outsider or an outsider decides a tie; its owner may be either")
+    void peopleWhoMayBeAskedCount() throws Exception {
+        group.setFacilitator(PeopleFixtures.escalatingTo(groupOf(), "boss").getFacilitator());
+        assertTrue(shareLibraryFile().contains(Verdict.NOT_THE_OWNER.text()));
+        group.setFacilitator(null);
+        group.setPhases(List.of(PeopleFixtures.voteDecidedBy("boss")));
+        assertTrue(shareLibraryFile().contains(Verdict.NOT_THE_OWNER.text()));
+
+        group.setPhases(List.of(PeopleFixtures.voteDecidedBy("alice")));
+        group.setFacilitator(PeopleFixtures.escalatingTo(groupOf(), "alice").getFacilitator());
+        String shared = shareLibraryFile();
+        assertTrue(shared.startsWith("Shared with the group: report.pdf"), shared);
+    }
+
+    @Test
+    @DisplayName("the configuration a running discussion started with counts after the group was edited")
+    void governingConfigCounts() throws Exception {
+        var started = groupOf(new GroupMember("agent-a", "A", 1, null), PeopleFixtures.human("boss"));
+        registry.registration(GC_ID).orElseThrow().groupConversation().setGoverningConfig(started);
+
+        assertTrue(shareLibraryFile().contains(Verdict.NOT_THE_OWNER.text()));
     }
 }

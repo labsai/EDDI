@@ -332,6 +332,7 @@ class DocumentJobServiceTest {
             RequestResult result = service.request(request(ROOT, USER));
             assertEquals(Refusal.PROCESSING_RESTRICTED, result.refusal());
             assertTrue(result.message().contains("Art. 18"));
+            assertTrue(service.processingRestricted(USER));
             assertEquals(0, store.count(State.QUEUED));
             assertEquals(1.0, refused(Refusal.PROCESSING_RESTRICTED));
         }

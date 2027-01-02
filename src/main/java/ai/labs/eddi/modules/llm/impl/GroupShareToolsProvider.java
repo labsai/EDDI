@@ -8,7 +8,7 @@ import ai.labs.eddi.configs.groups.AttachmentConfigValidator;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.AttachmentConfig;
-import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.SharePolicy;
@@ -146,13 +146,20 @@ class GroupShareToolsProvider implements ToolSourceProvider {
                 DynamicAgentToolsProvider.resolveAttachmentShareDepth(memory), Set.of(),
                 TurnCounter.onStep(memory, DynamicAgentToolsProvider.KEY_SHARES), DocumentStructureService.splitConfig(effective.split()),
                 ReadTime.of(memory));
-        // The HUMAN rule must see every person the files can reach, so the roster
-        // includes those of nested groups; one that cannot be read withholds the tool.
-        List<GroupMember> roster = DiscussionPeople.roster(group, groupId, this::resolveGroup);
-        if (roster == null) {
+        // The rule about people must see everyone the files can reach, those of nested
+        // groups included; a group that cannot be read withholds the tool. A running
+        // discussion follows the configuration it started with, so an edit since adds
+        // people and takes none away.
+        GroupConversation discussion = live.get().groupConversation();
+        boolean membersTurn = discussion.runsAsMembersTurn();
+        DiscussionPeople people = DiscussionPeople.of(group, groupId, this::resolveGroup, membersTurn);
+        if (discussion.getGoverningConfig() != null) {
+            people = people.and(DiscussionPeople.of(discussion.getGoverningConfig(), groupId, this::resolveGroup, membersTurn));
+        }
+        if (!people.complete()) {
             return null;
         }
-        return new GroupShareTool(memory, shareService, attachmentStore, policy, liveDiscussionRegistry, groupConversationId, roster,
+        return new GroupShareTool(memory, shareService, attachmentStore, policy, liveDiscussionRegistry, groupConversationId, people,
                 maxShared);
     }
 

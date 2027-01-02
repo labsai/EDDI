@@ -212,6 +212,34 @@ public final class TeamHandoffFiles {
         return null;
     }
 
+    /**
+     * Whether a file of {@code prepared} cannot go into a library before it is read.
+     * Starts no reading and never throws.
+     */
+    public boolean waitsForReading(Prepared prepared) {
+        return prepared.roots().stream().anyMatch(root -> library.waitsForReading(root.rootRef(), caller));
+    }
+
+    /**
+     * Why the files of {@code prepared} cannot go into a library yet, by name; empty
+     * when they can. Asks for the reading of each one nobody has asked for.
+     */
+    public Map<String, String> unread(Prepared prepared) {
+        return unread(prepared.roots());
+    }
+
+    private Map<String, String> unread(List<ConversationListing.Entry> roots) {
+        Map<String, String> unread = new LinkedHashMap<>();
+        for (ConversationListing.Entry root : roots) {
+            try {
+                library.requireRead(root.rootRef(), caller);
+            } catch (LibraryRefusal e) {
+                unread.put(root.displayName(), e.getMessage());
+            }
+        }
+        return unread;
+    }
+
     /** The files a call names, resolved in this conversation. */
     public record Prepared(List<ConversationListing.Entry> roots, Map<String, String> notFound, String refusal) {
 
@@ -302,6 +330,7 @@ public final class TeamHandoffFiles {
         private final List<Attached> attached = new ArrayList<>();
         private final Map<String, String> refused = new LinkedHashMap<>();
         private List<HandoffDocument> documents;
+        private boolean aborted;
 
         private Attacher(TeamSpace team, List<ConversationListing.Entry> roots, MandatoryApprovalAttribution approval) {
             this.team = Objects.requireNonNull(team, "team");
@@ -314,10 +343,25 @@ public final class TeamHandoffFiles {
             return team.spaceId();
         }
 
+        /**
+         * {@inheritDoc}
+         *
+         * @throws IllegalStateException
+         *             when a file cannot be moved because it is not read yet: the
+         *             handoff is then not filed, so the same one can be filed later
+         */
         @Override
         public synchronized List<HandoffDocument> attach() {
             if (documents != null) {
                 return documents;
+            }
+            if (!aborted) {
+                // All of them before the first one moves.
+                refused.putAll(unread(roots));
+                aborted = !refused.isEmpty();
+            }
+            if (aborted) {
+                throw new IllegalStateException("a file of the handoff is not read yet");
             }
             List<HandoffDocument> out = new ArrayList<>();
             WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
@@ -335,6 +379,11 @@ public final class TeamHandoffFiles {
                 try {
                     entry = library.saveToTeam(caller, team, root.rootRef(), withheld.refs(), null, root.displayName(), approval, Surface.TOOL);
                 } catch (LibraryRefusal e) {
+                    if (e.reason() == Reason.STILL_READING || e.reason() == Reason.PROCESSING_RESTRICTED) {
+                        refused.put(root.displayName(), e.getMessage());
+                        aborted = true;
+                        throw new IllegalStateException("a file of the handoff is not read yet");
+                    }
                     refused.put(root.displayName(), e.reason() == Reason.UNAVAILABLE ? e.getMessage() + MAY_HAVE_MOVED : e.getMessage());
                     continue;
                 } catch (RuntimeException e) {
@@ -358,7 +407,7 @@ public final class TeamHandoffFiles {
 
         /** Whether {@link #attach()} ran — whether any file may have moved. */
         public synchronized boolean called() {
-            return documents != null;
+            return documents != null || aborted;
         }
 
         /** The files that went into the team library. */

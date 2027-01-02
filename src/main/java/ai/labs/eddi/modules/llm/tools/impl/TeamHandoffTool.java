@@ -290,6 +290,11 @@ public class TeamHandoffTool {
                     if (prepared.refusal() != null) {
                         return prepared.refusal() + " Nothing was handed off.";
                     }
+                    // Before the confirmation, which is not asked for such a file.
+                    Map<String, String> unread = files.unread(prepared);
+                    if (!unread.isEmpty()) {
+                        return "Nothing was handed off." + notAttached(unread);
+                    }
                     String notMoved = files.refusalToMove(target, space.get(), prepared);
                     if (notMoved != null) {
                         return "Nothing was handed off: " + notMoved;
@@ -360,9 +365,14 @@ public class TeamHandoffTool {
             report.append(attached.stream().map(a -> "'" + a.displayName() + "' as " + a.name()).collect(Collectors.joining(", ")))
                     .append('.');
         }
-        attacher.refused().forEach((file, why) -> report.append(" Not attached: '").append(file).append("' — ").append(why)
+        return report.append(notAttached(attacher.refused())).toString();
+    }
+
+    private static String notAttached(Map<String, String> refused) {
+        StringBuilder note = new StringBuilder();
+        refused.forEach((file, why) -> note.append(" Not attached: '").append(file).append("' — ").append(why)
                 .append(why.endsWith(".") ? "" : "."));
-        return report.toString();
+        return note.toString();
     }
 
     private static String text(JsonNode args, String field) {

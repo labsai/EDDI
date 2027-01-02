@@ -4,7 +4,6 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
-import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
@@ -51,11 +50,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@link AttachmentShareService#share} ({@link ShareReason#GROUP_SHARE}) under
  * the member agent's own sharing limits.
  * <p>
- * <strong>People.</strong> A file is refused when the discussion has a HUMAN
- * member who is not the file's owner: for a conversation or personal-library
- * file, a HUMAN whose principal id is not the owner's user id; a team-library
- * file is refused whenever there is a HUMAN member, until team membership can
- * be verified; and a file whose owner cannot be determined is refused too (fail
+ * <strong>People.</strong> A file is refused when the discussion includes or
+ * may ask a person who is not the file's owner: for a conversation or
+ * personal-library file, one whose principal id is not the owner's user id; a
+ * team-library file is refused whenever there is a person, until team
+ * membership can be verified; and a file whose owner cannot be determined is refused too (fail
  * closed). Checked before anything is granted, by the rule in
  * {@link DiscussionPeople}.
  * <p>
@@ -107,20 +106,20 @@ public class GroupShareTool {
      * @param groupConversationId
      *            the discussion of this member turn (membership checked by the
      *            provider, and again at call time)
-     * @param members
-     *            the members of the group and its nested groups, for the HUMAN rule
+     * @param people
+     *            whom the group's discussions reach, for the rule about people
      * @param maxShared
      *            the effective {@code attachmentConfig.maxSharedPerDiscussion}
      */
     public GroupShareTool(IConversationMemory memory, AttachmentShareService service, IAttachmentStore store, SharePolicy policy,
-            LiveDiscussionRegistry registry, String groupConversationId, List<GroupMember> members, int maxShared) {
+            LiveDiscussionRegistry registry, String groupConversationId, DiscussionPeople people, int maxShared) {
         this.memory = Objects.requireNonNull(memory, "memory");
         this.service = Objects.requireNonNull(service, "service");
         this.store = store;
         this.policy = Objects.requireNonNull(policy, "policy");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.groupConversationId = groupConversationId;
-        this.people = DiscussionPeople.among(members);
+        this.people = Objects.requireNonNull(people, "people");
         this.maxShared = maxShared;
     }
 
@@ -216,7 +215,7 @@ public class GroupShareTool {
 
     /**
      * Why a file may not go to this discussion's people, or {@code null}. Without
-     * HUMAN members there is nobody it could reach outside its owner.
+     * people there is nobody it could reach outside its owner.
      */
     private String humanRefusal(String rootRef, String source, GroupConversation gc) {
         return people.with(gc).mayReceive(() -> store != null ? store.ownerOf(rootRef, source) : null).verdict().text();

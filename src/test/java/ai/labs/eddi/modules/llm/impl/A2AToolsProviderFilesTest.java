@@ -60,7 +60,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -360,22 +359,6 @@ class A2AToolsProviderFilesTest {
             approved(request, null, false, () -> executor(new A2AToolsProvider(manager, gate)).execute(request, CONV));
 
             verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
-        }
-
-        @Test
-        @DisplayName("an amended call: a name the approver kept must still be the file they saw")
-        void amendedCallKeepsTheFilesShown() throws Exception {
-            var asked = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\"]}");
-            var amended = call("{\"message\":\"hi, please\",\"attachments\":[\"report.pdf\"]}");
-            String pinned = pinOf(asked);
-
-            approved(asked, pinned, true, () -> executor(new A2AToolsProvider(manager, gate)).execute(amended, CONV));
-            verify(manager).executeWithFiles(any(), eq("hi, please"), anyList());
-
-            swapReport();
-            String reply = approved(asked, pinned, true, () -> executor(new A2AToolsProvider(manager, gate)).execute(amended, CONV));
-            assertTrue(reply.contains(A2AToolsProvider.REFUSED_CHANGED), reply);
-            verify(manager, times(1)).executeWithFiles(any(), anyString(), anyList());
         }
 
         @Test

@@ -117,6 +117,8 @@ class TaskForceEngineDocumentSplitTest {
         return engine;
     }
 
+    private final List<String> nestedReads = new ArrayList<>();
+
     private DocumentSplitSource source(List<DocumentUnit> chapters, DocumentSplitSource.OwnerLookup owners, MemberPriceLookup prices) {
         StructureAvailability availability = (ref, conversationId, split, wait) -> {
             manifestSplit.set(split);
@@ -125,7 +127,10 @@ class TaskForceEngineDocumentSplitTest {
             return new DocumentManifest(PDF_REF, "sha", chapters.isEmpty() ? 0 : chapters.getLast().lastPage(), SplitStrategy.OUTLINE, chapters,
                     List.of(), List.of());
         };
-        return new DocumentSplitSource(() -> null, DocumentSettings::none, availability, owners, nested::get, prices, templates);
+        return new DocumentSplitSource(() -> null, DocumentSettings::none, availability, owners, id -> {
+            nestedReads.add(id);
+            return nested.get(id);
+        }, prices, templates);
     }
 
     private DocumentSplitSource source(List<DocumentUnit> chapters) {
@@ -538,7 +543,9 @@ class TaskForceEngineDocumentSplitTest {
             nested.put("sub-2", groupOf(human("bob")));
 
             var e = assertThrows(GroupDiscussionException.class, () -> run(new OwnerRef(OwnerScope.USER, "space-1", "alice"), subGroup("sub-1")));
-            assertTrue(e.getMessage().contains("'Person bob' is not its owner"), e.getMessage());
+            // The reader of the refusal may not know who is in a nested group.
+            assertTrue(e.getMessage().contains("a person the discussion includes or may ask is not its owner"), e.getMessage());
+            assertFalse(e.getMessage().contains("bob"), e.getMessage());
             run(new OwnerRef(OwnerScope.USER, "space-1", "bob"), subGroup("sub-1"));
             run(new OwnerRef(OwnerScope.CONVERSATION, GC_ID, null), subGroup("sub-1"));
         }
@@ -548,7 +555,40 @@ class TaskForceEngineDocumentSplitTest {
         void unreadableNestedGroup_failsClosed() throws Exception {
             var e = assertThrows(GroupDiscussionException.class, () -> run(new OwnerRef(OwnerScope.USER, "space-1", "alice"), subGroup("gone")));
             assertTrue(e.getMessage().contains("nested group could not be read"), e.getMessage());
+            nestedReads.clear();
             run(new OwnerRef(OwnerScope.CONVERSATION, GC_ID, null), subGroup("gone"));
+            assertEquals(List.of(), nestedReads, "nobody asks for the nested group of a file without the rule");
+        }
+
+        @Test
+        @DisplayName("nesting deeper than the cap refuses a library file, and a cycle does not")
+        void depthAndCycle() throws Exception {
+            for (int i = 1; i <= 12; i++) {
+                nested.put("g" + i, groupOf(subGroup("g" + (i + 1))));
+            }
+            assertThrows(GroupDiscussionException.class, () -> run(new OwnerRef(OwnerScope.USER, "space-1", "alice"), subGroup("g1")));
+
+            nested.put("g2", groupOf(subGroup("g1")));
+            run(new OwnerRef(OwnerScope.USER, "space-1", "alice"), subGroup("g1"));
+        }
+
+        @Test
+        @DisplayName("who the facilitator may escalate to, and who decides a tie, count as people of the discussion")
+        void peopleWhoMayBeAsked_count() throws Exception {
+            for (boolean tie : new boolean[]{false, true}) {
+                for (String person : List.of("boss", "alice")) {
+                    var engine = engine(source(DocumentSplitPlannerTest.chapters(2, 1, 10),
+                            (ref, conv) -> new OwnerRef(OwnerScope.USER, "space-1", "alice"), MemberPriceLookup.NONE));
+                    var config = tie ? PeopleFixtures.tieDecidedBy(group(enabled()), person) : PeopleFixtures.escalatingTo(group(enabled()), person);
+                    if ("alice".equals(person)) {
+                        plan(engine, discussion(pdf()), config);
+                    } else {
+                        var e = assertThrows(GroupDiscussionException.class, () -> plan(engine, discussion(pdf()), config));
+                        assertTrue(e.getMessage().contains("may ask is not its owner"), e.getMessage());
+                        assertFalse(e.getMessage().contains("boss"), e.getMessage());
+                    }
+                }
+            }
         }
 
         @Test
@@ -561,15 +601,15 @@ class TaskForceEngineDocumentSplitTest {
             gc.recordHumanMember("bob");
 
             var e = assertThrows(GroupDiscussionException.class, () -> plan(engine, gc, group(enabled())));
-            assertTrue(e.getMessage().contains("a HUMAN member is not its owner"), e.getMessage());
+            assertTrue(e.getMessage().contains("a person the discussion includes or may ask is not its owner"), e.getMessage());
             assertFalse(e.getMessage().contains("bob"), e.getMessage());
         }
 
         @Test
-        @DisplayName("without HUMAN members the owner is not even looked up")
-        void noHumans_noLookup() throws Exception {
+        @DisplayName("without people an owner that cannot be read does not matter")
+        void noPeople_ownerUnreadable_runs() throws Exception {
             var engine = engine(source(DocumentSplitPlannerTest.chapters(2, 1, 10), (ref, conv) -> {
-                throw new AssertionError("looked up");
+                throw new AttachmentStoreException("down");
             }, MemberPriceLookup.NONE));
             plan(engine, discussion(pdf()), group(enabled()));
         }

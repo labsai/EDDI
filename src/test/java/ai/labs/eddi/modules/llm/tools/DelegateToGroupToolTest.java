@@ -5,8 +5,6 @@
 package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
-import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
-import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDepthExceededException;
@@ -22,6 +20,7 @@ import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
+import ai.labs.eddi.engine.internal.groups.PeopleFixtures;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -528,7 +527,7 @@ class DelegateToGroupToolTest {
     }
 
     private static DiscussionPeople groupWith(String principalId) {
-        return DiscussionPeople.among(List.of(new GroupMember(principalId, "Pat", 1, null, MemberType.HUMAN)));
+        return DiscussionPeople.of(PeopleFixtures.groupOf(PeopleFixtures.human(principalId)), GROUP, null);
     }
 
     @Test
@@ -537,7 +536,7 @@ class DelegateToGroupToolTest {
         String result = delegateOwnedBy(new OwnerRef(OwnerScope.USER, "space-1", USER), groupWith("user-9"));
 
         assertTrue(launcher.attachments.isEmpty(), launcher.attachments.toString());
-        assertTrue(result.contains("report.pdf (the discussion includes a person who is not this file's owner)"), result);
+        assertTrue(result.contains("report.pdf (the discussion includes or may ask a person who is not this file's owner)"), result);
         assertFalse(result.contains("user-9"), result);
     }
 
@@ -558,7 +557,7 @@ class DelegateToGroupToolTest {
     void allowedLibraryAndConversationFiles() {
         delegateOwnedBy(new OwnerRef(OwnerScope.USER, "space-1", USER), groupWith(USER));
         assertEquals(1, launcher.attachments.size());
-        delegateOwnedBy(new OwnerRef(OwnerScope.TEAM, "team-1", USER), DiscussionPeople.among(List.of()));
+        delegateOwnedBy(new OwnerRef(OwnerScope.TEAM, "team-1", USER), DiscussionPeople.of(PeopleFixtures.groupOf(), GROUP, null));
         assertEquals(1, launcher.attachments.size());
         delegateOwnedBy(new OwnerRef(OwnerScope.CONVERSATION, SOURCE, USER), groupWith("user-9"));
         assertEquals(1, launcher.attachments.size());

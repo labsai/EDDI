@@ -203,8 +203,8 @@ public final class AttachmentShareBinding {
      * ({@code delegate_to_group}): resolves the named files of the calling
      * conversation against its listing and applies every rule of {@link #shareTo}
      * except the grant — the discussion does not exist yet, and its start grants
-     * what it receives. A library file is refused when the group has a HUMAN member
-     * who is not its owner ({@link DiscussionPeople}). The model only ever names
+     * what it receives. A library file is refused when the discussion includes or
+     * may ask a person who is not its owner ({@link DiscussionPeople}). The model only ever names
      * files; the references returned here are built by server code from the listing
      * (I1).
      *

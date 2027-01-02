@@ -112,7 +112,8 @@ public interface IRestDocumentLibrary {
     @APIResponse(responseCode = "400", description = "A missing field, an unknown or not offered scope, or a team.")
     @APIResponse(responseCode = "404", description = "No such conversation or file of the caller's, or no library.")
     @APIResponse(responseCode = "409", description = "The file is withheld in that conversation (WITHHELD), the library is full "
-            + "(LIBRARY_FULL), or a large document is still being read (STILL_READING: try again when that is done).")
+            + "(LIBRARY_FULL), a large document is not read completely yet (STILL_READING: try again when that is done), "
+            + "or its reading cannot start because processing of the user's data is restricted (PROCESSING_RESTRICTED).")
     @APIResponse(responseCode = "503", description = "The conversation, its files or whether the file is withheld could not be read; "
             + "nothing was moved. Try again.")
     Response addDocument(AddLibraryDocumentRequest request);

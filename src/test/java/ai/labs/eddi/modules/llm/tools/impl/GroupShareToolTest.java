@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
+import ai.labs.eddi.engine.internal.groups.PeopleFixtures;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
@@ -79,7 +81,8 @@ class GroupShareToolTest {
 
     private GroupShareTool tool(List<GroupMember> members, int maxShared) {
         var policy = new SharePolicy(5, 10, 3, 0, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
-        return new GroupShareTool(memory, new AttachmentShareService(store, null, null), store, policy, registry, GC_ID, members, maxShared);
+        return new GroupShareTool(memory, new AttachmentShareService(store, null, null), store, policy, registry, GC_ID, DiscussionPeople.of(PeopleFixtures.groupOf(members.toArray(GroupMember[]::new)), "group-1", null),
+                maxShared);
     }
 
     private static GroupMember human(String principalId) {

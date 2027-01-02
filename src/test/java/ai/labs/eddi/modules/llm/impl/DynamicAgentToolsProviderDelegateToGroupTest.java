@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.internal.groups.PeopleFixtures;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -79,6 +80,7 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
         public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
                                                    GroupDiscussionEventListener listener, List<Attachment> attachments,
                                                    String sourceConversationId) {
+            launched = attachments;
             return GroupConversation::new;
         }
 
@@ -87,6 +89,9 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
             return maxDepth;
         }
     };
+
+    /** The files the last discussion was started with. */
+    private List<Attachment> launched;
 
     @BeforeEach
     void setUp() {
@@ -266,6 +271,10 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
     private void storedGroup(String id, GroupMember... members) throws Exception {
         var config = new AgentGroupConfiguration();
         config.setMembers(List.of(members));
+        storedGroup(id, config);
+    }
+
+    private void storedGroup(String id, AgentGroupConfiguration config) throws Exception {
         var resourceId = mock(IResourceId.class);
         when(resourceId.getVersion()).thenReturn(1);
         when(groups.getCurrentResourceId(id)).thenReturn(resourceId);
@@ -285,9 +294,35 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
 
         String refused = tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
         assertTrue(refused.contains("a person who is not this file's owner"), refused);
+        assertEquals(List.of(), launched, "the discussion starts without the file");
 
         storedGroup("sub-1", new GroupMember("user-1", "Owner", 1, null, MemberType.HUMAN));
         String handed = tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
         assertTrue(!handed.contains("Not handed on"), handed);
+        assertEquals(List.of(REPORT), launched.stream().map(Attachment::getStorageRef).toList());
+    }
+
+    @Test
+    @DisplayName("who the target's facilitator may escalate to, and who decides a tie there, count as its people")
+    void peopleTheTargetMayAskCount() throws Exception {
+        store.owner(REPORT, new OwnerRef(OwnerScope.USER, "space-1", "user-1"));
+        governedBy(policy(List.of(GROUP)), "0");
+        for (boolean tie : new boolean[]{false, true}) {
+            for (String person : List.of("boss", "user-1")) {
+                // A turn of its own: what one turn may hand on is limited.
+                memory.startNextStep();
+                memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                        List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+                var config = tie
+                        ? PeopleFixtures.tieDecidedBy(PeopleFixtures.groupOf(), person)
+                        : PeopleFixtures.escalatingTo(PeopleFixtures.groupOf(), person);
+                storedGroup(GROUP, config);
+                var tool = (DelegateToGroupAndFilesTool) assemble(provider(true), WHITELIST, delegation()).get(0);
+                String answer = tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
+                boolean outsider = "boss".equals(person);
+                assertEquals(outsider ? 0 : 1, launched.size(), person + (tie ? " decides a tie" : " may be escalated to"));
+                assertEquals(outsider, answer.contains("a person who is not this file's owner"), answer);
+            }
+        }
     }
 }

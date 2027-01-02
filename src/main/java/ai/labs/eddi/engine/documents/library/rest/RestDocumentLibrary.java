@@ -491,6 +491,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             case WITHHELD -> error(Response.Status.CONFLICT, "WITHHELD", refusal.getMessage());
             case LIBRARY_FULL -> error(Response.Status.CONFLICT, "LIBRARY_FULL", refusal.getMessage());
             case STILL_READING -> error(Response.Status.CONFLICT, "STILL_READING", refusal.getMessage());
+            case PROCESSING_RESTRICTED -> error(Response.Status.CONFLICT, "PROCESSING_RESTRICTED", refusal.getMessage());
             case SCOPE_NOT_OFFERED -> error(Response.Status.BAD_REQUEST, "SCOPE_NOT_OFFERED", refusal.getMessage());
             case TURN_LIMIT, UNAVAILABLE, NOT_CONFIRMED -> unavailable(refusal.getMessage());
         };
