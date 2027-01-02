@@ -182,7 +182,8 @@ public class McpDocumentLibraryTools {
     @Tool(name = "add_library_document", description = "Save a file of one of your own conversations to your document library, or with "
             + "team (team:<path>) to that team's library. Nothing is copied: the file moves into the library and the conversation "
             + "keeps reading it. Only a file uploaded to that conversation, once. CONFLICT: the file belongs to a turn an input "
-            + "guardrail refused, an A2A peer reached the conversation, or the library is full. UNAVAILABLE: a turn of the conversation "
+            + "guardrail refused, an A2A peer reached the conversation, the library is full, a large PDF is still being read (the message says so; "
+            + "try again later), or its reading is not allowed (GDPR restriction; do not retry). UNAVAILABLE: a turn of the conversation "
             + "is still running, so try again when it has finished. A team add is your own confirmation, so add only what the person you act "
             + "for wants the team to have; it needs verified membership of the team, and an agent's own tool call cannot make it. "
             + "The title is the one given or the file name, never the document's own.")
@@ -242,9 +243,10 @@ public class McpDocumentLibraryTools {
     /**
      * A refusal of the library, with the status and message REST answers: the one
      * {@code NOT_FOUND} for anything not the caller's, {@code CONFLICT} for a
-     * withheld file or a full library, {@code UNAVAILABLE} for a store that could
-     * not be read. Its body is written for the caller and holds no internals. A
-     * team write refused because an agent's tool call made it keeps its own code:
+     * withheld file, a full library, a file still being read or one whose reading a
+     * restriction does not allow, {@code UNAVAILABLE} for a store that could not be
+     * read. Its body is written for the caller and holds no internals. A team write
+     * refused because an agent's tool call made it keeps its own code:
      * {@code FORBIDDEN} would read as a missing role.
      */
     private String refusal(WebApplicationException e) {

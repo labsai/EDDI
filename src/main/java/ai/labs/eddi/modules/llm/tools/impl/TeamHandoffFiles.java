@@ -11,12 +11,14 @@ import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.TeamAdd;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.AttachmentListings;
@@ -54,8 +56,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * approval), the same two checks when the approved call runs — the user's
  * current membership and the files the approval was pinned to
  * ({@link Authority}) —, the same store operation and audit record
- * ({@link DocumentLibraryService#saveToTeam}). The handoff then records the
- * document's owner-qualified name, nothing else. There is no handoff-owned
+ * ({@link DocumentLibraryService#saveToTeamOrFind}). The handoff then records
+ * the document's owner-qualified name, nothing else. There is no handoff-owned
  * storage, and no run "acting as the filer".
  * <p>
  * A target the turn may not add to is listed with the reason, which the tool
@@ -197,8 +199,12 @@ public final class TeamHandoffFiles {
      */
     public String refusalToMove(HandoffTarget target, TeamSpace team, Prepared prepared) {
         if (!LibraryTeamAddTool.confirmedByUser(conversationId(), userId())) {
-            return "files go with a handoff only into the receiving team's document library, with the user's own confirmation, which this "
-                    + "call does not carry. Hand off without the files, or ask the user.";
+            return ApprovedCallScope.attribution().isEmpty()
+                    ? "files go with a handoff only into the receiving team's document library, and this call was let through without asking "
+                            + "the user to confirm that add. Call handoff_to_team again so the user can confirm it. An approval the user may "
+                            + "just have given was for the call, not for the add."
+                    : "files go with a handoff only into the receiving team's document library, with the user's own confirmation, which this "
+                            + "call does not carry. Hand off without the files, or ask the user.";
         }
         if (!authority.contributorIsMember(team)) {
             return "the user's current membership of " + team.path() + " could not be established. It is read from their own sign-in when "
@@ -210,6 +216,41 @@ public final class TeamHandoffFiles {
                     + "the user can confirm them.";
         }
         return null;
+    }
+
+    /**
+     * Whether a file of {@code prepared} cannot go into a library before it is
+     * read. Starts no reading and never throws.
+     */
+    public boolean waitsForReading(Prepared prepared) {
+        return prepared.roots().stream().anyMatch(root -> library.waitsForReading(root.rootRef(), caller));
+    }
+
+    /**
+     * Why the files of {@code prepared} cannot go into a library yet, by name;
+     * empty when they can. Asks for the reading of each one nobody has asked for.
+     */
+    public Map<String, String> unread(Prepared prepared) {
+        return unread(prepared.roots());
+    }
+
+    private Map<String, String> unread(List<ConversationListing.Entry> roots) {
+        Map<String, String> unread = new LinkedHashMap<>();
+        for (ConversationListing.Entry root : roots) {
+            try {
+                library.requireRead(root.rootRef(), caller);
+            } catch (LibraryRefusal e) {
+                if (isUnread(e)) {
+                    unread.put(root.displayName(), e.getMessage());
+                }
+            }
+        }
+        return unread;
+    }
+
+    /** The two refusals that stop a whole handoff; any other is that file's own. */
+    private static boolean isUnread(LibraryRefusal refusal) {
+        return refusal.reason() == Reason.STILL_READING || refusal.reason() == Reason.PROCESSING_RESTRICTED;
     }
 
     /** The files a call names, resolved in this conversation. */
@@ -287,8 +328,13 @@ public final class TeamHandoffFiles {
         return new Attacher(team, prepared.roots(), approval);
     }
 
-    /** One file that went into the team library. */
-    public record Attached(String displayName, String name, String storageRef) {
+    /**
+     * One file of the team library that the handoff names.
+     *
+     * @param before
+     *            whether the user had added it earlier, so that this call did not
+     */
+    public record Attached(String displayName, String name, String storageRef, boolean before) {
     }
 
     /**
@@ -302,6 +348,7 @@ public final class TeamHandoffFiles {
         private final List<Attached> attached = new ArrayList<>();
         private final Map<String, String> refused = new LinkedHashMap<>();
         private List<HandoffDocument> documents;
+        private boolean aborted;
 
         private Attacher(TeamSpace team, List<ConversationListing.Entry> roots, MandatoryApprovalAttribution approval) {
             this.team = Objects.requireNonNull(team, "team");
@@ -314,10 +361,25 @@ public final class TeamHandoffFiles {
             return team.spaceId();
         }
 
+        /**
+         * {@inheritDoc}
+         *
+         * @throws IllegalStateException
+         *             when a file cannot be moved because it is not read yet: the
+         *             handoff is then not filed, so the same one can be filed later
+         */
         @Override
         public synchronized List<HandoffDocument> attach() {
             if (documents != null) {
                 return documents;
+            }
+            if (!aborted) {
+                // All of them before the first one moves.
+                refused.putAll(unread(roots));
+                aborted = !refused.isEmpty();
+            }
+            if (aborted) {
+                throw new IllegalStateException("a file of the handoff is not read yet");
             }
             List<HandoffDocument> out = new ArrayList<>();
             WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
@@ -326,15 +388,31 @@ public final class TeamHandoffFiles {
                     refused.put(root.displayName(), WITHHELD_UNKNOWN);
                     continue;
                 }
-                if (changes.get() >= maxChanges) {
+                // Added by an earlier call whose handoff was not filed: the file is where the
+                // user wanted it, so this handoff names it.
+                Optional<LibraryEntry> before = library.addedToTeamBy(caller, team, root.rootRef());
+                if (before.isEmpty() && changes.get() >= maxChanges) {
+                    // Another call may have added it just now; naming it changes nothing.
+                    before = library.addedToTeamBy(caller, team, root.rootRef());
+                }
+                if (before.isEmpty() && changes.get() >= maxChanges) {
                     refused.put(root.displayName(), "at most " + maxChanges + " library changes (saves, adds and removals) can be made per turn");
                     continue;
                 }
-                changes.increment();
-                LibraryEntry entry;
+                if (before.isEmpty()) {
+                    changes.increment();
+                }
+                TeamAdd add;
                 try {
-                    entry = library.saveToTeam(caller, team, root.rootRef(), withheld.refs(), null, root.displayName(), approval, Surface.TOOL);
+                    // Also for a file added before: an add that failed half way is finished by it,
+                    // and one removed since is not named.
+                    add = library.saveToTeamOrFind(caller, team, root.rootRef(), withheld.refs(), null, root.displayName(), approval, Surface.TOOL);
                 } catch (LibraryRefusal e) {
+                    if (isUnread(e)) {
+                        refused.put(root.displayName(), e.getMessage());
+                        aborted = true;
+                        throw new IllegalStateException("a file of the handoff is not read yet");
+                    }
                     refused.put(root.displayName(), e.reason() == Reason.UNAVAILABLE ? e.getMessage() + MAY_HAVE_MOVED : e.getMessage());
                     continue;
                 } catch (RuntimeException e) {
@@ -343,13 +421,18 @@ public final class TeamHandoffFiles {
                     refused.put(root.displayName(), "The file could not be added to the team library right now." + MAY_HAVE_MOVED);
                     continue;
                 }
+                if (before.isEmpty() && add.before()) {
+                    // Another call was first, so this one changed nothing.
+                    changes.giveBack();
+                }
                 // Only a document of this team's library is ever recorded on a handoff.
+                LibraryEntry entry = add.entry();
                 if (entry == null || entry.scope() != OwnerScope.TEAM || !team.ownerKey().equals(entry.ownerKey())) {
                     refused.put(root.displayName(), "it did not end up in the team library");
                     continue;
                 }
                 String name = DocumentLibraryService.nameOf(entry, team).format();
-                attached.add(new Attached(root.displayName(), name, entry.storageRef()));
+                attached.add(new Attached(root.displayName(), name, entry.storageRef(), add.before()));
                 out.add(new HandoffDocument(name, entry.title()));
             }
             documents = List.copyOf(out);
@@ -358,10 +441,10 @@ public final class TeamHandoffFiles {
 
         /** Whether {@link #attach()} ran — whether any file may have moved. */
         public synchronized boolean called() {
-            return documents != null;
+            return documents != null || aborted;
         }
 
-        /** The files that went into the team library. */
+        /** The files the handoff names, all in the team library. */
         public synchronized List<Attached> attached() {
             return List.copyOf(attached);
         }

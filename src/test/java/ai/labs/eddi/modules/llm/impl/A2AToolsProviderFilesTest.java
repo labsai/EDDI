@@ -16,7 +16,9 @@ import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovals;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.PeerBinding;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteDialect;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteEndpoint;
@@ -35,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -45,6 +48,8 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -53,6 +58,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -69,6 +75,7 @@ class A2AToolsProviderFilesTest {
 
     private static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
     private static final String PDF = "6560a1b2c3d4e5f6a7b8c9d0";
+    private static final String OTHER_PDF = "6560a1b2c3d4e5f6a7b8c9d1";
     private static final byte[] PDF_BYTES = "%PDF-1.7 body".getBytes(StandardCharsets.US_ASCII);
     private static final String TOOL = "partner_review";
     private static final String URL = "https://partner.example.com/a2a/agents/reviewer";
@@ -77,6 +84,7 @@ class A2AToolsProviderFilesTest {
     private ToolExecutor plainExecutor;
     private IConversationMemory memory;
     private EgressGate gate;
+    private InMemoryAttachmentStore store;
     private A2AAgentConfig peerConfig;
     private LlmConfiguration.Task task;
 
@@ -100,7 +108,7 @@ class A2AToolsProviderFilesTest {
         when(memory.getUserId()).thenReturn("user-1");
         when(memory.getAgentToolApprovalsConfig()).thenReturn(approvals(List.of("a2a:*"), List.of()));
 
-        var store = new InMemoryAttachmentStore().put(PDF, "report.pdf", "application/pdf", PDF_BYTES, CONV);
+        store = new InMemoryAttachmentStore().put(PDF, "report.pdf", "application/pdf", PDF_BYTES, CONV);
         gate = new EgressGate(store, null, null, true);
 
         task = new LlmConfiguration.Task();
@@ -135,9 +143,33 @@ class A2AToolsProviderFilesTest {
         return params != null && params.properties().containsKey(A2AFileArguments.ATTACHMENTS);
     }
 
-    private static <T> T approved(Supplier<T> work) {
+    /** The approved execution of {@code call}, as its pause pinned it. */
+    private <T> T approved(ToolExecutionRequest call, Supplier<T> work) {
+        return approved(call, pinOf(call), false, work);
+    }
+
+    private static <T> T approved(ToolExecutionRequest call, String pinned, boolean amended, Supplier<T> work) {
         return ApprovedCallScope.run(Protection.ofAgent("agent-1"), CONV,
-                new MandatoryApprovalAttribution("approver-1", null, MandatoryApprovalAttribution.ActingAs.APPROVER), work);
+                new MandatoryApprovalAttribution("approver-1", null, MandatoryApprovalAttribution.ActingAs.APPROVER),
+                new ApprovedCallScope.ApprovedCall(call.name(), call.id(), call.arguments(), pinned, amended), true, work);
+    }
+
+    private ResolvedRequest resolved(ToolExecutionRequest call) {
+        try {
+            return new A2AToolsProvider(manager, gate).contribute(ctx(null)).toolRequestResolvers().get(TOOL).resolve(call);
+        } catch (LifecycleException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private String pinOf(ToolExecutionRequest call) {
+        return resolved(call).fingerprint();
+    }
+
+    /** Another file under the same name, as a delete and an upload make it. */
+    private void swapReport() throws Exception {
+        store.delete(PDF, CONV);
+        store.put(OTHER_PDF, "report.pdf", "application/pdf", "%PDF-1.7 other".getBytes(StandardCharsets.US_ASCII), CONV);
     }
 
     @Nested
@@ -278,8 +310,8 @@ class A2AToolsProviderFilesTest {
         @Test
         @DisplayName("an approved call sends exactly what the gate cleared")
         void sendsClearedFiles() {
-            String reply = approved(() -> executor(new A2AToolsProvider(manager, gate))
-                    .execute(call("{\"message\":\"please review\",\"attachments\":[\"report.pdf\"]}"), CONV));
+            var request = call("{\"message\":\"please review\",\"attachments\":[\"report.pdf\"]}");
+            String reply = approved(request, () -> executor(new A2AToolsProvider(manager, gate)).execute(request, CONV));
 
             assertEquals("peer reply", reply);
             @SuppressWarnings("unchecked")
@@ -299,12 +331,110 @@ class A2AToolsProviderFilesTest {
             ToolExecutor executor = executor(new A2AToolsProvider(manager, gate));
 
             when(manager.executeWithFiles(any(), anyString(), anyList())).thenReturn(new A2AToolProviderManager.FileCallResult(text, true));
-            var sent = assertThrows(ToolExecutionService.RanIncompletely.class, () -> approved(() -> executor.execute(request, CONV)));
+            var sent = assertThrows(ToolExecutionService.RanIncompletely.class, () -> approved(request, () -> executor.execute(request, CONV)));
             assertEquals(text, sent.getMessage());
             verify(manager).countOutboundFiles(1);
 
             when(manager.executeWithFiles(any(), anyString(), anyList())).thenReturn(new A2AToolProviderManager.FileCallResult(text, false));
-            assertEquals(text, approved(() -> executor.execute(request, CONV)));
+            assertEquals(text, approved(request, () -> executor.execute(request, CONV)));
+        }
+
+        @Test
+        @DisplayName("another file under the approved name is not sent, though nothing about the call changed")
+        void swappedFileIsNotSent() throws Exception {
+            var request = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\"]}");
+            String pinned = pinOf(request);
+            swapReport();
+
+            assertNotEquals(pinned, pinOf(request), "the resume compares these two");
+            String reply = approved(request, pinned, false, () -> executor(new A2AToolsProvider(manager, gate)).execute(request, CONV));
+
+            assertEquals("Error: " + A2AToolsProvider.REFUSED_CHANGED + ".", reply);
+            verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
+        }
+
+        @Test
+        @DisplayName("a file that had the approved name only while the bytes were read is not sent")
+        void swappedOnlyWhileReadIsNotSent() throws Exception {
+            var request = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\"]}");
+            String pinned = pinOf(request);
+            swapReport();
+            var reading = afterReading(() -> {
+                store.delete(OTHER_PDF, CONV);
+                store.put(PDF, "report.pdf", "application/pdf", PDF_BYTES, CONV);
+            });
+
+            String reply = approved(request, pinned, false, () -> executor(new A2AToolsProvider(manager, reading)).execute(request, CONV));
+
+            assertEquals(pinned, pinOf(request), "the approved file has its name back when the names are looked up again");
+            assertEquals("Error: " + A2AToolsProvider.REFUSED_CHANGED + ".", reply);
+            verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
+        }
+
+        @Test
+        @DisplayName("a name that stood for no file when it was approved sends nothing, even if it stands for none again")
+        void unknownWhenApprovedIsNotSent() throws Exception {
+            var request = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\"]}");
+            store.delete(PDF, CONV);
+            String pinned = pinOf(request);
+            store.put(OTHER_PDF, "report.pdf", "application/pdf", PDF_BYTES, CONV);
+            var reading = afterReading(() -> store.delete(OTHER_PDF, CONV));
+
+            String reply = approved(request, pinned, false, () -> executor(new A2AToolsProvider(manager, reading)).execute(request, CONV));
+
+            assertEquals(pinned, pinOf(request));
+            assertEquals("Error: " + A2AToolsProvider.REFUSED_CHANGED + ".", reply);
+            verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
+        }
+
+        @Test
+        @DisplayName("the same file named twice is one file, and is sent")
+        void sameFileNamedTwiceIsSent() {
+            var request = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\",\"report.pdf\"]}");
+
+            assertEquals("peer reply", approved(request, () -> executor(new A2AToolsProvider(manager, gate)).execute(request, CONV)));
+
+            verify(manager).countOutboundFiles(1);
+        }
+
+        /** A gate whose store changes right after it handed out a file's bytes. */
+        private EgressGate afterReading(Executable change) throws Exception {
+            InMemoryAttachmentStore changing = spy(store);
+            doAnswer(load -> {
+                Object bytes = load.callRealMethod();
+                try {
+                    change.execute();
+                } catch (Throwable e) {
+                    throw new AssertionError(e);
+                }
+                return bytes;
+            }).when(changing).load(anyString(), anyString());
+            return new EgressGate(changing, null, null, true);
+        }
+
+        @Test
+        @DisplayName("an approval that names no fingerprint sends nothing")
+        void unpinnedApprovalSendsNothing() {
+            var request = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\"]}");
+
+            approved(request, null, false, () -> executor(new A2AToolsProvider(manager, gate)).execute(request, CONV));
+
+            verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
+        }
+
+        @Test
+        @DisplayName("the pin: a call without files keeps the one it had, the preview shows no reference, and the peer's envelope is kept")
+        void whatThePinHolds() throws Exception {
+            var plain = call("{\"message\":\"hi\"}");
+            var withFile = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\"]}");
+            assertEquals(RemoteToolRequestResolvers.forA2A(URL, false).resolve(plain).fingerprint(), pinOf(plain));
+
+            ResolvedRequest shown = resolved(withFile);
+            assertEquals(shown.fingerprint(), pinOf(withFile));
+            assertFalse(shown.toString().contains(PDF), shown.toString());
+            assertInstanceOf(RemoteToolRequestResolvers.Envelope.class,
+                    new A2AToolsProvider(manager, gate).contribute(ctx(null)).toolRequestResolvers().get(TOOL));
+            pinOf(call("{\"attachments\":\"report.pdf\"}"));
         }
 
         @Test
@@ -324,8 +454,8 @@ class A2AToolsProviderFilesTest {
         @Test
         @DisplayName("an unknown file refuses the whole call: the message is not delivered without it")
         void refusalSendsNothing() {
-            String reply = approved(() -> executor(new A2AToolsProvider(manager, gate))
-                    .execute(call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\",\"missing.pdf\"]}"), CONV));
+            var request = call("{\"message\":\"hi\",\"attachments\":[\"report.pdf\",\"missing.pdf\"]}");
+            String reply = approved(request, () -> executor(new A2AToolsProvider(manager, gate)).execute(request, CONV));
 
             assertTrue(reply.startsWith("Error: no files were sent"), reply);
             verify(manager, never()).executeWithFiles(any(), anyString(), anyList());
@@ -369,8 +499,8 @@ class A2AToolsProviderFilesTest {
         @Test
         @DisplayName("unreadable arguments on a file tool send nothing")
         void unreadableSendsNothing() {
-            String reply = approved(() -> executor(new A2AToolsProvider(manager, gate))
-                    .execute(call("{\"attachments\":[],\"attachments\":[\"report.pdf\"]}"), CONV));
+            var request = call("{\"attachments\":[],\"attachments\":[\"report.pdf\"]}");
+            String reply = approved(request, () -> executor(new A2AToolsProvider(manager, gate)).execute(request, CONV));
 
             assertTrue(reply.startsWith("Error:"), reply);
             verify(manager, never()).executeWithFiles(any(), anyString(), anyList());

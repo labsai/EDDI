@@ -17,6 +17,9 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
@@ -440,6 +443,30 @@ class TeamHandoffFilesProviderTest {
             assertTrue(rules.get(0).evaluate(ToolExecutionRequest.builder().id("z").name(TeamHandoffTool.TOOL_NAME)
                     .arguments("{\"team\":\"sales\",\"attachments\":[],\"attachments\":[\"handbook.pdf\"]}").build()).isPresent(),
                     "a repeated key is read the same by the rule and the executor: refused, so gated");
+        }
+
+        @Test
+        @DisplayName("nobody is asked to confirm a handoff of a file that is not read yet; asking starts no reading")
+        void notAskedForAnUnreadFile() {
+            DocumentProcessing processing = mock(DocumentProcessing.class);
+            when(processing.available()).thenReturn(true);
+            library.withProcessing(processing, 1000);
+            TeamHandoffToolsProvider provider = provider();
+            ToolAssemblyContext c = ctx(memory, filesTask(), null);
+            provider.contribute(c);
+            MandatoryApprovalRule rule = provider.mandatoryApprovals(c).get(0);
+            ToolExecutionRequest request = call("eng", "[\"handbook.pdf\"]");
+
+            for (Phase phase : List.of(Phase.NOT_STARTED, Phase.RUNNING, Phase.UNAVAILABLE)) {
+                when(processing.status(FILE)).thenReturn(new Status(phase, 0, null, List.of(), "waits."));
+                assertTrue(rule.evaluate(request).isEmpty(), phase.name());
+            }
+            verify(processing, never()).request(any(), any(), any());
+
+            when(processing.status(FILE)).thenReturn(new Status(Phase.READY, 1, 1, List.of(), "ready."));
+            assertTrue(rule.evaluate(request).isPresent(), "once it is read, the user is asked");
+            when(processing.available()).thenThrow(new IllegalStateException("down"));
+            assertTrue(rule.evaluate(request).isPresent(), "a file that cannot be checked holds nothing up");
         }
 
         @Test

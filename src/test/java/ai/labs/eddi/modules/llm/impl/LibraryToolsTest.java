@@ -9,6 +9,9 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
@@ -47,9 +50,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * WP-5a.2: the four library tools as a model uses them — save in one
@@ -344,5 +350,27 @@ class LibraryToolsTest {
                 + "Tell the user.", removed);
         assertTrue(store.libraryEntries().get(BOOK).removed());
         assertTrue(store.libraryEntries().containsKey(BOOK), "nothing deleted");
+    }
+
+    @Test
+    @DisplayName("saveToLibrary says that a large file is still being read, or that its reading is not allowed, and moves nothing")
+    void saveOfAnUnreadFile() throws Exception {
+        DocumentProcessing processing = mock(DocumentProcessing.class);
+        when(processing.available()).thenReturn(true);
+        library.withProcessing(processing, 10);
+        ConversationMemory memory = memory(CONV_1, "alice");
+        attach(memory, "application/pdf", "book.pdf", BOOK);
+
+        when(processing.status(BOOK)).thenReturn(new Status(Phase.RUNNING, 3, 10, List.of(), "running: 3 of 10 pages read."));
+        String reading = saveTool(memory, Set.of(Scope.GLOBAL), 3).saveToLibrary("book.pdf", null, null);
+        assertTrue(reading.contains("still being read") && reading.contains("Try again later"), reading);
+
+        when(processing.status(BOOK)).thenReturn(new Status(Phase.NOT_STARTED, 0, null, List.of(), "not started."));
+        when(processing.request(BOOK, CONV_1, "alice")).thenReturn(new Status(Phase.UNAVAILABLE, 0, null, List.of(), "restricted."));
+        when(processing.restricted("alice")).thenReturn(true);
+        String restricted = saveTool(memory, Set.of(Scope.GLOBAL), 3).saveToLibrary("book.pdf", null, null);
+        assertTrue(restricted.contains("Art. 18"), restricted);
+        assertFalse(restricted.contains("Try again later"), restricted);
+        verify(store, never()).promote(any(), any(), any(), any());
     }
 }

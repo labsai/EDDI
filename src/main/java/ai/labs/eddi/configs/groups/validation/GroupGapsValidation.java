@@ -173,12 +173,23 @@ public final class GroupGapsValidation {
      * parent cancels the pause.
      */
     public static Set<String> peopleWhoMayBeAsked(AgentGroupConfiguration config, GroupConversation discussion) {
+        return peopleWhoMayBeAsked(config, discussion.runsAsMembersTurn());
+    }
+
+    /**
+     * {@link #peopleWhoMayBeAsked(AgentGroupConfiguration, GroupConversation)} for
+     * a discussion that has not started.
+     *
+     * @param runsAsMembersTurn
+     *            whether it will run as a GROUP member's turn of another one
+     */
+    public static Set<String> peopleWhoMayBeAsked(AgentGroupConfiguration config, boolean runsAsMembersTurn) {
         var people = new LinkedHashSet<String>();
         if (config == null) {
             return people;
         }
         FacilitatorConfig facilitator = config.getFacilitator();
-        if (!discussion.runsAsMembersTurn()
+        if (!runsAsMembersTurn
                 && facilitator != null && facilitator.enabled() && facilitator.allowedMoves().contains(FacilitatorMove.ESCALATE_HUMAN)
                 && facilitator.escalateTo() != null && !facilitator.escalateTo().isBlank()) {
             people.add(facilitator.escalateTo());

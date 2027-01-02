@@ -9,19 +9,31 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.CallingDiscussion;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.internal.groups.PeopleFixtures;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.tools.DelegateToGroupAndFilesTool;
@@ -37,17 +49,24 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * WP-7.5: when {@code delegate_to_group} is assembled (I8), what its
@@ -64,6 +83,7 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
 
     private ConversationMemory memory;
     private InMemoryAttachmentStore store;
+    private final IAgentGroupStore groups = mock(IAgentGroupStore.class);
     private int maxDepth;
 
     private final GroupDiscussionLauncher launcher = new GroupDiscussionLauncher() {
@@ -71,6 +91,7 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
         public Callable<GroupConversation> prepare(String groupId, String question, String userId, int depth,
                                                    GroupDiscussionEventListener listener, List<Attachment> attachments,
                                                    String sourceConversationId) {
+            launched = attachments;
             return GroupConversation::new;
         }
 
@@ -79,6 +100,9 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
             return maxDepth;
         }
     };
+
+    /** The files the last discussion was started with. */
+    private List<Attachment> launched;
 
     @BeforeEach
     void setUp() {
@@ -92,7 +116,7 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
                 5);
         var provider = new DynamicAgentToolsProvider(mock(AgentSetupService.class), mock(CapabilityRegistryService.class),
                 mock(IConversationService.class), mock(IAgentFactory.class), mock(IAgentStore.class), mock(IDeploymentStore.class),
-                new LiveDiscussionRegistry(), mock(IAgentGroupStore.class), null, sharing);
+                new LiveDiscussionRegistry(), groups, null, sharing);
         return withLauncher ? provider.withGroupLauncher(launcher) : provider;
     }
 
@@ -253,5 +277,115 @@ class DynamicAgentToolsProviderDelegateToGroupTest {
         config.setDelegationTimeoutSeconds(30);
         assertEquals(30_000, DynamicAgentToolsProvider.groupWaitMillis(config, 120_000));
         assertEquals(2_000, DynamicAgentToolsProvider.groupWaitMillis(config, 4_000));
+    }
+
+    private void storedGroup(String id, GroupMember... members) throws Exception {
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of(members));
+        storedGroup(id, config);
+    }
+
+    private void storedGroup(String id, AgentGroupConfiguration config) throws Exception {
+        var resourceId = mock(IResourceId.class);
+        when(resourceId.getVersion()).thenReturn(1);
+        when(groups.getCurrentResourceId(id)).thenReturn(resourceId);
+        when(groups.read(id, 1)).thenReturn(config);
+    }
+
+    @Test
+    @DisplayName("the assembled tool reads the target group, nested ones included, and keeps a library file from its outsider")
+    void libraryFileChecksTheTargetsPeople() throws Exception {
+        storedGroup(GROUP, new GroupMember("sub-1", "Sub", 1, null, MemberType.GROUP));
+        storedGroup("sub-1", new GroupMember("user-9", "Pat", 1, null, MemberType.HUMAN));
+        store.owner(REPORT, new OwnerRef(OwnerScope.USER, "space-1", "user-1"));
+        governedBy(policy(List.of(GROUP)), "0");
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        var tool = (DelegateToGroupAndFilesTool) assemble(provider(true), WHITELIST, delegation()).get(0);
+
+        String refused = tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
+        assertTrue(refused.contains("a person who is not this file's owner"), refused);
+        assertEquals(List.of(), launched, "the discussion starts without the file");
+
+        storedGroup("sub-1", new GroupMember("user-1", "Owner", 1, null, MemberType.HUMAN));
+        String handed = tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
+        assertTrue(!handed.contains("Not handed on"), handed);
+        assertEquals(List.of(REPORT), launched.stream().map(Attachment::getStorageRef).toList());
+    }
+
+    @Test
+    @DisplayName("who the target's facilitator may escalate to, and who decides a tie there, count as its people")
+    void peopleTheTargetMayAskCount() throws Exception {
+        store.owner(REPORT, new OwnerRef(OwnerScope.USER, "space-1", "user-1"));
+        governedBy(policy(List.of(GROUP)), "0");
+        for (boolean tie : new boolean[]{false, true}) {
+            for (String person : List.of("boss", "user-1")) {
+                // A turn of its own: what one turn may hand on is limited.
+                memory.startNextStep();
+                memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                        List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+                var config = tie
+                        ? PeopleFixtures.tieDecidedBy(PeopleFixtures.groupOf(), person)
+                        : PeopleFixtures.escalatingTo(PeopleFixtures.groupOf(), person);
+                storedGroup(GROUP, config);
+                var tool = (DelegateToGroupAndFilesTool) assemble(provider(true), WHITELIST, delegation()).get(0);
+                String answer = tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
+                boolean outsider = "boss".equals(person);
+                assertEquals(outsider ? 0 : 1, launched.size(), person + (tie ? " decides a tie" : " may be escalated to"));
+                assertEquals(outsider, answer.contains("a person who is not this file's owner"), answer);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("who reads the group's answer where it goes back to counts as well, unless that discussion holds the file already")
+    void readersOfTheAnswerCount() throws Exception {
+        store.owner(REPORT, new OwnerRef(OwnerScope.USER, "space-1", "user-1"));
+        storedGroup(GROUP, PeopleFixtures.groupOf());
+        var environment = mock(TeamLibraryEnvironment.class);
+        Map<GroupFacts, Integer> handedFor = new LinkedHashMap<>();
+        handedFor.put(new GroupFacts("user-1", null, List.of("user-1"), false), 1);
+        handedFor.put(new GroupFacts("user-1", null, List.of("user-1", "ben"), false), 0);
+        handedFor.put(GroupFacts.unreadable(), 0);
+        for (var expected : handedFor.entrySet()) {
+            when(environment.callingDiscussion("gc-calling")).thenReturn(Optional.of(new CallingDiscussion(expected.getKey(), Set.of())));
+            handReport(environment);
+            assertEquals(expected.getValue(), launched.size(), expected.getKey().toString());
+        }
+        handReport(null);
+        assertEquals(0, launched.size(), "nobody to ask who reads it");
+
+        store.grantAccess(REPORT, "gc-calling");
+        when(environment.callingDiscussion("gc-calling")).thenReturn(
+                Optional.of(new CallingDiscussion(GroupFacts.unreadable(), Set.of(new AttachmentSelector(REPORT, "1-2", null, null)))));
+        handReport(environment);
+        assertEquals(0, launched.size(), "they have two of its pages");
+        when(environment.callingDiscussion("gc-calling"))
+                .thenReturn(Optional.of(new CallingDiscussion(GroupFacts.unreadable(), Set.of(AttachmentSelector.wholeFile(REPORT)))));
+        handReport(environment);
+        assertEquals(1, launched.size(), "its people have the file already");
+    }
+
+    @Test
+    @DisplayName("the calling discussion is not read when the conversation owns every file handed on")
+    void theCallingDiscussionIsNotReadForOwnFiles() throws Exception {
+        storedGroup(GROUP, PeopleFixtures.groupOf());
+        var environment = mock(TeamLibraryEnvironment.class);
+        handReport(environment);
+        assertEquals(1, launched.size());
+        verify(environment, never()).callingDiscussion(any());
+    }
+
+    /** One turn of a discussion's member that hands the report to the group. */
+    private void handReport(TeamLibraryEnvironment environment) {
+        memory.startNextStep();
+        governedBy(policy(List.of(GROUP)), "0");
+        memory.getCurrentStep().storeData(
+                new Data<>("context:" + ClientContextGuard.KEY_GROUP_CONVERSATION_ID, new Context(Context.ContextType.string, "gc-calling")));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, REPORT))));
+        launched = null;
+        var tool = (DelegateToGroupAndFilesTool) assemble(provider(true).withTeamEnvironment(environment), WHITELIST, delegation()).get(0);
+        tool.delegateToGroup(GROUP, "x", List.of("report.pdf"));
     }
 }

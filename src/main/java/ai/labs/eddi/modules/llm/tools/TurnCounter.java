@@ -95,6 +95,16 @@ public final class TurnCounter {
         return next;
     }
 
+    /** Takes back one {@link #increment} for something that did not happen. */
+    public void giveBack() {
+        IWritableConversationStep step = currentStep();
+        if (step == null) {
+            local.updateAndGet(count -> Math.max(0, count - 1));
+        } else {
+            step.storeData(new Data<>(key, Math.max(0, get() - 1)));
+        }
+    }
+
     private IWritableConversationStep currentStep() {
         return memory != null ? memory.getCurrentStep() : null;
     }

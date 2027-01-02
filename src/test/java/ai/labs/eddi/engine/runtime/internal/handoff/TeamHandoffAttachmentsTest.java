@@ -20,12 +20,18 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
@@ -55,6 +61,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -408,10 +415,10 @@ class TeamHandoffAttachmentsTest {
         // only entries owned by the receiving team.
         DocumentLibraryService personal = new DocumentLibraryService(store, new SimpleMeterRegistry()) {
             @Override
-            public LibraryEntry saveToTeam(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
-                                           String fileName, MandatoryApprovalAttribution approval, Surface surface) {
-                return new LibraryEntry(rootRef, "handbook", "handbook", OwnerScope.USER, "user-key", null, "alice", "handbook.pdf",
-                        "application/pdf", 1200, null, null, null, null, null);
+            public TeamAdd saveToTeamOrFind(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
+                                            String fileName, MandatoryApprovalAttribution approval, Surface surface) {
+                return new TeamAdd(new LibraryEntry(rootRef, "handbook", "handbook", OwnerScope.USER, "user-key", null, "alice", "handbook.pdf",
+                        "application/pdf", 1200, null, null, null, null, null), false);
             }
         };
         Caller caller = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
@@ -445,5 +452,256 @@ class TeamHandoffAttachmentsTest {
         String empty = run(tool, call("eng", "Plain too", "[]"));
         assertTrue(empty.startsWith("Handed off as \"Plain too\""), empty);
         assertFalse(empty.contains("file"), empty);
+    }
+
+    private static Status at(Phase phase) {
+        return new Status(phase, 3, 10, List.of(), phase.label() + ": 3 of 10 pages read.");
+    }
+
+    /** The handbook is a large PDF that only a background job can read. */
+    private DocumentProcessing largeHandbook() {
+        DocumentProcessing processing = mock(DocumentProcessing.class);
+        when(processing.available()).thenReturn(true);
+        library.withProcessing(processing, 1000);
+        return processing;
+    }
+
+    private void assertNothingFiled() throws Exception {
+        assertEquals(0, workspace(TARGET).getBacklog().size());
+        assertEquals(OwnerScope.CONVERSATION, ownerScope());
+    }
+
+    @Test
+    @DisplayName("a large file nobody has read: no handoff and no confirmation, its reading starts, and the same call goes once it is read")
+    void unreadFileHandsNothingOff() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        when(processing.status(FILE)).thenReturn(at(Phase.NOT_STARTED));
+        when(processing.request(FILE, CONV, "alice")).thenReturn(at(Phase.QUEUED));
+        ToolExecutionRequest request = call("eng", "Review the handbook", "[\"handbook.pdf\"]");
+
+        String refused = run(tool(files()), request);
+
+        assertTrue(refused.startsWith("Nothing was handed off. Not attached: 'handbook.pdf'"), refused);
+        assertTrue(refused.contains("still being read"), refused);
+        verify(processing).request(FILE, CONV, "alice");
+        assertNothingFiled();
+
+        when(processing.status(FILE)).thenReturn(at(Phase.READY));
+        String filed = approvedRun(tool(files()), request, byUser());
+        assertTrue(filed.startsWith("Handed off as \"Review the handbook\""), filed);
+        assertTrue(filed.contains("named in the handoff: 'handbook.pdf'"), filed);
+    }
+
+    @Test
+    @DisplayName("the file turns out unread after the confirmation: nothing is filed and no other file moves, so the repeat is no duplicate")
+    void unreadBetweenApprovalAndFiling() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE, FILE_2);
+        ToolExecutionRequest request = call("eng", "Review both", "[\"annex.pdf\",\"handbook.pdf\"]");
+        // Read when the call was checked, no more when its files are attached.
+        when(processing.status(FILE)).thenReturn(at(Phase.READY), at(Phase.RUNNING));
+
+        String refused = approvedRun(tool(files()), request, byUser());
+
+        assertTrue(refused.contains("nothing was handed off"), refused);
+        assertTrue(refused.contains("Not attached: 'handbook.pdf'"), refused);
+        assertNothingFiled();
+        assertEquals(OwnerScope.CONVERSATION, store.ownerOf(FILE_2, CONV).scope(), "the other file stays too");
+
+        when(processing.status(FILE)).thenReturn(at(Phase.READY));
+        String filed = approvedRun(tool(files()), request, byUser());
+        assertTrue(filed.startsWith("Handed off as \"Review both\""), filed);
+        assertEquals(1, workspace(TARGET).getBacklog().size());
+    }
+
+    @Test
+    @DisplayName("the add itself finds the file unread: nothing is filed")
+    void unreadAtTheAdd() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        when(processing.status(FILE)).thenReturn(at(Phase.READY), at(Phase.READY), at(Phase.RUNNING));
+
+        String refused = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), byUser());
+
+        assertTrue(refused.contains("nothing was handed off"), refused);
+        assertNothingFiled();
+    }
+
+    private List<String> documentsOfTheHandoff() throws Exception {
+        GroupWorkspace ws = workspace(TARGET);
+        assertEquals(1, ws.getBacklog().size());
+        return ws.getHandoffs().originOf(ws.getBacklog().getTasks().get(0).id()).documents().stream().map(d -> d.name()).toList();
+    }
+
+    @Test
+    @DisplayName("one of two files turns out unread after the other was added: nothing is filed, and the repeat names both files")
+    void repeatNamesTheFileAddedBefore() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE, FILE_2);
+        ToolExecutionRequest request = call("eng", "Review both", "[\"annex.pdf\",\"handbook.pdf\"]");
+        when(processing.status(FILE)).thenReturn(at(Phase.READY), at(Phase.READY), at(Phase.RUNNING));
+
+        String refused = approvedRun(tool(files()), request, byUser());
+
+        assertTrue(refused.contains("nothing was handed off"), refused);
+        assertTrue(refused.contains("added to the document library of team engineering all the same, and stay there: 'annex.pdf'"), refused);
+        assertEquals(0, workspace(TARGET).getBacklog().size());
+        assertEquals(OwnerScope.TEAM, store.ownerOf(FILE_2, CONV).scope());
+
+        when(processing.status(FILE)).thenReturn(at(Phase.READY));
+        String filed = approvedRun(tool(files()), request, byUser());
+
+        assertTrue(filed.startsWith("Handed off as \"Review both\""), filed);
+        assertTrue(filed.contains("since an earlier add, and named in the handoff: 'annex.pdf' as team:engineering/annex"), filed);
+        assertFalse(filed.contains("Not attached"), filed);
+        assertEquals(List.of("team:engineering/annex", "team:engineering/handbook"), documentsOfTheHandoff());
+        ArgumentCaptor<AuditEntry> captor = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(ledger, atLeastOnce()).submit(captor.capture());
+        assertEquals(2, captor.getAllValues().stream().filter(e -> "TEAM_LIBRARY_ADDED".equals(e.input().get("action"))).count(),
+                "each file was added once");
+    }
+
+    @Test
+    @DisplayName("a document somebody else added, or one removed since, is not named again")
+    void onlyTheUsersOwnLiveDocumentIsNamedAgain() throws Exception {
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE_2);
+        store.promote(FILE_2, CONV, new OwnerRef(OwnerScope.TEAM, ENG.ownerKey(), "bob"), new LibraryMeta("Annex", "annex", null, null));
+
+        String others = approvedRun(tool(files()), call("eng", "Review the annex", "[\"annex.pdf\"]"), byUser());
+
+        assertTrue(others.contains("Not attached: 'annex.pdf'"), others);
+        assertEquals(List.of(), documentsOfTheHandoff());
+        Caller alice = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
+        assertTrue(library.addedToTeamBy(alice, ENG, FILE_2).isEmpty());
+
+        library.saveToTeam(alice, ENG, FILE, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL);
+        assertTrue(library.addedToTeamBy(alice, ENG, FILE).isPresent());
+        assertTrue(store.softRemove(ENG.ownerKey(), FILE, Instant.EPOCH));
+        assertTrue(library.addedToTeamBy(alice, ENG, FILE).isEmpty());
+    }
+
+    /** What happens to the file between the look at the library and the add. */
+    interface Meanwhile {
+        void run(Caller caller) throws Exception;
+    }
+
+    private String handOffWhile(SimpleMeterRegistry meters, Meanwhile meanwhile) {
+        Caller caller = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
+        DocumentLibraryService racing = new DocumentLibraryService(store, meters) {
+            @Override
+            public TeamAdd saveToTeamOrFind(Caller by, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
+                                            String fileName, MandatoryApprovalAttribution approval, Surface surface)
+                    throws LibraryRefusal {
+                try {
+                    meanwhile.run(by);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+                return super.saveToTeamOrFind(by, team, rootRef, withheldRootRefs, title, fileName, approval, surface);
+            }
+        };
+        var files = new TeamHandoffFiles(memory, store, racing, caller, Map.of(TARGET, ENG), Map.of(), 5,
+                TurnCounter.onStep(memory, "documents:library:changes"), 10, authority());
+        return approvedRun(tool(files), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), byUser());
+    }
+
+    @Test
+    @DisplayName("of two calls at once both name the file: the one whose add came second finds the first one's, and counts no refusal")
+    void theSecondOfTwoCallsAtOnceNamesTheFileToo() throws Exception {
+        var meters = new SimpleMeterRegistry();
+        String filed = handOffWhile(meters,
+                caller -> library.saveToTeam(caller, ENG, FILE, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL));
+
+        assertTrue(filed.contains("since an earlier add, and named in the handoff: 'handbook.pdf' as team:engineering/handbook"), filed);
+        assertFalse(filed.contains("Not attached"), filed);
+        assertEquals(List.of("team:engineering/handbook"), documentsOfTheHandoff());
+        assertTrue(meters.find(DocumentLibraryService.METER_REFUSED).counters().isEmpty(), "nothing was refused");
+    }
+
+    private static final String CHANGES = "documents:library:changes";
+
+    @Test
+    @DisplayName("the second of two calls at once uses up no library change, a call that adds uses exactly one")
+    void onlyACallThatAddsUsesUpALibraryChange() throws Exception {
+        handOffWhile(new SimpleMeterRegistry(),
+                caller -> library.saveToTeam(caller, ENG, FILE, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL));
+        assertEquals(0, TurnCounter.onStep(memory, CHANGES).get(), "another call added it");
+
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE_2);
+        approvedRun(tool(files()), call("eng", "Review the annex", "[\"annex.pdf\"]"), byUser());
+        assertEquals(1, TurnCounter.onStep(memory, CHANGES).get());
+    }
+
+    @Test
+    @DisplayName("at the turn's limit a file another call adds at the same moment is named, one nobody added is not")
+    void atTheLimitAFileAddedJustNowIsNamed() throws Exception {
+        Caller alice = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
+        TurnCounter changes = TurnCounter.onStep(memory, CHANGES);
+        changes.increment();
+        for (boolean addedMeanwhile : new boolean[]{false, true}) {
+            DocumentLibraryService racing = new DocumentLibraryService(store, new SimpleMeterRegistry()) {
+                private boolean asked;
+
+                @Override
+                public Optional<LibraryEntry> addedToTeamBy(Caller by, TeamSpace team, String rootRef) {
+                    if (asked || !addedMeanwhile) {
+                        return super.addedToTeamBy(by, team, rootRef);
+                    }
+                    asked = true;
+                    try {
+                        library.saveToTeam(by, team, rootRef, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL);
+                    } catch (LibraryRefusal e) {
+                        throw new IllegalStateException(e);
+                    }
+                    return Optional.empty();
+                }
+            };
+            var files = new TeamHandoffFiles(memory, store, racing, alice, Map.of(TARGET, ENG), Map.of(), 5, changes, 1, authority());
+            String filed = approvedRun(tool(files), call("eng", "Review " + addedMeanwhile, "[\"handbook.pdf\"]"), byUser());
+            assertEquals(addedMeanwhile, filed.contains("'handbook.pdf' as team:engineering/handbook"), filed);
+            assertEquals(!addedMeanwhile, filed.contains("at most 1 library changes"), filed);
+            assertEquals(1, changes.get());
+        }
+    }
+
+    @Test
+    @DisplayName("a file added before and removed while the handoff is made is not named as attached")
+    void aFileRemovedInBetweenIsNotNamed() throws Exception {
+        Caller alice = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
+        library.saveToTeam(alice, ENG, FILE, Set.of(), null, "handbook.pdf", byUser(), Surface.TOOL);
+
+        String filed = handOffWhile(new SimpleMeterRegistry(), caller -> assertTrue(store.softRemove(ENG.ownerKey(), FILE, Instant.EPOCH)));
+
+        assertTrue(filed.contains("Not attached: 'handbook.pdf'"), filed);
+        assertEquals(List.of(), documentsOfTheHandoff());
+    }
+
+    @Test
+    @DisplayName("a file that cannot be checked is that file's own failure: the handoff is filed with the others and names it")
+    void uncheckableFileDoesNotStopTheOthers() throws Exception {
+        DocumentProcessing processing = largeHandbook();
+        when(processing.available()).thenThrow(new IllegalStateException("down"));
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV);
+        pinnedRoots = Set.of(FILE, FILE_2);
+
+        String filed = approvedRun(tool(files()), call("eng", "Review both", "[\"handbook.pdf\",\"annex.pdf\"]"), byUser());
+
+        assertTrue(filed.startsWith("Handed off as \"Review both\""), filed);
+        assertTrue(filed.contains("Not attached: 'handbook.pdf'"), filed);
+        assertEquals(List.of("team:engineering/annex"), documentsOfTheHandoff());
+        assertEquals(OwnerScope.CONVERSATION, ownerScope());
+    }
+
+    @Test
+    @DisplayName("approved as an ordinary call while the file was unread, read since: the answer asks for the call again and does not deny the approval")
+    void ordinaryApprovalIsNotTheConfirmation() throws Exception {
+        String refused = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), null);
+
+        assertTrue(refused.contains("Call handoff_to_team again so the user can confirm it"), refused);
+        assertFalse(refused.contains("does not carry"), refused);
+        assertNothingFiled();
     }
 }

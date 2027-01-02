@@ -788,6 +788,18 @@ public interface IAttachmentStore {
     Optional<LibraryEntry> getLibraryEntry(String ownerKey, String storageRef);
 
     /**
+     * The document of a library with this name, looked up by index, however large
+     * the library is: one {@link #listByOwner} would list for the same arguments,
+     * so never a soft-removed one. Empty when there is none.
+     *
+     * @param agentScopeOrNull
+     *            as for {@link #listByOwner}
+     * @param slug
+     *            the name as stored ({@link LibraryEntry#slug}), compared exactly
+     */
+    Optional<LibraryEntry> libraryEntryBySlug(String ownerKey, String agentScopeOrNull, String slug);
+
+    /**
      * The team library document {@code storageRef}, whichever team holds it now,
      * soft-removed or not. Not authorized: for the system's own bookkeeping only.
      */

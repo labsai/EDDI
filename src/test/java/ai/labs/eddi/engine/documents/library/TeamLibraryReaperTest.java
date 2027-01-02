@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -347,5 +348,33 @@ class TeamLibraryReaperTest {
         verify(spaces, never()).lookup(eq(ENG.spaceId()));
         assertEquals(Optional.empty(), Optional.ofNullable(register.checked.get(ENG.ownerKey())));
         assertEquals(1, documents.size());
+    }
+
+    @Test
+    @DisplayName("the final purge of a removed team document is audited, one that failed is not, and a personal one never")
+    void purgeIsAudited() {
+        document("gone", ENG, START, true);
+        document("stuck", ENG, START, true);
+        undeletable.add("stuck");
+        documents.add(new LibraryEntry("personal", "Title", "personal", OwnerScope.USER, "space-alice", null, "alice", "a.pdf", "application/pdf", 1,
+                1, START, START, START, null));
+        when(store.removedBefore(any(), anyInt(), anyInt())).thenAnswer(i -> page(LibraryEntry::removed, i.getArgument(1), i.getArgument(2)));
+
+        assertEquals(2, reapOn(31).purged());
+
+        verify(audit).deleted(ENG.spaceId(), "gone", DeletionReason.REMOVED);
+        verify(audit, times(1)).deleted(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a purge whose team cannot be looked up is recorded without the team, and the pass goes on")
+    void purgeOfAnUnknownTeam() {
+        TeamSpace unnoted = TeamSpace.parse("team:unnoted").orElseThrow();
+        document("gone", unnoted, START, true);
+        when(store.removedBefore(any(), anyInt(), anyInt())).thenAnswer(i -> page(LibraryEntry::removed, i.getArgument(1), i.getArgument(2)));
+
+        assertEquals(1, reapOn(31).purged());
+
+        verify(audit).deleted(null, "gone", DeletionReason.REMOVED);
     }
 }

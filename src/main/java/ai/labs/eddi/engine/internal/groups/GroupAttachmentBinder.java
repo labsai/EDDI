@@ -19,9 +19,11 @@ import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -463,16 +465,29 @@ public class GroupAttachmentBinder {
      * a member, or one it was started with. Read under the discussion's monitor.
      */
     public static boolean isDiscussionFile(GroupConversation gc, AttachmentSelector selector) {
-        if (selector == null) {
-            return false;
-        }
+        return selector != null && discussionFiles(gc).contains(selector);
+    }
+
+    /**
+     * The files of the discussion, each as the part it holds: those a member shared
+     * and those it was started with. Read under the discussion's monitor.
+     */
+    public static Set<AttachmentSelector> discussionFiles(GroupConversation gc) {
+        Set<AttachmentSelector> files = new LinkedHashSet<>();
         synchronized (gc) {
-            return gc.getAttachmentSelectors() != null && gc.getAttachmentSelectors().contains(selector)
-                    || gc.getMemberShares() != null && gc.getMemberShares().stream().anyMatch(s -> selector.equals(s.selector()))
-                    // A document written before the stored selectors lists its files only here.
-                    || gc.getAttachments() != null && gc.getAttachments().stream()
-                            .anyMatch(a -> a != null && a.getStorageRef() != null && selector.equals(AttachmentSelector.fromAttachment(a)));
+            if (gc.getAttachmentSelectors() != null) {
+                files.addAll(gc.getAttachmentSelectors());
+            }
+            if (gc.getMemberShares() != null) {
+                gc.getMemberShares().forEach(share -> files.add(share.selector()));
+            }
+            // A document written before the stored selectors lists its files only here.
+            if (gc.getAttachments() != null) {
+                gc.getAttachments().forEach(attachment -> files.add(AttachmentSelector.fromAttachment(attachment)));
+            }
         }
+        files.remove(null);
+        return files;
     }
 
     /**

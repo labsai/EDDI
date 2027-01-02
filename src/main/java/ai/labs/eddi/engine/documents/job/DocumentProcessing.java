@@ -162,6 +162,21 @@ public class DocumentProcessing {
         this.windowPages = windowPages;
     }
 
+    /** Whether this server reads documents in the background at all. */
+    public boolean available() {
+        return jobs.get() != null && store.get() != null;
+    }
+
+    /**
+     * Whether no reading starts for this user while their data may not be processed
+     * (GDPR Art. 18). Unlike the other causes of {@link Phase#UNAVAILABLE}, asking
+     * again does not help.
+     */
+    public boolean restricted(String userId) {
+        DocumentJobService service = jobs.get();
+        return service != null && service.processingRestricted(userId);
+    }
+
     /**
      * The configuration the stages' outputs depend on: the window size, which
      * decides how the file is cut into parts. Never an agent's split — every agent

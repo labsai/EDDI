@@ -1539,6 +1539,8 @@
       "saveNotFound": "Diese Datei lässt sich nicht speichern. Vielleicht liegt sie schon in einer Bibliothek oder Sie sind nicht im gewählten Team.",
       "full": "Die Bibliothek ist voll. Entfernen Sie Dokumente, die Sie nicht mehr brauchen. Ihr Platz wird frei, sobald sie endgültig gelöscht sind.",
       "scopeNotOffered": "Diese Art zu speichern ist hier ausgeschaltet. Wählen Sie eine andere Sichtbarkeit.",
+      "stillReading": "Dieses Dokument wird noch gelesen. Bei großen Dokumenten dauert das eine Weile: Versuchen Sie es erneut, wenn es fertig ist.",
+      "processingRestricted": "Dieses große Dokument wurde noch nicht gelesen, und es kann nicht gelesen werden, solange die Verarbeitung Ihrer Daten eingeschränkt ist. Es bleibt in diesem Chat.",
       "withheld": "Diese Datei wurde von einer Sicherheitsprüfung zurückgehalten und kann nicht gespeichert werden.",
       "agentConversation": "Dateien einer Unterhaltung, die ein anderer Agent begonnen hat, können nicht gespeichert werden.",
       "sameTeam": "Das Dokument ist schon in diesem Team.",

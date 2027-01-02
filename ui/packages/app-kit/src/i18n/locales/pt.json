@@ -1548,6 +1548,8 @@
       "saveNotFound": "Este arquivo não pode ser salvo. Ele pode já estar em uma biblioteca, ou você não está na equipe escolhida.",
       "full": "A biblioteca está cheia. Remova documentos de que não precisa mais. O espaço é liberado quando forem excluídos definitivamente.",
       "scopeNotOffered": "Esta forma de salvar está desativada aqui. Escolha outra visibilidade.",
+      "stillReading": "Este documento ainda está sendo lido. Documentos grandes demoram um pouco: tente novamente quando a leitura terminar.",
+      "processingRestricted": "Este documento grande ainda não foi lido e não pode ser lido enquanto o tratamento dos seus dados estiver restrito. Ele permanece neste chat.",
       "withheld": "Este arquivo foi retido por uma verificação de segurança e não pode ser salvo.",
       "agentConversation": "Arquivos de uma conversa iniciada por outro agente não podem ser salvos.",
       "sameTeam": "O documento já está nessa equipe.",

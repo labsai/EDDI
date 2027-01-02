@@ -3207,6 +3207,17 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         }
     }
 
+    @Override
+    public Optional<LibraryEntry> libraryEntryBySlug(String ownerKey, String agentScopeOrNull, String slug) {
+        if (ownerKey == null || slug == null) {
+            return Optional.empty();
+        }
+        String where = " AND owner_key = ? AND library_slug = ? AND removed_at IS NULL"
+                + (agentScopeOrNull != null ? " AND (agent_scope = ? OR agent_scope IS NULL)" : "");
+        Object[] params = agentScopeOrNull != null ? new Object[]{ownerKey, slug, agentScopeOrNull} : new Object[]{ownerKey, slug};
+        return entriesWhere(where, "storage_ref", 1, 0, params).stream().findFirst();
+    }
+
     // ------------------------------------------------------- quota reservations
 
     @Override

@@ -147,7 +147,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
     private record AddFile(String rootRef, String displayName, long sizeBytes) {
     }
 
-    record TeamAddOffer(TeamLibraryTurn teams, IConversationMemory memory) {
+    record TeamAddOffer(TeamLibraryTurn teams, IConversationMemory memory, Caller caller) {
     }
 
     /**
@@ -338,7 +338,8 @@ class LibraryToolsProvider implements ToolSourceProvider {
     /**
      * Every call of {@code addToTeamLibrary}, when this instance offered it, needs
      * the conversation user's own confirmation — whatever the agent's
-     * {@code exempt} patterns say (WP-0.2).
+     * {@code exempt} patterns say (WP-0.2). Only a file that is still to be read
+     * asks for none: the tool refuses it whoever confirms.
      */
     @Override
     public List<MandatoryApprovalRule> mandatoryApprovals(ToolAssemblyContext ctx) {
@@ -353,8 +354,25 @@ class LibraryToolsProvider implements ToolSourceProvider {
         if (request == null || !LibraryTeamAddTool.TOOL_NAME.equals(request.name())) {
             return Optional.empty();
         }
+        if (waitsForReading(offer, request)) {
+            // The tool refuses it, so there is no add to confirm yet. If the reading ends
+            // in between, it refuses the unconfirmed add too, and the next call asks.
+            return Optional.empty();
+        }
         return Optional.of(new MandatoryApproval(LibraryTeamAddTool.REASON_TEAM_LIBRARY_ADD, ApproverRule.CONVERSATION_USER,
                 teamAddSummary(offer, request)));
+    }
+
+    /** Whether the call names a file that cannot be added before it is read. */
+    private boolean waitsForReading(TeamAddOffer offer, ToolExecutionRequest request) {
+        try {
+            JsonNode args = JSON.readTree(request.arguments() == null ? "" : request.arguments());
+            JsonNode file = args == null ? null : args.get("file");
+            return file != null && file.isTextual()
+                    && addFileOf(offer, request, file.asText()).filter(f -> library.waitsForReading(f.rootRef(), offer.caller())).isPresent();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**
@@ -496,7 +514,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
                                 return teamEnvironment.isCurrentMember(memory, team);
                             }
                         }));
-                teamAddOffer = new TeamAddOffer(adding, memory);
+                teamAddOffer = new TeamAddOffer(adding, memory, caller);
             }
         }
     }

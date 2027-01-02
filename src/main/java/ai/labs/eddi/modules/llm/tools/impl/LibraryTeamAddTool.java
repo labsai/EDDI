@@ -126,21 +126,8 @@ public class LibraryTeamAddTool {
             return library.refuse(Reason.NOT_ADMITTED, "Not added: this agent cannot add to the library of '" + LibraryTools.echo(team)
                     + "' here. Teams it can add to: " + addableText() + ".").getMessage();
         }
-        if (!confirmedByUser(caller.conversationId(), caller.user().userId())) {
-            return library.refuse(Reason.NOT_CONFIRMED, "Not added: adding to a team library needs the user's own confirmation, which "
-                    + "this call does not carry. The user can add the file in the Manager.").getMessage();
-        }
-        if (!authority.contributorIsMember(target.get().space())) {
-            return library.refuse(Reason.NOT_ADMITTED, "Not added: the user's current membership of " + target.get().space().path()
-                    + " could not be established. It is read from their own sign-in when they confirm, so an approval by somebody else, "
-                    + "or one without their sign-in, cannot add. The user can add the file in the Manager.").getMessage();
-        }
-        if (changes.get() >= maxChangesPerTurn) {
-            return library.refuse(Reason.TURN_LIMIT, "Not added: at most " + maxChangesPerTurn
-                    + " library changes (saves, adds and removals) can be made per turn.").getMessage();
-        }
-        changes.increment();
-
+        // Before the confirmation: without a file that can be added there is nothing to
+        // confirm, and the mandatory rule asks for nothing then.
         WithheldFiles withheldFiles = AttachmentContextExtractor.withheldFiles(memory, store);
         if (withheldFiles.unresolved()) {
             // The root of a refused view is unknown, so no file is known to be clear of
@@ -155,6 +142,31 @@ public class LibraryTeamAddTool {
             return lookup.refusal();
         }
         ConversationListing.Entry root = lookup.root();
+        try {
+            library.requireRead(root.rootRef(), caller);
+        } catch (LibraryRefusal e) {
+            return "Not added: " + e.getMessage();
+        }
+        if (!confirmedByUser(caller.conversationId(), caller.user().userId())) {
+            return library.refuse(Reason.NOT_CONFIRMED, ApprovedCallScope.attribution().isEmpty()
+                    ? "Not added: adding to a team library needs the user's own confirmation, and this call was let through without "
+                            + "asking for it. Call addToTeamLibrary again so the user can confirm it. An approval the user may just have given was for the call, "
+                            + "not for the add."
+                    : "Not added: adding to a team library needs the user's own confirmation, which this call does not carry. The user can "
+                            + "add the file in the Manager.")
+                    .getMessage();
+        }
+        if (!authority.contributorIsMember(target.get().space())) {
+            return library.refuse(Reason.NOT_ADMITTED, "Not added: the user's current membership of " + target.get().space().path()
+                    + " could not be established. It is read from their own sign-in when they confirm, so an approval by somebody else, "
+                    + "or one without their sign-in, cannot add. The user can add the file in the Manager.").getMessage();
+        }
+        if (changes.get() >= maxChangesPerTurn) {
+            return library.refuse(Reason.TURN_LIMIT, "Not added: at most " + maxChangesPerTurn
+                    + " library changes (saves, adds and removals) can be made per turn.").getMessage();
+        }
+        changes.increment();
+
         if (!authority.isApprovedFile(target.get().space(), root.rootRef())) {
             return library.refuse(Reason.NOT_CONFIRMED, "Not added: '" + LibraryTools.echo(file) + "' is not, or could not be shown to "
                     + "be, the file the approval named. Call addToTeamLibrary again so the user can confirm the file.").getMessage();

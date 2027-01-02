@@ -1539,6 +1539,8 @@
       "saveNotFound": "This file cannot be saved. It may already be in a library, or you are not in the chosen team.",
       "full": "The library is full. Remove documents you no longer need. Their space becomes free once they are deleted for good.",
       "scopeNotOffered": "This kind of saving is turned off here. Choose a different answer to who can see it.",
+      "stillReading": "This document is still being read. Large documents take a while: try again when it is done.",
+      "processingRestricted": "This large document has not been read yet, and it cannot be read while processing of your data is restricted. It stays in this chat.",
       "withheld": "This file was held back by a safety check and cannot be saved.",
       "agentConversation": "Files of a conversation that another agent started cannot be saved.",
       "sameTeam": "The document is in that team already.",

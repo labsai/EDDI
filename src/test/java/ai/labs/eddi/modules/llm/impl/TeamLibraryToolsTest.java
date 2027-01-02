@@ -16,6 +16,9 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
@@ -309,6 +312,42 @@ class TeamLibraryToolsTest {
             assertTrue(rules.get(0)
                     .evaluate(ToolExecutionRequest.builder().id("y").name(LibraryTeamAddTool.TOOL_NAME).arguments("not json").build())
                     .isPresent());
+        }
+
+        @Test
+        @DisplayName("a large file that is not read yet: the user is not asked, nothing is added, its reading starts; once read, both work")
+        void unreadFile() throws Exception {
+            DocumentProcessing processing = mock(DocumentProcessing.class);
+            when(processing.available()).thenReturn(true);
+            when(processing.status(FILE)).thenReturn(new Status(Phase.NOT_STARTED, 0, null, List.of(), "not started."));
+            when(processing.request(FILE, CONV, "alice")).thenReturn(new Status(Phase.QUEUED, 0, null, List.of(), "queued."));
+            library.withProcessing(processing, 1000);
+            LibraryToolsProvider provider = provider();
+            ToolAssemblyContext ctx = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
+            ToolContribution contribution = provider.contribute(ctx);
+            ToolExecutionRequest add = addCall("handbook.pdf", TEAM);
+
+            assertTrue(provider.mandatoryApprovals(ctx).get(0).evaluate(add).isEmpty());
+            verify(processing, never()).request(any(), any(), any());
+            String refused = run(contribution, add);
+            assertTrue(refused.startsWith("Not added: This large document is still being read"), refused);
+            verify(processing).request(FILE, CONV, "alice");
+
+            // The agent's own pattern still pauses it, as an ordinary approval.
+            var own = new ToolApprovalsConfig();
+            own.setRequireApproval(List.of(LibraryTeamAddTool.TOOL_NAME));
+            var gated = new ToolApprovalGate().classify(List.of(add), contribution.toolSources(), Map.of(), own, ClearedToolCalls.none(),
+                    provider.mandatoryApprovals(ctx));
+            assertEquals(1, gated.gated().size());
+            assertNull(gated.mandatoryOf(gated.gated().get(0)));
+
+            when(processing.status(FILE)).thenReturn(new Status(Phase.READY, 1, 1, List.of(), "ready."));
+            String afterThatPause = approvedRun(contribution, add, null, true);
+            assertTrue(afterThatPause.contains("Call addToTeamLibrary again so the user can confirm it"), afterThatPause);
+            assertFalse(afterThatPause.contains("does not carry"), afterThatPause);
+            assertTrue(provider.mandatoryApprovals(ctx).get(0).evaluate(add).isPresent());
+            String added = approvedRun(contribution, add, new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true);
+            assertTrue(added.startsWith("Added 'handbook.pdf'"), added);
         }
 
         @Test

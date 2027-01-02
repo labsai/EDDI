@@ -599,7 +599,7 @@ Body and query redaction are by **value shape**, not field name — a body is ca
 
 | Unpinnable when | Why `execute()` can diverge from `resolve()` |
 | --- | --- |
-| The tool is not `http` (builtin/mcp/a2a) | There is no HTTP request on this side of the boundary to pin. |
+| The tool is not `http` (builtin/mcp/a2a) | There is no HTTP request on this side of the boundary to pin. An A2A call that carries files is still held to the exact files it named ([Sending files to a peer](a2a-protocol.md#sending-files-to-a-peer)). |
 | `preRequest.propertyInstructions` is set | Those write to conversation memory, so resolving them ahead of execution would apply them twice. |
 | `fireAndForget` **and** `preRequest.batchRequests` | The batch expands at execution time into N requests, none of them the single one that was previewed. |
 | `postResponse.retryApiCallInstruction` with `maxRetries >= 1` | `buildRequest` sits inside the retry loop, and each attempt re-renders templates against a memory that the previous attempt wrote to (`{…Error}`, `{…HttpCode}`, `{responseObjectName}`). Attempt 2 is a request nobody previewed. |

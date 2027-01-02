@@ -657,6 +657,14 @@ public class DocumentJobService {
         }
     }
 
+    /**
+     * Whether a request for this user is refused because processing of their data
+     * is restricted (GDPR Art. 18); {@code false} when that cannot be read.
+     */
+    public boolean processingRestricted(String userId) {
+        return restriction(userId).allowance() == Allowance.RESTRICTED;
+    }
+
     private Lookup restriction(String userId) {
         if (userId == null || gdpr == null) {
             return Lookup.of(Allowance.ALLOWED);

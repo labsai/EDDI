@@ -7,17 +7,34 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.AttachmentConfig;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.CallingDiscussion;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
+import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.setup.AgentSetupService;
@@ -36,14 +53,19 @@ import ai.labs.eddi.modules.llm.tools.impl.TextSummarizerTool;
 import ai.labs.eddi.modules.llm.tools.impl.WeatherTool;
 import ai.labs.eddi.modules.llm.tools.impl.WebScraperTool;
 import ai.labs.eddi.modules.llm.tools.impl.WebSearchTool;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.agent.tool.ToolSpecifications;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -284,5 +306,58 @@ class AgentOrchestratorLocalToolAssemblyTest {
                 .map(ToolSpecification::name).toList();
 
         assertTrue(names.contains("discover_tools"), "LAZY must still advertise the meta-tool: " + names);
+    }
+
+    /**
+     * {@code shareWithGroup} is given the team environment by
+     * {@code buildToolSetup}. Without that line nobody can tell who reads the
+     * calling discussion, and every library file would be refused there.
+     */
+    @Test
+    void shareWithGroupAsksWhoReadsTheCallingDiscussion() throws Exception {
+        String report = "6560a1b2c3d4e5f6a7b8c911";
+        String member = "6560a1b2c3d4e5f6a7b8c901";
+        var store = new InMemoryAttachmentStore().put(report, "report.pdf", "application/pdf", 1_000, member)
+                .owner(report, new OwnerRef(OwnerScope.USER, "space-1", "user-1"));
+        var group = new AgentGroupConfiguration();
+        group.setMembers(List.of(new GroupMember("agent-1", "A", 1, null)));
+        group.setAttachmentConfig(new AttachmentConfig(true, null));
+        var groups = mock(IAgentGroupStore.class);
+        var groupVersion = mock(IResourceStore.IResourceId.class);
+        when(groupVersion.getVersion()).thenReturn(1);
+        when(groups.getCurrentResourceId("group-1")).thenReturn(groupVersion);
+        when(groups.read("group-1", 1)).thenReturn(group);
+        var discussion = new GroupConversation();
+        discussion.setId("gc-1");
+        discussion.setGroupId("group-1");
+        discussion.setMemberConversationIds(new HashMap<>(Map.of("agent-1", member)));
+        discussion.setOriginGroupConversationId("gc-calling");
+        var environment = mock(TeamLibraryEnvironment.class);
+        when(environment.callingDiscussion("gc-calling"))
+                .thenReturn(Optional.of(new CallingDiscussion(new GroupFacts("user-1", null, List.of("user-1"), false), Set.of())));
+
+        var orchestrator = orchestrator();
+        orchestrator.attachmentStore = store;
+        orchestrator.attachmentShareService = new AttachmentShareService(store, null, null);
+        orchestrator.agentGroupStore = groups;
+        orchestrator.liveDiscussionRegistry = new LiveDiscussionRegistry();
+        orchestrator.liveDiscussionRegistry.register(discussion);
+        orchestrator.teamLibraryEnvironment = environment;
+        var memory = new ConversationMemory(member, "agent-1", 1, "user-1");
+        memory.getCurrentStep().storeData(
+                new Data<>("context:groupConversationId", new Context(Context.ContextType.string, "gc-1")));
+        var task = task(false, null);
+        var documents = new DocumentsConfig();
+        var sharing = new DocumentsConfig.Sharing();
+        sharing.setDelegation(true);
+        documents.setSharing(sharing);
+        task.setDocuments(documents);
+
+        String reply = orchestrator.buildToolSetup(task, memory).toolExecutors().get("shareWithGroup")
+                .execute(ToolExecutionRequest.builder().id("c1").name("shareWithGroup").arguments("{\"attachments\":[\"report.pdf\"]}").build(),
+                        member);
+
+        assertTrue(reply.startsWith("Shared with the group: report.pdf"), reply);
+        verify(environment).callingDiscussion("gc-calling");
     }
 }

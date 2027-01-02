@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.documents.library;
 
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
@@ -24,6 +28,7 @@ import ai.labs.eddi.engine.security.spaces.SpaceTenants;
 import ai.labs.eddi.engine.security.spaces.Subjects;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -37,6 +42,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,6 +55,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -485,5 +493,157 @@ class DocumentLibraryServiceTest {
             verify(store, never()).deleteByOwner(any());
             assertTrue(store.restore(alice.ownerKey(), REPORT));
         }
+    }
+
+    @Nested
+    @DisplayName("a large document whose reading has not finished")
+    class StillReading {
+
+        private final DocumentProcessing processing = mock(DocumentProcessing.class);
+        private final TeamSpace team = TeamSpace.parse("team:sales").orElseThrow();
+
+        @BeforeEach
+        void large() {
+            when(processing.available()).thenReturn(true);
+            service.withProcessing(processing, 1000);
+        }
+
+        private Status at(Phase phase) {
+            return new Status(phase, 3, 10, List.of(), phase.label() + ": 3 of 10 pages read.");
+        }
+
+        private LibraryRefusal refusedSave() {
+            return assertThrows(LibraryRefusal.class, () -> service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf"));
+        }
+
+        @Test
+        @DisplayName("is not moved into a personal or a team library, and the answer says why")
+        void refusedWhileReading() throws Exception {
+            for (Phase phase : List.of(Phase.QUEUED, Phase.RUNNING)) {
+                when(processing.status(REPORT)).thenReturn(at(phase));
+
+                LibraryRefusal personal = refusedSave();
+                LibraryRefusal shared = assertThrows(LibraryRefusal.class,
+                        () -> service.saveToTeam(caller(AGENT, CONV), team, REPORT, Set.of(), null, "annual-report.pdf", null, Surface.REST));
+
+                for (LibraryRefusal refusal : List.of(personal, shared)) {
+                    assertEquals(Reason.STILL_READING, refusal.reason());
+                    assertTrue(refusal.getMessage().contains("still being read"), refusal.getMessage());
+                    assertTrue(refusal.getMessage().contains("3 of 10 pages read"), refusal.getMessage());
+                }
+            }
+            verify(processing, never()).request(any(), any(), any());
+            verify(store, never()).promote(anyString(), anyString(), any(), any());
+            assertEquals(4, refused(Reason.STILL_READING));
+        }
+
+        @Test
+        @DisplayName("nobody asked for its reading yet: the save asks for it, and waits")
+        void startsTheReading() {
+            when(processing.status(REPORT)).thenReturn(at(Phase.NOT_STARTED));
+            when(processing.request(REPORT, CONV, "alice")).thenReturn(at(Phase.QUEUED));
+            assertEquals(Reason.STILL_READING, refusedSave().reason());
+
+            when(processing.request(REPORT, CONV, "alice")).thenReturn(at(Phase.UNAVAILABLE));
+            LibraryRefusal refusal = refusedSave();
+            assertEquals(Reason.STILL_READING, refusal.reason());
+            assertTrue(refusal.getMessage().contains("has not been read yet"), refusal.getMessage());
+        }
+
+        @Test
+        @DisplayName("a user whose data may not be processed is told that, not to try again")
+        void restrictedUser() throws Exception {
+            when(processing.status(REPORT)).thenReturn(at(Phase.NOT_STARTED));
+            when(processing.request(REPORT, CONV, "alice")).thenReturn(at(Phase.UNAVAILABLE));
+            when(processing.restricted("alice")).thenReturn(true);
+
+            LibraryRefusal refusal = refusedSave();
+
+            assertEquals(Reason.PROCESSING_RESTRICTED, refusal.reason());
+            assertTrue(refusal.getMessage().contains("Art. 18"), refusal.getMessage());
+            assertFalse(refusal.getMessage().contains("Try again later"), refusal.getMessage());
+            verify(store, never()).promote(anyString(), anyString(), any(), any());
+        }
+
+        @Test
+        @DisplayName("whether a file waits is told without starting its reading, and the save itself reports a file that cannot be checked")
+        void waitsForReading() throws Exception {
+            for (Phase phase : Phase.values()) {
+                when(processing.status(REPORT)).thenReturn(at(phase));
+                assertEquals(!phase.terminal(), service.waitsForReading(REPORT, caller(AGENT, CONV)), phase.name());
+            }
+            verify(processing, never()).request(any(), any(), any());
+            doThrow(new AttachmentStoreException("down")).when(store).getMetadata(REPORT, CONV);
+            assertFalse(service.waitsForReading(REPORT, caller(AGENT, CONV)));
+        }
+
+        @Test
+        @DisplayName("once the reading ended, whatever came of it, the document is saved")
+        void savedOnceEnded() throws Exception {
+            for (Phase phase : List.of(Phase.READY, Phase.PARTIAL, Phase.FAILED, Phase.CANCELLED)) {
+                setUp();
+                service.withProcessing(processing, 1000);
+                when(processing.status(REPORT)).thenReturn(at(phase));
+                assertEquals("annual-report", service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf").slug());
+            }
+        }
+
+        @Test
+        @DisplayName("a file read without a job, and a server without jobs, save as before; a saved file keeps its own refusal")
+        void nothingToWaitFor() throws Exception {
+            when(processing.status(any())).thenReturn(at(Phase.RUNNING));
+            service.withProcessing(processing, 1200);
+            service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf");
+            service.withProcessing(processing, 1000);
+            assertEquals(Reason.NOT_OWNED, refusedSave().reason());
+
+            setUp();
+            when(processing.available()).thenReturn(false);
+            service.withProcessing(processing, 1000);
+            service.save(caller(AGENT, CONV), REPORT, Set.of(), null, null, "annual-report.pdf");
+        }
+
+        @Test
+        @DisplayName("a file that cannot be checked is not moved")
+        void uncheckable() throws Exception {
+            doThrow(new AttachmentStoreException("down")).when(store).getMetadata(REPORT, CONV);
+            assertEquals(Reason.UNAVAILABLE, refusedSave().reason());
+            verify(store, never()).promote(anyString(), anyString(), any(), any());
+        }
+    }
+
+    @Test
+    @DisplayName("a document is found by its name however many were opened since; a title says when the search was cut")
+    void namesBeyondTheScan() throws Exception {
+        TeamSpace team = TeamSpace.parse("team:sales").orElseThrow();
+        String teamRef = "fffffffffffffffffffffffe";
+        store.put(teamRef, "plan.pdf", "application/pdf", 10, CONV);
+        service.save(caller(AGENT, CONV), REPORT, Set.of(), null, "Annual report", "annual-report.pdf");
+        service.saveToTeam(caller(AGENT, CONV), team, teamRef, Set.of(), "Sales plan", "plan.pdf", null, Surface.REST);
+        // The scan reads the most recently opened: others fill it.
+        List<LibraryEntry> others = IntStream.range(0, DocumentLibraryService.PAGE).mapToObj(i -> i).map(i -> other(i)).toList();
+        doReturn(others).when(store).listByOwner(anyString(), any(), anyBoolean(), anyInt(), anyInt());
+
+        Caller caller = caller(AGENT, CONV);
+        assertEquals(REPORT, service.resolve(caller, "mine/annual-report").storageRef());
+        assertEquals(REPORT, service.resolve(caller, "Annual-Report").storageRef());
+        assertEquals(teamRef, service.resolveTeam(caller, team, "team:sales/sales-plan").storageRef());
+        assertEquals(teamRef, service.resolveTeam(caller, team, "sales-plan").storageRef());
+
+        for (Executable byTitle : List.<Executable>of(() -> service.resolve(caller, "Annual report"),
+                () -> service.resolveTeam(caller, team, "Sales plan"))) {
+            LibraryRefusal refusal = assertThrows(LibraryRefusal.class, byTitle);
+            assertEquals(Reason.NOT_FOUND, refusal.reason());
+            assertTrue(refusal.getMessage().contains("2000 most recently opened"), refusal.getMessage());
+        }
+        assertEquals(Reason.NOT_FOUND, assertThrows(LibraryRefusal.class,
+                () -> service.resolve(caller(OTHER_AGENT, CONV), "mine/annual-report")).reason(), "saved for the other agent only");
+    }
+
+    private LibraryEntry other(int i) {
+        Instant now = Instant.now();
+        return new LibraryEntry("other-" + i, "Other " + i, "other-" + i, OwnerScope.USER, alice.ownerKey(), null, "alice", "o.pdf",
+                "application/pdf",
+                1, 1, now, now, null, null);
     }
 }

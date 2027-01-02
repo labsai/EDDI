@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.documents.library;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper.Budget;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper.Counts;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
@@ -144,6 +145,21 @@ public class TeamLibraryReaper {
                 orphaned.failed++;
             }
         }
+    }
+
+    /**
+     * Records that a removed team document was deleted for good. The document is
+     * gone by then, so nothing here may fail the pass: a library that cannot be
+     * looked up is recorded without its team.
+     */
+    void purged(LibraryEntry deleted) {
+        String spaceId = null;
+        try {
+            spaceId = settings.register().record(deleted.ownerKey()).map(TeamLibraryRecord::spaceId).orElse(null);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The team of a purged library document could not be read: %s", e.getClass().getSimpleName());
+        }
+        audit.deleted(spaceId, deleted.storageRef(), DeletionReason.REMOVED);
     }
 
     private void orphans(IAttachmentStore store, TeamLibraryRecord library, Instant now, Duration grace, Budget budget, Counts counts) {

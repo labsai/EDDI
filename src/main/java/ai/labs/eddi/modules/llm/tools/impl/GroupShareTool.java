@@ -4,21 +4,19 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
-import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
-import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
-import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.Resolution;
 import ai.labs.eddi.engine.attachments.ShareParties;
 import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.attachments.ShareReason;
 import ai.labs.eddi.engine.attachments.ShareResult;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople.Verdict;
 import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
-import ai.labs.eddi.engine.internal.groups.GroupHumanTasks;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.AttachmentListings;
@@ -27,6 +25,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.modules.llm.tools.AnswerReaders;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -36,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -52,12 +52,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@link AttachmentShareService#share} ({@link ShareReason#GROUP_SHARE}) under
  * the member agent's own sharing limits.
  * <p>
- * <strong>People.</strong> A file is refused when the discussion has a HUMAN
- * member who is not the file's owner: for a conversation or personal-library
- * file, a HUMAN whose principal id is not the owner's user id; a team-library
- * file is refused whenever there is a HUMAN member, until team membership can
- * be verified; and a file whose owner cannot be determined is refused too (fail
- * closed). Checked before anything is granted.
+ * <strong>People.</strong> A file is refused when the discussion includes or
+ * may ask a person who is not the file's owner: for a conversation or
+ * personal-library file, one whose principal id is not the owner's user id; a
+ * team-library file is refused whenever there is a person, until team
+ * membership can be verified; and a file whose owner cannot be determined is
+ * refused too (fail closed). Checked before anything is granted, by the rule in
+ * {@link DiscussionPeople}.
  * <p>
  * <strong>Cap.</strong> At most {@code maxShared} files per discussion, counted
  * on the group conversation, checked and recorded under its monitor. A file
@@ -78,9 +79,9 @@ public class GroupShareTool {
     static final String WITHHELD_UNKNOWN = "Which files of this conversation are withheld could not be determined just now, "
             + "so nothing was shared. Try again.";
     static final String NO_NAMES = "Name at least one file of this conversation, as listAttachments shows it.";
-    static final String REFUSED_OUTSIDER = "the discussion includes a person who is not this file's owner";
-    static final String REFUSED_TEAM = "this is a team file, and the team membership of the people in this discussion cannot be verified";
-    static final String REFUSED_UNKNOWN_OWNER = "the owner of this file cannot be determined, and the discussion includes a person";
+    static final String REFUSED_OUTSIDER = Verdict.NOT_THE_OWNER.text();
+    static final String REFUSED_TEAM = Verdict.TEAM_FILE.text();
+    static final String REFUSED_UNKNOWN_OWNER = Verdict.OWNER_UNKNOWN.text();
     static final String REFUSED_ALREADY = "already shared with this discussion";
     static final String REFUSED_VIEW = "a view extracted from a file cannot be shared with the group; share the file itself";
 
@@ -90,8 +91,9 @@ public class GroupShareTool {
     private final SharePolicy policy;
     private final LiveDiscussionRegistry registry;
     private final String groupConversationId;
-    private final List<GroupMember> members;
+    private final DiscussionPeople people;
     private final int maxShared;
+    private Supplier<AnswerReaders> answerReaders = () -> null;
 
     /**
      * @param memory
@@ -107,21 +109,30 @@ public class GroupShareTool {
      * @param groupConversationId
      *            the discussion of this member turn (membership checked by the
      *            provider, and again at call time)
-     * @param members
-     *            the group's members, for the HUMAN rule
+     * @param people
+     *            whom the group's discussions reach, for the rule about people
      * @param maxShared
      *            the effective {@code attachmentConfig.maxSharedPerDiscussion}
      */
     public GroupShareTool(IConversationMemory memory, AttachmentShareService service, IAttachmentStore store, SharePolicy policy,
-            LiveDiscussionRegistry registry, String groupConversationId, List<GroupMember> members, int maxShared) {
+            LiveDiscussionRegistry registry, String groupConversationId, DiscussionPeople people, int maxShared) {
         this.memory = Objects.requireNonNull(memory, "memory");
         this.service = Objects.requireNonNull(service, "service");
         this.store = store;
         this.policy = Objects.requireNonNull(policy, "policy");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.groupConversationId = groupConversationId;
-        this.members = members != null ? List.copyOf(members) : List.of();
+        this.people = Objects.requireNonNull(people, "people");
         this.maxShared = maxShared;
+    }
+
+    /**
+     * Who reads this discussion's answer in the one it was started from, asked once
+     * per call; {@code null} from it means it was started from none.
+     */
+    public GroupShareTool withAnswerReaders(Supplier<AnswerReaders> answerReaders) {
+        this.answerReaders = answerReaders;
+        return this;
     }
 
     @Tool("Share files of this conversation with the whole group discussion, so every member can read them. "
@@ -152,11 +163,13 @@ public class GroupShareTool {
         Resolution resolution = service.resolveNames(listing, names);
         List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
 
+        // Once for the call; it reads the calling discussion only for a library file.
+        AnswerReaders readers = answerReaders.get();
         List<ConversationListing.Entry> allowed = new ArrayList<>();
         for (ConversationListing.Entry entry : resolution.resolved()) {
             // A view (an extracted image or text stored as its own blob) is not a
             // discussion file a member can be sent; a part of a root is.
-            String refusal = isView(entry) ? REFUSED_VIEW : humanRefusal(entry.rootRef(), source, gc);
+            String refusal = isView(entry) ? REFUSED_VIEW : humanRefusal(entry, source, gc, readers);
             if (refusal != null) {
                 refused.add(new ShareResult.Refused(entry.displayName(), refusal));
             } else if (GroupAttachmentBinder.isDiscussionFile(gc, entry.selector())) {
@@ -216,49 +229,12 @@ public class GroupShareTool {
 
     /**
      * Why a file may not go to this discussion's people, or {@code null}. Without
-     * HUMAN members there is nobody it could reach outside its owner.
+     * people there is nobody it could reach outside its owner. A library file must
+     * also be for those who read the discussion's answer elsewhere.
      */
-    String humanRefusal(String rootRef, String source) {
-        return humanRefusal(rootRef, source, null);
-    }
-
-    /**
-     * As above, also covering the HUMAN members the running discussion has
-     * recorded, in case the saved group lost one since the leg began.
-     */
-    String humanRefusal(String rootRef, String source, GroupConversation gc) {
-        List<String> humanIds = new ArrayList<>(members.stream().filter(GroupHumanTasks::isHuman).map(GroupMember::agentId).toList());
-        List<String> recorded = gc != null ? gc.getHumanMemberIds() : null;
-        if (recorded != null) {
-            for (String id : recorded) {
-                if (!humanIds.contains(id)) {
-                    humanIds.add(id);
-                }
-            }
-        }
-        if (humanIds.isEmpty()) {
-            return null;
-        }
-        OwnerRef owner;
-        try {
-            owner = store != null ? store.ownerOf(rootRef, source) : null;
-        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
-            LOGGER.debugf("The owner of a file of conversation '%s' could not be read: %s", sanitize(source), e.getClass().getSimpleName());
-            owner = null;
-        }
-        if (owner == null || owner.scope() == null) {
-            return REFUSED_UNKNOWN_OWNER;
-        }
-        if (owner.scope() == OwnerScope.TEAM) {
-            return REFUSED_TEAM;
-        }
-        String ownerUserId = owner.ownerUserId();
-        for (String humanId : humanIds) {
-            if (ownerUserId == null || humanId == null || !humanId.equals(ownerUserId)) {
-                return REFUSED_OUTSIDER;
-            }
-        }
-        return null;
+    private String humanRefusal(ConversationListing.Entry entry, String source, GroupConversation gc, AnswerReaders readers) {
+        String refusal = people.with(gc).mayReceive(() -> store != null ? store.ownerOf(entry.rootRef(), source) : null).verdict().text();
+        return refusal != null || readers == null || store == null ? refusal : readers.refusal(store, entry, source);
     }
 
     private static String reply(ShareResult outcome) {

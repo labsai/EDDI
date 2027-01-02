@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.internal.groups.CreatedAgentRecruitGuard;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
@@ -39,6 +40,7 @@ import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.integrations.email.EmailConsults;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
+import ai.labs.eddi.modules.llm.tools.AnswerReaders;
 import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentAndFilesTool;
@@ -890,7 +892,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                 memory.getConversationId(), dynamicConfig, groupDepth,
                 resolveContextString(memory, "context:" + ClientContextGuard.KEY_GROUP_ID), useCheck, delegations, shareBinding,
                 groupWaitMillis(dynamicConfig, toolTimeoutMs))
-                .markPeerOrigin(() -> reachedByA2aPeer(memory, memory.getConversationId()));
+                .markPeerOrigin(() -> reachedByA2aPeer(memory, memory.getConversationId())).withPeople(this::peopleOf)
+                .withAnswerReaders(() -> AnswerReaders.of(teamEnvironment, DiscussionAudience.idOf(memory)));
         if (shareBinding != null && hasStoredFile(memory)) {
             tools.add(new DelegateToGroupAndFilesTool(tool));
         } else {
@@ -898,6 +901,12 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         }
         LOGGER.debugf("[DYNAMIC] DelegateToGroupTool enabled for agent='%s' at group depth %d", sanitize(memory.getAgentId()),
                 groupDepth);
+    }
+
+    /** The people of a group and its nested groups, as configured now. */
+    private DiscussionPeople peopleOf(String groupId) {
+        var groups = DiscussionPeople.lookup(agentGroupStore);
+        return DiscussionPeople.of(groups.read(groupId), groupId, groups);
     }
 
     /**

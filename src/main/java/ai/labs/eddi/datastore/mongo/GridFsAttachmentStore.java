@@ -3326,6 +3326,19 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         return views;
     }
 
+    @Override
+    public Optional<LibraryEntry> libraryEntryBySlug(String ownerKey, String agentScopeOrNull, String slug) {
+        if (ownerKey == null || slug == null) {
+            return Optional.empty();
+        }
+        List<Bson> filters = new ArrayList<>(List.of(libraryRoots(ownerKey), Filters.eq("metadata." + META_LIBRARY_SLUG, slug),
+                Filters.eq("metadata." + META_REMOVED_AT, null)));
+        if (agentScopeOrNull != null) {
+            filters.add(Filters.in("metadata." + META_AGENT_SCOPE, agentScopeOrNull, null));
+        }
+        return Optional.ofNullable(primaryReadBucket.find(Filters.and(filters)).first()).map(GridFsAttachmentStore::entry);
+    }
+
     // ------------------------------------------------------- quota reservations
 
     @Override

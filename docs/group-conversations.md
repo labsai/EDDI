@@ -1036,7 +1036,7 @@ A member can hand a file of its **own** conversation to the discussion with the 
 
 **Refusals**, each answered per file in the tool's reply:
 
-- **People outside the file's owner.** When the group has a `HUMAN` member, a file is shared only if every `HUMAN` member is its owner: for a conversation or personal-library file, the member's principal id must equal the user who uploaded or saved it. A team-library file is refused whenever the group has a `HUMAN` member, until team membership can be verified, and so is a file whose owner is not known. Nothing is granted for a refused file.
+- **People outside the file's owner.** When the discussion includes or may ask a person, a file is shared only if every one of them is its owner: for a conversation or personal-library file, the person's principal id must equal the user who uploaded or saved it. A team-library file is refused whenever there is a person, until team membership can be verified, and so is a file whose owner is not known. These people are the `HUMAN` members of the group and of nested groups, whoever the facilitator may escalate to (`facilitator.escalateTo`, with `ESCALATE_HUMAN` allowed), whoever decides a tie of a `HUMAN_DECIDES` vote, and the people already recorded in the discussion, also when they are no longer configured as members; when a nested group cannot be read, nothing is shared. A discussion that another one started (`delegate_to_group`, or a nested group) gives its answer back there, so for a **library** file the people who read that discussion, and those it was itself started from, count too, the people of their nested groups included, unless that discussion holds the file already: the whole file, or all the pages that are shared, in one part or in several. A chapter named only by its label (`report.pdf#u3`) counts as held only when that discussion holds the whole file. If those people cannot be read, library files are refused. The refusal then says that the answer goes back to the calling discussion, and names nobody. Files the member's conversation itself owns are not checked against them. The people are those at the time the file is handed over: a file already in the discussion is not taken back when somebody joins, or may be asked, later. Nothing is granted for a refused file. The same people are checked for a library file given to [`delegate_to_group`](#delegating-to-a-group-delegate_to_group) and for a library document in a `documentSplit`.
 - **Not found** — a name that is not a file of the member's own conversation; the same text whether the file exists elsewhere or nowhere.
 - **The cap** — once members have shared `maxSharedPerDiscussion` files with the discussion, every further one.
 - **Already shared** — a file (or the same pages of one) the discussion already has.
@@ -1596,7 +1596,9 @@ it starts.
 
 **HUMAN members.** A document in a personal library is refused when the group has a HUMAN member who is not
 its owner; a document in a team library is refused when the group has any HUMAN member, until team
-membership can be verified. A document the discussion itself owns (uploaded to it) has no such rule.
+membership can be verified. HUMAN members of nested groups count, and so do people already recorded in the
+discussion, the person the facilitator may escalate to and the one who decides a tie; a library document is also refused when a nested group cannot be read. A document the discussion
+itself owns (uploaded to it) has no such rule.
 
 **Template safety.** The chapter title comes from the PDF and the file name from the uploader: both are
 values, never part of the template's source, so a title such as `{#eval …}` reaches the member as that text.
@@ -2891,7 +2893,15 @@ is on and the conversation holds a stored file, the tool takes a third argument,
 conversation: names are resolved against the conversation's own listing, and the
 rules of a delegation share apply — withheld files are not offered,
 `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` and the
-part resolution hold. `sharing.maxDepth` holds across the group hop: the
+part resolution hold. A **library** file is handed on only as `documentSplit` allows it: not when
+the group, or a group nested in it, has a HUMAN member or may ask a person (an escalation, a tie)
+who is not the file's owner, never a team library's file to a group with such a person, and not when a group cannot be read.
+The answer goes back to the calling discussion, so the people who read that one, and the discussions it was itself started from,
+count as well, those of their nested groups included, unless the calling discussion holds the file already, or at least the pages
+handed on. The refusal then says so and names nobody. The people are those at the time of handing over; somebody
+who joins later is not checked. The tool's
+answer names the file and the reason, so the agent can tell the user or go on without it. A file the
+conversation itself owns has no such rule. `sharing.maxDepth` holds across the group hop: the
 discussion's members (and the members of its sub-groups) are given the hops the files
 have already travelled and the ceiling they arrived with, so a member that may share
 files onward applies the stricter of that and its own `maxDepth`. The discussion receives the files as stored references taken

@@ -4,8 +4,13 @@
  */
 package ai.labs.eddi.engine.documents.library;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
@@ -112,6 +117,7 @@ public class DocumentLibraryService {
     /** Most candidates an ambiguous name lists. */
     static final int MAX_CANDIDATES = 10;
 
+    private static final String PDF = "application/pdf";
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Co}\\p{Cn}]");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
     private static final Pattern EXTENSION = Pattern.compile("\\.[A-Za-z0-9]{1,5}$");
@@ -171,6 +177,16 @@ public class DocumentLibraryService {
          * use the team (D§12.3).
          */
         NOT_ADMITTED,
+        /**
+         * The background reading of a large file has not finished. Once the file is in
+         * a library no job reads it any more, so what is unread would stay unread.
+         */
+        STILL_READING,
+        /**
+         * A large file that nobody has read, of a user whose data may not be processed
+         * (GDPR Art. 18): its reading cannot start, so waiting does not help.
+         */
+        PROCESSING_RESTRICTED,
         /** The store failed or refused the input. */
         UNAVAILABLE;
 
@@ -282,6 +298,104 @@ public class DocumentLibraryService {
     /** Tests: the conversation store {@link #save} asks for the A2A peer mark. */
     public void useConversationStore(IConversationMemoryStore store) {
         this.directConversationStore = store;
+    }
+
+    /** CDI: asked whether a large file has been read before it is saved. */
+    @Inject
+    Instance<DocumentProcessing> processingInstance;
+    /** CDI: the size up to which a file is read without a job. */
+    @Inject
+    Instance<DocumentSettings> settingsInstance;
+    /** Tests: the former, or {@code null} for none. */
+    private DocumentProcessing directProcessing;
+    /** Tests: the latter. */
+    private long directReadDirectlyUpTo;
+
+    /** Tests: files above {@code readDirectlyUpTo} bytes wait for their reading. */
+    public DocumentLibraryService withProcessing(DocumentProcessing processing, long readDirectlyUpTo) {
+        this.directProcessing = processing;
+        this.directReadDirectlyUpTo = readDirectlyUpTo;
+        return this;
+    }
+
+    /**
+     * Whether {@link #save} and {@link #saveToTeam} refuse this file because its
+     * background reading has not ended. Asks for no reading and never throws, for a
+     * caller that has not decided to save yet; {@code false} when the file cannot
+     * be checked, which the save itself then reports.
+     */
+    public boolean waitsForReading(String rootRef, Caller caller) {
+        try {
+            DocumentProcessing processing = store() == null ? null : readByAJob(store(), rootRef, caller);
+            return processing != null && !processing.status(rootRef).phase().terminal();
+        } catch (AttachmentStoreException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Refuses a PDF that only a background job can read while that job is not done,
+     * and asks for the job when nobody has: in a library no job reads it any more.
+     * A reading that ended, well or not, holds nothing up, and neither does a
+     * deployment without jobs. A file this conversation does not own is left to the
+     * store's own refusal.
+     */
+    public void requireRead(String rootRef, Caller caller) throws LibraryRefusal {
+        DocumentProcessing processing;
+        try {
+            processing = readByAJob(requireStore(), rootRef, caller);
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not check a large file before a library save: %s", e.getClass().getSimpleName());
+            throw refuse(Reason.UNAVAILABLE, "The file could not be saved to the library right now.");
+        }
+        if (processing == null) {
+            return;
+        }
+        String userId = caller.user().userId();
+        Status status = processing.status(rootRef);
+        if (status.phase() == Phase.NOT_STARTED) {
+            status = processing.request(rootRef, caller.conversationId(), userId);
+        }
+        if (status.phase() == Phase.UNAVAILABLE) {
+            if (processing.restricted(userId)) {
+                throw refuse(Reason.PROCESSING_RESTRICTED, "This large document has not been read, so it cannot be put into a library, and its "
+                        + "reading cannot start because processing of the user's data is restricted (GDPR Art. 18). Trying again does not help "
+                        + "while that restriction is in place; the file stays in this conversation.");
+            }
+            throw refuse(Reason.STILL_READING, "This large document has not been read yet, and it can be saved only once it is; saved now, "
+                    + "it could not be read any more. Its reading could not be started or checked just now: " + status.sentence()
+                    + " Try again later.");
+        }
+        if (!status.phase().terminal()) {
+            throw refuse(Reason.STILL_READING, "This large document is still being read, and it can be saved once that is done; saved now, "
+                    + "the unread part could not be read any more. Reading: " + status.sentence() + " Try again later.");
+        }
+    }
+
+    /**
+     * What reads {@code rootRef} in the background, or {@code null} when the file
+     * needs no such reading.
+     */
+    private DocumentProcessing readByAJob(IAttachmentStore store, String rootRef, Caller caller)
+            throws AttachmentStoreException {
+        boolean direct = directProcessing != null;
+        if (!direct && (processingInstance == null || !processingInstance.isResolvable())) {
+            return null;
+        }
+        DocumentProcessing processing = direct ? directProcessing : processingInstance.get();
+        long readDirectlyUpTo = direct ? directReadDirectlyUpTo : settingsInstance.get().attachmentMaxSizeBytes();
+        try {
+            Attachment file = store.getMetadata(rootRef, caller.conversationId());
+            if (file == null || file.sizeBytes() <= readDirectlyUpTo || !PDF.equalsIgnoreCase(file.mimeType()) || !processing.available()) {
+                return null;
+            }
+            OwnerRef owner = store.ownerOf(rootRef, caller.conversationId());
+            return owner != null && owner.scope() == OwnerScope.CONVERSATION && caller.conversationId().equals(file.conversationId())
+                    ? processing
+                    : null;
+        } catch (AttachmentNotFoundException | AttachmentAccessDeniedException e) {
+            return null;
+        }
     }
 
     /** Tests: the memory card writer, or {@code null} for none. */
@@ -472,20 +586,24 @@ public class DocumentLibraryService {
         }
         String text = name.strip();
         requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
-        List<LibraryEntry> visible = scan(caller).entries();
-        if (QualifiedName.isQualified(text)) {
+        boolean qualified = QualifiedName.isQualified(text);
+        String slug = text.toLowerCase(Locale.ROOT);
+        if (qualified) {
             Optional<QualifiedName> parsed = QualifiedName.parse(text);
             if (parsed.isPresent() && parsed.get().kind() == QualifiedName.Kind.TEAM) {
                 throw refuse(Reason.NOT_FOUND, "That names a team document, not one of your personal library.");
             }
-            String slug = parsed.map(QualifiedName::slug).orElse(null);
-            for (LibraryEntry entry : visible) {
-                if (entry.slug().equals(slug)) {
-                    return entry;
-                }
-            }
+            slug = parsed.map(QualifiedName::slug).orElse(null);
+        }
+        Optional<LibraryEntry> named = bySlug(caller.user().ownerKey(), caller.agentId(), slug, caller.conversationId());
+        if (named.isPresent()) {
+            return named.get();
+        }
+        if (qualified) {
             throw notFound();
         }
+        Scan scan = scan(caller);
+        List<LibraryEntry> visible = scan.entries();
         for (EntryMatch matcher : matchersFor(text)) {
             List<LibraryEntry> matches = visible.stream().filter(matcher::matches).toList();
             if (matches.size() == 1) {
@@ -498,7 +616,31 @@ public class DocumentLibraryService {
                         candidates);
             }
         }
-        throw notFound();
+        throw scan.limited() ? notFoundAmongTheRecent() : notFound();
+    }
+
+    /**
+     * The document named {@code slug}, by an index and not by the scan, which stops
+     * at {@link #MAX_SCANNED} documents.
+     */
+    private Optional<LibraryEntry> bySlug(String ownerKey, String agentId, String slug, String conversationId) throws LibraryRefusal {
+        if (slug == null || slug.isBlank()) {
+            return Optional.empty();
+        }
+        IAttachmentStore store = requireStore();
+        try {
+            return store.libraryEntryBySlug(ownerKey, agentId, slug);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Looking up a library document failed in conversation '%s': %s", sanitize(conversationId),
+                    e.getClass().getSimpleName());
+            throw refuse(Reason.UNAVAILABLE, "The document library could not be read right now.");
+        }
+    }
+
+    /** A title or file name was not found, and not every document was searched. */
+    private LibraryRefusal notFoundAmongTheRecent() {
+        return refuse(Reason.NOT_FOUND, "No document of that title or file name is among the " + MAX_SCANNED + " most recently opened "
+                + "ones, and this library may hold more. Use the document's own name, as listLibraryDocuments shows it.");
     }
 
     @FunctionalInterface
@@ -621,6 +763,7 @@ public class DocumentLibraryService {
         IAttachmentStore store = requireStore();
         requireNoA2aPeer(caller.conversationId(),
                 "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
+        requireRead(rootRef, caller);
         Scope effectiveScope = scope != null ? scope : Scope.SELF;
         String cleanTitle = sanitizeTitle(title);
         boolean fromFileName = cleanTitle.isEmpty();
@@ -883,9 +1026,9 @@ public class DocumentLibraryService {
             throw teamNotFound();
         }
         String text = name.strip();
-        List<LibraryEntry> visible = scan(team.ownerKey(), null, conversationId).entries().stream()
-                .filter(e -> e.scope() == OwnerScope.TEAM).toList();
-        if (QualifiedName.isQualified(text)) {
+        boolean qualified = QualifiedName.isQualified(text);
+        String slug = text.toLowerCase(Locale.ROOT);
+        if (qualified) {
             Optional<QualifiedName> parsed = QualifiedName.parse(text);
             if (parsed.isEmpty() || parsed.get().kind() != QualifiedName.Kind.TEAM) {
                 throw teamNotFound();
@@ -894,9 +1037,17 @@ public class DocumentLibraryService {
             if (named.isEmpty() || !named.get().ownerKey().equals(team.ownerKey())) {
                 throw teamNotFound();
             }
-            String slug = parsed.get().slug();
-            return visible.stream().filter(e -> e.slug().equals(slug)).findFirst().orElseThrow(this::teamNotFound);
+            slug = parsed.get().slug();
         }
+        Optional<LibraryEntry> exact = bySlug(team.ownerKey(), null, slug, conversationId).filter(e -> e.scope() == OwnerScope.TEAM);
+        if (exact.isPresent()) {
+            return exact.get();
+        }
+        if (qualified) {
+            throw teamNotFound();
+        }
+        Scan scan = scan(team.ownerKey(), null, conversationId);
+        List<LibraryEntry> visible = scan.entries().stream().filter(e -> e.scope() == OwnerScope.TEAM).toList();
         for (EntryMatch matcher : matchersFor(text)) {
             List<LibraryEntry> matches = visible.stream().filter(matcher::matches).toList();
             if (matches.size() == 1) {
@@ -908,7 +1059,7 @@ public class DocumentLibraryService {
                         + String.join(", ", candidates) + ".", candidates);
             }
         }
-        throw teamNotFound();
+        throw scan.limited() ? notFoundAmongTheRecent() : teamNotFound();
     }
 
     /**
@@ -979,6 +1130,32 @@ public class DocumentLibraryService {
     public LibraryEntry saveToTeam(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
                                    String fileName, MandatoryApprovalAttribution approval, Surface surface)
             throws LibraryRefusal {
+        return addToTeam(caller, team, rootRef, withheldRootRefs, title, fileName, approval, surface, false).entry();
+    }
+
+    /**
+     * A document of a team's library.
+     *
+     * @param before
+     *            whether the user had added it earlier, so that this call did not
+     */
+    public record TeamAdd(LibraryEntry entry, boolean before) {
+    }
+
+    /**
+     * As {@link #saveToTeam}, but a document this user added to the library already
+     * is the result too ({@link #addedToTeamBy}), whoever was first: an add made at
+     * the same moment counts, a document removed again does not.
+     */
+    public TeamAdd saveToTeamOrFind(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title,
+                                    String fileName, MandatoryApprovalAttribution approval, Surface surface)
+            throws LibraryRefusal {
+        return addToTeam(caller, team, rootRef, withheldRootRefs, title, fileName, approval, surface, true);
+    }
+
+    private TeamAdd addToTeam(Caller caller, TeamSpace team, String rootRef, Set<String> withheldRootRefs, String title, String fileName,
+                              MandatoryApprovalAttribution approval, Surface surface, boolean orFind)
+            throws LibraryRefusal {
         requireTeam(team);
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
@@ -992,6 +1169,7 @@ public class DocumentLibraryService {
         IAttachmentStore store = requireStore();
         requireNoA2aPeer(caller.conversationId(),
                 "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
+        requireRead(rootRef, caller);
         String cleanTitle = sanitizeTitle(title);
         boolean fromFileName = cleanTitle.isEmpty();
         if (fromFileName) {
@@ -1012,6 +1190,10 @@ public class DocumentLibraryService {
         } catch (AttachmentNotFoundException e) {
             throw notFound();
         } catch (AttachmentAccessDeniedException e) {
+            Optional<LibraryEntry> before = orFind ? addedToTeamBy(caller, team, rootRef) : Optional.empty();
+            if (before.isPresent()) {
+                return new TeamAdd(before.get(), true);
+            }
             throw refuse(Reason.NOT_OWNED, "Only a file uploaded to this conversation can be added, and only once: this one belongs to "
                     + "another conversation or is in a library already.");
         } catch (AttachmentQuotaExceededException e) {
@@ -1027,7 +1209,24 @@ public class DocumentLibraryService {
         }
         meterRegistry.counter(METER_DOCUMENTS, "scope", "team").increment();
         audit().added(caller.user().userId(), surface, team.spaceId(), saved.storageRef(), approval);
-        return saved;
+        return new TeamAdd(saved, false);
+    }
+
+    /**
+     * The document {@code rootRef} is in {@code team}'s library, when this caller's
+     * user added it and it is not removed: an add to repeat is then already done.
+     * Empty also when that cannot be read.
+     */
+    public Optional<LibraryEntry> addedToTeamBy(Caller caller, TeamSpace team, String rootRef) {
+        requireTeam(team);
+        try {
+            return requireStore().getLibraryEntry(team.ownerKey(), rootRef)
+                    .filter(e -> e.scope() == OwnerScope.TEAM && !e.removed() && e.contributedBy() != null
+                            && e.contributedBy().equals(caller.user().userId()));
+        } catch (LibraryRefusal | RuntimeException e) {
+            LOGGER.debugf("Could not read a team document: %s", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
     }
 
     private static void requireTeam(TeamSpace team) {

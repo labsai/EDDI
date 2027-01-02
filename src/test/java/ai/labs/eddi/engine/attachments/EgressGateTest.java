@@ -564,4 +564,19 @@ class EgressGateTest {
             verify(ledger, never()).submit(any());
         }
     }
+
+    @Test
+    @DisplayName("filesNamed: the file each name stands for now, and nothing for a name that is not exactly one file")
+    void filesNamed() throws Exception {
+        assertEquals(List.of(PDF, "", PNG), gate.filesNamed(memory, List.of("report.pdf", "missing.pdf", "chart.png")));
+
+        String replacement = "6560a1b2c3d4e5f6a7b8c9e0";
+        store.delete(PDF, CONV);
+        store.put(replacement, "report.pdf", "application/pdf", PDF_BYTES, CONV);
+        assertEquals(List.of(replacement), gate.filesNamed(memory, List.of("report.pdf")), "the same name and bytes, another file");
+
+        assertEquals(List.of(), gate.filesNamed(memory, null));
+        assertEquals(List.of(""), gate.filesNamed(null, List.of("report.pdf")));
+        assertEquals(List.of(""), new EgressGate(null, k -> false, ledger, true).filesNamed(memory, List.of("report.pdf")));
+    }
 }

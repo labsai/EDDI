@@ -280,6 +280,12 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
             return Optional.empty();
         }
         Prepared prepared = offer.prepare(request, names);
+        if (offer.files().waitsForReading(prepared)) {
+            // The tool hands off nothing then, so there is no add to confirm yet. If the
+            // reading ends in between, it refuses the unconfirmed call too, and the next
+            // call asks.
+            return Optional.empty();
+        }
         return Optional.of(approval(target.alias(), space.get(), prepared.roots().stream().map(ConversationListing.Entry::displayName).toList(),
                 prepared.notFound().size()));
     }

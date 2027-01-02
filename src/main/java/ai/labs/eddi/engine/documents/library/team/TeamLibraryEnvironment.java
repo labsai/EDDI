@@ -14,7 +14,10 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.validation.GroupGapsValidation;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
+import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -150,13 +153,57 @@ public class TeamLibraryEnvironment {
             if (discussion == null) {
                 return new DiscussionReading(null, Reading.MISSING);
             }
-            Roster roster = roster(groupConversationId, discussion);
+            Roster roster = roster(groupConversationId, discussion, false);
             return new DiscussionReading(new GroupFacts(discussion.getUserId(), spaceOf(discussion.getGroupId()).orElse(null), roster.humans(),
                     discussion.isRequiresGroupLease(), roster.unreadable()), roster.reading());
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group discussion for the team library check: %s", e.getClass().getSimpleName());
             return new DiscussionReading(null, Reading.of(e));
         }
+    }
+
+    /**
+     * The discussion another one's answer goes back to.
+     *
+     * @param facts
+     *            who reads it, the people of nested groups included
+     * @param files
+     *            the files it holds, each as the part it was given
+     */
+    public record CallingDiscussion(GroupFacts facts, Set<AttachmentSelector> files) {
+    }
+
+    /**
+     * Who reads {@code discussionId} and the discussions it was started from, for a
+     * library file whose content comes back there; empty when it cannot be read.
+     * Counts more people than {@link #group(String)}, which decides what a turn is
+     * offered: those of the groups nested in each discussion's group as well. A
+     * nested group that cannot be read makes the roster unreadable.
+     */
+    public Optional<CallingDiscussion> callingDiscussion(String discussionId) {
+        if (discussionId == null || discussionId.isBlank() || groupConversations == null || !groupConversations.isResolvable()) {
+            return Optional.empty();
+        }
+        try {
+            GroupConversation discussion = groupConversations.get().read(discussionId);
+            if (discussion == null) {
+                return Optional.empty();
+            }
+            Roster roster = roster(discussionId, discussion, true);
+            Set<AttachmentSelector> files = new LinkedHashSet<>(GroupAttachmentBinder.discussionFiles(discussion));
+            // A file shared since the discussion was stored is known to the running one
+            // only.
+            running(discussionId).ifPresent(live -> files.addAll(GroupAttachmentBinder.discussionFiles(live)));
+            return Optional.of(new CallingDiscussion(
+                    new GroupFacts(discussion.getUserId(), null, roster.humans(), false, roster.unreadable()), files));
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read the discussion an answer goes back to: %s", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    private Optional<GroupConversation> running(String discussionId) {
+        return liveDiscussions != null && liveDiscussions.isResolvable() ? liveDiscussions.get().get(discussionId) : Optional.empty();
     }
 
     /**
@@ -403,10 +450,13 @@ public class TeamLibraryEnvironment {
      * starter, since the result goes back there. A configuration or a discussion up
      * the chain that cannot be read marks the roster unreadable: the discussion is
      * then treated as having a member outside the team.
+     *
+     * @param nested
+     *            also count the people of the groups nested in each configuration
      */
-    private Roster roster(String groupConversationId, GroupConversation discussion) {
+    private Roster roster(String groupConversationId, GroupConversation discussion, boolean nested) {
         Set<String> humans = new LinkedHashSet<>();
-        Reading reading = addHumansOf(humans, groupConversationId, discussion);
+        Reading reading = addHumansOf(humans, groupConversationId, discussion, nested);
         Set<String> seen = new LinkedHashSet<>();
         seen.add(groupConversationId);
         String originId = discussion.getOriginGroupConversationId();
@@ -427,7 +477,7 @@ public class TeamLibraryEnvironment {
                 reading = reading.and(ofOrigin);
                 break;
             }
-            reading = reading.and(addHumansOf(humans, originId, origin));
+            reading = reading.and(addHumansOf(humans, originId, origin, nested));
             // Its starter reads its transcript: somebody else than this discussion's
             // starter is one more reader.
             if (origin.getUserId() != null && !origin.getUserId().isBlank()) {
@@ -442,9 +492,10 @@ public class TeamLibraryEnvironment {
      * Adds the people who read one discussion besides its starter to
      * {@code humans}.
      *
-     * @return how its group configuration was read
+     * @return how its group configuration was read, and with {@code nested} those
+     *         of its nested groups
      */
-    private Reading addHumansOf(Set<String> humans, String groupConversationId, GroupConversation discussion) {
+    private Reading addHumansOf(Set<String> humans, String groupConversationId, GroupConversation discussion, boolean nested) {
         Reading reading = Reading.COMPLETE;
         AgentGroupConfiguration config = null;
         try {
@@ -457,6 +508,7 @@ public class TeamLibraryEnvironment {
                 reading = Reading.MISSING;
             } else {
                 addConfigured(humans, config, discussion);
+                reading = nested ? addNested(humans, config, discussion) : reading;
             }
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group configuration for the team library check: %s", e.getClass().getSimpleName());
@@ -464,19 +516,30 @@ public class TeamLibraryEnvironment {
         }
         addJoined(humans, discussion);
         addAskedByTheDiscussion(humans, discussion, config);
-        final AgentGroupConfiguration stored = config;
         // The running discussion knows of a member who joined since it was stored, and
         // of one it was started with who was taken out of the configuration since.
-        if (liveDiscussions != null && liveDiscussions.isResolvable()) {
-            liveDiscussions.get().get(groupConversationId).ifPresent(running -> {
-                addJoined(humans, running);
-                addAskedByTheDiscussion(humans, running, running.getGoverningConfig() != null ? running.getGoverningConfig() : stored);
-                if (running.getGoverningConfig() != null) {
-                    addConfigured(humans, running.getGoverningConfig(), running);
-                }
-            });
+        GroupConversation running = running(groupConversationId).orElse(null);
+        if (running != null) {
+            AgentGroupConfiguration governing = running.getGoverningConfig();
+            addJoined(humans, running);
+            addAskedByTheDiscussion(humans, running, governing != null ? governing : config);
+            if (governing != null) {
+                addConfigured(humans, governing, running);
+                reading = nested ? reading.and(addNested(humans, governing, running)) : reading;
+            }
         }
         return reading;
+    }
+
+    /**
+     * The people of the groups nested in {@code config}, by the rule every other
+     * check of a group's people uses.
+     */
+    private Reading addNested(Set<String> humans, AgentGroupConfiguration config, GroupConversation discussion) {
+        DiscussionPeople people = DiscussionPeople.of(config, discussion.getGroupId(), DiscussionPeople.lookup(groups.get()),
+                discussion.runsAsMembersTurn());
+        humans.addAll(people.principalIds());
+        return people.complete() ? Reading.COMPLETE : Reading.MISSING;
     }
 
     /**

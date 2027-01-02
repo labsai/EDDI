@@ -106,7 +106,7 @@ class TaskForceEngineOrderedMergeTest {
         StructureAvailability availability = (ref, conversationId, split, wait) -> new DocumentManifest(PDF_REF, "sha",
                 chapters.getLast().lastPage(), SplitStrategy.OUTLINE, chapters, List.of(), List.of());
         engine.setDocumentSplitSource(new DocumentSplitSource(() -> null, DocumentSettings::none, availability,
-                (ref, conv) -> new OwnerRef(OwnerScope.CONVERSATION, conv, null), MemberPriceLookup.NONE, templates));
+                (ref, conv) -> new OwnerRef(OwnerScope.CONVERSATION, conv, null), null, MemberPriceLookup.NONE, templates));
         engine.setSummaryCache(cache);
         return engine;
     }

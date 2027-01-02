@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * <em>The</em> one place that decides whether files of a conversation may leave
@@ -361,8 +362,7 @@ public class EgressGate {
             return refuseAll(requested, Refusal.WITHHELD_UNKNOWN);
         }
         String conversationId = memory.getConversationId();
-        ConversationListing listing = ConversationListing.of(conversationId, store, withheld.refs(),
-                AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = listing(memory, store, withheld);
         List<String> displayNames = listing.displayNames();
 
         List<ShareResult.Refused> refused = new ArrayList<>();
@@ -370,13 +370,7 @@ public class EgressGate {
         long totalBytes = 0;
         for (String raw : requested) {
             String name = echo(raw);
-            String wanted = UnicodeText.asKnown(displayNames, raw.strip());
-            List<ConversationListing.Entry> matches = listing.entries().stream().filter(e -> e.displayName().equals(wanted)).toList();
-            if (matches.isEmpty()) {
-                // A part named as it was spelled before 6.8.0 (p.7–7 for p.7).
-                String current = UnicodeText.asKnown(displayNames, SelectorText.currentSpelling(wanted));
-                matches = listing.entries().stream().filter(e -> e.displayName().equals(current)).toList();
-            }
+            List<ConversationListing.Entry> matches = named(listing, displayNames, raw);
             if (matches.isEmpty()) {
                 boolean part = SelectorText.parse(raw, displayNames).hasPart();
                 refused.add(
@@ -433,6 +427,62 @@ public class EgressGate {
             files.add(new ClearedFile(entry.displayName(), entry.mimeType(), bytes, entry.selector()));
         }
         return new Outcome(files, List.of());
+    }
+
+    private static ConversationListing listing(IConversationMemory memory, IAttachmentStore store, WithheldFiles withheld) {
+        return ConversationListing.of(memory.getConversationId(), store, withheld.refs(), AttachmentContextExtractor.recordedDerived(memory));
+    }
+
+    /** The files of the conversation that go by the name the model wrote. */
+    private static List<ConversationListing.Entry> named(ConversationListing listing, List<String> displayNames, String raw) {
+        String wanted = UnicodeText.asKnown(displayNames, raw.strip());
+        List<ConversationListing.Entry> matches = listing.entries().stream().filter(e -> e.displayName().equals(wanted)).toList();
+        if (matches.isEmpty()) {
+            // A part named as it was spelled before 6.8.0 (p.7–7 for p.7).
+            String current = UnicodeText.asKnown(displayNames, SelectorText.currentSpelling(wanted));
+            matches = listing.entries().stream().filter(e -> e.displayName().equals(current)).toList();
+        }
+        return matches;
+    }
+
+    /**
+     * Which stored file each of {@code names} stands for now, found as
+     * {@link #clear} finds it: its storage reference, or an empty string when the
+     * name is not exactly one file, or nobody can tell. An upload gets a reference
+     * no other file has had, so this is what an approval can be held to; a name is
+     * not. For a fingerprint only: never shown, logged or sent. Never throws.
+     */
+    public List<String> filesNamed(IConversationMemory memory, List<String> names) {
+        List<String> requested = names == null ? List.of() : names.stream().filter(n -> n != null && !n.isBlank()).toList();
+        List<String> unknown = requested.stream().map(n -> "").toList();
+        if (requested.isEmpty() || memory == null || memory.getConversationId() == null) {
+            return unknown;
+        }
+        try {
+            IAttachmentStore store = store();
+            WithheldFiles withheld = store == null ? null : AttachmentContextExtractor.withheldFiles(memory, store);
+            if (withheld == null || withheld.unresolved()) {
+                return unknown;
+            }
+            ConversationListing listing = listing(memory, store, withheld);
+            List<String> displayNames = listing.displayNames();
+            return requested.stream().map(raw -> named(listing, displayNames, raw))
+                    .map(matches -> matches.size() == 1 ? matches.getFirst().selector().storageRef() : "").toList();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not look up the files of a call in conversation '%s': %s", LogSanitizer.sanitize(memory.getConversationId()),
+                    e.getClass().getSimpleName());
+            return unknown;
+        }
+    }
+
+    /**
+     * Whether the files of {@code outcome}, whose bytes are already loaded, are
+     * exactly the files in {@code references} ({@link #filesNamed}). A name that
+     * stood for no single file matches nothing.
+     */
+    public static boolean holdsExactly(Outcome outcome, List<String> references) {
+        Set<String> loaded = outcome.files().stream().map(f -> f.selector().storageRef()).collect(Collectors.toSet());
+        return !loaded.isEmpty() && loaded.equals(Set.copyOf(references));
     }
 
     /**

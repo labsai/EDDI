@@ -290,6 +290,11 @@ public class TeamHandoffTool {
                     if (prepared.refusal() != null) {
                         return prepared.refusal() + " Nothing was handed off.";
                     }
+                    // Before the confirmation: the add of such a file asks for none.
+                    Map<String, String> unread = files.unread(prepared);
+                    if (!unread.isEmpty()) {
+                        return "Nothing was handed off." + notAttached(unread);
+                    }
                     String notMoved = files.refusalToMove(target, space.get(), prepared);
                     if (notMoved != null) {
                         return "Nothing was handed off: " + notMoved;
@@ -352,17 +357,28 @@ public class TeamHandoffTool {
         if (!attacher.called()) {
             return " No file was moved.";
         }
-        List<TeamHandoffFiles.Attached> attached = attacher.attached();
-        if (!attached.isEmpty()) {
+        List<TeamHandoffFiles.Attached> added = attacher.attached().stream().filter(a -> !a.before()).toList();
+        List<TeamHandoffFiles.Attached> before = attacher.attached().stream().filter(TeamHandoffFiles.Attached::before).toList();
+        if (!added.isEmpty()) {
             report.append(filed
                     ? " Added to the document library of team " + team + " and named in the handoff: "
-                    : " These files were added to the document library of team " + team + " all the same, and stay there: ");
-            report.append(attached.stream().map(a -> "'" + a.displayName() + "' as " + a.name()).collect(Collectors.joining(", ")))
-                    .append('.');
+                    : " These files were added to the document library of team " + team + " all the same, and stay there: ").append(names(added));
         }
-        attacher.refused().forEach((file, why) -> report.append(" Not attached: '").append(file).append("' — ").append(why)
+        if (filed && !before.isEmpty()) {
+            report.append(" In the document library of team " + team + " since an earlier add, and named in the handoff: ").append(names(before));
+        }
+        return report.append(notAttached(attacher.refused())).toString();
+    }
+
+    private static String names(List<TeamHandoffFiles.Attached> files) {
+        return files.stream().map(a -> "'" + a.displayName() + "' as " + a.name()).collect(Collectors.joining(", ")) + ".";
+    }
+
+    private static String notAttached(Map<String, String> refused) {
+        StringBuilder note = new StringBuilder();
+        refused.forEach((file, why) -> note.append(" Not attached: '").append(file).append("' — ").append(why)
                 .append(why.endsWith(".") ? "" : "."));
-        return report.toString();
+        return note.toString();
     }
 
     private static String text(JsonNode args, String field) {

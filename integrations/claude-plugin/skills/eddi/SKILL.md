@@ -219,6 +219,10 @@ own confirmation: add to a team only what the user explicitly asked you to share
 that team, naming the file and the team back to them. Only a verified member of the team
 can add.
 
+`CONFLICT` on `add_library_document` carries its reason. A large PDF is added only once
+it has been read in the background: the call starts that reading, so try again later.
+When the message says that the user's data is restricted, do not retry.
+
 `NOT_FOUND` means the document is not in a library this account can reach — another
 user's, a team the user is not in, or no such document; the server does not tell them
 apart, so do not guess which. `read_docs("document-handover")` has the details.

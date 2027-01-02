@@ -68,6 +68,10 @@ export function libraryErrorText(t: TFunction, error: unknown, action: LibraryAc
       return t("documentLibrary.errors.scopeNotOffered");
     case "WITHHELD":
       return t("documentLibrary.errors.withheld");
+    case "STILL_READING":
+      return t("documentLibrary.errors.stillReading");
+    case "PROCESSING_RESTRICTED":
+      return t("documentLibrary.errors.processingRestricted");
     case "A2A_CONVERSATION":
       return t("documentLibrary.errors.agentConversation");
     case "SAME_TEAM":

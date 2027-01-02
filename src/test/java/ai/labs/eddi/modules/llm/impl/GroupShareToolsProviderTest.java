@@ -12,28 +12,42 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentBounds;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.CallingDiscussion;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople.Verdict;
 import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.internal.groups.PeopleFixtures;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -289,5 +303,116 @@ class GroupShareToolsProviderTest {
     void noStoreAtAssembly() {
         provider().contribute(ctx(task(true), GC_ID));
         verifyNoInteractions(attachmentStore);
+    }
+
+    /** What the assembled tool answers for alice's library file. */
+    private String shareLibraryFile() throws Exception {
+        String report = "6560a1b2c3d4e5f6a7b8c9d0";
+        attachmentStore = new InMemoryAttachmentStore().put(report, "report.pdf", "application/pdf", 1_000, MEMBER)
+                .owner(report, new OwnerRef(OwnerScope.USER, "space-1", "alice"));
+        memory = new ConversationMemory(MEMBER, "agent-a", 1, "user-1");
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "report.pdf", 1_000, report))));
+        var contribution = provider().contribute(ctx(task(true), GC_ID));
+        return contribution.executors().get("shareWithGroup").execute(ToolExecutionRequest.builder().id("c1").name("shareWithGroup")
+                .arguments("{\"attachments\":[\"report.pdf\"]}").build(), MEMBER);
+    }
+
+    @Test
+    @DisplayName("a library file is not shared when the facilitator may escalate to an outsider or an outsider decides a tie; its owner may be either")
+    void peopleWhoMayBeAskedCount() throws Exception {
+        group.setFacilitator(PeopleFixtures.escalatingTo(groupOf(), "boss").getFacilitator());
+        assertTrue(shareLibraryFile().contains(Verdict.NOT_THE_OWNER.text()));
+        group.setFacilitator(null);
+        group.setPhases(List.of(PeopleFixtures.voteDecidedBy("boss")));
+        assertTrue(shareLibraryFile().contains(Verdict.NOT_THE_OWNER.text()));
+
+        group.setPhases(List.of(PeopleFixtures.voteDecidedBy("alice")));
+        group.setFacilitator(PeopleFixtures.escalatingTo(groupOf(), "alice").getFacilitator());
+        String shared = shareLibraryFile();
+        assertTrue(shared.startsWith("Shared with the group: report.pdf"), shared);
+    }
+
+    @Test
+    @DisplayName("the configuration a running discussion started with counts after the group was edited")
+    void governingConfigCounts() throws Exception {
+        var started = groupOf(new GroupMember("agent-a", "A", 1, null), PeopleFixtures.human("boss"));
+        registry.registration(GC_ID).orElseThrow().groupConversation().setGoverningConfig(started);
+
+        assertTrue(shareLibraryFile().contains(Verdict.NOT_THE_OWNER.text()));
+    }
+
+    @Test
+    @DisplayName("in a discussion started from another one, a library file also needs the people of that one, unless it holds the file; the conversation's own file does not")
+    void readersOfTheCallingDiscussionCount() throws Exception {
+        String calling = "6560a1b2c3d4e5f6a7b8c9ee";
+        String library = "6560a1b2c3d4e5f6a7b8c9d0";
+        String own = "6560a1b2c3d4e5f6a7b8c9d1";
+        var environment = mock(TeamLibraryEnvironment.class);
+        registry.getForMember(GC_ID, MEMBER).orElseThrow().setOriginGroupConversationId(calling);
+        var store = new InMemoryAttachmentStore().put(library, "report.pdf", "application/pdf", 1_000, MEMBER)
+                .owner(library, new OwnerRef(OwnerScope.USER, "space-1", "alice")).put(own, "notes.pdf", "application/pdf", 1_000, MEMBER);
+        attachmentStore = store;
+
+        for (GroupFacts facts : List.of(new GroupFacts("alice", null, List.of("alice", "ben"), false), GroupFacts.unreadable())) {
+            when(environment.callingDiscussion(calling)).thenReturn(Optional.of(new CallingDiscussion(facts, Set.of())));
+            String refused = share(environment, library, "report.pdf");
+            assertTrue(refused.contains("- report.pdf: the answer goes back to the calling discussion, "
+                    + (facts.rosterUnreadable() ? "and the people there cannot be determined" : "which includes or may ask a person")), refused);
+            assertFalse(refused.contains("ben"), refused);
+            assertFalse(store.isGranted(library, GC_ID));
+        }
+        String notes = share(environment, own, "notes.pdf");
+        assertTrue(notes.startsWith("Shared with the group: notes.pdf"), notes);
+
+        store.grantAccess(library, calling);
+        when(environment.callingDiscussion(calling)).thenReturn(Optional.of(
+                new CallingDiscussion(GroupFacts.unreadable(), Set.of(new AttachmentSelector(library, "4-4", null, null)))));
+        String partHeld = share(environment, library, "report.pdf");
+        assertTrue(partHeld.contains("- report.pdf: the answer goes back"), partHeld);
+        assertFalse(store.isGranted(library, GC_ID), "the calling discussion was given one page only");
+
+        when(environment.callingDiscussion(calling))
+                .thenReturn(Optional.of(new CallingDiscussion(GroupFacts.unreadable(), Set.of(AttachmentSelector.wholeFile(library)))));
+        String held = share(environment, library, "report.pdf");
+        assertTrue(held.startsWith("Shared with the group: report.pdf"), held);
+    }
+
+    @Test
+    @DisplayName("the calling discussion is read once per call, and not at all for the conversation's own files")
+    void theCallingDiscussionIsReadOncePerCall() throws Exception {
+        String calling = "6560a1b2c3d4e5f6a7b8c9ee";
+        var store = new InMemoryAttachmentStore();
+        List<Attachment> attachments = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            String ref = "6560a1b2c3d4e5f6a7b8c9d" + i;
+            store.put(ref, "f" + i + ".pdf", "application/pdf", 1_000, MEMBER);
+            attachments.add(new Attachment("application/pdf", "f" + i + ".pdf", 1_000, ref));
+            if (i > 1) {
+                store.owner(ref, new OwnerRef(OwnerScope.USER, "space-1", "alice"));
+            }
+        }
+        attachmentStore = store;
+        registry.getForMember(GC_ID, MEMBER).orElseThrow().setOriginGroupConversationId(calling);
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), attachments));
+        var environment = mock(TeamLibraryEnvironment.class);
+        when(environment.callingDiscussion(calling))
+                .thenReturn(Optional.of(new CallingDiscussion(new GroupFacts("alice", null, List.of("ben"), false), Set.of())));
+        var tool = provider().withTeamEnvironment(environment).buildTool(ctx(task(true), GC_ID));
+
+        tool.shareWithGroup(List.of("f0.pdf", "f1.pdf"));
+        verify(environment, never()).callingDiscussion(any());
+        tool.shareWithGroup(List.of("f2.pdf", "f3.pdf"));
+        verify(environment, times(1)).callingDiscussion(calling);
+        tool.shareWithGroup(List.of("f2.pdf"));
+        verify(environment, times(2)).callingDiscussion(calling);
+    }
+
+    /** One turn of the member that shares {@code name}. */
+    private String share(TeamLibraryEnvironment environment, String ref, String name) {
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(
+                new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(new Attachment("application/pdf", name, 1_000, ref))));
+        return provider().withTeamEnvironment(environment).buildTool(ctx(task(true), GC_ID)).shareWithGroup(List.of(name));
     }
 }

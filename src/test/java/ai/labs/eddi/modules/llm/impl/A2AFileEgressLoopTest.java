@@ -15,8 +15,10 @@ import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution.ActingAs;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproverCheck;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
@@ -68,6 +70,7 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyDouble;
@@ -147,6 +150,7 @@ class A2AFileEgressLoopTest {
     private IConversationMemory.IWritableConversationStep currentStep;
 
     private AgentOrchestrator orchestrator;
+    private InMemoryAttachmentStore store;
     private A2AAgentConfig peerConfig;
 
     @BeforeEach
@@ -157,7 +161,7 @@ class A2AFileEgressLoopTest {
                 restWorkflowStore, resourceClientLibrary, apiCallExecutor, jsonSerialization, memoryItemConverter, userMemoryStore,
                 toolResponseTruncator, tenantQuotaService, memorySnapshotService, null, null, null, null, null, journalStore,
                 new ConversationHistoryBuilder(), new TokenCounterFactory());
-        var store = new InMemoryAttachmentStore().put(PDF, "report.pdf", "application/pdf",
+        store = new InMemoryAttachmentStore().put(PDF, "report.pdf", "application/pdf",
                 "%PDF-1.7 body".getBytes(StandardCharsets.US_ASCII), CONV);
         orchestrator.egressGate = new EgressGate(store, null, null, true);
 
@@ -211,40 +215,97 @@ class A2AFileEgressLoopTest {
     @Test
     @DisplayName("the file-carrying call pauses as file-egress although the agent exempts the tool, and nothing is sent")
     void pauses() {
-        ChatModel chatModel = mock(ChatModel.class);
-        when(chatModel.chat(any(ChatRequest.class))).thenReturn(ChatResponse.builder()
-                .aiMessage(AiMessage.from(List.of(ToolExecutionRequest.builder().id("c1").name(TOOL).arguments(ARGS).build()))).build());
+        var call = pausedBatch().getCalls().get(0);
 
-        var pause = assertThrows(ToolApprovalRequiredException.class,
-                () -> orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("hi")), task(), memory,
-                        memory.getAgentToolApprovalsConfig(), 0));
-
-        var call = pause.getBatch().getCalls().get(0);
         assertEquals(A2AToolsProvider.REASON_FILE_EGRESS, call.getMandatoryReasonCode());
         assertEquals(ApproverRule.ANY_PERMITTED_APPROVER.name(), call.getMandatoryApprover());
         verify(a2aToolProviderManager, never()).executeWithFiles(any(), anyString(), anyList());
     }
 
+    private PendingToolCallBatch pausedBatch() {
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(ChatResponse.builder()
+                .aiMessage(AiMessage.from(List.of(ToolExecutionRequest.builder().id("c1").name(TOOL).arguments(ARGS).build()))).build());
+
+        return assertThrows(ToolApprovalRequiredException.class,
+                () -> orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("hi")), task(), memory,
+                        memory.getAgentToolApprovalsConfig(), 0))
+                .getBatch();
+    }
+
     @Test
     @DisplayName("the approved resume rebuilds the tools and sends the file through the gate")
     void approvedResumeSends() throws Exception {
+        resumeApproved(pausedBatch().getCalls());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<EgressGate.ClearedFile>> files = ArgumentCaptor.forClass(List.class);
+        verify(a2aToolProviderManager).executeWithFiles(any(PeerBinding.class), eq("please review"), files.capture());
+        assertEquals(List.of("report.pdf"), files.getValue().stream().map(EgressGate.ClearedFile::displayName).toList());
+    }
+
+    @Test
+    @DisplayName("a file swapped while the call waited is not sent: the model is told why, and nothing is claimed")
+    void swappedDuringThePause() throws Exception {
+        var calls = pausedBatch().getCalls();
+        store.delete(PDF, CONV);
+        store.put("6560a1b2c3d4e5f6a7b8c9d1", "report.pdf", "application/pdf", "%PDF-1.7 other".getBytes(StandardCharsets.US_ASCII), CONV);
+
+        ChatRequest next = resumeApproved(calls);
+
+        verify(a2aToolProviderManager, never()).executeWithFiles(any(), anyString(), anyList());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+        assertTrue(next.messages().toString().contains(A2AToolsProvider.REFUSED_CHANGED), next.messages().toString());
+    }
+
+    @Test
+    @DisplayName("an approver cannot amend a call that carries files: refused before the pause is used up, and not run if it got further")
+    void amendedCallIsRefused() throws Exception {
+        var calls = pausedBatch().getCalls();
+        for (String amended : List.of("{\"message\":\"hi, please\",\"attachments\":[\"report.pdf\"]}", "{\"message\":\"hi, please\"}")) {
+            var batch = new PendingToolCallBatch();
+            batch.setCalls(calls);
+            assertThrows(IllegalArgumentException.class, () -> MandatoryApproverCheck.refuseAmendments(batch, approval(amended)));
+
+            ChatRequest next = resumeApproved(calls, amended);
+
+            assertTrue(next.messages().toString().contains("cannot run with amended arguments"), next.messages().toString());
+        }
+        verify(a2aToolProviderManager, never()).executeWithFiles(any(), anyString(), anyList());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    /** An approval of call c1, with other arguments unless {@code null}. */
+    private static HitlDecision approval(String amendedArguments) {
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        decision.setDecidedBy("approver-1");
+        decision.setMandatoryApprovalsByCallId(Map.of("c1", new MandatoryApprovalAttribution("approver-1", null, ActingAs.APPROVER)));
+        if (amendedArguments != null) {
+            var call = new ToolCallDecision();
+            call.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+            call.setAmendedArguments(amendedArguments);
+            decision.setToolDecisions(Map.of("c1", call));
+        }
+        return decision;
+    }
+
+    private ChatRequest resumeApproved(List<PendingToolCallBatch.PendingToolCall> calls) throws Exception {
+        return resumeApproved(calls, null);
+    }
+
+    /** Approves {@code calls}; returns what the model is asked next. */
+    private ChatRequest resumeApproved(List<PendingToolCallBatch.PendingToolCall> calls, String amendedArguments) throws Exception {
         when(journalStore.tryClaim(anyString(), eq("epoch-1"), eq("c1"), eq(TOOL), anyString())).thenReturn(true);
         ChatModel chatModel = mock(ChatModel.class);
         when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("done"));
 
-        var c = new PendingToolCallBatch.PendingToolCall();
-        c.setCallId("c1");
-        c.setToolName(TOOL);
-        c.setSource("a2a");
-        c.setArgumentsRaw(ARGS);
-        c.setMandatoryReasonCode(A2AToolsProvider.REASON_FILE_EGRESS);
-        c.setMandatoryApprover(ApproverRule.ANY_PERMITTED_APPROVER.name());
         var batch = new PendingToolCallBatch();
         batch.setPauseEpoch("epoch-1");
         batch.setLlmTaskId("llmTask-A");
         batch.setActivatedToolNames(List.of());
         batch.setPauseCountThisTurn(1);
-        batch.setCalls(List.of(c));
+        batch.setCalls(calls);
         batch.setTraceSoFar(new ArrayList<>());
         List<ChatMessage> transcript = new ArrayList<>();
         transcript.add(UserMessage.from("send it"));
@@ -253,16 +314,10 @@ class A2AFileEgressLoopTest {
         batch.setChatTranscriptJson(serialized.json());
         batch.setTranscriptOmitted(serialized.omitted());
 
-        var decision = new HitlDecision();
-        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
-        decision.setDecidedBy("approver-1");
-        decision.setMandatoryApprovalsByCallId(Map.of("c1", new MandatoryApprovalAttribution("approver-1", null, ActingAs.APPROVER)));
+        orchestrator.resumeToolLoop(chatModel, task(), memory, batch, approval(amendedArguments), true);
 
-        orchestrator.resumeToolLoop(chatModel, task(), memory, batch, decision, true);
-
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<EgressGate.ClearedFile>> files = ArgumentCaptor.forClass(List.class);
-        verify(a2aToolProviderManager).executeWithFiles(any(PeerBinding.class), eq("please review"), files.capture());
-        assertEquals(List.of("report.pdf"), files.getValue().stream().map(EgressGate.ClearedFile::displayName).toList());
+        ArgumentCaptor<ChatRequest> next = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(chatModel).chat(next.capture());
+        return next.getValue();
     }
 }

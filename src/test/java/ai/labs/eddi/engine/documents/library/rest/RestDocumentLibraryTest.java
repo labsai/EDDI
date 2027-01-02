@@ -13,6 +13,8 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
@@ -115,6 +117,8 @@ class RestDocumentLibraryTest {
     private final Map<String, ConversationMemory> conversations = new HashMap<>();
     private final Map<String, String> owners = new HashMap<>();
 
+    private DocumentLibraryService libraryService;
+
     @BeforeEach
     void setUp() throws Exception {
         store = new InMemoryAttachmentStore().put(PDF, "annual-report.pdf", "application/pdf", PDF_BYTES, ALICE_CONV)
@@ -150,7 +154,7 @@ class RestDocumentLibraryTest {
         Instance<DocumentJobService> jobInstance = mock(Instance.class);
         jobs = jobInstance;
         when(jobs.isResolvable()).thenReturn(false);
-        var libraryService = new DocumentLibraryService(store, null);
+        libraryService = new DocumentLibraryService(store, null);
         libraryService.useConversationStore(memoryStore);
         rest = new RestDocumentLibrary(stores, libraryService, guard, memoryStore,
                 DocumentSettings.of(Map.of(), null), jobs);
@@ -401,6 +405,23 @@ class RestDocumentLibraryTest {
             var e = assertThrows(WebApplicationException.class, () -> add(ALICE_CONV, NOTES, null, null));
             assertEquals(409, e.getResponse().getStatus());
             assertEquals("LIBRARY_FULL", code(e));
+        }
+
+        @Test
+        @DisplayName("a large PDF that is not read answers 409, with a code of its own when its reading is not allowed")
+        void notRead() {
+            DocumentProcessing processing = mock(DocumentProcessing.class);
+            when(processing.available()).thenReturn(true);
+            when(processing.status(PDF)).thenReturn(new Status(Phase.NOT_STARTED, 0, null, List.of(), "not started."));
+            when(processing.request(eq(PDF), eq(ALICE_CONV), any())).thenReturn(new Status(Phase.QUEUED, 0, null, List.of(), "queued."),
+                    new Status(Phase.UNAVAILABLE, 0, null, List.of(), "restricted."));
+            when(processing.restricted(any())).thenReturn(true);
+            libraryService.withProcessing(processing, 0);
+            for (String code : List.of("STILL_READING", "PROCESSING_RESTRICTED")) {
+                var e = assertThrows(WebApplicationException.class, () -> add(ALICE_CONV, PDF, null, null));
+                assertEquals(409, e.getResponse().getStatus());
+                assertEquals(code, code(e));
+            }
         }
 
         @ParameterizedTest(name = "scope={0}, team={1} → {2}")

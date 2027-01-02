@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.groups.AttachmentConfigValidator;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.AttachmentConfig;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.SharePolicy;
@@ -16,7 +17,10 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.internal.groups.DiscussionPeople;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.modules.llm.tools.AnswerReaders;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.GroupShareTool;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
@@ -24,8 +28,6 @@ import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import org.jboss.logging.Logger;
 
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -66,6 +68,7 @@ class GroupShareToolsProvider implements ToolSourceProvider {
     private final IAttachmentStore attachmentStore;
     private final DocumentSettings settings;
     private final int maxAttachmentsPerTurn;
+    private TeamLibraryEnvironment teamEnvironment;
 
     GroupShareToolsProvider(LiveDiscussionRegistry liveDiscussionRegistry, IAgentGroupStore groupStore, AttachmentShareService shareService,
             IAttachmentStore attachmentStore, DocumentSettings settings, int maxAttachmentsPerTurn) {
@@ -75,6 +78,16 @@ class GroupShareToolsProvider implements ToolSourceProvider {
         this.attachmentStore = attachmentStore;
         this.settings = settings;
         this.maxAttachmentsPerTurn = maxAttachmentsPerTurn;
+    }
+
+    /**
+     * Who takes part in the discussion this one was started from is read through
+     * {@code teamEnvironment}. Without one, or with {@code null}, no library file
+     * can be shared in such a discussion.
+     */
+    GroupShareToolsProvider withTeamEnvironment(TeamLibraryEnvironment teamEnvironment) {
+        this.teamEnvironment = teamEnvironment;
+        return this;
     }
 
     @Override
@@ -146,40 +159,22 @@ class GroupShareToolsProvider implements ToolSourceProvider {
                 DynamicAgentToolsProvider.resolveAttachmentShareDepth(memory), Set.of(),
                 TurnCounter.onStep(memory, DynamicAgentToolsProvider.KEY_SHARES), DocumentStructureService.splitConfig(effective.split()),
                 ReadTime.of(memory));
-        // The HUMAN rule must see every person the files can reach, so the roster
-        // includes those of nested groups; one that cannot be read withholds the tool.
-        List<AgentGroupConfiguration.GroupMember> roster = new ArrayList<>();
-        if (!collectRoster(group, groupId, roster, new HashSet<>(), 0)) {
+        // The rule about people must see everyone the files can reach, those of nested
+        // groups included; a group that cannot be read withholds the tool. A running
+        // discussion follows the configuration it started with, so an edit since adds
+        // people and takes none away.
+        GroupConversation discussion = live.get().groupConversation();
+        boolean membersTurn = discussion.runsAsMembersTurn();
+        DiscussionPeople people = DiscussionPeople.of(group, groupId, this::resolveGroup, membersTurn);
+        if (discussion.getGoverningConfig() != null) {
+            people = people.and(DiscussionPeople.of(discussion.getGoverningConfig(), groupId, this::resolveGroup, membersTurn));
+        }
+        if (!people.complete()) {
             return null;
         }
-        return new GroupShareTool(memory, shareService, attachmentStore, policy, liveDiscussionRegistry, groupConversationId, roster,
-                maxShared);
-    }
-
-    private static final int MAX_NESTING = 8;
-
-    /**
-     * Adds the members of {@code group} and of its nested groups; false if one is
-     * unreadable.
-     */
-    private boolean collectRoster(AgentGroupConfiguration group, String groupId, List<AgentGroupConfiguration.GroupMember> out,
-                                  Set<String> seen, int depth) {
-        if (group == null || depth > MAX_NESTING || !seen.add(groupId)) {
-            return group != null && depth <= MAX_NESTING;
-        }
-        if (group.getMembers() == null) {
-            return true;
-        }
-        for (AgentGroupConfiguration.GroupMember member : group.getMembers()) {
-            out.add(member);
-            if (member.memberType() == AgentGroupConfiguration.MemberType.GROUP) {
-                AgentGroupConfiguration nested = resolveGroup(member.agentId());
-                if (!collectRoster(nested, member.agentId(), out, seen, depth + 1)) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return new GroupShareTool(memory, shareService, attachmentStore, policy, liveDiscussionRegistry, groupConversationId, people,
+                maxShared)
+                .withAnswerReaders(() -> AnswerReaders.of(teamEnvironment, discussion.getOriginGroupConversationId()));
     }
 
     /**
