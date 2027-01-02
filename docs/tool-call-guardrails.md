@@ -11,11 +11,37 @@ Available since EDDI 6.7. Absent or empty, nothing runs: the tool loop is exactl
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `tools` | yes | The calls the entry applies to, in the [tool-approval pattern language](hitl.md#pattern-language): `mcp:add_issue_comment`, `http.post:/issues/*`, `builtin:*`, a bare tool name. The same matcher as `toolApprovals`, so a pattern means the same thing in both places. While EDDI versions are mixed (rolling upgrade or rollback), do not rely on `mcp.readonly:` here: a version without that selector never applies the entry, so the arguments go unscreened there. Name the tools as `mcp:<tool>`. |
-| `fields` | no | JSON pointers (RFC 6901) into the arguments: `/body`, `/items/0/text`. A segment that is exactly `*` means every element of an array or member of an object (`/items/*/text`). `""` is the whole arguments document as JSON — for `expression` and `json-object`. **Absent: every string in the arguments.** |
+| `fields` | no | JSON pointers (RFC 6901) into the arguments: `/body`, `/items/0/text`. A segment that is exactly `*` means every element of an array or member of an object (`/items/*/text`). `""` is the whole arguments document as JSON — for `expression` and `json-object`. **Absent: every string in the arguments**, with the JSON inside them [decoded](#json-inside-a-string) for the pattern types. |
 
-**A pointer that matches nothing screens nothing.** A pointer the arguments do not contain selects no field, so the entry has nothing to run on for that call: it does not run, and `failMode` does not apply (it only covers a check that ran and could not decide). A pointer that does not fit a tool's argument shape therefore leaves that call unscreened by the entry. Check each pointer against the tool's argument schema, and for a tool whose shape you are unsure of, leave `fields` out so every string is screened.
+**A pointer that matches nothing screens nothing.** A pointer the arguments do not contain selects no field, so the entry has nothing to run on for that call: it does not run, and `failMode` does not apply (it only covers a check that ran and could not decide). A pointer that does not fit a tool's argument shape therefore leaves that call unscreened by the entry (except where a pattern type's pointer meets a text it cannot go into, see below). Check each pointer against the tool's argument schema, and for a tool whose shape you are unsure of, leave `fields` out so every string is screened.
 
-**A pointer follows an argument sent as a JSON string.** A tool whose argument schema declares an object or array accepts that argument JSON-encoded as a string, and sends it decoded; a tool whose schema holds a free-form object is even offered such a parameter as a string. A pointer that reaches that string and goes on (`/requestBody/comment` when `requestBody` arrived as `"{\"comment\": ...}"`) continues into the decoded object, so the field is screened like any other, and a redaction is encoded back into the string. A pointer that ends at the string screens the string itself.
+**A pointer follows an argument sent as a JSON string.** A tool whose argument schema declares an object or array accepts that argument JSON-encoded as a string, and sends it decoded; a tool whose schema holds a free-form object is even offered such a parameter as a string. A pointer that reaches that string and goes on (`/requestBody/comment` when `requestBody` arrived as `"{\"comment\": ...}"`) continues into the decoded object, so the field is screened like any other, and a redaction is encoded back into the string. A pointer that ends at the string screens the string itself, and for the pattern types what it decodes to. When the string is not exactly one JSON document, a pointer cannot go into it. Text that starts like an object or array (malformed, a repeated member name, text after it, but also prose such as `[1] see ...`) is then "could not decide" for every type. Any other text (plain text, a document with something in front of it) the pattern types screen as a whole, so an entry shared by several tools also applies to a tool whose argument is plain text; the other types would misjudge it and do not screen it.
+
+### JSON inside a string
+
+Many tools take a whole JSON document as one string: every OpenAPI-generated API tool (`requestBody`), a typed tool's object or array, many MCP tools. Whoever receives the document decodes it, so a word written with a JSON escape (`\u0061cme`) arrives as plain text. The pattern types — `regex-filter`, `pii-redaction`, `prompt-injection` — therefore screen such a string in both forms:
+
+- **What it decodes to**: every string value in the document, and every member name, each as a text of its own. JSON inside that JSON is decoded too, three levels in all.
+- **The string as it is written**, and again with its unicode escapes written out, so a pattern for the JSON text itself (`"amount":\s*9999`), or for a number in it, works however the model spells the word. White space stays as it is, and quotes, backslashes and line breaks are in their short form (`\"`, `\\`, `\n`). Prefer a pointer where you can: `/requestBody/amount` finds the value however the document is spaced, while `{"amount" : 9999}` does not match that pattern.
+
+This holds without `fields`, and for a pointer that ends at the string, at an object or array around it, or at `""`. A call is screened the same way before the approval and after it.
+
+- **`redact` rewrites the value inside the document** and encodes the document again, so the call still sends valid JSON. The approver sees the rewritten document, and that is what runs.
+- **A member name is never renamed.** A `redact` finding on a name, or one whose rewrite would leave broken JSON (an unquoted number), blocks the call (`rewrite_not_applicable`). In the transcript of the refused call the whole argument it was found in is replaced. Screening stops at the first finding that refuses a call, so the same text elsewhere in the arguments stays, and a `prompt-injection` finding offers no rewrite, so its text stays too.
+- **Names in object arguments are screened too** when `fields` is absent. Of the top-level names, only those the tool's specification does not declare: a parameter called `email` is the tool's own word, an argument the model made up is not. `fields: [""]` sees all of them.
+- **Text that is not exactly one JSON document** may still be read as one by a receiver whose parser takes what EDDI's refuses: `NaN`, comments, single quotes, a trailing comma, a code fence, two documents. So EDDI screens it as text, then every string a JSON parser finds in it, and then the whole text with every JSON escape in it decoded (`\u0061` and `\" \\ \/ \b \f \n \r \t`), wherever it stands and up to three times over. Text that still hides letters after that is "could not decide". A finding only these readings show cannot be rewritten, so `redact` refuses the call. A backslash that starts no JSON escape (`C:\Users`, `\d+`) is left alone; `C:\new` is read a second time with a line break in it, so a pattern can match `ew` there.
+- **Numbers, `true` and `false` are not strings**, in an object argument as little as before: name the field (`/amount`) or use `""` to screen them.
+
+The other types read the argument as a whole and get the string as it is; a `judge` or `classifier` sees the escapes, and whether it understands them depends on its model. A custom guardrail type gets the decoded texts when it overrides `screensDecodedText()`.
+
+**What a pattern cannot see.** It matches what EDDI sends, with its JSON escapes decoded. None of these match:
+
+- any other encoding the remote side undoes: base64, percent-encoding, HTML entities, the `\x61` and `\u{61}` of JavaScript or YAML;
+- look-alikes: zero-width characters inside a word, full-width letters, letters of another alphabet;
+- a value split over two fields, a number spelled another way (`9.999e3`), a paraphrase;
+- for a pointer, a member name in another case (`Comment` for `/requestBody/comment`), which some receivers accept: leave `fields` out for those;
+- without `fields`, or in text with something in front of the document: a value in a document EDDI cannot parse, for a pattern anchored with `^` or `$`;
+- a punctuation mark or slash escaped more than three times over (`etc`, eight backslashes, `/passwd`).
 
 Entries run in the order written. For each call, every entry whose `tools` match it screens each of its `fields`; a redaction by one entry is what the next entry sees.
 
@@ -63,12 +89,16 @@ Every built-in type runs on tool-call arguments: `regex-filter`, `pii-redaction`
 | Action | On the live path |
 | --- | --- |
 | `block` (default) | The call does not run. The model gets a `NOT_EXECUTED` result with the block message. |
-| `redact` | The field is rewritten in place with the guardrail's rewrite (a type without one substitutes the block message). A rewrite that cannot be applied — its target is a number or an object — blocks the call instead. |
+| `redact` | The field is rewritten in place with the guardrail's rewrite (a type without one substitutes the block message). A rewrite that cannot be applied — its target is a number, an object or a member name — blocks the call instead. |
 | `reprompt` | The call does not run. The model gets a `NOT_EXECUTED` result carrying your fix text (`repromptMessage`, else the judge's issue fix texts) and `retryAllowed: true`. At most `maxRetries` (default 2, at most 5) per entry per turn — a HITL pause does not reset the count — then the call is blocked. `onExhausted: deliver-best` is refused: there is no best call to deliver. |
 | `require_approval` | The call waits for a human, whatever `toolApprovals` says about the tool. See [below](#require_approval). |
 | `warn` | Recorded only. |
 
-A guardrail that cannot decide — its model is unreachable, its spend is refused, its patterns ran out of time — follows `failMode` as everywhere else: by default `block` and `reprompt` fail **closed** (the call is refused), so does `require_approval` (a human decides), `redact` and `warn` fail open. For `redact` on a tool that publishes, set `"failMode": "closed"`: an unreachable PII check should not let an e-mail address into a public comment. Arguments that are not JSON, or that are too large to screen, are "could not decide" too.
+A guardrail that cannot decide — its model is unreachable, its spend is refused — follows `failMode` as everywhere else: by default `block` and `reprompt` fail **closed** (the call is refused), so does `require_approval` (a human decides), `redact` and `warn` fail open. For `redact` on a tool that publishes, set `"failMode": "closed"`: an unreachable PII check should not let an e-mail address into a public comment.
+
+**Arguments nobody can read are refused.** Arguments that are not JSON, that are past a [limit](#limits-and-cost), too deeply nested, or not readable where a pointer leads are "could not decide" as well, and so is text on which the patterns run out of time (`pattern_timeout`, 250 ms per text). But `failMode` does not apply: the model wrote that text, and the tool may still run what EDDI could not check. `block`, `redact` and `reprompt` refuse the call, `require_approval` asks a person, `warn` records it. The model can send the call again, well formed or in smaller parts. An overloaded server can, rarely, run out of time on a harmless text and refuse its call.
+
+`failMode` still decides when the check itself fails: a model or a spend, an argument an `expression` cannot read (`expression_unparseable`), a text too large for `near-copy`, an exception in a custom type.
 
 ### `require_approval`
 
@@ -89,7 +119,7 @@ A guardrail that cannot decide — its model is unreachable, its spend is refuse
 - **It needs an active approval gate**: at least one `requireApproval` pattern on the agent or the task, for any tool. Without one there is nobody to ask, and the call is refused (`NOT_EXECUTED`). The same happens in a group member's turn, which cannot pause.
 - An entry later in the list still runs. If it blocks the call, nobody is asked.
 - After the approval the entry is recorded only, because the human it asks for has decided. That holds too when a person approves a call another pattern paused and edits its arguments into ones the entry would flag. The other actions still refuse, as described [below](#where-it-runs).
-- With `"failMode": "open"`, a check that cannot decide lets the call run without asking.
+- With `"failMode": "open"`, a check that fails lets the call run without asking; unreadable arguments still wait for a person.
 
 On input and output guardrails there is no call to pause: `require_approval` behaves as `block` there, with a warning in the log.
 
@@ -133,11 +163,14 @@ Streaming needs nothing: tool-call arguments are never streamed to a client. Cas
  "issues":["UNAPPROVED_CLAIM"],"message":"Remove every product claim that is not in the approved list.","retryAllowed":true}
 ```
 
+When the call was refused because of the shape of its arguments, `code` says what to change: `arguments_unparseable`, `arguments_too_large`, `pattern_timeout`, or `rewrite_not_applicable` (a redaction that could not be made in place).
+
 Only configuration and EDDI vocabulary: your block message or fix text, the issue codes you declared, the configured field pointer (`*` when the entry screens every string). Reasons and issue codes are filtered to a short token shape (lower-case letters, digits and `_:,.-`, at most 120 characters), which keeps free text and long excerpts out. That is a shape check, not a vocabulary: a custom guardrail that returned the screened value itself as its reason, in token shape, would be recorded. The built-in types never do. **The built-in types never echo the screened arguments** — not to the model, the audit ledger, the event stream or the log — and a custom guardrail type is responsible for the same.
 
 ## Limits and cost
 
-- At most 256 fields and 256 KiB of text are screened per call and entry; past that the call is "could not decide".
+- At most 256 fields and 256 KiB of text are screened per call and entry, for the pattern types 10,000 fields and 1 MiB; past that the call is "could not decide" and `failMode` does not apply.
+- Of the [JSON inside strings](#json-inside-a-string), at most three levels, 10,000 texts (a repeated member name counts once), 4,194,304 characters. The pattern types get five seconds per call and entry. Past that the call is "could not decide" as well (`arguments_too_large`), and `failMode` does not apply.
 - At most 20 model-backed checks (judge, classifier) per tool-loop run; past that, "could not decide" (`tool_guardrail_model_cap`). `expression` and the other deterministic types make no model call and do not count. After a human approves, the limit applies to each approved call that was amended (only an amended call gets the model-backed types again), so a batch with two edited calls can make up to 40 checks in total.
 - A model-backed check is one model call per call, entry and field — and without `fields`, per string in the arguments, which a deploy-time warning points out. Name the field.
 - Every model-backed check is admitted against the conversation's cost ceiling and the tenant budget first, with the run's unrecorded spend counted; a refusal is "could not decide". Its cost is charged to the conversation as a priced tool call (`toolCallGuardrail`), so it is part of the run's tool cost, the cost ceiling between rounds, `maxBudgetPerConversation` and the turn's audit cost. It is priced like the judge or classifier everywhere else, which means **you must set `inputPricePer1M` and `outputPricePer1M` in the entry's `parameters`**: without them its checks add nothing to the tracked cost or the ceilings (the deploy-time warning says so), and so does a deployment that has cost tracking turned off. The example above leaves them out for brevity; add them for a real agent.
@@ -158,6 +191,8 @@ Every finding is recorded like any other guardrail outcome, with phase `tool_cal
 - a `guardrail_triggered` event on the conversation's event stream. For a `require_approval` finding it is sent once the gate has decided: `require_approval` when the call waits for a human, `block` when it is refused instead (a later entry blocks it, no active gate, a group member's turn, the pause limit);
 - `eddi_guardrail_triggered_total{phase="tool_call"}`;
 - a `tool_call_guardrail` step in the tool trace.
+
+Findings of an entry with the same field label and reason are one record, event and step: one per pointer, and without `fields` (label `*`) one for the whole call. The record and the step carry `count`, the total, when several values were redacted.
 
 Per screened call, `eddi_guardrail_toolcall_decisions_total{stage, outcome}` counts `allowed`, `rewritten`, `blocked`, `reprompted`, `approval_required` and `undecided` — `stage="live"` counts every screened call before the approval gate, gated or not, and `stage="resume"` counts approved calls as they are re-screened, edited or not (an unchanged one with the deterministic types only). So `live/blocked` also includes calls that would never have needed approval, and `resume/blocked` can include an approved call whose arguments were not changed. The labels do not tell those cases apart. No tool tag: tool names are unbounded.
 

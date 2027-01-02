@@ -1,0 +1,7 @@
+# Lines of the default operator instructions that revision note 2027-01-02-tool-call-guardrails-unreadable-arguments added. Generated; see history.txt.
+09e504fd
+1b5a2af2
+24ed3d9c
+61a18449
+bb787378
+cc68cba3

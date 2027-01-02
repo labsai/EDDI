@@ -1,0 +1,2 @@
+Knows that tool-call guardrails refuse arguments they cannot read, that are too
+large or that make their patterns time out, whatever failMode says.

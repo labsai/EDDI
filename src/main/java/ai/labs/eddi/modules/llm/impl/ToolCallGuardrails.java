@@ -23,11 +23,13 @@ import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.guardrails.ToolCallGuardrailScreener;
 import ai.labs.eddi.modules.llm.guardrails.ToolCallGuardrailScreener.Decision;
 import ai.labs.eddi.modules.llm.guardrails.ToolCallGuardrailScreener.Mode;
+import ai.labs.eddi.modules.llm.guardrails.impl.RegexFilterGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.ToolCallGuardrailConfig;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -123,6 +125,13 @@ public class ToolCallGuardrails {
 
     /** Bound on the compiled-pattern cache. */
     private static final int MAX_CACHED_PATTERNS = 2000;
+
+    /**
+     * The reasons a refused call names: what was wrong is the arguments' own shape,
+     * which only the model can change.
+     */
+    private static final Set<String> TOLD_REASONS = Set.of(RegexFilterGuardrail.REASON_TIMEOUT, ToolCallGuardrailScreener.REASON_TOO_LARGE,
+            ToolCallGuardrailScreener.REASON_UNPARSEABLE, ToolCallGuardrailScreener.REASON_REWRITE_NOT_APPLICABLE);
 
     private static final Pattern SAFE_TOOL_NAME = Pattern.compile("[A-Za-z0-9_.:/{}\\-]{1,120}");
 
@@ -228,7 +237,8 @@ public class ToolCallGuardrails {
      * exactly as without this feature.
      */
     BatchResult screenBatch(LlmConfiguration.Task task, IConversationMemory memory, AiMessage aiMessage, List<ToolExecutionRequest> admitted,
-                            Map<String, String> toolSources, Map<String, String> toolEndpoints, List<ChatMessage> currentMessages,
+                            Map<String, String> toolSources, Map<String, String> toolEndpoints, List<ToolSpecification> toolSpecs,
+                            List<ChatMessage> currentMessages,
                             List<Map<String, Object>> trace, RunBudget budget, PaidCallGate spend) {
         List<ToolCallGuardrailConfig> entries = task.getToolCallGuardrails();
         if (entries == null || entries.isEmpty() || admitted.isEmpty()) {
@@ -242,7 +252,8 @@ public class ToolCallGuardrails {
         Map<String, MandatoryApproval> approvals = new HashMap<>();
         Map<String, List<GuardrailOutcome>> unannounced = new HashMap<>();
         for (ToolExecutionRequest request : admitted) {
-            CallOutcome outcome = screenCall(task, entries, memory, request.name(), request.arguments(), toolSources, toolEndpoints, context, trace,
+            CallOutcome outcome = screenCall(task, entries, memory, request.name(), request.arguments(), toolSources, toolEndpoints, toolSpecs,
+                    context, trace,
                     budget, Mode.LIVE, false, STAGE_LIVE);
             ToolExecutionRequest effective = request;
             if (outcome.changed()) {
@@ -309,7 +320,8 @@ public class ToolCallGuardrails {
      *            screened. Asked only when the task has entries
      */
     String screenApproved(LlmConfiguration.Task task, IConversationMemory memory, String toolName, String arguments, boolean amended,
-                          Map<String, String> toolSources, Map<String, String> toolEndpoints, List<ChatMessage> messages,
+                          Map<String, String> toolSources, Map<String, String> toolEndpoints, List<ToolSpecification> toolSpecs,
+                          List<ChatMessage> messages,
                           List<Map<String, Object>> trace, PaidCallGate spend, BooleanSupplier alreadyClaimed) {
         List<ToolCallGuardrailConfig> entries = task.getToolCallGuardrails();
         if (entries == null || entries.isEmpty() || alreadyClaimed.getAsBoolean()) {
@@ -317,7 +329,8 @@ public class ToolCallGuardrails {
         }
         GuardrailContext context = context(task, memory, messages, spend)
                 .withSources(sourceCollector.collect(memory, task, trace, messages));
-        CallOutcome outcome = screenCall(task, entries, memory, toolName, arguments, toolSources, toolEndpoints, context, trace, newRunBudget(),
+        CallOutcome outcome = screenCall(task, entries, memory, toolName, arguments, toolSources, toolEndpoints, toolSpecs, context, trace,
+                newRunBudget(),
                 Mode.BLOCK_ONLY, !amended, STAGE_RESUME);
         return outcome.refusal();
     }
@@ -328,7 +341,8 @@ public class ToolCallGuardrails {
     }
 
     private CallOutcome screenCall(LlmConfiguration.Task task, List<ToolCallGuardrailConfig> entries, IConversationMemory memory, String toolName,
-                                   String arguments, Map<String, String> toolSources, Map<String, String> toolEndpoints, GuardrailContext context,
+                                   String arguments, Map<String, String> toolSources, Map<String, String> toolEndpoints,
+                                   List<ToolSpecification> toolSpecs, GuardrailContext context,
                                    List<Map<String, Object>> trace, RunBudget budget, Mode mode, boolean deterministicOnly, String stage) {
         List<String> addresses = ToolApprovalGate.addressesOf(toolName, toolSources != null ? toolSources : Map.of(),
                 toolEndpoints != null ? toolEndpoints : Map.of());
@@ -352,7 +366,7 @@ public class ToolCallGuardrails {
             for (int index : matching) {
                 ToolCallGuardrailConfig entry = entries.get(index);
                 var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_UNPARSEABLE, mode,
-                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced));
+                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced, 1));
                 if (result.refuses()) {
                     return refused(arguments, false, entry, result, null, stage, unannounced);
                 }
@@ -368,10 +382,18 @@ public class ToolCallGuardrails {
             }
             List<ArgumentFields.Field> fields;
             try {
-                fields = document.select(entry.getFields());
+                fields = document.select(entry.getFields(), screener.screensDecodedText(entry));
             } catch (ArgumentFields.TooLargeException e) {
                 var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_TOO_LARGE, mode,
-                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced));
+                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced, 1));
+                if (result.refuses()) {
+                    return refused(document.arguments(), document.changed(), entry, result, null, stage, unannounced);
+                }
+                approval = firstApproval(approval, entry, result, null);
+                continue;
+            } catch (ArgumentFields.UnparseableException e) {
+                var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_UNPARSEABLE, mode,
+                        recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced, 1));
                 if (result.refuses()) {
                     return refused(document.arguments(), document.changed(), entry, result, null, stage, unannounced);
                 }
@@ -379,29 +401,160 @@ public class ToolCallGuardrails {
                 continue;
             }
             int reprompts = mode == Mode.LIVE ? repromptsSoFar(trace, index) : 0;
+            var texts = new EntryScreen(entry, document, context, reprompts, mode, budget, stage, unannounced, approval,
+                    (label, count) -> recorder(task, memory, trace, shownTool, label, index, stage, unannounced, count));
+            if (screener.screensDecodedText(entry)) {
+                texts.screenAsSent(fields, toolSpecs, toolName);
+            } else {
+                for (ArgumentFields.Field field : fields) {
+                    boolean goesOn = texts.visit(field);
+                    texts.recordFindings();
+                    if (!goesOn) {
+                        break;
+                    }
+                }
+            }
+            if (texts.refusal != null) {
+                return texts.refusal;
+            }
+            approval = texts.approval;
+        }
+        count(stage, approval != null ? "approval_required" : document.changed() ? "rewritten" : "allowed");
+        return new CallOutcome(document.arguments(), document.changed(), null, approval, unannounced);
+    }
+
+    /** Makes the recorder of a finding in a field, found in {@code count} texts. */
+    @FunctionalInterface
+    private interface Recorders {
+        Consumer<GuardrailOutcome> of(String label, int count);
+    }
+
+    /** What was found in {@code count} texts of one field. */
+    private record Finding(GuardrailOutcome outcome, String label, int count) {
+        Finding plus(Finding other) {
+            return new Finding(outcome, label, count + other.count);
+        }
+    }
+
+    /**
+     * The parameter names a tool declares; none when it has no specification, so
+     * that every name the model wrote counts as content.
+     */
+    private static Set<String> declaredParameters(List<ToolSpecification> toolSpecs, String toolName) {
+        if (toolSpecs != null) {
+            for (ToolSpecification spec : toolSpecs) {
+                if (spec.name().equals(toolName)) {
+                    return spec.parameters() == null || spec.parameters().properties() == null
+                            ? Set.of()
+                            : spec.parameters().properties().keySet();
+                }
+            }
+        }
+        return Set.of();
+    }
+
+    /**
+     * One entry's pass over the texts of one call: the refusal that ended it, or
+     * the approval the call needs so far.
+     */
+    private final class EntryScreen implements ArgumentFields.Visitor {
+        private final ToolCallGuardrailConfig entry;
+        private final ArgumentFields.Document document;
+        private final GuardrailContext context;
+        private final int reprompts;
+        private final Mode mode;
+        private final RunBudget budget;
+        private final String stage;
+        private final List<GuardrailOutcome> unannounced;
+        private final Recorders recorders;
+        /**
+         * The findings the call goes on with, by field, action and reason.
+         */
+        private final Map<String, Finding> findings = new LinkedHashMap<>();
+        private MandatoryApproval approval;
+        private CallOutcome refusal;
+
+        EntryScreen(ToolCallGuardrailConfig entry, ArgumentFields.Document document, GuardrailContext context, int reprompts, Mode mode,
+                RunBudget budget, String stage, List<GuardrailOutcome> unannounced, MandatoryApproval approval,
+                Recorders recorders) {
+            this.entry = entry;
+            this.document = document;
+            this.context = context;
+            this.reprompts = reprompts;
+            this.mode = mode;
+            this.budget = budget;
+            this.stage = stage;
+            this.unannounced = unannounced;
+            this.approval = approval;
+            this.recorders = recorders;
+        }
+
+        /**
+         * Screens each field and what the JSON in it decodes to. The same reading
+         * before and after an approval, so both see the same texts.
+         */
+        void screenAsSent(List<ArgumentFields.Field> fields, List<ToolSpecification> toolSpecs, String toolName) {
+            ArgumentFields.Screening screening = document.screening(this);
             for (ArgumentFields.Field field : fields) {
-                String label = fieldLabel(entry, field);
-                Consumer<GuardrailOutcome> record = recorder(task, memory, trace, shownTool, label, index, stage, unannounced);
-                var result = screener.screen(entry, field.text(), context, reprompts, mode, budget, record);
-                if (result.decision() == Decision.REWRITE) {
-                    if (!field.replace(result.text())) {
-                        var refusal = screener.refuse(entry, ToolCallGuardrailScreener.REASON_REWRITE_NOT_APPLICABLE, record);
-                        return refused(document.arguments(), document.changed(), entry, refusal, label, stage, unannounced);
-                    }
-                } else if (result.refuses()) {
-                    if (result.text() != null) {
-                        // What the guardrail found does not stay in the transcript of a
-                        // call that does not run.
-                        field.replace(result.text());
-                    }
-                    return refused(document.arguments(), document.changed(), entry, result, label, stage, unannounced);
+                if (!screening.screen(field)) {
+                    return;
+                }
+            }
+            if ((entry.getFields() == null || entry.getFields().isEmpty())
+                    && !screening.screenMemberNames(declaredParameters(toolSpecs, toolName))) {
+                return;
+            }
+            recordFindings();
+            if (screening.incomplete()) {
+                String label = fieldLabel(entry, null);
+                var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_TOO_LARGE, mode, recorders.of(label, 1));
+                if (result.refuses()) {
+                    refusal = refused(document.arguments(), document.changed(), entry, result, label, stage, unannounced);
                 } else {
                     approval = firstApproval(approval, entry, result, label);
                 }
             }
         }
-        count(stage, approval != null ? "approval_required" : document.changed() ? "rewritten" : "allowed");
-        return new CallOutcome(document.arguments(), document.changed(), null, approval, unannounced);
+
+        void recordFindings() {
+            findings.values().forEach(finding -> recorders.of(finding.label(), finding.count()).accept(finding.outcome()));
+            findings.clear();
+        }
+
+        /** Screens one text; false when the call is refused. */
+        @Override
+        public boolean visit(ArgumentFields.Field field) {
+            String label = fieldLabel(entry, field);
+            Consumer<GuardrailOutcome> record = outcome -> {
+                if (outcome.action() == GuardrailAction.WARN || outcome.action() == GuardrailAction.REQUIRE_APPROVAL
+                        || outcome.action() == GuardrailAction.REDACT) {
+                    // A call can hold thousands of texts: one record per field (as it is
+                    // labelled) and reason, written when the entry is done.
+                    findings.merge(label + ":" + outcome.action() + ":" + outcome.reason(), new Finding(outcome, label, 1), Finding::plus);
+                } else {
+                    recordFindings();
+                    recorders.of(label, 1).accept(outcome);
+                }
+            };
+            var result = screener.screen(entry, field.text(), context, reprompts, mode, budget, record);
+            if (result.decision() == Decision.REWRITE) {
+                if (!field.replace(result.text())) {
+                    field.withhold();
+                    var refused = screener.refuse(entry, ToolCallGuardrailScreener.REASON_REWRITE_NOT_APPLICABLE, record);
+                    refusal = refused(document.arguments(), document.changed(), entry, refused, label, stage, unannounced);
+                }
+            } else if (result.refuses()) {
+                if (result.text() != null && !field.replace(result.text())) {
+                    // What the guardrail found does not stay in the transcript of a
+                    // call that does not run.
+                    field.withhold();
+                }
+                refusal = refused(document.arguments(), document.changed(), entry, result, label, stage, unannounced);
+            } else {
+                approval = firstApproval(approval, entry, result, label);
+            }
+            return refusal == null;
+        }
     }
 
     /**
@@ -441,6 +594,10 @@ public class ToolCallGuardrails {
         envelope.put("guardrail", ToolCallGuardrailScreener.safe(entry.getType(), "guardrail"));
         envelope.put("field", field);
         envelope.put("issues", result.issues());
+        if (TOLD_REASONS.contains(result.reason())) {
+            // No author's issue code says what to change: these do.
+            envelope.put("code", result.reason());
+        }
         envelope.put("message", result.message() != null ? result.message() : ToolCallGuardrailScreener.blockMessage(entry));
         envelope.put("retryAllowed", result.decision() == Decision.REPROMPT);
         try {
@@ -512,7 +669,8 @@ public class ToolCallGuardrails {
      * that was given up on never writes to the shared memory.
      */
     private Consumer<GuardrailOutcome> recorder(LlmConfiguration.Task task, IConversationMemory memory, List<Map<String, Object>> trace,
-                                                String tool, String field, int entryIndex, String stage, List<GuardrailOutcome> unannounced) {
+                                                String tool, String field, int entryIndex, String stage, List<GuardrailOutcome> unannounced,
+                                                int count) {
         return outcome -> {
             Map<String, Object> step = new HashMap<>();
             step.put("type", TRACE_TYPE);
@@ -522,6 +680,12 @@ public class ToolCallGuardrails {
             step.put("field", field);
             step.put("entry", entryIndex);
             step.put("stage", stage);
+            // A rewritten value is found once; elsewhere a value and the encoded string
+            // around it both count, so the number would mislead.
+            boolean counted = outcome.action() == GuardrailAction.REDACT && count > 1;
+            if (counted) {
+                step.put("count", count);
+            }
             trace.add(step);
             LOGGER.debugf("Tool-call guardrail '%s' on '%s' (%s): %s", sanitize(outcome.type()), sanitize(tool), stage, outcome.action().label());
             if (Thread.currentThread().isInterrupted()) {
@@ -540,6 +704,9 @@ public class ToolCallGuardrails {
                 record.put("tool", tool);
                 record.put("field", field);
                 record.put("stage", stage);
+                if (counted) {
+                    record.put("count", count);
+                }
                 records.add(record);
                 currentStep.storeData(new Data<>(key, records));
             }

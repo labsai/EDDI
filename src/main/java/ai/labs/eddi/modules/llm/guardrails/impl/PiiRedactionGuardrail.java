@@ -79,6 +79,11 @@ public class PiiRedactionGuardrail implements ContentGuardrail {
     }
 
     @Override
+    public boolean screensDecodedText() {
+        return true;
+    }
+
+    @Override
     public Set<GuardrailPhase> phases() {
         return Set.of(GuardrailPhase.INPUT, GuardrailPhase.OUTPUT, GuardrailPhase.TOOL_CALL);
     }

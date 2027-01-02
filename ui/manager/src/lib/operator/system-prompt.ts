@@ -1770,9 +1770,12 @@ your tool schemas do not cover it, not as a routine first step:
   reprompt refuse the call (the model gets NOT_EXECUTED with reason
   tool_call_guardrail), redact rewrites the field so the approver sees the
   redacted arguments, require_approval pauses it for a person even if exempt
-  (needs a requireApproval pattern). "Could not decide" follows failMode:
-  block/reprompt refuse the call by default. You cannot write toolCallGuardrails
-  (refused, like toolApprovals): a person edits them in the LLM editor.
+  (needs a requireApproval pattern). A check that fails follows failMode
+  (block/reprompt refuse by default); arguments it cannot read, that are too
+  large or make its patterns time out refuse the call whatever failMode says
+  (require_approval asks a person, warn only records). You cannot write
+  toolCallGuardrails (refused, like toolApprovals): a person edits them in the
+  LLM editor.
   Details: docs "tool-call-guardrails". Gating only an MCP server's
   writes: "mcp-client" (trustToolHints: not you).
 - Approved-result actions (phases[n].onApproved, JSON only — not in the

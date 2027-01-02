@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.guardrails;
 
+import ai.labs.eddi.modules.llm.guardrails.impl.RegexFilterGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.GuardrailConfig;
 
 import java.util.ArrayList;
@@ -43,7 +44,10 @@ public final class ToolCallGuardrailScreener {
     /** The audit reason of arguments that are not JSON. */
     public static final String REASON_UNPARSEABLE = "arguments_unparseable";
 
-    /** The audit reason of arguments too large to screen. */
+    /**
+     * The audit reason of arguments too large to screen, or with JSON nested in
+     * JSON strings too deeply to decode.
+     */
     public static final String REASON_TOO_LARGE = "arguments_too_large";
 
     /**
@@ -154,17 +158,27 @@ public final class ToolCallGuardrailScreener {
     }
 
     /**
+     * Whether this entry also screens what the JSON in an argument decodes to
+     * ({@link ContentGuardrail#screensDecodedText()}).
+     */
+    public boolean screensDecodedText(GuardrailConfig config) {
+        ContentGuardrail guardrail = service.resolve(config, GuardrailPhase.TOOL_CALL);
+        return guardrail != null && guardrail.screensDecodedText();
+    }
+
+    /**
      * Records a finding that no guardrail evaluation produced — arguments that
-     * could not be parsed or are too large to screen — exactly as an evaluation
-     * that could not decide: {@code failMode} decides between refusing and a
-     * {@code warn}.
+     * could not be parsed or are too large to screen. The model wrote those
+     * arguments, so {@code failMode} does not apply: failing open would let a model
+     * switch the guardrail off with a stray comma. A {@code require_approval} entry
+     * asks a human, a {@code warn} entry records, every other one refuses the call.
      */
     public Result undecided(GuardrailConfig config, String reason, Mode mode, Consumer<GuardrailOutcome> onOutcome) {
         GuardrailAction action = GuardrailAction.parseToolCall(config.getAction());
-        if (action == GuardrailAction.REQUIRE_APPROVAL && GuardrailService.failsClosed(config, action)) {
+        if (action == GuardrailAction.REQUIRE_APPROVAL) {
             return requireApproval(config, reason, List.of(), mode, 0, 0.0, true, onOutcome);
         }
-        if (GuardrailService.failsClosed(config, action)) {
+        if (action != GuardrailAction.WARN) {
             service.emit(onOutcome, new GuardrailOutcome(config.getType(), GuardrailPhase.TOOL_CALL, GuardrailAction.BLOCK, reason, 0));
             return new Result(Decision.BLOCK, null, reason, List.of(), blockMessage(config), 0.0, true);
         }
@@ -208,10 +222,14 @@ public final class ToolCallGuardrailScreener {
         if (evaluation.failed()) {
             cost += evaluation.failureCostUsd();
             String reason = safe(evaluation.failureReason(), GuardrailService.REASON_ERROR);
-            if (action == GuardrailAction.REQUIRE_APPROVAL && GuardrailService.failsClosed(config, action)) {
+            // Patterns run out of time on text the model wrote: like arguments nobody can
+            // read (see undecided), that never lets a call through.
+            boolean causedByText = RegexFilterGuardrail.REASON_TIMEOUT.equals(evaluation.failureReason()) && action != GuardrailAction.WARN;
+            boolean closed = causedByText || GuardrailService.failsClosed(config, action);
+            if (action == GuardrailAction.REQUIRE_APPROVAL && closed) {
                 return requireApproval(config, reason, List.of(), mode, repromptsSoFar, cost, true, onOutcome);
             }
-            if (GuardrailService.failsClosed(config, action)) {
+            if (closed) {
                 service.emit(onOutcome,
                         new GuardrailOutcome(config.getType(), GuardrailPhase.TOOL_CALL, GuardrailAction.BLOCK, reason, repromptsSoFar));
                 return new Result(Decision.BLOCK, null, reason, List.of(), blockMessage(config), cost, true);

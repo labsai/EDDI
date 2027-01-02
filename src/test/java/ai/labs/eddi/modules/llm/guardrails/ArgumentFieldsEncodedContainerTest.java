@@ -13,6 +13,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -77,11 +78,12 @@ class ArgumentFieldsEncodedContainerTest {
     }
 
     @Test
-    @DisplayName("a string that is not JSON, or JSON that is not a container, still selects nothing")
+    @DisplayName("a string that is not JSON, or JSON that is not a container, still selects nothing; a broken document cannot be read")
     void plainStringsSelectNothing() throws Exception {
         assertTrue(ArgumentFields.parse("{\"requestBody\":\"just text\"}").select(List.of("/requestBody/comment")).isEmpty());
         assertTrue(ArgumentFields.parse("{\"requestBody\":\"42\"}").select(List.of("/requestBody/comment")).isEmpty());
-        assertTrue(ArgumentFields.parse("{\"requestBody\":\"{broken\"}").select(List.of("/requestBody/comment")).isEmpty());
+        var broken = ArgumentFields.parse("{\"requestBody\":\"{broken\"}");
+        assertThrows(ArgumentFields.UnparseableException.class, () -> broken.select(List.of("/requestBody/comment")));
     }
 
     @Test

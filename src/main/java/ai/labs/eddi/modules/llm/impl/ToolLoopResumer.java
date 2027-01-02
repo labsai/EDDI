@@ -671,7 +671,7 @@ class ToolLoopResumer {
             String guardrailRefusal = toolLoopRunner.toolCallGuardrails == null
                     ? null
                     : toolLoopRunner.toolCallGuardrails.screenApproved(task, memory, c.getToolName(), amended != null ? amended : c.getArgumentsRaw(),
-                            amended != null, toolSources, setup.toolEndpoints(), currentMessages, trace,
+                            amended != null, toolSources, setup.toolEndpoints(), setup.toolSpecs(), currentMessages, trace,
                             toolLoopRunner.sideCallSpend(memory, conversationId, enableCostTracking,
                                     () -> toolLoopRunner.toolCostDelta(conversationId, toolCostBefore)),
                             () -> findAttempt(conversationId, pauseEpoch, c).isPresent());
