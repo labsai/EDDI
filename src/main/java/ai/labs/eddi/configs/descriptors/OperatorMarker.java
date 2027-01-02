@@ -56,14 +56,16 @@ public final class OperatorMarker {
     }
 
     /**
-     * {@code description} without the marker. Repeated until none is left, because
-     * removing one from a nested spelling can put another together.
+     * {@code description} without the marker. Removing one from a nested spelling
+     * can put another together; nobody writes that by accident, so such a
+     * description is dropped whole rather than stripped again, which would take
+     * quadratic time on a deep nesting.
      */
     public static String strip(String description) {
-        String stripped = description;
-        while (isIn(stripped)) {
-            stripped = RESERVED.matcher(stripped).replaceAll("").strip();
+        if (!isIn(description)) {
+            return description;
         }
-        return stripped;
+        String stripped = RESERVED.matcher(description).replaceAll("").strip();
+        return isIn(stripped) ? "" : stripped;
     }
 }

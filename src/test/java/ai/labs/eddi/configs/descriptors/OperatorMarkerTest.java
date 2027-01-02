@@ -11,11 +11,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("OperatorMarker — the reserved Platform Operator marker")
@@ -63,6 +65,15 @@ class OperatorMarkerTest {
     void stripsUntilNoneIsLeft() {
         String nested = "[eddi-platform-[eddi-platform-operator]operator] x";
 
-        assertEquals("x", OperatorMarker.strip(nested));
+        assertEquals("", OperatorMarker.strip(nested), "nobody nests the marker by accident: nothing of it is worth keeping");
+    }
+
+    /** Stripping level by level took 67 s for 384 KB, on a request thread. */
+    @Test
+    @DisplayName("a deeply nested description costs no more than a long one")
+    void stripsDeepNestingInLinearTime() {
+        String nested = "[eddi-platform-".repeat(100_000) + "operator]".repeat(100_000);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals("", OperatorMarker.strip(nested)));
     }
 }
