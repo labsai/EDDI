@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import com.fasterxml.jackson.annotation.JsonIgnoreType;
 
@@ -260,8 +261,34 @@ public record ResolvedRequest(
             headers.forEach((key, value) -> shownHeaders.put(key, RequestRedactor.redactResolvedSecrets(value, resolvedSecrets)));
         }
         return new ResolvedRequest(method, RequestRedactor.redactResolvedSecrets(uri, resolvedSecrets), queryParams == null ? null : shownQuery,
-                headers == null ? null : shownHeaders, RequestRedactor.redactResolvedSecrets(body, resolvedSecrets), fingerprint,
+                headers == null ? null : shownHeaders, RequestRedactor.redactResolvedSecretsInBody(body, resolvedSecrets), fingerprint,
                 defaultUserAgent);
+    }
+
+    /**
+     * This request with the query parameters whose configured literal the
+     * configuration read hides replaced in what is displayed; the fingerprint is
+     * kept. Only the configured names: an approver still sees a {@code key} that
+     * the call took from its arguments.
+     */
+    public ResolvedRequest withoutConfiguredLiterals(ConfigSecretRedactor.RequestLiterals literals) {
+        var shownQuery = queryParams == null ? null : new LinkedHashMap<>(queryParams);
+        if (shownQuery != null) {
+            shownQuery.replaceAll((name, value) -> literals.queryNames().contains(name) ? RequestRedactor.REDACTED : value);
+        }
+        return new ResolvedRequest(method, ConfigSecretRedactor.hideQueryValues(uri, literals.queryNames()), shownQuery, headers, body,
+                fingerprint, defaultUserAgent);
+    }
+
+    /**
+     * This request showing {@code body}, the body without its configured literals
+     * ({@code ConfiguredBodyMask}), redacted like any other; the fingerprint stays
+     * the one of what is sent. {@code null} when the body holds none.
+     */
+    ResolvedRequest showingBody(String body) {
+        return body == null
+                ? this
+                : new ResolvedRequest(method, uri, queryParams, headers, JsonArgumentRedactor.redactBody(body), fingerprint, defaultUserAgent);
     }
 
     /** Whether this request was pinned to a fingerprint at gate time. */

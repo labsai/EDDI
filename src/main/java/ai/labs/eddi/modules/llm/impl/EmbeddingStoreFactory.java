@@ -15,6 +15,7 @@ import ai.labs.eddi.datastore.mongo.MongoDriverInfoFactory;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.LiteralCredentialGuard;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -325,6 +326,10 @@ public class EmbeddingStoreFactory {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /** Field-injected; null in tests that construct the factory directly. */
+    @Inject
+    LiteralCredentialGuard literalCredentialGuard;
 
     /**
      * Credential mechanisms an operator allows for MongoDB Atlas knowledge bases
@@ -971,6 +976,9 @@ public class EmbeddingStoreFactory {
      */
     private Map<String, String> expandedStoreParams(RagConfiguration config) {
         Map<String, String> rawParams = config.getStoreParameters() != null ? config.getStoreParameters() : Map.of();
+        if (literalCredentialGuard != null) {
+            literalCredentialGuard.requireFixedDestination(config.getStoreType(), rawParams, "vector store '" + config.getStoreType() + "'");
+        }
         Map<String, String> expanded = globalVariableResolver.resolveAll(rawParams);
         return expanded != null ? expanded : rawParams;
     }

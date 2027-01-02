@@ -581,6 +581,8 @@ public class SecretScrubber {
                     }
                 } else if (fieldValue.isArray()) {
                     scrubArray((ArrayNode) fieldValue, fieldName, parentFieldName, embedded);
+                } else if (isEmbeddedScalarCredential(fieldName, fieldValue, embedded)) {
+                    field.setValue(new TextNode(REDACTED));
                 } else {
                     scrubNode(fieldValue, fieldName, embedded);
                 }
@@ -588,6 +590,16 @@ public class SecretScrubber {
         } else if (node.isArray()) {
             scrubArray((ArrayNode) node, parentFieldName, null, embedded);
         }
+    }
+
+    /**
+     * A number or boolean under a credential name in a request body
+     * ({@code {"password": 4711}}): sent as the credential, and hidden by the
+     * configuration read. Only in a document held as a string — a field of the
+     * configuration itself keeps its JSON type, or it would not import.
+     */
+    private static boolean isEmbeddedScalarCredential(String name, JsonNode value, boolean embedded) {
+        return embedded && (value.isNumber() || value.isBoolean()) && ConfigSecretRedactor.isCredentialName(name);
     }
 
     /**
@@ -611,6 +623,8 @@ public class SecretScrubber {
                 if (replacement != null) {
                     arrayNode.set(i, new TextNode(replacement));
                 }
+            } else if (isEmbeddedScalarCredential(arrayFieldName, element, embedded)) {
+                arrayNode.set(i, new TextNode(REDACTED));
             } else {
                 scrubNode(element, arrayFieldName, embedded);
             }
@@ -648,8 +662,9 @@ public class SecretScrubber {
         // request material, and a field that names itself a JSON document
         // (serviceAccountJson), is taken apart: a prompt that happens to look like
         // a query string or a JSON example stays prose.
-        if (!isSecretFieldName(fieldName, parentFieldName) && (requestMaterial || isEmbeddedDocumentName(fieldName))) {
-            String structured = scrubStructuredText(textValue);
+        boolean urlField = !embedded && isUrlFieldName(fieldName);
+        if (!isSecretFieldName(fieldName, parentFieldName) && (requestMaterial || urlField || isEmbeddedDocumentName(fieldName))) {
+            String structured = scrubStructuredText(textValue, urlField);
             if (structured != null && !structured.equals(textValue)) {
                 return structured;
             }
@@ -801,8 +816,13 @@ public class SecretScrubber {
      * query string, an embedded JSON document, a form-encoded body — or
      * {@code null} when it is none of those (the caller then judges it whole). An
      * unchanged structured value comes back unchanged.
+     *
+     * @param urlField
+     *            whether the field holds a URL or path by its name, so the value
+     *            has a query also without a leading {@code /}: the executor adds
+     *            it, and the configuration read never asked for it
      */
-    private String scrubStructuredText(String textValue) {
+    private String scrubStructuredText(String textValue, boolean urlField) {
         String trimmed = textValue.trim();
         if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
             String document = scrubEmbeddedJson(trimmed);
@@ -810,9 +830,15 @@ public class SecretScrubber {
                 // an unchanged document keeps its surrounding whitespace as well
                 return document.equals(trimmed) ? textValue : document;
             }
+            // A body that is JSON only once rendered: by position, as the editor read.
+            String scrubbed = ConfiguredBodyMask.withoutLiterals(trimmed, REDACTED);
+            if (scrubbed != null && !scrubbed.equals(trimmed)) {
+                String freeText = redactFreeText(scrubbed);
+                return freeText != null ? freeText : scrubbed;
+            }
         }
-        if (textValue.startsWith("/") && textValue.indexOf('?') > 0) {
-            int queryStart = textValue.indexOf('?');
+        int queryStart = queryStart(textValue);
+        if (queryStart > 0 && (textValue.startsWith("/") || urlField && !looksLikeUrl(textValue))) {
             int fragmentStart = textValue.indexOf('#', queryStart);
             String query = fragmentStart < 0 ? textValue.substring(queryStart + 1) : textValue.substring(queryStart + 1, fragmentStart);
             String path = textValue.substring(0, queryStart);
@@ -824,6 +850,27 @@ public class SecretScrubber {
             return scrubPairs(textValue, false);
         }
         return null;
+    }
+
+    /** A field whose text is a URL or a path, as {@code ConfigSecretRedactor}. */
+    private static boolean isUrlFieldName(String fieldName) {
+        String name = fieldName == null ? "" : normalizeFieldName(fieldName);
+        return name.equals("path") || name.equals("uri") || name.endsWith("url");
+    }
+
+    /** The first {@code ?} that is not part of a template expression, or -1. */
+    private static int queryStart(String text) {
+        Matcher expressions = TEMPLATE_EXPRESSION.matcher(text);
+        int question = text.indexOf('?');
+        while (question >= 0 && expressions.find()) {
+            if (question < expressions.start()) {
+                return question;
+            }
+            if (question < expressions.end()) {
+                question = text.indexOf('?', expressions.end());
+            }
+        }
+        return question;
     }
 
     /**

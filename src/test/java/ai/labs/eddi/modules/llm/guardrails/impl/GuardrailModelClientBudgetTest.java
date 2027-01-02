@@ -15,6 +15,7 @@ import ai.labs.eddi.modules.llm.guardrails.GuardrailUndecidedException;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailVerdict;
 import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.impl.ChatModelRegistry;
+import ai.labs.eddi.modules.llm.impl.RestrictedProviderPointing;
 import ai.labs.eddi.modules.llm.impl.UnpricedCallPolicy;
 import dev.langchain4j.data.message.UserMessage;
 import io.micrometer.core.instrument.Timer;
@@ -35,7 +36,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -72,6 +77,23 @@ class GuardrailModelClientBudgetTest {
 
         assertEquals(GuardrailVerdict.Kind.ALLOW, verdict.kind());
         assertFalse(model.requests.isEmpty(), "the provider was reached: the lookup was not refused for a budget it still had");
+    }
+
+    @Test
+    @DisplayName("a plaintext key whose endpoint an editor's variable decides: no model is looked up, and the guardrail is undecided")
+    void literalCredentialBesideASteeredEndpoint() throws Exception {
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        doThrow(new RestrictedProviderPointing.SteerableException("refused")).when(registry).requireLiteralCredentialStays(eq("openai"),
+                argThat(parameters -> "${vars:llm}".equals(parameters.get("baseUrl"))));
+        var client = new GuardrailModelClient("Test guardrail", "eddi-guardrail-test-", () -> Timer.builder("eddi.test.guardrail.duration"),
+                "unavailable", "unparseable", registry, null, new SimpleMeterRegistry());
+        var context = new GuardrailContext(GuardrailPhase.INPUT, "task", "conv", "agent",
+                Map.of("provider", "openai", "apiKey", "LITERAL-KEY-2222222222", "baseUrl", "${vars:llm}"), List.of(), null, null);
+        var call = new GuardrailModelClient.Call(Set.of(), 5_000, () -> List.of(UserMessage.from("screened")), null,
+                (answer, cost) -> new GuardrailModelClient.Interpretation("ok", GuardrailVerdict.allow()));
+
+        assertThrows(GuardrailUndecidedException.class, () -> client.evaluate(context, call));
+        verify(registry, never()).getOrCreate(any(), any(), any());
     }
 
     @ParameterizedTest

@@ -156,7 +156,7 @@ public final class JsonArgumentRedactor {
                 return null;
             }
             boolean[] changed = {false};
-            JsonNode redacted = redactNode(null, document, false, credentialName, changed);
+            JsonNode redacted = redactNode(null, document, false, credentialName, changed, 0);
             if (redacted == null) {
                 return null;
             }
@@ -168,7 +168,7 @@ public final class JsonArgumentRedactor {
 
     /** The redacted copy of {@code node}; null when one of its keys is a secret. */
     private static JsonNode redactNode(String key, JsonNode node, boolean credential, BiPredicate<String, JsonNode> credentialName,
-                                       boolean[] changed) {
+                                       boolean[] changed, int depth) {
         if (node instanceof ObjectNode object) {
             if (credential && !namesAreOrdinary(object)) {
                 changed[0] = true;
@@ -181,7 +181,7 @@ public final class JsonArgumentRedactor {
                     return null;
                 }
                 JsonNode child = redactNode(name, field.getValue(), credential || credentialName.test(name, field.getValue()), credentialName,
-                        changed);
+                        changed, depth);
                 if (child == null) {
                     return null;
                 }
@@ -192,7 +192,7 @@ public final class JsonArgumentRedactor {
         if (node instanceof ArrayNode array) {
             ArrayNode copy = STRICT.createArrayNode();
             for (JsonNode item : array) {
-                JsonNode child = redactNode(key, item, credential, credentialName, changed);
+                JsonNode child = redactNode(key, item, credential, credentialName, changed, depth);
                 if (child == null) {
                     return null;
                 }
@@ -203,18 +203,45 @@ public final class JsonArgumentRedactor {
         if (!node.isTextual() && !(credential && node.isNumber())) {
             return node;
         }
-        String value = node.asText();
+        String value = credential ? node.asText() : redactEncoded(node.asText(), credentialName, depth);
         String redacted = SecretRedactionFilter.redact(credential ? SecretRedactionFilter.maskCredentialValue(value) : value);
         // Asked about the masked value too: what is left of it can still be masked
         // because of the name, and a second pass must change nothing.
         if (isMaskedNextTo(key, redacted)) {
             redacted = SecretRedactionFilter.REDACTED;
         }
-        if (redacted.equals(value)) {
+        if (redacted.equals(node.asText())) {
             return node;
         }
         changed[0] = true;
         return TextNode.valueOf(redacted);
+    }
+
+    /** How many documents encoded inside one another are taken apart. */
+    private static final int MAX_ENCODED_DEPTH = 3;
+
+    private static final int MAX_ENCODED_LENGTH = 1_000_000;
+
+    /**
+     * A string that is itself one JSON document, redacted value by value and
+     * encoded again. Read as text, a name or value spelled with escapes in it
+     * ({@code "pass\\u0077ord"}) matches no rule, and any reader can decode it.
+     */
+    private static String redactEncoded(String text, BiPredicate<String, JsonNode> credentialName, int depth) {
+        String trimmed = text.strip();
+        if (depth >= MAX_ENCODED_DEPTH || text.length() > MAX_ENCODED_LENGTH || !trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+            return text;
+        }
+        try {
+            boolean[] changed = {false};
+            JsonNode redacted = redactNode(null, STRICT.readTree(trimmed), false, credentialName, changed, depth + 1);
+            if (redacted == null) {
+                return SecretRedactionFilter.REDACTED; // a secret is one of its keys
+            }
+            return changed[0] ? STRICT.writeValueAsString(redacted) : text;
+        } catch (JsonProcessingException notOneDocument) {
+            return text;
+        }
     }
 
     /**

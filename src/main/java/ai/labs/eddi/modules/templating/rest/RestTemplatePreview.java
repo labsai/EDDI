@@ -178,6 +178,7 @@ public class RestTemplatePreview implements IRestTemplatePreview {
         conversationAccessGuard.requireExistingConversationOwner(conversationId);
         try {
             var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
+            ConversationMemoryUtilities.redactRecordedRequests(snapshot);
             var memory = ConversationMemoryUtilities.convertConversationMemorySnapshot(snapshot);
             return memoryItemConverter.convert(memory);
         } catch (IResourceStore.ResourceNotFoundException e) {

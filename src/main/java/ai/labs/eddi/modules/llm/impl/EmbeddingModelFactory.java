@@ -13,6 +13,7 @@ import ai.labs.eddi.connections.ConnectionParameterGuard;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.LiteralCredentialGuard;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -109,6 +110,10 @@ public class EmbeddingModelFactory {
      * here.
      */
     private final OutboundTargetPolicy targetPolicy;
+
+    /** Field-injected; null in tests that construct the factory directly. */
+    @Inject
+    LiteralCredentialGuard literalCredentialGuard;
 
     /**
      * Direct construction (tests): protection off, as before the policy existed.
@@ -280,6 +285,10 @@ public class EmbeddingModelFactory {
      */
     public EmbeddingModel getOrCreate(RagConfiguration config, EmbeddingInputType inputType, SecretAccess access) {
         Map<String, String> rawParams = config.getEmbeddingParameters() != null ? config.getEmbeddingParameters() : Map.of();
+        if (literalCredentialGuard != null) {
+            literalCredentialGuard.requireFixedDestination(config.getEmbeddingProvider(), rawParams,
+                    "embedding model '" + config.getEmbeddingProvider() + "'");
+        }
         // One expansion for the grant check, the cache key and the build: a variable
         // repointed to another secret is another key, so a model built with the old
         // secret is never handed to an agent checked against the new one (#1179).
