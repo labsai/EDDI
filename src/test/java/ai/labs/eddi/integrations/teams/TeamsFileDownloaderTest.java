@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -280,5 +281,30 @@ class TeamsFileDownloaderTest {
         verify(http, times(2)).send(requests.capture(), any());
         assertEquals(List.of("Bearer file-token"), requests.getAllValues().get(0).headers().get("Authorization"));
         assertNull(requests.getAllValues().get(1).headers().get("Authorization"));
+    }
+
+    @Test
+    @DisplayName("the stored type comes from the name where the content agrees, so a text file reaches the agent as text")
+    void mimeTypeOf() {
+        byte[] text = "a;b\n1;2\n".getBytes(StandardCharsets.UTF_8);
+        byte[] zip = {0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00};
+        byte[] png = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00};
+        byte[] binary = {0x00, 0x01, 0x02, 0x03, 0x00, 0x05};
+        String docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        assertEquals("text/plain", TeamsFileDownloader.mimeTypeOf("note.txt", text));
+        assertEquals("text/csv", TeamsFileDownloader.mimeTypeOf("Report.CSV", text));
+        assertEquals("application/json", TeamsFileDownloader.mimeTypeOf("a.json", "{}".getBytes(StandardCharsets.UTF_8)));
+        assertEquals("application/yaml", TeamsFileDownloader.mimeTypeOf("a.yml", text));
+        assertEquals(docx, TeamsFileDownloader.mimeTypeOf("letter.docx", zip));
+        assertEquals("text/plain", TeamsFileDownloader.mimeTypeOf("server.conf", text), "readable text under an unknown ending");
+        // the content contradicts the name, or says enough by itself
+        assertNull(TeamsFileDownloader.mimeTypeOf("note.txt", binary));
+        assertNull(TeamsFileDownloader.mimeTypeOf("note.txt", png));
+        assertNull(TeamsFileDownloader.mimeTypeOf("letter.docx", text));
+        assertNull(TeamsFileDownloader.mimeTypeOf("scan.pdf", text));
+        assertNull(TeamsFileDownloader.mimeTypeOf("scan.pdf", zip));
+        assertNull(TeamsFileDownloader.mimeTypeOf("photo.png", png));
+        assertNull(TeamsFileDownloader.mimeTypeOf("data.xyz", binary));
+        assertNull(TeamsFileDownloader.mimeTypeOf("archive.zip", zip));
     }
 }

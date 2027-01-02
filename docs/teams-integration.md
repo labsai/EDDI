@@ -203,6 +203,8 @@ What is fetched, and how:
   start with two seconds to spare is skipped (`timeout`), so a slow download never pushes the answer past the
   deadline.
 - Executables (by name and by content) are refused; the attachment store then applies its own type and quota checks.
+- A file's type comes from its name where the content agrees with it. As in every channel, an agent reads text files and
+  PDFs, and sees images if its model does. Office files are stored with their type, but their text is not read.
 - The URL carries a temporary credential (`tempauth`), so it is never logged or stored; only its host is.
 
 **Microsoft is changing how bots download these files.** Until **2027-03-01** the link works on its own. From then on

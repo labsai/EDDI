@@ -11,6 +11,7 @@ import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.ResolvedCredential;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import ai.labs.eddi.engine.httpclient.outbound.BodyTooLargeException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundBlockedException;
@@ -22,6 +23,7 @@ import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.engine.mail.AttachmentClassifier;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
+import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -352,5 +354,27 @@ public class TeamsFileDownloader {
     private static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
         return value != null && value.isTextual() ? value.asText() : null;
+    }
+
+    /**
+     * The type to store a file under. Teams names none and SharePoint answers
+     * {@code application/octet-stream}, while only formats with a signature can be
+     * told from their content: without this a text file was stored as unknown, so
+     * the agent never got its text, and an Office document as a ZIP. The name's
+     * claim counts only where the content agrees with it.
+     *
+     * @return the type, or {@code null} to leave it to the store's own detection
+     */
+    static String mimeTypeOf(String name, byte[] bytes) {
+        String claimed = DocumentExtractors.claimedMimeType(name);
+        String detected = MimeValidator.detectMime(bytes);
+        boolean signature = !MimeValidator.isUndeclared(detected);
+        if (claimed == null) {
+            return !signature && MimeValidator.looksLikeText(bytes) ? "text/plain" : null;
+        }
+        if (MimeValidator.isTextual(claimed)) {
+            return MimeValidator.looksLikeText(bytes) ? claimed : null;
+        }
+        return signature && MimeValidator.isCompatible(claimed, detected) ? claimed : null;
     }
 }

@@ -581,8 +581,10 @@ public class TeamsActivityHandler {
                     entry.remove("attachmentId");
                     try {
                         byte[] bytes = store.load(ref.toString(), fromConversationId);
+                        String name = (String) file.get("fileName");
                         entry.put("attachmentId",
-                                store.store(bytes, null, (String) file.get("fileName"), toConversationId, null, userId).storageRef());
+                                store.store(bytes, TeamsFileDownloader.mimeTypeOf(name, bytes), name, toConversationId, null, userId)
+                                        .storageRef());
                     } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
                         entry.put("skipped", "store_refused");
                     }
@@ -660,7 +662,9 @@ public class TeamsActivityHandler {
                 reason = outcome.refused();
                 if (outcome.ok()) {
                     try {
-                        entry.put("attachmentId", store.store(outcome.bytes(), null, name, conversationId, null, userId).storageRef());
+                        entry.put("attachmentId", store
+                                .store(outcome.bytes(), TeamsFileDownloader.mimeTypeOf(name, outcome.bytes()), name, conversationId, null, userId)
+                                .storageRef());
                     } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
                         LOGGER.infof("[TEAMS] Integration '%s': a file was not stored: %s", sanitize(integration.getName()), e.getMessage());
                         reason = "store_refused";

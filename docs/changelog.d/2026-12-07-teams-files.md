@@ -82,3 +82,13 @@ On or after 2027-01-15, regenerate and update installed app packages. Live-test 
   again. They stayed stored, counted against the quotas, and were stored once more when the message was sent again.
 - The download token is refused for a path that leaves `/personal/` through `.` or `..`, encoded or not, and `fileHost`
   must be a OneDrive host (`<tenant>-my.sharepoint.com`).
+
+### Fix found by the live test (2027-01-02)
+
+A file was stored without a type. Only formats with a signature can be told from their content, so a `.txt`, `.csv` or
+`.md` was stored as `application/octet-stream` and a `.docx` as a ZIP, and the agent was told the type is unsupported
+instead of getting the content. `TeamsFileDownloader.mimeTypeOf` now takes the type from the file name where the content
+agrees with it (`DocumentExtractors.claimedMimeType` names the endings), readable text under any other ending is
+`text/plain`, and everything else is left to the store's detection. Found against running instances on MongoDB and
+PostgreSQL; the unit tests had expected the missing type. Agents read text and PDF attachments only, in every channel,
+so an Office file now carries its right type but still has no readable text; `teams-integration.md` says so.

@@ -681,7 +681,7 @@ class TeamsActivityHandlerTest {
 
         handler.handle(APP, withFiles(message("a:personal-1", "personal", TENANT, ""), "a.pdf", "big.pdf"));
 
-        verify(store).store(PDF, null, "a.pdf", "conv-1", null, "teams:" + APP + ":" + TENANT + ":" + USER);
+        verify(store).store(PDF, "application/pdf", "a.pdf", "conv-1", null, "teams:" + APP + ":" + TENANT + ":" + USER);
         var input = ArgumentCaptor.forClass(InputData.class);
         verify(conversationService).say(eq("conv-1"), any(), any(), any(), input.capture(), anyBoolean(), any());
         assertEquals("Attached: a.pdf, big.pdf", input.getValue().getInput());
@@ -714,7 +714,8 @@ class TeamsActivityHandlerTest {
     void filesMoveToTheReplacement() throws Exception {
         IAttachmentStore store = mock(IAttachmentStore.class);
         when(store.load("ref-1", "old")).thenReturn(PDF);
-        when(store.store(PDF, null, "a.pdf", "new", null, "u")).thenReturn(new IAttachmentStore.Attachment("ref-2", "a.pdf", null, 8, "new"));
+        when(store.store(PDF, "application/pdf", "a.pdf", "new", null, "u"))
+                .thenReturn(new IAttachmentStore.Attachment("ref-2", "a.pdf", null, 8, "new"));
         when(store.load("ref-3", "old")).thenThrow(new IAttachmentStore.AttachmentStoreException("gone"));
         var before = new TeamsActivityHandler.StoredFiles(List.of(new HashMap<>(Map.of("fileName", "a.pdf", "attachmentId", "ref-1")),
                 new HashMap<>(Map.of("fileName", "b.pdf", "attachmentId", "ref-3")),
