@@ -978,6 +978,13 @@ administration endpoints (branding, cluster, alert rules, GDPR, prompt snippets,
 Saving an email integration is refused when a target agent holds one of the newly guarded tools or calls by name. The
 check looks at the path, not the host, so a call to another system with the same path is refused at runtime too.
 
+### A2A: Agent Cards of unpublished agents are no longer public
+
+*Affects deployments that enforce workspaces and expose agents over A2A.* `/.well-known/agent-card.json` and an agent's
+own card answer an anonymous peer only for a **published** agent, otherwise `404`. `GET /a2a/agents` lists only what the
+caller may use. Publish the agents that peers discover without a credential, or give the peer's configuration an
+`apiKey` that has access. See [A2A](a2a-protocol.md).
+
 ### Deployment files, installer and Helm chart
 
 | If you run | Do this |

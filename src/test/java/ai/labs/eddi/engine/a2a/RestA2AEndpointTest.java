@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.a2a;
 
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService.CapabilityMatch;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.a2a.A2AModels.A2ABusyException;
 import ai.labs.eddi.engine.a2a.A2AModels.A2ATask;
 import ai.labs.eddi.engine.a2a.A2AModels.AgentAuthentication;
@@ -51,6 +52,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -77,6 +79,8 @@ class RestA2AEndpointTest {
         capabilityRegistryService = mock(CapabilityRegistryService.class);
         resourceAccessGuard = mock(ResourceAccessGuard.class);
         meterRegistry = new SimpleMeterRegistry();
+        when(resourceAccessGuard.hasAccess(any(), eq(AccessLevel.USE))).thenReturn(true);
+        when(resourceAccessGuard.anonymousMayUse(any())).thenReturn(true);
     }
 
     private RestA2AEndpoint createEndpoint(boolean a2aEnabled, boolean capabilitiesPublic) {
@@ -105,7 +109,7 @@ class RestA2AEndpointTest {
     @Test
     void getDefaultAgentCard_noAgents_returns404() {
         endpoint = createEndpoint(true, false);
-        when(agentCardService.getDefaultAgentCard()).thenReturn(null);
+        when(agentCardService.getDefaultAgentCard(any())).thenReturn(null);
 
         Response response = endpoint.getDefaultAgentCard();
 
@@ -119,7 +123,7 @@ class RestA2AEndpointTest {
         endpoint = createEndpoint(true, false);
         var card1 = card("Agent1", "First agent", "http://localhost/a2a/agents/1",
                 "1.0", null, null, null);
-        when(agentCardService.getDefaultAgentCard()).thenReturn(card1);
+        when(agentCardService.getDefaultAgentCard(any())).thenReturn(card1);
 
         Response response = endpoint.getDefaultAgentCard();
 
@@ -135,13 +139,13 @@ class RestA2AEndpointTest {
     @Test
     void getDefaultAgentCard_doesNotEnumerateTheRoster() {
         endpoint = createEndpoint(true, false);
-        when(agentCardService.getDefaultAgentCard()).thenReturn(
+        when(agentCardService.getDefaultAgentCard(any())).thenReturn(
                 card("Agent1", "First agent", "http://localhost/a2a/agents/1",
                         "1.0", null, null, null));
 
         endpoint.getDefaultAgentCard();
 
-        verify(agentCardService, never()).listA2AAgents();
+        verify(agentCardService, never()).listA2AAgents(any());
     }
 
     // ==================== getAgentCard ====================
@@ -199,7 +203,7 @@ class RestA2AEndpointTest {
     void listA2AAgents_enabled_returnsCards() {
         endpoint = createEndpoint(true, false);
         var card = card("Agent", "desc", "http://localhost", "1.0", null, null, null);
-        when(agentCardService.listA2AAgents()).thenReturn(List.of(card));
+        when(agentCardService.listA2AAgents(any())).thenReturn(List.of(card));
 
         Response response = endpoint.listA2AAgents();
 
@@ -208,6 +212,53 @@ class RestA2AEndpointTest {
         var cards = (List<AgentCard>) response.getEntity();
         assertEquals(1, cards.size());
         assertEquals("Agent", cards.getFirst().name());
+    }
+
+    /** A6-3: the roster asks the check message/send makes, for this caller. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void listA2AAgents_isFilteredByTheCallersUseAccess() {
+        endpoint = createEndpoint(true, false);
+        when(resourceAccessGuard.hasAccess("private-agent", AccessLevel.USE)).thenReturn(false);
+
+        endpoint.listA2AAgents();
+
+        ArgumentCaptor<Predicate<String>> mayUse = ArgumentCaptor.forClass(Predicate.class);
+        verify(agentCardService).listA2AAgents(mayUse.capture());
+        assertFalse(mayUse.getValue().test("private-agent"));
+        assertTrue(mayUse.getValue().test(AGENT_ID));
+    }
+
+    /**
+     * The default card is cached for everyone, so it is chosen by what an anonymous
+     * caller may use, never by who happens to ask.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void getDefaultAgentCard_isChosenForAnAnonymousCaller() {
+        endpoint = createEndpoint(true, false);
+        when(resourceAccessGuard.anonymousMayUse("private-agent")).thenReturn(false);
+
+        endpoint.getDefaultAgentCard();
+
+        ArgumentCaptor<Predicate<String>> mayUse = ArgumentCaptor.forClass(Predicate.class);
+        verify(agentCardService).getDefaultAgentCard(mayUse.capture());
+        assertFalse(mayUse.getValue().test("private-agent"));
+        verify(resourceAccessGuard, never()).hasAccess(any(), any());
+    }
+
+    @Test
+    void getAgentCard_withoutUseAccess_answersLikeAnUnknownAgent() {
+        endpoint = createEndpoint(true, false);
+        when(resourceAccessGuard.hasAccess(AGENT_ID, AccessLevel.USE)).thenReturn(false);
+        when(agentCardService.getAgentCard(AGENT_ID)).thenReturn(card("Secret", "d", "u", "1", null, null, null));
+        when(agentCardService.getAgentCard("unknown")).thenReturn(null);
+
+        Response refused = endpoint.getAgentCard(AGENT_ID);
+
+        assertEquals(404, refused.getStatus());
+        assertEquals(endpoint.getAgentCard("unknown").getEntity(), refused.getEntity());
+        assertEquals(404, endpoint.getAgentCardWellKnown(AGENT_ID).getStatus());
     }
 
     // ==================== searchCapabilities ====================
@@ -884,7 +935,7 @@ class RestA2AEndpointTest {
         endpoint = createEndpoint(true, false);
         var defaultCard = card("A", "d", "u", "1", null, null, null);
         var agentCard = card("B", "d", "u", "1", null, null, null);
-        when(agentCardService.getDefaultAgentCard()).thenReturn(defaultCard);
+        when(agentCardService.getDefaultAgentCard(any())).thenReturn(defaultCard);
         when(agentCardService.getAgentCard(AGENT_ID)).thenReturn(agentCard);
 
         assertEquals(defaultCard, endpoint.getDefaultAgentCardLegacyPath().getEntity());

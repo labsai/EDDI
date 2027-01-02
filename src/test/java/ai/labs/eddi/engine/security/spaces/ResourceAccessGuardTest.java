@@ -99,6 +99,24 @@ class ResourceAccessGuardTest {
         assertNull(g.ownerOf(" "));
     }
 
+    @Test
+    @DisplayName("anonymousMayUse: a published agent only, whoever asks; everything while not enforced")
+    void anonymousMayUseIgnoresTheCaller() throws Exception {
+        var settings = settings(true, true, WorkspaceSettings.LEGACY_SHARED);
+        var store = mock(IDocumentDescriptorStore.class);
+        var published = ownedBy("alice");
+        published.setVisibility(ResourceVisibility.published.wireName());
+        when(store.readCurrentDescriptor("published")).thenReturn(published);
+        when(store.readCurrentDescriptor("private")).thenReturn(ownedBy("alice"));
+
+        for (var caller : List.of(identity(null), identity("alice"), identity("root", "eddi-admin"))) {
+            var g = guard(caller, settings, store);
+            assertTrue(g.anonymousMayUse("published"));
+            assertFalse(g.anonymousMayUse("private"));
+        }
+        assertTrue(guard(identity(null), settings(false, true, WorkspaceSettings.LEGACY_SHARED), store).anonymousMayUse("private"));
+    }
+
     @Nested
     @DisplayName("when workspaces are not enforced")
     class Disabled {

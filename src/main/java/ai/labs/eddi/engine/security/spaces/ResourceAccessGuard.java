@@ -595,6 +595,16 @@ public class ResourceAccessGuard {
     }
 
     /**
+     * Whether an <em>anonymous</em> caller may use the resource, whoever is asking
+     * now: a {@code published} one, an unowned one where the legacy-visibility
+     * policy admits it, and every one while workspaces are not enforced. For an
+     * answer that is shared between callers, such as the default A2A Agent Card.
+     */
+    public boolean anonymousMayUse(String resourceId) {
+        return principalMayUse(resourceId, null);
+    }
+
+    /**
      * Stamps ownership onto a descriptor being created, and materialises its access
      * index.
      * <p>

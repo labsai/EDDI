@@ -17,3 +17,11 @@ approval. The MCP twins are in step.
   is neither refused nor listed as reachable with a reason. `EscalationGuardMcpParityTest` does the same for MCP tools.
 - Schedules, team cadences, backlogs and test runs stay reachable: what a mail starts there is tainted itself.
 - Endpoints open to `eddi-user` are outside both tests.
+
+### A2A discovery respects workspaces (A6-3)
+
+`GET /a2a/agents` listed private agents to every signed-in user. The cached cards are still shared, but each request is
+filtered with the caller's `USE` access, the check `message/send` makes. The default card is the first A2A-enabled agent
+an anonymous caller may use (`404` when there is none), whoever asks, because it is cached for everyone. A per-agent
+card needs `USE` too, so an unpublished agent answers an anonymous peer like an unknown id. Nothing changes while
+workspaces are not enforced.
