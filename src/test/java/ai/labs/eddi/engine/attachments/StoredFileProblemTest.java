@@ -4,6 +4,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedEx
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentBusyException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDamagedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentRejectedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.blob.BlobDamagedException;
@@ -65,6 +66,7 @@ class StoredFileProblemTest {
                 because(new AttachmentNotFoundException("x"), new NoSuchFileException("blob")),
                 because(new AttachmentAccessDeniedException("x"), new MongoGridFSException("chunk")),
                 because(new AttachmentTooLargeForMemoryException(9, 5), new SQLException("no connection")),
+                new AttachmentRejectedException("x"), because(new AttachmentRejectedException("x"), new SQLException("no connection")),
                 wrapping(new AttachmentNotFoundException("x")));
     }
 

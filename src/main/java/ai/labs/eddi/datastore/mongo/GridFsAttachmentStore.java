@@ -617,17 +617,17 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             throws AttachmentStoreException {
 
         if (bytes == null || bytes.length == 0) {
-            throw new AttachmentStoreException("Attachment data is empty");
+            throw new AttachmentRejectedException("Attachment data is empty");
         }
         if (bytes.length > maxSizeBytes) {
-            throw new AttachmentStoreException(
+            throw new AttachmentRejectedException(
                     "Attachment exceeds max size: %d bytes (limit: %d)".formatted(bytes.length, maxSizeBytes));
         }
 
         // MIME validation
         String detectedMime = MimeValidator.detectMime(bytes);
         if (!MimeValidator.isCompatibleContent(declaredMime, bytes)) {
-            throw new AttachmentStoreException(
+            throw new AttachmentRejectedException(
                     "MIME type mismatch: declared='%s', detected='%s'".formatted(declaredMime, detectedMime));
         }
 
@@ -707,11 +707,11 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             throw new IllegalArgumentException("A large upload counts against its user, so it needs one");
         }
         if (in == null || declaredLength < 1) {
-            throw new AttachmentStoreException("Attachment data is empty");
+            throw new AttachmentRejectedException("Attachment data is empty");
         }
         boolean inline = declaredLength <= maxSizeBytes;
         if (!inline && quotaMode == QuotaMode.STANDARD) {
-            throw new AttachmentStoreException(
+            throw new AttachmentRejectedException(
                     "Attachment exceeds max size: %d bytes (limit: %d)".formatted(declaredLength, maxSizeBytes));
         }
         if (!inline && blobBackends == null) {

@@ -45,6 +45,7 @@ final class FakeAttachmentStore implements IAttachmentStore {
     private int maxPerUser = Integer.MAX_VALUE;
     /** Fail the n-th store call (1-based), 0 for never. */
     private int failOnStoreNumber;
+    private boolean failReads;
     private int stores;
 
     FakeAttachmentStore(long maxSizeBytes) {
@@ -61,6 +62,12 @@ final class FakeAttachmentStore implements IAttachmentStore {
         return this;
     }
 
+    /** Every {@link #load} fails, as in an outage. */
+    FakeAttachmentStore failReads() {
+        this.failReads = true;
+        return this;
+    }
+
     @Override
     public synchronized Attachment store(byte[] bytes, String declaredMime, String filename, String conversationId, String tenantId,
                                          String userId)
@@ -70,13 +77,13 @@ final class FakeAttachmentStore implements IAttachmentStore {
             throw new AttachmentStoreException("internal detail: mongodb://secret-host:27017 refused");
         }
         if (bytes == null || bytes.length == 0) {
-            throw new AttachmentStoreException("Attachment data is empty");
+            throw new AttachmentRejectedException("Attachment data is empty");
         }
         if (bytes.length > maxSizeBytes) {
-            throw new AttachmentStoreException("too large");
+            throw new AttachmentRejectedException("too large");
         }
         if (!MimeValidator.isCompatibleContent(declaredMime, bytes)) {
-            throw new AttachmentStoreException("MIME type mismatch");
+            throw new AttachmentRejectedException("MIME type mismatch");
         }
         if (userId != null && blobs.values().stream().filter(b -> userId.equals(b.userId())).count() >= maxPerUser) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_USER, "user quota for " + userId);
@@ -90,13 +97,16 @@ final class FakeAttachmentStore implements IAttachmentStore {
     private Blob readable(String ref, String conversationId) throws AttachmentStoreException {
         Blob blob = blobs.get(ref);
         if (blob == null || !(blob.conversationId().equals(conversationId) || blob.grants().contains(conversationId))) {
-            throw new AttachmentStoreException("not found");
+            throw new AttachmentNotFoundException("not found");
         }
         return blob;
     }
 
     @Override
     public synchronized byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+        if (failReads) {
+            throw new AttachmentStoreException("internal detail: mongodb://secret-host:27017 refused");
+        }
         return readable(storageRef, requestingConversationId).bytes();
     }
 
@@ -115,7 +125,7 @@ final class FakeAttachmentStore implements IAttachmentStore {
     public synchronized void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException {
         Blob blob = blobs.get(storageRef);
         if (blob == null) {
-            throw new AttachmentStoreException("not found");
+            throw new AttachmentNotFoundException("not found");
         }
         blob.grants().add(conversationId);
     }
@@ -127,7 +137,7 @@ final class FakeAttachmentStore implements IAttachmentStore {
             return false;
         }
         if (!blob.conversationId().equals(requestingConversationId)) {
-            throw new AttachmentStoreException("not the owner");
+            throw new AttachmentAccessDeniedException("not the owner");
         }
         blobs.remove(storageRef);
         return true;

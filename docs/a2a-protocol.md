@@ -229,6 +229,7 @@ first event:
 | a malformed part (both or neither of bytes and URI, not base64, a URI that is not absolute `http`/`https`) | `-32602` |
 | over the size limit, a type the content does not match, a quota exhausted, a URI that could not be fetched | `-32602` |
 | no attachment store on this deployment | `-32005` |
+| the attachment store failed (nothing wrong with the message) | `-32603` |
 
 Every check but the quota runs before a conversation is created: the count,
 the part's shape, the base64, the URI fetch, the size and the type against the
