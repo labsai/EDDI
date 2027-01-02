@@ -95,15 +95,30 @@ public class DocumentLibraryIT extends BaseIntegrationIT {
         assertEquals(200, get.statusCode());
         assertEquals(Files.size(pdf), get.asByteArray().length);
 
-        // Records are written in order, so the GET's is the last that can appear.
+        // One flush stores its records in no fixed order, but flushes follow each
+        // other.
+        // The restore is made once the removal's record is there, so it belongs to a
+        // later flush: when its record is there too, so are those of the HEAD and the
+        // GET.
+        String document = DOCUMENTS + "/" + ref;
+        assertEquals(200, as("alice").delete(document + "?team=" + TEAM).statusCode());
+        awaitAction(ref, "TEAM_LIBRARY_REMOVED");
+        assertEquals(200, as("alice").post(document + "/restore?team=" + TEAM).statusCode());
+        List<String> actions = awaitAction(ref, "TEAM_LIBRARY_RESTORED");
+        assertEquals(1, actions.stream().filter("TEAM_LIBRARY_DOWNLOADED"::equals).count(), actions.toString());
+    }
+
+    /** The recorded actions of a document, once {@code action} is among them. */
+    private static List<String> awaitAction(String ref, String action) throws InterruptedException {
         List<String> actions = List.of();
-        for (int i = 0; i < 60 && !actions.contains("TEAM_LIBRARY_DOWNLOADED"); i++) {
+        for (int i = 0; i < 60 && !actions.contains(action); i++) {
             TimeUnit.MILLISECONDS.sleep(500);
             Response records = as("alice").get("/auditstore/document-library?document=" + ref);
             assertEquals(200, records.statusCode(), records.asString());
             actions = records.jsonPath().getList("input.action");
         }
-        assertEquals(1, actions.stream().filter("TEAM_LIBRARY_DOWNLOADED"::equals).count(), actions.toString());
+        assertTrue(actions.contains(action), actions.toString());
+        return actions;
     }
 
     @Test
