@@ -602,6 +602,8 @@ class GroupSigningGuardTest {
 
         stubAgent(RECEIVER, verifyingAgent());
         assertFalse(GroupSigningGuard.recordsTrustAgentText(guard(), team, AGENT_A), "a reader verifies, the writer does not sign");
+        assertFalse(GroupSigningGuard.recordsTrustAgentText(guard(), team, GroupSigningGuard.UNSIGNED_AUTHOR),
+                "agent text nobody signed");
         assertTrue(GroupSigningGuard.recordsTrustAgentText(guard(), team, "signer"), "the writer signs verifiably");
         assertFalse(GroupSigningGuard.recordsTrustAgentText(guard(), null, AGENT_A), "an unreadable configuration counts as verifying");
         assertTrue(GroupSigningGuard.recordsTrustAgentText(guard(), team, null), "text no agent wrote");

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments.blob;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentRejectedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.MimeValidator;
 
@@ -63,7 +64,7 @@ public final class StreamedUpload {
      */
     public static StreamedUpload begin(InputStream in, long declaredLength, String declaredMime) throws AttachmentStoreException {
         if (in == null || declaredLength < 1) {
-            throw new AttachmentStoreException("Attachment data is empty");
+            throw new AttachmentRejectedException("Attachment data is empty");
         }
         MessageDigest digest = sha256();
         DigestInputStream digesting = new DigestInputStream(in, digest);
@@ -75,11 +76,11 @@ public final class StreamedUpload {
             throw new AttachmentStoreException("Failed to read the attachment", e);
         }
         if (filled == 0) {
-            throw new AttachmentStoreException("Attachment data is empty");
+            throw new AttachmentRejectedException("Attachment data is empty");
         }
         byte[] sniffed = filled == head.length ? head : Arrays.copyOf(head, filled);
         if (!MimeValidator.isCompatibleContent(declaredMime, sniffed)) {
-            throw new AttachmentStoreException(
+            throw new AttachmentRejectedException(
                     "MIME type mismatch: declared='%s', detected='%s'".formatted(declaredMime, MimeValidator.detectMime(sniffed)));
         }
         String resolved = MimeValidator.normalize(declaredMime != null ? declaredMime : MimeValidator.detectMime(sniffed));
@@ -114,16 +115,16 @@ public final class StreamedUpload {
      */
     public byte[] readFully() throws AttachmentStoreException {
         if (declaredLength > Integer.MAX_VALUE - 8) {
-            throw new AttachmentStoreException("Attachment is too large to be stored inline: " + declaredLength + " bytes");
+            throw new AttachmentRejectedException("Attachment is too large to be stored inline: " + declaredLength + " bytes");
         }
         try {
             byte[] bytes = stream.readNBytes((int) declaredLength);
             if (bytes.length < declaredLength) {
-                throw new AttachmentStoreException(
+                throw new AttachmentRejectedException(
                         "Attachment is shorter than its declared length: %d of %d bytes".formatted(bytes.length, declaredLength));
             }
             if (stream.read() >= 0) {
-                throw new AttachmentStoreException("Attachment is longer than its declared length of %d bytes".formatted(declaredLength));
+                throw new AttachmentRejectedException("Attachment is longer than its declared length of %d bytes".formatted(declaredLength));
             }
             return bytes;
         } catch (IOException e) {
@@ -141,11 +142,11 @@ public final class StreamedUpload {
 
     /**
      * The exception a store throws for a failed backend {@code put}: a length
-     * problem names itself, anything else is a store failure.
+     * problem names itself and is a refusal, anything else is a store failure.
      */
     public static AttachmentStoreException putFailed(IOException e) {
         if (e instanceof BlobLengthException length) {
-            return new AttachmentStoreException(switch (length.reason()) {
+            return new AttachmentRejectedException(switch (length.reason()) {
                 case EXCEEDS_DECLARED_LENGTH -> "Attachment is longer than its declared length";
                 case SHORTER_THAN_DECLARED -> "Attachment is shorter than its declared length";
                 case EXCEEDS_MAX_BYTES -> "Attachment exceeds the largest size accepted";

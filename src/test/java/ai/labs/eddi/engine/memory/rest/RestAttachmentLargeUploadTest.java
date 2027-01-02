@@ -9,6 +9,8 @@ import ai.labs.eddi.engine.attachments.AttachmentUrlFetcher;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentRejectedException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.LargeUploadSettings;
 import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.documents.DocumentWorkDir;
@@ -219,6 +221,22 @@ class RestAttachmentLargeUploadTest {
             assertEquals("ref-large", body(response).get("storageRef"));
             assertEquals("not_started", body(response).get("processingState"));
             verify(processing, never()).request(any(), any(), any());
+        }
+
+        @Test
+        void aStoreFailureIsAServerErrorAndARefusalStaysA400() throws Exception {
+            Path file = pdfFile(20_000);
+            when(store.store(any(InputStream.class), anyLong(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenThrow(new AttachmentStoreException("no connection to db-7.internal"))
+                    .thenThrow(new AttachmentRejectedException("Attachment is shorter than its declared length"));
+
+            Response failed = capture(a -> endpoint.uploadAttachment(CONVERSATION, upload(file, "big.pdf", "application/pdf"), null, a));
+            Response refused = capture(a -> endpoint.uploadAttachment(CONVERSATION, upload(file, "big.pdf", "application/pdf"), null, a));
+
+            assertEquals(500, failed.getStatus());
+            assertEquals(Map.of("error", "Failed to store attachment", "code", "ATTACHMENT_UPLOAD_FAILED"), body(failed));
+            assertEquals(400, refused.getStatus());
+            assertEquals(Map.of("error", "Attachment is shorter than its declared length", "code", "ATTACHMENT_REJECTED"), body(refused));
         }
 
         @Test
@@ -464,6 +482,23 @@ class RestAttachmentLargeUploadTest {
 
             assertEquals(201, response.getStatus());
             verify(store).store(any(byte[].class), eq("application/pdf"), eq("named.pdf"), eq(CONVERSATION), isNull(), eq(OWNER));
+        }
+
+        @Test
+        void aStoreFailureIsAServerErrorForASmallAndALargeFile() throws Exception {
+            when(store.store(any(byte[].class), any(), any(), any(), any(), any()))
+                    .thenThrow(new AttachmentStoreException("no connection to db-7.internal"));
+            when(store.store(any(InputStream.class), anyLong(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenThrow(new AttachmentStoreException("no connection to db-7.internal"));
+            for (int size : new int[]{500, 20_000}) {
+                serve(Files.readAllBytes(pdfFile(size)));
+
+                Response response = capture(a -> endpoint.uploadAttachmentFromUrl(CONVERSATION,
+                        new UrlUploadRequest("https://files.example.com/x", "named.pdf"), null, a));
+
+                assertEquals(500, response.getStatus());
+                assertEquals(Map.of("error", "Failed to store attachment", "code", "ATTACHMENT_UPLOAD_FAILED"), body(response));
+            }
         }
 
         @Test

@@ -72,9 +72,9 @@ export function describeAttachmentFailure(failure: AttachmentFailure, file: stri
   if (status === 411) return t("conversation.attach.lengthMissing", { file });
   if (status === 401 || status === 403) return t("conversation.attach.notAllowed");
   if (status === 0) return t("conversation.attach.connectionLost", { file });
-  // ATTACHMENT_REJECTED is a catch-all: a declared type the content contradicts,
-  // an empty file and, on PostgreSQL, any wrapped SQLException, so an outage can
-  // arrive dressed as a rejection. Only the server's own text separates them.
+  // ATTACHMENT_REJECTED covers several refusals, among them a declared type the
+  // content contradicts and an empty file; only the server's own text separates
+  // them. A store that fails is not one: that is ATTACHMENT_UPLOAD_FAILED.
   if (message) return t("conversation.attach.rejectedWhy", { file, message });
   if (status === 429) return t("conversation.attach.tooMany");
   if (status === 502 || status === 503 || status === 504) return t("conversation.attach.serverBusy", { file });

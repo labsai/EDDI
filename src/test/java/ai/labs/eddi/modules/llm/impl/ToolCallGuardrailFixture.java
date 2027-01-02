@@ -29,6 +29,7 @@ import ai.labs.eddi.modules.llm.guardrails.GuardrailUndecidedException;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailVerdict;
 import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.guardrails.impl.DisclosureGuardrail;
+import ai.labs.eddi.modules.llm.guardrails.impl.NearCopyGuardrail;
 import ai.labs.eddi.modules.llm.guardrails.impl.RegexFilterGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.ToolCallGuardrailConfig;
@@ -164,7 +165,8 @@ final class ToolCallGuardrailFixture {
                 mock(IWorkflowStore.class), mock(IResourceClientLibrary.class), mock(IApiCallExecutor.class), mock(IJsonSerialization.class),
                 converter, mock(IUserMemoryStore.class), truncator, tenantQuotaService, mock(MemorySnapshotService.class), null, null, null, null,
                 null, journalStore, new ConversationHistoryBuilder(), new TokenCounterFactory());
-        var guardrailService = new GuardrailService(List.of(new RegexFilterGuardrail(), new DisclosureGuardrail(), modelBacked), meterRegistry);
+        var guardrailService = new GuardrailService(
+                List.of(new RegexFilterGuardrail(), new DisclosureGuardrail(), new NearCopyGuardrail(), modelBacked), meterRegistry);
         orchestrator.setToolCallGuardrails(new ToolCallGuardrails(guardrailService, meterRegistry));
 
         lenient().when(memory.getConversationId()).thenReturn("conv-1");

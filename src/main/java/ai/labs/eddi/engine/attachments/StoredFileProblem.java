@@ -6,6 +6,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDamagedExcepti
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentRejectedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.blob.BlobDamagedException;
@@ -99,7 +100,7 @@ public enum StoredFileProblem {
     private static boolean refusal(Throwable e) {
         return e instanceof AttachmentNotFoundException || e instanceof AttachmentAccessDeniedException
                 || e instanceof AttachmentTooLargeForMemoryException || e instanceof AttachmentQuotaExceededException
-                || e instanceof AttachmentDerivedCapException;
+                || e instanceof AttachmentDerivedCapException || e instanceof AttachmentRejectedException;
     }
 
     /**

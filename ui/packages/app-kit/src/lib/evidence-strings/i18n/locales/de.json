@@ -1,0 +1,39 @@
+{
+  "evidence": {
+    "loadFailed": "Die Beleglisten konnten nicht geladen werden.",
+    "retry": "Erneut versuchen",
+    "title": "Beleglisten",
+    "note": "Eine genannte Quelle ist keine geprüfte: Die Engine überprüft nicht, was eine Quelle aussagt.",
+    "claimCount": "Behauptungen: {{claims}}",
+    "closed": "Geschlossen",
+    "unverified": "Ungeprüft",
+    "confirmed": "Bestätigt",
+    "disputed": "Strittig",
+    "retracted": "Zurückgezogen",
+    "claimNote": "Anmerkung: {{note}}",
+    "usedBy": "Erfasste Verwendungen: {{uses}}",
+    "unnamedSource": "(unbenannte Quelle)"
+  },
+  "groups": {
+    "evidence": {
+      "label": "Beleglisten",
+      "hint": "Mitglieder halten Behauptungen mit ihren Quellen fest; die Listen bleiben nach der Diskussion erhalten. Bei den Agenten müssen zudem die integrierten Werkzeuge aktiviert sein.",
+      "sharedWith": "Geteilt mit",
+      "sharedWithHint": "Diese Teams dürfen die Listen dieses Teams lesen, wenn sie ihrerseits dieses Team eintragen.",
+      "readFrom": "Lesen von",
+      "readFromHint": "Dieses Team möchte die Listen dieser Teams lesen; jedes davon muss auch mit ihm teilen.",
+      "addTeam": "Team hinzufügen",
+      "removeTeam": "Team {{number}} aus „{{list}}“ entfernen",
+      "tooMany": "Höchstens 20 Teams pro Liste.",
+      "twice": "Ein Team ist doppelt eingetragen.",
+      "badId": "Wählen Sie in jeder Zeile ein Team."
+    }
+  },
+  "Workforce": {
+    "board": {
+      "evidence": "Belegblätter ({{n}})",
+      "evidencePanel": "Bereich mit Belegblättern",
+      "evidenceClose": "Belegblätter schließen"
+    }
+  }
+}

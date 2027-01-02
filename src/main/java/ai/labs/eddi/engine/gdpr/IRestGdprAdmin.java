@@ -93,7 +93,8 @@ public interface IRestGdprAdmin {
                summary = "Export all user data (GDPR Art. 15/20)",
                description = "Returns all data associated with a user: memories, conversations, "
                        + "managed conversation mappings, audit processing records, attachment "
-                       + "metadata, the group discussions the user started and their shared artifacts. "
+                       + "metadata, the group discussions the user started, their shared artifacts and the "
+                       + "evidence sheets those discussions created. "
                        + "Schedules and HITL journal entries are NOT yet included, although the erasure "
                        + "endpoint does delete them — see the interface javadoc — nor are the documents the user "
                        + "added to a team's library ('teamDocuments'). "
@@ -103,7 +104,7 @@ public interface IRestGdprAdmin {
                        + "'totalConversations' report the per-request conversation cap, and "
                        + "'failedConversationIds' names conversations that could not be loaded at all "
                        + "and are therefore absent from the bundle; 'groupConversationsTruncated', "
-                       + "'sharedArtifactsTruncated' and 'auditEntriesTruncated' report the caps of those "
+                       + "'sharedArtifactsTruncated', 'evidenceSheetsTruncated' and 'auditEntriesTruncated' report the caps of those "
                        + "sections, and 'failedCategories' names sections a database error left empty or "
                        + "incomplete (exporting again may fill them). Because three categories are always omitted today, the answer is currently always 207 "
                        + "— the export must NOT be handed to the data subject as a complete Art. 15/20 "

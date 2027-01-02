@@ -180,14 +180,15 @@ public class McpGdprTools {
     @Tool(name = "export_user_data", description = "Export all data for a user "
             + "(GDPR Art. 15/20 Right of Access / Data Portability). "
             + "Returns memories, conversations, managed conversation mappings, the group "
-            + "discussions the user started and their shared artifacts. "
+            + "discussions the user started, their shared artifacts and the evidence sheets those discussions created. "
             + "'complete'=false means the bundle is INCOMPLETE and must NOT be handed to the "
             + "data subject as a complete Art. 15 bundle: 'omittedCategories' names the "
             + "personal-data categories this exporter does not reach (always non-empty today), "
             + "'conversationsTruncated'=true means the per-request conversation cap bit, "
             + "with 'totalConversations' saying how many the user has, and "
             + "'failedConversationIds' names conversations that could not be loaded at all; "
-            + "'groupConversationsTruncated', 'sharedArtifactsTruncated' and 'auditEntriesTruncated' mean the cap of that section bit. "
+            + "'groupConversationsTruncated', 'sharedArtifactsTruncated', 'evidenceSheetsTruncated' and 'auditEntriesTruncated' "
+            + "mean the cap of that section bit. "
             + "'failedCategories' names sections a database error left empty or incomplete; exporting again may fill them. A non-empty 'notices' names data a "
             + "section deliberately did not export and the remedy.")
     public String exportUserData(
@@ -239,6 +240,8 @@ public class McpGdprTools {
                 map.put("groupConversationsTruncated", export.groupConversationsTruncated());
                 map.put("sharedArtifacts", export.sharedArtifacts());
                 map.put("sharedArtifactsTruncated", export.sharedArtifactsTruncated());
+                map.put("evidenceSheets", export.evidenceSheets());
+                map.put("evidenceSheetsTruncated", export.evidenceSheetsTruncated());
                 map.put("auditEntriesTruncated", export.auditEntriesTruncated());
                 map.put("failedCategories", export.failedCategories());
                 map.put("notices", export.notices());
@@ -249,7 +252,7 @@ public class McpGdprTools {
                 // Too large for an LLM context: the counts and the completeness flags stay,
                 // the bulky sections go, and the bundle says it is not the Art. 15 bundle.
                 for (String bulky : List.of("memories", "conversations", "managedConversations", "connectionGrants", "additionalData",
-                        "groupConversations", "sharedArtifacts")) {
+                        "groupConversations", "sharedArtifacts", "evidenceSheets")) {
                     map.remove(bulky);
                 }
                 map.put("complete", false);
