@@ -1052,7 +1052,8 @@ consequence of a deployment condition the guarantee states it relies on:
    rollback that did not wait, start a node of this release again: it finishes the runs whose records are still stored.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health,
-document spend, evidence sheet creation and the [long-term memories a turn still owes](conversation-memory.md) so far; Agent Health's
+document spend, evidence sheet creation, [Teams feedback](teams-integration.md) and the
+[long-term memories a turn still owes](conversation-memory.md) so far; Agent Health's
 covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer
@@ -1092,7 +1093,8 @@ covers its turn rows and its session outcomes), the contract is:
   `ErasureGuard.verifyUserErased(name, userId, remaining)`; throwing is the failed
   step.
 - `name()` is stored in pending removals and must never change; two kinds of rows
-  of one feature are two writers with two names.
+  of one feature are two writers with two names, or one writer whose row ids tell them apart (Teams feedback:
+  `reply:…`, `rating:…`).
 
 **A writer that is removed** must first have no pending removal left
 (`eddi_gdpr_guard_pending_backlog`, or the `erasurependingremovals` /

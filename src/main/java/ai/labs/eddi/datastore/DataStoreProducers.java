@@ -188,6 +188,9 @@ import ai.labs.eddi.integrations.slack.hitl.PostgresSlackApprovalRecordStore;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
 import ai.labs.eddi.integrations.teams.refs.MongoTeamsConversationReferenceStore;
 import ai.labs.eddi.integrations.teams.refs.PostgresTeamsConversationReferenceStore;
+import ai.labs.eddi.integrations.teams.feedback.ITeamsReplyStore;
+import ai.labs.eddi.integrations.teams.feedback.MongoTeamsReplyStore;
+import ai.labs.eddi.integrations.teams.feedback.PostgresTeamsReplyStore;
 import ai.labs.eddi.connections.grants.IConnectionGrantStore;
 import ai.labs.eddi.connections.oauth.IOAuthStateStore;
 import ai.labs.eddi.connections.oauth.MongoOAuthStateStore;
@@ -436,6 +439,12 @@ public class DataStoreProducers {
     @ApplicationScoped
     public ITeamsConversationReferenceStore teamsConversationReferenceStore(Instance<MongoTeamsConversationReferenceStore> mongo,
                                                                             Instance<PostgresTeamsConversationReferenceStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public ITeamsReplyStore teamsReplyStore(Instance<MongoTeamsReplyStore> mongo, Instance<PostgresTeamsReplyStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

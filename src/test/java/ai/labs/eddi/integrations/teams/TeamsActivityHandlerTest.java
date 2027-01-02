@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.integrations.teams;
 
+import ai.labs.eddi.engine.internal.TurnNotStored;
+import ai.labs.eddi.engine.model.TurnError;
+import java.time.Instant;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
@@ -174,7 +177,7 @@ class TeamsActivityHandlerTest {
         integration("dm", APP, null, "agent-dm");
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
         verify(threads).open(eq("agent-dm"), eq("teams:" + APP + ":" + TENANT + ":" + USER), anyString());
-        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"), eq(false), eq(false));
         verify(references).upsert(any());
     }
 
@@ -338,7 +341,7 @@ class TeamsActivityHandlerTest {
             return null;
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
-        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("fresh answer"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("fresh answer"), anyBoolean(), anyBoolean());
         assertEquals(List.of(1_005_000L, 1_005_000L), deadlines, "the replacement must not get a fresh budget");
     }
 
@@ -377,9 +380,11 @@ class TeamsActivityHandlerTest {
         said.set(SlackHitlSupport.NO_TEXT_OUTPUT);
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello again"));
 
-        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("_Checking with a colleague._"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("_Checking with a colleague._"), anyBoolean(),
+                anyBoolean());
         verify(connector, times(2)).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq(TeamsActivityHandler.AWAITING_NOTICE));
         verify(connector, never()).sendText(any(), any(), any(), any(), eq(SlackHitlSupport.NO_TEXT_OUTPUT));
+        verify(connector, never()).sendText(any(), any(), any(), any(), eq(SlackHitlSupport.NO_TEXT_OUTPUT), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -390,7 +395,7 @@ class TeamsActivityHandlerTest {
             inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(answer("The answer"));
             return null;
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
-        when(connector.sendText(any(), any(), any(), any(), eq("The answer")))
+        when(connector.sendText(any(), any(), any(), any(), eq("The answer"), anyBoolean(), anyBoolean()))
                 .thenThrow(new TeamsDeliveryException("connection lost", new IOException("reset"), true));
 
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
@@ -435,6 +440,7 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, message("a:personal-1", "personal", FOREIGN_TENANT, "hello"));
         verify(threads, never()).open(anyString(), anyString(), anyString());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
         verify(references, never()).upsert(any());
     }
 
@@ -447,6 +453,7 @@ class TeamsActivityHandlerTest {
         ((ObjectNode) activity.get("conversation")).remove("tenantId");
         handler.handle(APP, activity);
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -465,6 +472,7 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
         verify(threads, never()).open(anyString(), anyString(), anyString());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -479,6 +487,11 @@ class TeamsActivityHandlerTest {
         verify(threads, never()).open(anyString(), anyString(), anyString());
         assertEquals(1.0, registry.counter("eddi_teams_activities_total", "outcome", TeamsMetrics.IDENTITY_UNVERIFIED).count());
         assertEquals(0.0, registry.counter("eddi_teams_activities_total", "outcome", TeamsMetrics.IDENTITY_MISMATCH).count());
+
+        // A click's sender waits for the result, so they are told.
+        var click = (ObjectNode) message("a:personal-1", "personal", TENANT, "");
+        click.put("type", "invoke").put("name", TeamsFeedback.INVOKE_NAME);
+        assertThrows(IllegalStateException.class, () -> handler.handleNow(APP, click));
     }
 
     @Test
@@ -528,6 +541,7 @@ class TeamsActivityHandlerTest {
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
         // Ignored, not processed without a reply: no conversation reference is written.
         verify(references, never()).upsert(any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -561,6 +575,7 @@ class TeamsActivityHandlerTest {
         ((ObjectNode) activity.get("conversation")).put("tenantId", FOREIGN_TENANT);
         handler.handle(APP, activity);
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
         verify(references, never()).upsert(any());
     }
 
@@ -573,6 +588,7 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, activity);
         verify(threads, never()).open(anyString(), anyString(), anyString());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -590,6 +606,61 @@ class TeamsActivityHandlerTest {
         verify(references).delete(APP, CHANNEL);
         verify(references, never()).upsert(any());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("an answer is posted with the feedback options, and the posted message is remembered for its conversation and owner")
+    void answerWithFeedback() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        TeamsFeedback feedback = mock(TeamsFeedback.class);
+        var options = new TeamsFeedback.ReplyOptions(true, true, 24, 2, Instant.now());
+        when(feedback.optionsFor(any(), eq("conv-1"), any())).thenReturn(options);
+        when(connector.sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean())).thenReturn("msg-9");
+        handler.feedback = feedback;
+
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"), eq(true), eq(true));
+        verify(feedback).remember(eq(APP), any(), eq("msg-9"), eq("conv-1"), eq("teams:" + APP + ":" + TENANT + ":" + USER), eq(options));
+    }
+
+    @Test
+    @DisplayName("a turn that was not stored, or that gave no text, is answered without the AI label and buttons")
+    void noticesAreNotAnswers() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        handler.feedback = mock(TeamsFeedback.class);
+        var notStored = new SimpleConversationMemorySnapshot();
+        notStored.setError(new TurnError(TurnNotStored.ERROR_CODE, false, null, "not stored"));
+        for (var snapshot : List.of(notStored, new SimpleConversationMemorySnapshot())) {
+            doAnswer(inv -> {
+                inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        }
+        verify(connector, times(2)).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), anyString());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+        verify(handler.feedback, never()).remember(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a feedback invoke goes to the feedback handler, after the same tenant and identity checks as a message")
+    void feedbackInvoke() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        TeamsFeedback feedback = mock(TeamsFeedback.class);
+        handler.feedback = feedback;
+        Map<String, Object> invoke = new HashMap<>(MAPPER.convertValue(message("a:personal-1", "personal", TENANT, ""), Map.class));
+        invoke.put("type", "invoke");
+        invoke.put("name", "message/submitAction");
+
+        handler.handle(APP, MAPPER.valueToTree(invoke));
+        verify(feedback).handleFeedback(eq(APP), eq(TENANT), any());
+
+        invoke.put("conversation", Map.of("id", "a:personal-1", "conversationType", "personal", "tenantId", FOREIGN_TENANT));
+        invoke.put("channelData", Map.of("tenant", Map.of("id", FOREIGN_TENANT)));
+        handler.handle(APP, MAPPER.valueToTree(invoke));
+        verify(feedback, times(1)).handleFeedback(any(), any(), any());
     }
 
     @Test

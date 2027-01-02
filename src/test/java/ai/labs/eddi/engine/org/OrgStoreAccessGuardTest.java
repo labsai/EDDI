@@ -128,6 +128,8 @@ class OrgStoreAccessGuardTest {
             "PostgresHealthAlertStateStore", "PostgresHealthDailyStore", "PostgresHealthDirtyDayStore", "PostgresHealthEventStore",
             "PostgresHealthMarkerStore", "PostgresHealthOutcomeStore", "PostgresHealthProfileStore", "PostgresHealthReportLinkStore",
             "PostgresHealthRollupState", "PostgresHealthTurnStore",
+            // Teams replies that can be rated: with the Teams conversation references
+            "MongoTeamsReplyStore", "PostgresTeamsReplyStore",
             // Teams conversation references, pending sub-agent deletes, provider cooldowns
             "MongoTeamsConversationReferenceStore", "PostgresTeamsConversationReferenceStore", "MongoPendingSubAgentDeleteStore",
             "PostgresPendingSubAgentDeleteStore", "MongoProviderCooldownStore", "PostgresProviderCooldownStore",

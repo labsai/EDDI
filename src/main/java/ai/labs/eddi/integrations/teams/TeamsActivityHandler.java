@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.teams;
 
+import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -111,6 +112,14 @@ public class TeamsActivityHandler {
      */
     LongSupplier clock = System::currentTimeMillis;
 
+    /**
+     * The AI label and feedback buttons of answers, and feedback clicks.
+     * Field-injected so the constructor stays as it is; {@code null} in unit tests
+     * that build the handler by hand, where answers go out plain.
+     */
+    @Inject
+    TeamsFeedback feedback;
+
     @Inject
     public TeamsActivityHandler(ChannelTargetRouter router, TeamsChannelType channelType, ChannelConnectionCredentials credentials,
             ChatThreadConversations threads, IConversationService conversationService, TeamsConnectorClient connector,
@@ -178,6 +187,25 @@ public class TeamsActivityHandler {
         } catch (RuntimeException e) {
             inFlight.release();
             throw e;
+        }
+    }
+
+    /**
+     * Handles an activity whose sender waits for the result, on the calling thread;
+     * it takes a processing slot like any other.
+     *
+     * @throws RejectedExecutionException
+     *             when every slot is taken
+     */
+    public void handleNow(String verifiedAppId, JsonNode activity) throws Exception {
+        if (!inFlight.tryAcquire()) {
+            metrics.activity(TeamsMetrics.BUSY);
+            throw new RejectedExecutionException("Too many Teams activities in progress");
+        }
+        try {
+            handle(verifiedAppId, activity);
+        } finally {
+            inFlight.release();
         }
     }
 
@@ -251,6 +279,10 @@ public class TeamsActivityHandler {
                     + "was being rotated) — "
                     + "ignoring this activity; the proof is retried within minutes", sanitize(integration.getName()));
             metrics.activity(TeamsMetrics.IDENTITY_UNVERIFIED);
+            if ("invoke".equals(activity.type())) {
+                // The sender waits for the result of a click: an error lets them try again.
+                throw new IllegalStateException("The integration's connection could not be proven right now");
+            }
             return;
         }
         if (identity != ChannelConnectionCredentials.IdentityCheck.HELD) {
@@ -282,7 +314,16 @@ public class TeamsActivityHandler {
         switch (activity.type() == null ? "" : activity.type()) {
             case "message" -> handleMessage(verifiedAppId, tenantId, integration, activity);
             case "conversationUpdate" -> handleConversationUpdate(integration, activity);
+            case "invoke" -> handleInvoke(verifiedAppId, tenantId, activity);
             default -> LOGGER.debugf("[TEAMS] Ignoring activity type %s", sanitize(activity.type()));
+        }
+    }
+
+    private void handleInvoke(String appId, String tenantId, Activity activity) {
+        if (feedback != null && TeamsFeedback.INVOKE_NAME.equals(text(activity.raw(), "name"))) {
+            feedback.handleFeedback(appId, tenantId, activity);
+        } else {
+            LOGGER.debugf("[TEAMS] Ignoring invoke %s", sanitize(text(activity.raw(), "name")));
         }
     }
 
@@ -434,14 +475,16 @@ public class TeamsActivityHandler {
         try {
             ThreadConversation thread = threads.open(agentId, userId, intent);
             try {
-                deliver(integration, activity, sendAndWait(thread.conversationId(), message, givesUpAt));
+                deliver(integration, activity, new Answered(appId, thread.conversationId(), userId),
+                        sendAndWait(thread.conversationId(), message, givesUpAt));
             } catch (IConversationService.ConversationEndedException e) {
                 if (clock.getAsLong() >= givesUpAt) {
                     throw new TimeoutException("The budget ran out before the ended conversation could be replaced");
                 }
                 ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
                         threads.endReasonOf(thread.conversationId()));
-                deliver(integration, activity, sendAndWait(fresh.conversationId(), message, givesUpAt));
+                deliver(integration, activity, new Answered(appId, fresh.conversationId(), userId),
+                        sendAndWait(fresh.conversationId(), message, givesUpAt));
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
             reply(integration, activity, AWAITING_NOTICE);
@@ -464,7 +507,15 @@ public class TeamsActivityHandler {
         }
     }
 
-    private void deliver(ChannelIntegrationConfiguration integration, Activity activity, SimpleConversationMemorySnapshot snapshot)
+    /**
+     * Whose answer is being delivered: the app, the EDDI conversation and its
+     * owner.
+     */
+    record Answered(String appId, String eddiConversationId, String userId) {
+    }
+
+    private void deliver(ChannelIntegrationConfiguration integration, Activity activity, Answered answered,
+                         SimpleConversationMemorySnapshot snapshot)
             throws IConversationService.ConversationEndedException {
         if (snapshot == SKIPPED_ENDED) {
             throw new IConversationService.ConversationEndedException("Conversation has ended!");
@@ -481,15 +532,29 @@ public class TeamsActivityHandler {
         boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
         boolean hasText = response != null && !response.isBlank();
         if (!paused) {
-            // A text template that rendered empty: the connector posts nothing for blank
-            // text, so say that the turn finished rather than leave the user waiting.
-            reply(integration, activity, hasText ? response : NO_TEXT_REPLY);
-        } else if (hasText && !SlackHitlSupport.producedNoText(response)) {
-            reply(integration, activity, response);
+            if (hasText && isNotice(snapshot, response)) {
+                // A placeholder or "your turn was not stored": EDDI's words, not the
+                // agent's, and no reply to rate.
+                reply(integration, activity, response);
+            } else if (hasText) {
+                answer(integration, activity, answered, snapshot, response);
+            } else {
+                // A text template that rendered empty: the connector posts nothing for
+                // blank text, so say that the turn finished rather than leave the user
+                // waiting. There is no answer to rate, so no feedback buttons.
+                reply(integration, activity, NO_TEXT_REPLY);
+            }
+        } else if (hasText && !isNotice(snapshot, response)) {
+            answer(integration, activity, answered, snapshot, response);
         }
         if (paused) {
             reply(integration, activity, AWAITING_NOTICE);
         }
+    }
+
+    /** Whether the text shown for a turn is EDDI's own and not the agent's. */
+    private static boolean isNotice(SimpleConversationMemorySnapshot snapshot, String response) {
+        return SlackHitlSupport.producedNoText(response) || (snapshot != null && TurnNotStored.isNotStored(snapshot.getError()));
     }
 
     private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, long givesUpAt) throws Exception {
@@ -538,6 +603,22 @@ public class TeamsActivityHandler {
                 throw timeout;
             }
             throw e;
+        }
+    }
+
+    /**
+     * Posts the agent's answer — labelled, and with feedback buttons when its agent
+     * version takes reply ratings — and remembers which step it carried.
+     */
+    private void answer(ChannelIntegrationConfiguration integration, Activity activity, Answered answered,
+                        SimpleConversationMemorySnapshot snapshot, String text) {
+        TeamsFeedback.ReplyOptions options = feedback == null
+                ? TeamsFeedback.ReplyOptions.PLAIN
+                : feedback.optionsFor(integration, answered.eddiConversationId(), snapshot);
+        String messageId = connector.sendText(integration, activity.serviceUrl(), activity.conversationId(), activity.id(), text,
+                options.aiLabel(), options.feedback());
+        if (feedback != null) {
+            feedback.remember(answered.appId(), activity, messageId, answered.eddiConversationId(), answered.userId(), options);
         }
     }
 

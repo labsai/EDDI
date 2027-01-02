@@ -7,12 +7,15 @@ package ai.labs.eddi.engine.ratings;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.RatingConfig;
+import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
+import jakarta.ws.rs.InternalServerErrorException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -78,6 +81,17 @@ class ConversationRatingPolicyTest {
 
         assertFalse(policy.ratingConfigOf(AGENT, 2).isPresent());
         assertTrue(policy.ratingConfigOf(AGENT, 2).isPresent(), "the next request reads the store again");
+    }
+
+    @Test
+    @DisplayName("a write is told that the store failed; a deleted version is simply off")
+    void failureReported() throws Exception {
+        when(agentStore.read(AGENT, 2)).thenThrow(new ResourceStoreException("blink")).thenReturn(withRating(true));
+        when(agentStore.read(AGENT, 3)).thenThrow(new ResourceNotFoundException("gone"));
+
+        assertThrows(InternalServerErrorException.class, () -> policy.requireRatingConfig(AGENT, 2));
+        assertTrue(policy.requireRatingConfig(AGENT, 2).isPresent());
+        assertFalse(policy.requireRatingConfig(AGENT, 3).isPresent());
     }
 
     @Test

@@ -71,6 +71,7 @@ app token for it. The certificate path is client credentials with `private_key_j
 | `allowedTenantIds` | no | Further tenants whose users may talk to the bot, comma-separated GUIDs. Empty means `tenantId` only — never "every tenant". |
 | `conversationId` | no | A channel or group chat (`19:…@thread…`, without `;messageid=`) this integration answers in. Without it, the integration serves the bot's personal chats and every conversation no other integration claims. |
 | `hitlApprovalConversationId`, `hitlApproverAadObjectIds` | no | Reserved for approval cards; validated, not used yet. |
+| `aiLabel` | no | `true` (default) or `false`: whether the agent's answers carry Teams' "AI generated" label. |
 
 Any other key is refused, a pasted secret as much as a `${vault:…}` reference.
 
@@ -169,6 +170,44 @@ most three digits each, without leading zeros.
    on every send, with the activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where
    it may go.
 
+## AI label and feedback buttons
+
+An agent's answer is posted with Teams' **AI generated** label (the `AIGeneratedContent` message entity), unless the
+integration sets `aiLabel` to `false`. An answer posted after an approval has the label but no feedback buttons. EDDI's own notices (help, errors, "waiting for approval") carry no label.
+
+**Feedback buttons** (thumbs up and down) appear under an answer when the agent version that gave it takes reply
+ratings, `ratingConfig.messageRating.enabled` — see [Conversation Ratings](conversation-ratings.md). The agent designer
+decides, not the channel. A long answer split into several messages gets the buttons on the last one only: one rating
+covers the whole reply.
+
+A click is stored as a reply rating with `channel: "teams"`, through the same checks as a rating from the Chat UI:
+ratings still enabled for that version, the rating window open, the step holding an agent reply, the user's processing
+not restricted. Thumbs up is score 1, thumbs down 0. The text Teams asks for after a click becomes the rating's comment
+when the agent takes comments (cut to its length limit); otherwise the score is stored without it. A second click
+replaces the first rating.
+
+- **Only the conversation's owner counts.** In a channel or a group chat anyone can click the buttons under any message;
+  a click from someone other than the person the answer was for is ignored and counted (`feedback_not_owner`).
+- **Which reply a click rates** is remembered when the answer is posted (`teams_replies`: app, conversation, message
+  id, EDDI conversation, step, owner). A row expires 30 days after the agent's rating window, counted from when
+  the answer was posted, or after 30 days when the agent sets no window; a click after that does nothing, even in a
+  conversation that is still active. The rows name the owner and are erased and exported with that user's data (GDPR
+  participant `teamsReplies`); an erasure also holds for a row or a rating that was just being written.
+- **The step is fixed before the answer is posted.** Right after the turn EDDI reads the conversation's last reply and
+  checks that it is this turn's. When another turn was stored in between (a second quick message, the same conversation
+  in the Chat UI), the answer is posted **without** buttons rather than with buttons that would rate a different reply.
+- **Known limits.** The row is written just after the message is posted, so a click in that instant finds no row
+  (`feedback_unknown_message`). The write is tried three times; if the database stays down, that answer's buttons
+  store nothing. A step is a position in the conversation, as in every rating: if a reply is undone
+  in another client and a new turn takes its place, a later click on the old Teams message rates the new reply.
+- **A click is answered once its rating is stored.** When EDDI cannot take or store it, Teams tells the user, who can
+  click again (if EDDI answers later than Teams waits, Teams shows an error for a rating that was stored; clicking again
+  does no harm). A click that is refused (not the owner, window closed, ratings off) is acknowledged all the same; that
+  shows only in the metrics and the log.
+
+Citations (Teams' numbered sources under an answer) are not sent yet: the knowledge-base sources of an answer are not
+recorded in a form a channel can read.
+
 A paused conversation (HITL) answers with a notice; approval cards in Teams are not available yet, so a reviewer
 decides in the Manager, over REST or MCP. The outcome is then posted in the same chat or channel thread, followed by the
 agent's answer when it was approved. It is sent only while the bot is still in the conversation, an integration still
@@ -207,3 +246,5 @@ permission's path is written without a leading slash, which is what makes Quarku
 | Logs say `…from tenant …, which it does not accept` | Add the tenant to `allowedTenantIds`. |
 | Logs say the connection is not the app's own | The connection was edited or imported with another client id, token URL or scope. |
 | Send fails with `may not be sent to https://…` | Add the `serviceUrl` origin to the connection's `baseUrlAllowlist`. |
+| No thumbs under the answers | The agent version that answered does not take reply ratings (`ratingConfig.messageRating.enabled`). Under a single answer only: another turn of the same conversation was stored before it was posted, so its step could not be fixed (see [AI label and feedback buttons](#ai-label-and-feedback-buttons)). |
+| Clicks on the thumbs store nothing | See `eddi_teams_activities_total` by outcome: `feedback_not_owner` (someone else clicked), `feedback_unknown_message` (the window closed, or the message was posted before buttons were on), `feedback_refused` (a rating check said no; the log says which), `feedback_failed` (an outage; the user saw an error and can click again). |

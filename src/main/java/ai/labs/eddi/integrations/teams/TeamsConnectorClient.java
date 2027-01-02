@@ -128,12 +128,30 @@ public class TeamsConnectorClient {
      */
     public String sendText(ChannelIntegrationConfiguration integration, String serviceUrl, String conversationId, String replyToId,
                            String text) {
+        return sendText(integration, serviceUrl, conversationId, replyToId, text, false, false);
+    }
+
+    /**
+     * {@link #sendText(ChannelIntegrationConfiguration, String, String, String, String)}
+     * for an agent's answer: every message labelled "AI generated" when
+     * {@code aiLabel}, and the feedback buttons on the last one when
+     * {@code feedback} — one rating covers the whole answer.
+     */
+    public String sendText(ChannelIntegrationConfiguration integration, String serviceUrl, String conversationId, String replyToId,
+                           String text, boolean aiLabel, boolean feedback) {
         String lastId = null;
-        for (String chunk : chunk(text)) {
+        List<String> chunks = chunk(text);
+        for (int i = 0; i < chunks.size(); i++) {
             Map<String, Object> activity = new LinkedHashMap<>();
             activity.put("type", "message");
-            activity.put("text", chunk);
+            activity.put("text", chunks.get(i));
             activity.put("textFormat", "extendedmarkdown");
+            if (aiLabel) {
+                activity.put("entities", List.of(TeamsFeedback.aiGeneratedEntity()));
+            }
+            if (feedback && i == chunks.size() - 1) {
+                activity.put("channelData", Map.of("feedbackLoop", Map.of("type", "default")));
+            }
             lastId = send(integration, serviceUrl, conversationId, replyToId, activity);
         }
         return lastId;

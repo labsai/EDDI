@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -135,13 +136,13 @@ class TeamsHitlResumeObserverTest {
 
     private String posted(String teamsConversationId) {
         var text = ArgumentCaptor.forClass(String.class);
-        verify(connector).sendText(eq(integration), eq(SERVICE_URL), eq(teamsConversationId), isNull(), text.capture());
+        verify(connector).sendText(eq(integration), eq(SERVICE_URL), eq(teamsConversationId), isNull(), text.capture(), anyBoolean(), eq(false));
         return text.getValue();
     }
 
     private void verifyNothingPosted() {
         observer.onResumeCompleted(resumed(HitlVerdict.APPROVED, ConversationState.READY, "Invoice sent."));
-        verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -254,7 +255,8 @@ class TeamsHitlResumeObserverTest {
     @Test
     @DisplayName("a message Teams does not take is logged, not thrown at the event bus")
     void deliveryFailure() {
-        when(connector.sendText(any(), any(), any(), any(), anyString())).thenThrow(new TeamsDeliveryException("HTTP 403"));
+        when(connector.sendText(any(), any(), any(), any(), anyString(), anyBoolean(), anyBoolean()))
+                .thenThrow(new TeamsDeliveryException("HTTP 403"));
         assertDoesNotThrow(() -> observer.onResumeCompleted(resumed(HitlVerdict.APPROVED, ConversationState.READY, "Invoice sent.")));
     }
 
@@ -274,5 +276,33 @@ class TeamsHitlResumeObserverTest {
         assertEquals("jane_doe@example.org", TeamsHitlResumeObserver.decider("jane_doe@example.org"));
         assertEquals("at Bob at click https: evil.example",
                 TeamsHitlResumeObserver.decider("<at>Bob</at> [click](https://evil.example)"));
+    }
+
+    private void verifyLabel(boolean labelled) {
+        verify(connector).sendText(any(), any(), any(), any(), any(), eq(labelled), eq(false));
+    }
+
+    @Test
+    @DisplayName("an outcome that carries the agent's answer has the AI label")
+    void answerIsLabelled() {
+        observer.onResumeCompleted(resumed(HitlVerdict.APPROVED, ConversationState.READY, "Invoice sent."));
+        verifyLabel(true);
+    }
+
+    @Test
+    @DisplayName("an outcome without an answer is EDDI's own notice: no AI label")
+    void noticeIsNotLabelled() {
+        observer.onResumeCompleted(resumed(HitlVerdict.REJECTED, ConversationState.READY, "Invoice sent."));
+        verifyLabel(false);
+    }
+
+    @Test
+    @DisplayName("aiLabel=false leaves the answer after an approval unlabelled")
+    void labelTurnedOff() {
+        var pc = integration.getPlatformConfig();
+        pc.put(TeamsChannelType.KEY_AI_LABEL, "false");
+        integration.setPlatformConfig(pc);
+        observer.onResumeCompleted(resumed(HitlVerdict.APPROVED, ConversationState.READY, "Invoice sent."));
+        verifyLabel(false);
     }
 }

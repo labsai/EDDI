@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.teams.TeamsActivityHandler;
+import ai.labs.eddi.integrations.teams.TeamsFeedback;
 import ai.labs.eddi.integrations.teams.TeamsMetrics;
 import ai.labs.eddi.integrations.teams.TeamsTokenVerifier;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -34,6 +35,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.Map;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -48,7 +50,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * 401 (403 for a key not endorsed for the channel) otherwise. A verified
  * activity is de-duplicated by (app id, conversation, activity id),
  * acknowledged with 200 at once, and processed in the background — the Bot
- * Connector expects a prompt answer and retries a delivery it saw fail.
+ * Connector expects a prompt answer and retries a delivery it saw fail. A
+ * feedback click is the exception: it is stored before it is acknowledged.
  *
  * @since 6.8.0
  */
@@ -149,6 +152,10 @@ public class RestTeamsWebhook {
         if (activity == null || !activity.isObject()) {
             return Response.status(400).build();
         }
+        boolean invoke = "invoke".equals(text(activity, "type"));
+        if (invoke && !TeamsFeedback.INVOKE_NAME.equals(text(activity, "name"))) {
+            return Response.ok().build();
+        }
         String activityId = text(activity, "id");
         String conversationId = text(activity.path("conversation"), "id");
         String key = null;
@@ -174,15 +181,22 @@ public class RestTeamsWebhook {
             if (claimed != null) {
                 LOGGER.debugf("Duplicate Teams activity %s — skipping", sanitize(activityId));
                 metrics.activity(TeamsMetrics.DUPLICATE);
-                return Response.ok().build();
+                return accepted(invoke);
             }
         }
         try {
-            handler.handleAsync(verification.appId(), activity);
-        } catch (RuntimeException e) {
+            if (invoke) {
+                // A feedback click: the user is shown what this request answers, so the
+                // rating is stored before it does, and a later click cannot overtake it.
+                handler.handleNow(verification.appId(), activity);
+            } else {
+                handler.handleAsync(verification.appId(), activity);
+            }
+        } catch (Exception e) {
             // Nothing took the activity (every processing slot is busy, or the node is
-            // shutting down): release the key so a redelivery, perhaps on another
-            // node, is handled, not dropped as a duplicate.
+            // shutting down), or a click could not be stored: release the key so a
+            // redelivery, perhaps on another node, is handled, not dropped as a
+            // duplicate.
             if (key != null) {
                 try {
                     dedup.remove(key, Boolean.TRUE);
@@ -196,11 +210,17 @@ public class RestTeamsWebhook {
                 // Busy: counted as such; one WARN per request would flood the log under load.
                 LOGGER.debugf("Teams activity %s refused: %s", sanitize(activityId), e.getMessage());
             } else {
-                LOGGER.warnf("Teams activity %s could not be handed on: %s", sanitize(activityId), e.getMessage());
+                LOGGER.warnf("Teams activity %s could not be handled: %s", sanitize(activityId), sanitize(e.toString()));
+                LOGGER.debugf(e, "Teams activity %s could not be handled", sanitize(activityId));
             }
             return Response.status(503).build();
         }
-        return Response.ok().build();
+        return accepted(invoke);
+    }
+
+    /** An invoke expects a body, empty or not; any other activity none. */
+    private static Response accepted(boolean invoke) {
+        return invoke ? Response.ok(Map.of(), MediaType.APPLICATION_JSON).build() : Response.ok().build();
     }
 
     private static String text(JsonNode node, String field) {

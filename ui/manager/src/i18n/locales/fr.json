@@ -7791,6 +7791,8 @@
     "saveBeforeDownload": "Enregistrez le canal comme intégration Teams pour télécharger son package d'application.",
     "packageVersion": "Version du package",
     "packageVersionHint": "Augmentez-la à chaque mise à jour d'une application installée : Teams refuse une mise à jour dont la version n'a pas augmenté. Trois nombres, p. ex. 1.0.1.",
+    "aiLabel": "Signaler les réponses comme générées par l'IA",
+    "aiLabelHint": "Teams affiche une étiquette « Généré par l'IA » sur les réponses de l'agent. Les boutons pouce levé/baissé apparaissent lorsque la version de l'agent accepte les évaluations de réponses.",
     "endpointHint": "Collez cette URL dans Configuration → Point de terminaison de messagerie du bot Azure. Toutes les intégrations Teams la partagent.",
     "appPackageHint": "Chargez le package d'application dans Teams (Applications → Gérer vos applications → Charger une application) ou dans le centre d'administration Teams.",
     "downloadAppPackage": "Télécharger le package d'application"

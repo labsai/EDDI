@@ -59,12 +59,17 @@ public class TeamsChannelType implements ChannelTypeDescriptor {
     public static final String KEY_CONVERSATION_ID = "conversationId";
     public static final String KEY_HITL_CONVERSATION_ID = "hitlApprovalConversationId";
     public static final String KEY_HITL_APPROVERS = "hitlApproverAadObjectIds";
+    /**
+     * {@code "true"} (the default) or {@code "false"}: whether agent answers carry
+     * Teams' "AI generated" label.
+     */
+    public static final String KEY_AI_LABEL = "aiLabel";
 
     /** The scope of a Bot Connector token. */
     public static final String BOT_CONNECTOR_SCOPE = "https://api.botframework.com/.default";
 
     private static final Set<String> ALLOWED_KEYS = Set.of(KEY_APP_ID, KEY_TENANT_ID, KEY_CONNECTION, KEY_ALLOWED_TENANT_IDS,
-            KEY_CONVERSATION_ID, KEY_HITL_CONVERSATION_ID, KEY_HITL_APPROVERS);
+            KEY_CONVERSATION_ID, KEY_HITL_CONVERSATION_ID, KEY_HITL_APPROVERS, KEY_AI_LABEL);
 
     private static final Pattern GUID = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
@@ -158,6 +163,10 @@ public class TeamsChannelType implements ChannelTypeDescriptor {
         if (!guidList(pc.get(KEY_HITL_APPROVERS)).valid()) {
             errors.add("platformConfig.hitlApproverAadObjectIds must be a comma-separated list of Entra object ids (GUIDs).");
         }
+        String aiLabel = pc.get(KEY_AI_LABEL);
+        if (aiLabel != null && !aiLabel.isBlank() && !"true".equalsIgnoreCase(aiLabel.trim()) && !"false".equalsIgnoreCase(aiLabel.trim())) {
+            errors.add("platformConfig.aiLabel must be \"true\" or \"false\".");
+        }
         for (String key : List.of(KEY_CONVERSATION_ID, KEY_HITL_CONVERSATION_ID)) {
             String value = pc.get(key);
             if (value != null && !value.isBlank() && !CONVERSATION_ID.matcher(value).matches()) {
@@ -183,6 +192,15 @@ public class TeamsChannelType implements ChannelTypeDescriptor {
         tenants.add(own.toLowerCase(Locale.ROOT));
         tenants.addAll(extra.values());
         return tenants;
+    }
+
+    /**
+     * Whether agent answers carry the "AI generated" label: on unless set to
+     * {@code false}.
+     */
+    public static boolean aiLabel(Map<String, String> platformConfig) {
+        String value = platformConfig == null ? null : platformConfig.get(KEY_AI_LABEL);
+        return value == null || !"false".equalsIgnoreCase(value.trim());
     }
 
     public static boolean isGuid(String value) {

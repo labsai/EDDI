@@ -143,6 +143,9 @@ public class TeamsHitlResumeObserver {
         boolean failed = event.snapshot() != null && event.snapshot().getConversationState() == ConversationState.ERROR;
         var text = new StringBuilder(
                 ChatHitlNotices.decisionSummary(event.verdict(), event.decidedBy(), failed, TeamsHitlResumeObserver::decider));
+        // A message that carries the agent's answer is labelled like any other answer.
+        // No feedback buttons: which step this answer is, is not bound to the message.
+        boolean aiLabel = false;
         if (event.verdict() == HitlVerdict.APPROVED && !failed) {
             String continuation = SlackHitlSupport.extractSlackResponseText(event.snapshot());
             if (!ChannelTargetRouter.targetsAgent(integration, route.agentId())) {
@@ -150,9 +153,10 @@ public class TeamsHitlResumeObserver {
                         sanitize(event.conversationId()), sanitize(integration.getName()));
             } else if (!continuation.isBlank() && !SlackHitlSupport.producedNoText(continuation)) {
                 text.append("\n\n").append(continuation);
+                aiLabel = TeamsChannelType.aiLabel(integration.getPlatformConfig());
             }
         }
-        connector.sendText(integration, reference.serviceUrl(), reference.conversationId(), null, text.toString());
+        connector.sendText(integration, reference.serviceUrl(), reference.conversationId(), null, text.toString(), aiLabel, false);
     }
 
     /**
