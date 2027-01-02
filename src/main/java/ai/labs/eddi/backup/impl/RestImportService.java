@@ -1887,6 +1887,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // needs rolling back.
                 llmProviderAuthorPolicy.requireMayAuthor(previous, document, "existing (restorable) " + localId);
             }
+            requireReferencesRestorable(previous, document, localId);
             previousDescriptor = readCurrentDescriptorForRollback(localId);
             if (previousDescriptor == null) {
                 LOGGER.warnf("Merge updates %s '%s' without a readable descriptor; a failed import restores its content but not its name",
@@ -1898,6 +1899,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // A later write of the same resource: the rollback writes the ORIGINAL back
             // over this one, so it must be restorable over this document too.
             llmProviderAuthorPolicy.requireMayAuthor(tracked.original, document, "existing (restorable) " + localId);
+        }
+        if (tracked != null) {
+            requireReferencesRestorable(tracked.original, document, localId);
         }
 
         Response response = restUpdate.update(localId, localVersion, document);
@@ -1953,6 +1957,24 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (previous instanceof RagConfiguration previousRag) {
             // Only its owner may write an OWNER knowledge base back.
             ownerGuard.requireOwner(previousRag);
+        }
+    }
+
+    /**
+     * Refuses a merge that would replace a document naming a configuration whose
+     * stored plaintext credential the caller may not use. The store would refuse
+     * writing {@code original} back over {@code document}, which no longer names
+     * it.
+     */
+    private void requireReferencesRestorable(Object original, Object document, String localId) {
+        if (storedCredentialGuard == null) {
+            return;
+        }
+        try {
+            storedCredentialGuard.requireMayReference(original, document);
+        } catch (ForbiddenException e) {
+            throw new ForbiddenException("The merge did not write resource '" + localId + "', because a failed merge could not put its current "
+                    + "content back. Remove the reference from it first, or ask an administrator to import. " + e.getMessage(), e);
         }
     }
 

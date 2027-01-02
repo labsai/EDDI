@@ -779,11 +779,20 @@ startup continues: check the migration log, fix the cause and restart to retry.
 Until now an editor who could only view a configuration (because it was `published` or shared at `VIEW`) could not read
 a plain-text key in it, but could duplicate the configuration with the key, or name it in a workflow of their own and run
 it with the owner's key. Now a copy comes without the key, and a new reference is refused with `403`
-([Workspaces](workspaces.md#view-never-carries-a-stored-credential)).
+([Workspaces](workspaces.md#view-never-carries-a-stored-credential)). Duplicating a *workflow* in the Manager makes a
+shallow copy, which is such a reference; duplicate the agent, or call the API with `deepCopy=true`.
 
 - **Agents already built on somebody else's configuration keep running**, also after a restart, and their workflows can
   still be saved. Their **next deploy** is refused, unless an administrator or somebody who may edit that configuration
-  deploys them.
+  deploys them. A CI account that redeploys as an editor meets this too.
+- **Groups have no deploy, so nothing stops one that already uses such a key.** A group whose `onApproved` action names
+  somebody else's API-call configuration keeps sending the credential stored in the version it names, and can still be
+  saved with it. Search your groups for `onApproved` and check who owns the configuration in `action.uri`. Revoking the
+  key at the provider ends it.
+- **A merge import is refused** when the document it would replace names such a configuration: a failed import could not
+  put that document back. Remove the reference first, or let an administrator import.
+- **Configurations without a recorded owner are not protected by this.** Under `legacy-visibility=shared` every editor
+  may edit them, and so use what they store. Assign owners, or set `admin-only`.
 - **Owners of published or shared configurations: move plain-text keys into the vault or a connection, then replace
   (rotate) the keys.** Copies and agents made before the upgrade keep using the old key until it is revoked at the
   provider. Keep the secret's grant to the agents that should use it.

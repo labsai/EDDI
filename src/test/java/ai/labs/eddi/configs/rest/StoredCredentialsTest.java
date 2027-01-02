@@ -27,6 +27,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.net.URI;
+import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -62,6 +65,8 @@ class StoredCredentialsTest {
                         {"httpCalls":[{"name":"kept text","request":{"path":"/x","queryParams":{"api_key":"%s"}}}]}"""),
                 Arguments.of("httpcalls body", ApiCallsConfiguration.class, """
                         {"httpCalls":[{"name":"kept text","request":{"path":"/x","body":"{\\"password\\":\\"%s\\"}"}}]}"""),
+                Arguments.of("httpcalls body with a bearer value", ApiCallsConfiguration.class, """
+                        {"httpCalls":[{"name":"kept text","request":{"path":"/x","body":"send Bearer %s"}}]}"""),
                 Arguments.of("mcpcalls", McpCallsConfiguration.class, """
                         {"name":"kept text","mcpServerUrl":"https://mcp.example","apiKey":"%s"}"""),
                 Arguments.of("rag embedding", RagConfiguration.class, """
@@ -142,15 +147,53 @@ class StoredCredentialsTest {
     }
 
     @Test
-    @DisplayName("the notice joins codes already on the response and is added once")
-    void notice() {
-        Response response = Response.status(201).header(StoredCredentials.WARNINGS_HEADER, "OTHER").build();
+    @DisplayName("a JSON body keeps what is not the credential; a text that had to go is named in the notice")
+    void whatHappensToABody() throws Exception {
+        var json = MAPPER.readValue("""
+                {"httpCalls":[{"request":{"path":"/x","body":"{\\"password\\":\\"hunter2\\",\\"note\\":\\"kept\\"}"}}]}""",
+                ApiCallsConfiguration.class);
+        var prefixed = MAPPER.readValue("""
+                {"httpCalls":[{"request":{"path":"/x","body":"send Bearer abcdefghijklmnop0123456789"}}]}""", ApiCallsConfiguration.class);
 
-        Response noted = StoredCredentials.withDroppedNotice(StoredCredentials.withDroppedNotice(response));
+        var jsonCopy = StoredCredentials.copyFor(guardWithEdit(false), ID, json, ApiCallsConfiguration.class);
+        var prefixedCopy = StoredCredentials.copyFor(guardWithEdit(false), ID, prefixed, ApiCallsConfiguration.class);
+
+        String body = jsonCopy.document().getHttpCalls().getFirst().getRequest().getBody();
+        assertFalse(body.contains("hunter2"), body);
+        assertTrue(body.contains("kept"), body);
+        assertFalse(jsonCopy.notices().getFirst().contains("request.body"), jsonCopy.notices().toString());
+        String left = prefixedCopy.document().getHttpCalls().getFirst().getRequest().getBody();
+        assertFalse(left.contains("abcdefghijklmnop"), left);
+        assertEquals(left.isEmpty(), prefixedCopy.notices().getFirst().contains("httpCalls[0].request.body"), prefixedCopy.notices().toString());
+    }
+
+    @Test
+    @DisplayName("the notice joins codes and warnings already on the response and is added once")
+    void notice() {
+        var dropped = List.of(StoredCredentials.DROPPED_MESSAGE);
+        Response response = Response.status(201).header(StoredCredentials.WARNINGS_HEADER, "OTHER").entity(Map.of("warnings", List.of("other")))
+                .build();
+
+        Response noted = StoredCredentials.withDroppedNotice(StoredCredentials.withDroppedNotice(response, dropped), dropped);
 
         assertEquals("OTHER," + StoredCredentials.CREDENTIALS_DROPPED, noted.getHeaderString(StoredCredentials.WARNINGS_HEADER));
-        assertTrue(noted.getEntity().toString().contains("without it"), String.valueOf(noted.getEntity()));
-        assertTrue(StoredCredentials.saysDropped(noted));
-        assertFalse(StoredCredentials.saysDropped(response));
+        assertEquals(Map.of("warnings", List.of("other", StoredCredentials.DROPPED_MESSAGE)), noted.getEntity());
+        assertEquals(dropped, StoredCredentials.noticesOf(noted));
+        assertEquals(List.of(), StoredCredentials.noticesOf(response));
+        assertSame(response, StoredCredentials.withDroppedNotice(response, List.of()));
+    }
+
+    @Test
+    @DisplayName("a body that is the created URI becomes an object; another text keeps its body")
+    void noticeBesideAUri() {
+        var dropped = List.of(StoredCredentials.DROPPED_MESSAGE);
+        var uri = URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + ID + "?version=1");
+
+        Response created = StoredCredentials.withDroppedNotice(Response.created(uri).entity(uri.toString()).build(), dropped);
+        Response text = StoredCredentials.withDroppedNotice(Response.created(uri).entity("done").build(), dropped);
+
+        assertEquals(Map.of("resourceUri", uri.toString(), "warnings", dropped), created.getEntity());
+        assertEquals("done", text.getEntity());
+        assertEquals(dropped, StoredCredentials.noticesOf(text), "the header still says it");
     }
 }

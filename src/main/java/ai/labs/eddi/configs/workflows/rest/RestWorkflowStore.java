@@ -828,16 +828,16 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             // VIEW on the original does not carry a credential stored in a step.
             var copy = StoredCredentials.copyFor(resourceAccessGuard, id, workflowStore.read(id, version), WorkflowConfiguration.class);
             WorkflowConfiguration workflowConfig = copy.document();
-            boolean credentialsDropped = copy.credentialsDropped();
+            Set<String> droppedNotices = new LinkedHashSet<>(copy.notices());
             // The copy is the caller's, so it may only keep references the caller could
             // have written into a new workflow; a deep copy additionally reads each of
             // them to duplicate it.
             ownerGuard.requireMayBind(workflowConfig, Set.of());
             requireAccessToReferences(workflowConfig, Set.of());
-            if (!deepCopy) {
+            if (!deepCopy && storedCredentialGuard != null) {
                 // A deep copy names copies of its own, made without what the caller may
                 // not use.
-                requireMayUseStoredCredentials(workflowConfig, null);
+                storedCredentialGuard.requireMayCopyShallow(workflowConfig);
             }
             if (deepCopy) {
                 for (var workflowStep : workflowConfig.getWorkflowSteps()) {
@@ -856,7 +856,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
                         if (!isNullOrEmpty(resourceUriObj)) {
                             Duplicate duplicate = duplicateResource(resourceUriObj);
                             config.put(KEY_URI, duplicate.location());
-                            credentialsDropped |= duplicate.credentialsDropped();
+                            droppedNotices.addAll(duplicate.droppedNotices());
                         }
                     }
                 }
@@ -875,7 +875,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             Response created = Response.created(createdUri).location(createdUri)
                     .header("X-Resource-URI", createdUri.toString())
                     .entity(createdUri.toString()).build();
-            return credentialsDropped ? StoredCredentials.withDroppedNotice(created) : created;
+            return StoredCredentials.withDroppedNotice(created, droppedNotices);
         } catch (Exception e) {
             throw sneakyThrow(e);
         }
@@ -917,14 +917,14 @@ public class RestWorkflowStore implements IRestWorkflowStore {
     }
 
     /**
-     * A copied resource, and whether its store left credentials out of the copy.
+     * A copied resource, and what its store said it left out of the copy.
      */
-    private record Duplicate(URI location, boolean credentialsDropped) {
+    private record Duplicate(URI location, List<String> droppedNotices) {
     }
 
     private Duplicate duplicateResource(Object resourceUriObj) throws ServiceException {
         URI newResourceLocation = null;
-        boolean credentialsDropped = false;
+        List<String> droppedNotices = List.of();
 
         try {
             if (!isNullOrEmpty(resourceUriObj)) {
@@ -933,7 +933,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
                 Response duplicateResourceResponse = resourceClientLibrary.duplicateResource(oldResourceUri);
 
                 newResourceLocation = duplicateResourceResponse.getLocation();
-                credentialsDropped = StoredCredentials.saysDropped(duplicateResourceResponse);
+                droppedNotices = StoredCredentials.noticesOf(duplicateResourceResponse);
 
                 var oldResourceId = RestUtilities.extractResourceId(oldResourceUri);
                 createDocumentDescriptorForDuplicate(documentDescriptorStore, resourceAccessGuard, oldResourceId.getId(), oldResourceId.getVersion(),
@@ -954,7 +954,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             throw new ServiceException(errorMsg);
         }
 
-        return new Duplicate(newResourceLocation, credentialsDropped);
+        return new Duplicate(newResourceLocation, droppedNotices);
     }
 
     @Override

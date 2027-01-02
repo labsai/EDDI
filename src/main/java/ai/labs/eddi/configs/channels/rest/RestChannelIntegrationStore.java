@@ -1030,7 +1030,17 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             config.setName(deriveUniqueDuplicateName(config.getName(), config.getChannelType()));
         }
         refuseApplicationTakeoverByDuplicate(id, config);
-        validateConfiguration(config);
+        try {
+            validateConfiguration(config);
+        } catch (BadRequestException e) {
+            if (!copy.credentialsDropped()) {
+                throw e;
+            }
+            // Said, or the refusal names a missing field the original visibly has.
+            throw new BadRequestException("This integration cannot be duplicated: it stores a credential in plain text, which only somebody "
+                    + "who may edit it can copy, and without it the copy is not valid (" + e.getMessage() + "). Create the integration "
+                    + "directly with a credential of your own, or ask the owner for edit access.", e);
+        }
         // The copy carries the original's credential references, and whoever makes it
         // is the one who saves them.
         requireMemberOfReferencedSpaces(config);

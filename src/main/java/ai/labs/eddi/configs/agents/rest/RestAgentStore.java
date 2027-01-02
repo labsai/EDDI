@@ -80,6 +80,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -949,7 +950,7 @@ public class RestAgentStore implements IRestAgentStore {
             // marker can only be here if something stored one.
             var copy = StoredCredentials.copyFor(resourceAccessGuard, id, agentStore.read(id, version), AgentConfiguration.class);
             AgentConfiguration agentConfig = copy.document();
-            boolean credentialsDropped = copy.credentialsDropped();
+            Set<String> droppedNotices = new LinkedHashSet<>(copy.notices());
             RatingConfigValidator.validate(agentConfig);
             HealthConfigValidator.validate(agentConfig);
             requireMayAuthorProvider(agentConfig, null);
@@ -964,9 +965,9 @@ public class RestAgentStore implements IRestAgentStore {
             if (agentConfig.getSecurity() != null) {
                 agentConfig.getSecurity().setSignInterAgentMessages(false);
             }
-            if (!deepCopy) {
+            if (!deepCopy && storedCredentialGuard != null) {
                 // The copy names the original's workflows; a deep copy gets its own.
-                requireMayReference(agentConfig, null);
+                storedCredentialGuard.requireMayCopyShallow(agentConfig);
             }
             if (deepCopy) {
                 List<URI> packages = agentConfig.getWorkflows();
@@ -981,7 +982,7 @@ public class RestAgentStore implements IRestAgentStore {
                                 workflowUri, wfResId.getId(), wfResId.getVersion(), duplicateResourceResponse.getStatus()));
                     }
                     packages.set(i, newResourceLocation);
-                    credentialsDropped |= StoredCredentials.saysDropped(duplicateResourceResponse);
+                    droppedNotices.addAll(StoredCredentials.noticesOf(duplicateResourceResponse));
                 }
             }
 
@@ -991,7 +992,7 @@ public class RestAgentStore implements IRestAgentStore {
 
             Response created = Response.created(createdUri).location(createdUri)
                     .header("X-Resource-URI", createdUri.toString()).build();
-            return credentialsDropped ? StoredCredentials.withDroppedNotice(created) : created;
+            return StoredCredentials.withDroppedNotice(created, droppedNotices);
         } catch (Exception e) {
             throw sneakyThrow(e);
         }

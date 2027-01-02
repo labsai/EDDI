@@ -118,7 +118,9 @@ whether from `published` or from a share:
 
 - **Reading** shows a marker in its place ([Security](security.md#editors-never-read-a-plaintext-credential-back)).
 - **Duplicating** makes the copy without it. The credential fields are empty, and the response
-  carries `X-Eddi-Warnings: CREDENTIALS_DROPPED`. Enter a credential of your own.
+  carries `X-Eddi-Warnings: CREDENTIALS_DROPPED` and says so in `warnings`. A request body or URL the
+  credential cannot be taken out of is emptied whole, and the warning names it. Enter a credential of your
+  own.
 - **Building on it** is refused with a `403` that names the configuration: a new workflow step, an
   LLM task's summary model or document index, a group's `onApproved` action, or an agent naming a
   workflow that reaches it. So is duplicating an agent or workflow without `deepCopy=true`, because
@@ -126,6 +128,19 @@ whether from `published` or from a share:
   saved again.
 - **Deploying** an agent that reaches it is refused the same way, also when the reference is older
   than this rule.
+
+Four limits to know:
+
+- **A group is never deployed.** One that named such a configuration in `onApproved` before this rule keeps
+  running it, and can be saved again with the same version. Moving it to another version is a new reference.
+- **A reference without a version follows the owner.** An LLM task's summary model or document index may name a
+  configuration by id alone, which means its current version. If the owner later stores a plain-text credential
+  there, agents that are already deployed use it until their next deploy. Withdrawing the share does not stop
+  them.
+- **A configuration without a recorded owner** may be edited by every editor under `legacy-visibility=shared`,
+  so this rule does not protect what it stores.
+- **Only a credential EDDI recognises is held back**: the ones the redacted read hides. What a reader can see,
+  such as a key pasted into a prompt or a URL path, is copied too.
 
 To share a configuration that others should build on, such as an LLM configuration or a knowledge
 base, keep its key in the vault or a connection. Then the secret's

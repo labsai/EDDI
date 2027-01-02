@@ -73,13 +73,18 @@ public class StoredCredentialGuard {
     }
 
     /**
-     * One document naming another. {@code version} is null for "the current one".
+     * One document naming another.
+     *
+     * @param version
+     *            null for "the current one"
+     * @param followed
+     *            whether what the named document names is run too. Not for a
+     *            summary model: only its provider and parameters are used
      */
-    private record Reference(Kind kind, String id, Integer version) {
+    private record Reference(Kind kind, String id, Integer version, boolean followed) {
 
-        /** The same resource at any version. */
-        String resource() {
-            return kind + "|" + id;
+        boolean sameResource(Reference other) {
+            return kind == other.kind && id.equals(other.id);
         }
     }
 
@@ -118,8 +123,10 @@ public class StoredCredentialGuard {
      * @param replaced
      *            the stored version an update replaces, or null for a create or a
      *            copy. A resource it already names needs no new justification, at
-     *            any version, as in {@code RestWorkflowStore}; deployment asks
-     *            again
+     *            any version, as in {@code RestWorkflowStore}: deployment asks
+     *            again. For a group, which is never deployed, only the very version
+     *            it names is carried over: an older one may still hold the literal
+     *            its owner has since moved into the vault
      * @throws ForbiddenException
      *             naming the configurations concerned and what to do, or when one
      *             of them could not be read
@@ -128,14 +135,30 @@ public class StoredCredentialGuard {
         if (document == null || accessGuard.seesEverything()) {
             return;
         }
-        Set<String> carriedOver = new HashSet<>();
-        referencesOf(replaced).forEach(reference -> carriedOver.add(reference.resource()));
-        List<Reference> added = referencesOf(document).stream().filter(reference -> !carriedOver.contains(reference.resource())).toList();
-        List<String> closed = closedAmong(added);
+        List<Reference> carriedOver = referencesOf(replaced);
+        boolean deployed = !(document instanceof AgentGroupConfiguration);
+        List<Reference> added = referencesOf(document).stream()
+                .filter(reference -> carriedOver.stream().noneMatch(kept -> deployed ? kept.sameResource(reference) : kept.equals(reference)))
+                .toList();
+        refuse(closedAmong(added), "");
+    }
+
+    /**
+     * {@link #requireMayReference} for a duplicate that goes on naming the
+     * original's configurations, saying that a deep copy does not.
+     */
+    public void requireMayCopyShallow(Object document) {
+        if (document != null && !accessGuard.seesEverything()) {
+            refuse(closedAmong(referencesOf(document)),
+                    " Or duplicate with deepCopy=true: that copies these configurations too, without their credentials.");
+        }
+    }
+
+    private void refuse(List<String> closed, String alternative) {
         if (!closed.isEmpty()) {
             LOGGER.warnf("Save refused: '%s' names configuration(s) with a stored plaintext credential they may not edit: %s",
                     sanitize(accessGuard.currentPrincipal()), sanitize(String.valueOf(closed)));
-            throw new ForbiddenException("Access denied: this configuration uses " + refusal(closed));
+            throw new ForbiddenException("Access denied: this configuration uses " + refusal(closed) + alternative);
         }
     }
 
@@ -196,8 +219,10 @@ public class StoredCredentialGuard {
         if (StoredCredentials.holdsLiteral(document) && !accessGuard.hasAccess(reference.id(), AccessLevel.EDIT)) {
             closed.add(describe(reference));
         }
-        for (Reference next : referencesOf(document)) {
-            collectClosed(next, visited, closed);
+        if (reference.followed()) {
+            for (Reference next : referencesOf(document)) {
+                collectClosed(next, visited, closed);
+            }
         }
     }
 
@@ -321,7 +346,7 @@ public class StoredCredentialGuard {
         if (documents.getLarge() != null && documents.getLarge().getSummary() != null && documents.getLarge().getSummary().getLlm() != null) {
             try {
                 SummaryModel.Reference model = SummaryModel.parse(documents.getLarge().getSummary().getLlm());
-                references.add(new Reference(Kind.LLM, model.id(), model.version()));
+                references.add(new Reference(Kind.LLM, model.id(), model.version(), false));
             } catch (SummaryModel.Unusable e) {
                 LOGGER.debugf("Not an LLM configuration reference: %s", sanitize(e.getMessage()));
             }
@@ -329,7 +354,7 @@ public class StoredCredentialGuard {
         if (documents.getIndex() != null && documents.getIndex().getRag() != null) {
             try {
                 DocumentIndexEligibility.Reference index = DocumentIndexEligibility.parseReference(documents.getIndex().getRag());
-                references.add(new Reference(Kind.RAG, index.id(), index.version()));
+                references.add(new Reference(Kind.RAG, index.id(), index.version(), false));
             } catch (IllegalArgumentException e) {
                 LOGGER.debugf("Not a RAG configuration reference: %s", sanitize(e.getMessage()));
             }
@@ -348,7 +373,7 @@ public class StoredCredentialGuard {
         IResourceStore.IResourceId id = uri == null ? null : RestUtilities.extractResourceId(uri);
         if (id != null && id.getId() != null) {
             // extractResourceId reports an absent version as 0
-            references.add(new Reference(kind, id.getId(), id.getVersion() == null || id.getVersion() < 1 ? null : id.getVersion()));
+            references.add(new Reference(kind, id.getId(), id.getVersion() == null || id.getVersion() < 1 ? null : id.getVersion(), true));
         }
     }
 }

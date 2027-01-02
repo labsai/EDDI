@@ -98,10 +98,6 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     boolean teamBudgetAdminOnlyEdits = true;
 
     /**
-     * USE on a Slack integration named by {@code hitlConfig.notify.slack}.
-     * Field-injected so the constructor keeps its shape; null in hand-built tests.
-     */
-    /**
      * Refuses a new reference to a configuration whose stored plaintext credential
      * the caller may not use. Field-injected; null in tests built with {@code new},
      * which skips the check.
@@ -109,6 +105,10 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     @Inject
     StoredCredentialGuard storedCredentialGuard;
 
+    /**
+     * USE on a Slack integration named by {@code hitlConfig.notify.slack}.
+     * Field-injected so the constructor keeps its shape; null in hand-built tests.
+     */
     @Inject
     SlackNotifyAccess slackNotifyAccess;
 
@@ -393,7 +393,8 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     /**
      * Refuses an {@code onApproved} action that names an httpcalls configuration
      * whose stored plaintext credential the caller may not use: an approval would
-     * send it. A configuration the replaced version already named is carried over.
+     * send it. A configuration the replaced version already named is carried over
+     * at the same version only: a group is never deployed, so nothing asks again.
      */
     private void requireMayReference(AgentGroupConfiguration configuration, AgentGroupConfiguration replaced) {
         if (storedCredentialGuard != null) {

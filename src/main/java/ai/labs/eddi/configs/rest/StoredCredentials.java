@@ -26,6 +26,9 @@ import com.fasterxml.jackson.databind.node.TextNode;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -98,14 +101,19 @@ public final class StoredCredentials {
      *
      * @param document
      *            the document to store as the copy
-     * @param credentialsDropped
-     *            whether a literal credential was left out of it
+     * @param notices
+     *            what to tell the caller when a literal credential was left out of
+     *            it; empty when none was
      */
-    public record Copy<T>(T document, boolean credentialsDropped) {
+    public record Copy<T>(T document, List<String> notices) {
+
+        public boolean credentialsDropped() {
+            return !notices.isEmpty();
+        }
 
         /** {@code response} saying that credentials were left out, when they were. */
         public Response noted(Response response) {
-            return credentialsDropped ? withDroppedNotice(response) : response;
+            return withDroppedNotice(response, notices);
         }
     }
 
@@ -127,28 +135,34 @@ public final class StoredCredentials {
         // report, not a credential to leave out.
         RedactionMarkerGuard.requireNone(stored);
         if (guard == null || !holdsLiteral(stored) || guard.hasAccess(id, AccessLevel.EDIT)) {
-            return new Copy<>(stored, false);
+            return new Copy<>(stored, List.of());
         }
-        return new Copy<>(withoutLiterals(stored, type), true);
+        return withoutLiterals(stored, type);
     }
 
     /**
      * {@code stored} as its redacted read shows it, with the credential fields
      * empty where that read shows the marker.
      */
-    static <T> T withoutLiterals(T stored, Class<T> type) {
+    private static <T> Copy<T> withoutLiterals(T stored, Class<T> type) {
         Set<String> labels = labelsIn(stored);
         JsonNode tree = MAPPER.valueToTree(ConfigSecretRedactor.redact(stored, type, labels));
         rewriteStrings(tree, "", (_, value) -> emptyMarkers(value));
         // A URL or body keeps its readable part, and what is left is judged again: a
         // value that still reads as a credential without the marker is emptied whole.
-        // A JSON body usually is: an empty password in it still reads as one.
+        // That happens to a URL or body whose credential leaves its prefix behind
+        // ("Bearer ", "sk-"); one that held {"password": "…"} survives with the field
+        // empty.
         Set<String> left = Set.copyOf(ConfigSecretRedactor.plaintextSecretPaths(tree, labels));
         if (!left.isEmpty()) {
             rewriteStrings(tree, "", (path, value) -> left.contains(path) ? "" : value);
         }
+        String notice = left.isEmpty()
+                ? DROPPED_MESSAGE
+                : DROPPED_MESSAGE + " The credential could not be taken out of the text at " + String.join(", ", left.stream().sorted().toList())
+                        + ", so that text is empty in the copy and has to be written again.";
         try {
-            return MAPPER.treeToValue(tree, type);
+            return new Copy<>(MAPPER.treeToValue(tree, type), List.of(notice));
         } catch (JsonProcessingException e) {
             // Without the cause: a parse error quotes the document.
             throw new IllegalStateException("Could not build a copy of the " + type.getSimpleName() + " without its credentials");
@@ -187,27 +201,67 @@ public final class StoredCredentials {
     }
 
     /**
-     * {@code response} with {@link #CREDENTIALS_DROPPED} added to its warning
-     * codes, and the sentence in the body where it has none of its own.
+     * {@code response} with {@link #CREDENTIALS_DROPPED} added to its warning codes
+     * and {@code notices} to the body's {@code warnings} array, the shape an import
+     * answers with. A body that is only the created resource's URI becomes
+     * {@code {"resourceUri": …, "warnings": […]}}, as there; any other body that is
+     * not an object is left alone, and then only the header says it.
+     *
+     * @param notices
+     *            from {@link Copy#notices()} or {@link #noticesOf}; with none the
+     *            response is returned as it is
      */
-    public static Response withDroppedNotice(Response response) {
-        if (response == null || response.getStatus() >= 300 || saysDropped(response)) {
+    public static Response withDroppedNotice(Response response, Collection<String> notices) {
+        if (response == null || response.getStatus() >= 300 || notices.isEmpty() || saysDropped(response)) {
             return response;
         }
         String codes = response.getHeaderString(WARNINGS_HEADER);
         Response.ResponseBuilder answered = Response.fromResponse(response).header(WARNINGS_HEADER, null).header(WARNINGS_HEADER,
                 codes == null || codes.isBlank() ? CREDENTIALS_DROPPED : codes + "," + CREDENTIALS_DROPPED);
-        if (!response.hasEntity()) {
-            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", List.of(DROPPED_MESSAGE)));
+        Map<String, Object> body = extendableBody(response);
+        if (body != null) {
+            List<Object> warnings = new ArrayList<>(body.get("warnings") instanceof List<?> present ? present : List.of());
+            warnings.addAll(notices);
+            body.put("warnings", warnings);
+            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(body);
         }
         return answered.build();
     }
 
+    /** The body to add warnings to, or null for one that cannot carry them. */
+    private static Map<String, Object> extendableBody(Response response) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (!response.hasEntity()) {
+            return body;
+        }
+        Object entity = response.getEntity();
+        if (entity instanceof Map<?, ?> fields) {
+            fields.forEach((name, value) -> body.put(String.valueOf(name), value));
+            return body;
+        }
+        if (response.getLocation() != null && response.getLocation().toString().equals(entity)) {
+            body.put("resourceUri", entity);
+            return body;
+        }
+        return null;
+    }
+
     /**
-     * Whether a duplicate answered that it left credentials out, for a deep copy
-     * that passes it on.
+     * What a duplicate said it left out, for a deep copy to pass on; empty when it
+     * left out nothing.
      */
-    public static boolean saysDropped(Response response) {
+    public static List<String> noticesOf(Response response) {
+        if (!saysDropped(response)) {
+            return List.of();
+        }
+        List<String> notices = new ArrayList<>();
+        if (response.getEntity() instanceof Map<?, ?> body && body.get("warnings") instanceof List<?> warnings) {
+            warnings.stream().map(String::valueOf).filter(warning -> warning.startsWith(DROPPED_MESSAGE)).forEach(notices::add);
+        }
+        return notices.isEmpty() ? List.of(DROPPED_MESSAGE) : notices;
+    }
+
+    private static boolean saysDropped(Response response) {
         String codes = response == null ? null : response.getHeaderString(WARNINGS_HEADER);
         return codes != null && List.of(codes.split(",")).contains(CREDENTIALS_DROPPED);
     }

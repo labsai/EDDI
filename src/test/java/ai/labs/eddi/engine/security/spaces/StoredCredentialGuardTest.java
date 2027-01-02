@@ -13,20 +13,26 @@ import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.apicalls.IApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
+import ai.labs.eddi.configs.apicalls.rest.RestApiCallsStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
 import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.rest.RestAgentGroupStore;
 import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.llm.rest.RestLlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
+import ai.labs.eddi.configs.mcpcalls.rest.RestMcpCallsStore;
 import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.parser.model.ParserConfiguration;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.RestRagStore;
 import ai.labs.eddi.configs.rest.StoredCredentials;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -37,6 +43,9 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.client.configuration.ResourceClientLibrary;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.llm.impl.McpToolProviderManager;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.secrets.VaultGrantChecker;
 import ai.labs.eddi.secrets.VaultGrantService;
@@ -313,15 +322,61 @@ class StoredCredentialGuardTest {
 
             assertEquals(201, copied.getStatus());
             assertEquals(StoredCredentials.CREDENTIALS_DROPPED, copied.getHeaderString(StoredCredentials.WARNINGS_HEADER));
+            assertTrue(copied.getEntity().toString().contains("without it"), String.valueOf(copied.getEntity()));
             assertFalse(storedCopy(llms).contains(KEY));
             assertFalse(storedCopy(workflows).contains(LLM), "the copied workflow names the copied configuration");
+        }
+
+        @Test
+        @DisplayName("of an httpcalls, MCP or RAG configuration and of a group stores no literal below EDIT, and the key with it")
+        void everyOtherStore() throws Exception {
+            String group = "aaaaaaaaaaaaaaaaaaaaaaa9";
+            owned(group, "alice", ResourceVisibility.published);
+            var groups = mock(IAgentGroupStore.class);
+            var created = resourceId(CREATED, 1);
+            for (IResourceStore<?> store : List.of(apiCalls, mcpCalls, rags, groups)) {
+                when(store.create(any())).thenReturn(created);
+            }
+            for (boolean owner : new boolean[]{false, true}) {
+                clearInvocations(apiCalls, mcpCalls, rags, groups);
+                // fresh documents: a duplicate may edit the instance it was handed
+                stored(apiCalls, API_CALLS, parse("""
+                        {"httpCalls":[{"request":{"path":"/x","headers":{"Authorization":"Bearer %s"}}}]}""".formatted(KEY),
+                        ApiCallsConfiguration.class));
+                stored(mcpCalls, MCP_CALLS, parse("{\"apiKey\":\"" + KEY + "\"}", McpCallsConfiguration.class));
+                stored(rags, RAG, parse("{\"name\":\"kb\",\"embeddingParameters\":{\"apiKey\":\"" + KEY + "\"}}", RagConfiguration.class));
+                stored(groups, group, parse("{\"lessonConfig\":{\"consolidation\":{\"parameters\":{\"apiKey\":\"" + KEY + "\"}}}}",
+                        AgentGroupConfiguration.class));
+                var access = as(owner ? "alice" : "bob");
+                var schemas = mock(IJsonSchemaCreator.class);
+
+                List<Response> copied = List.of(
+                        new RestApiCallsStore(apiCalls, descriptors, schemas, access).duplicateApiCalls(API_CALLS, 1),
+                        new RestMcpCallsStore(mcpCalls, descriptors, schemas, mock(McpToolProviderManager.class), access).duplicateMcpCalls(MCP_CALLS,
+                                1),
+                        new RestRagStore(rags, descriptors, schemas, access, mock(RagSourceIngestionService.class), mock(EmbeddingStoreFactory.class))
+                                .duplicateRag(RAG, 1),
+                        new RestAgentGroupStore(groups, descriptors, schemas, mock(IGroupWorkspaceStore.class), mock(IScheduleStore.class), access)
+                                .duplicateGroup(group, 1));
+
+                for (Response response : copied) {
+                    assertEquals(201, response.getStatus());
+                    assertEquals(owner ? null : StoredCredentials.CREDENTIALS_DROPPED, response.getHeaderString(StoredCredentials.WARNINGS_HEADER));
+                }
+                for (IResourceStore<?> store : List.of(apiCalls, mcpCalls, rags, groups)) {
+                    String copy = storedCopy(store);
+                    assertEquals(owner, copy.contains(KEY), copy);
+                }
+            }
         }
 
         @Test
         @DisplayName("shallow would name the original's configuration, so it is refused")
         void shallowCopy() {
             assertSaysWhatToDo(assertThrows(ForbiddenException.class, () -> workflowStore(as("bob")).duplicateWorkflow(WORKFLOW, 1, false)));
-            assertSaysWhatToDo(assertThrows(ForbiddenException.class, () -> agentStore(as("bob")).duplicateAgent(AGENT, 1, false)));
+            var refused = assertThrows(ForbiddenException.class, () -> agentStore(as("bob")).duplicateAgent(AGENT, 1, false));
+            assertSaysWhatToDo(refused);
+            assertTrue(refused.getMessage().contains("deepCopy=true"), refused.getMessage());
         }
     }
 
@@ -437,6 +492,58 @@ class StoredCredentialGuardTest {
                     "uri":"eddi://ai.labs.apicalls/apicallstore/apicalls/%s?version=1"}}}]}""".formatted(API_CALLS), AgentGroupConfiguration.class);
             assertThrows(ForbiddenException.class, () -> bob.requireMayReference(group, null));
             assertDoesNotThrow(() -> bob.requireMayReference(group, group));
+        }
+
+        @Test
+        @DisplayName("a group keeps only the very version it names: no deploy asks again")
+        void groupCannotMoveToAnOlderVersion() throws Exception {
+            // alice moved the key into the vault in version 2; version 1 still holds it
+            stored(apiCalls, API_CALLS, apiCalls(KEY));
+            when(apiCalls.read(API_CALLS, 2)).thenReturn(apiCalls("${vault:partner}"));
+            var groups = mock(IAgentGroupStore.class);
+            var created = resourceId(CREATED, 1);
+            when(groups.create(any())).thenReturn(created);
+            when(groups.update(anyString(), anyInt(), any())).thenReturn(2);
+            when(groups.getCurrentResourceId(CREATED)).thenReturn(created);
+            owned(CREATED, "bob", ResourceVisibility.space);
+            var bob = as("bob");
+            var store = injected(new RestAgentGroupStore(groups, descriptors, mock(IJsonSchemaCreator.class), mock(IGroupWorkspaceStore.class),
+                    mock(IScheduleStore.class), bob), guard(bob));
+
+            assertThrows(ForbiddenException.class, () -> store.createGroup(groupCalling(1)));
+            assertEquals(201, store.createGroup(groupCalling(2)).getStatus());
+
+            when(groups.read(CREATED, 1)).thenReturn(groupCalling(2));
+            assertThrows(ForbiddenException.class, () -> store.updateGroup(CREATED, 1, groupCalling(1)));
+            verify(groups, never()).update(anyString(), any(), any());
+            assertEquals(200, store.updateGroup(CREATED, 1, groupCalling(2)).getStatus());
+
+            when(groups.read(CREATED, 1)).thenReturn(groupCalling(1));
+            assertEquals(200, store.updateGroup(CREATED, 1, groupCalling(1)).getStatus(), "stored before the rule: may be saved again");
+            assertThrows(ForbiddenException.class, () -> store.duplicateGroup(CREATED, 1), "a copy is a new reference");
+        }
+
+        private ApiCallsConfiguration apiCalls(String token) throws Exception {
+            return parse("""
+                    {"httpCalls":[{"request":{"path":"/x","headers":{"Authorization":"Bearer %s"}}}]}""".formatted(token),
+                    ApiCallsConfiguration.class);
+        }
+
+        private AgentGroupConfiguration groupCalling(int version) throws Exception {
+            return parse("""
+                    {"phases":[{"name":"p","type":"EXECUTE","onApproved":{"action":{"call":"c",
+                    "uri":"eddi://ai.labs.apicalls/apicallstore/apicalls/%s?version=%d"}}}]}""".formatted(API_CALLS, version),
+                    AgentGroupConfiguration.class);
+        }
+
+        @Test
+        @DisplayName("what a summary model's configuration names itself is not run, and not judged")
+        void summaryModelIsNotFollowed() throws Exception {
+            stored(llms, VAULT_LLM, llmNaming(LLM, null));
+
+            assertDoesNotThrow(() -> guard(as("bob")).requireMayReference(llmNaming(VAULT_LLM, null), null));
+            assertThrows(ForbiddenException.class, () -> guard(as("bob")).requireMayReference(workflow(llmUri(VAULT_LLM)), null),
+                    "as a workflow's own model it is");
         }
 
         @Test

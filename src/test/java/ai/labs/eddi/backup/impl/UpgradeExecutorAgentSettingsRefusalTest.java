@@ -30,6 +30,7 @@ import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.StoredCredentialGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
@@ -246,6 +247,29 @@ class UpgradeExecutorAgentSettingsRefusalTest {
         verify(ragStore).create(config);
         assertFalse(config.getSources().get(0).getId().contains(SecretScrubber.REDACTED));
         assertNotEquals(config.getSources().get(0).getId(), config.getSources().get(1).getId());
+    }
+
+    @Test
+    @DisplayName("a new workflow that would run another's stored credential is not created, nor are its extensions")
+    void storedCredentialRuleAppliesToCreates() throws Exception {
+        var ragStore = writableRagStore();
+        var wfStore = writableWorkflowStore();
+        givenAgent();
+        when(jsonSerialization.deserialize(eq("{\"restricted\":1}"), eq(AgentConfiguration.class))).thenReturn(new AgentConfiguration());
+        lenient().when(agentStore.updateAgent(eq(AGENT_ID), eq(1), any(), any())).thenReturn(Response.ok().build());
+        givenPreview(withNewWorkflowAndRag(agentUpdate()));
+        var source = newWorkflowWithRag();
+        var guard = mock(StoredCredentialGuard.class);
+        doThrow(forbidden()).when(guard)
+                .requireMayReference(any(WorkflowConfiguration.class), isNull());
+        executor.useStoredCredentialGuard(guard);
+
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), String.valueOf(result.failures()));
+        verify(ragStore, never()).create(any());
+        verify(wfStore, never()).create(any());
     }
 
     private static IngestionSource redactedSource(String name) {
