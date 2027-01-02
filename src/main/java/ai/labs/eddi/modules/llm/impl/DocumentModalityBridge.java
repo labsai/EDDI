@@ -40,6 +40,7 @@ import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
 import ai.labs.eddi.modules.llm.pricing.PriceOverride;
+import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.utils.EndpointParameters;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -1435,6 +1436,10 @@ public class DocumentModalityBridge {
         String destination = "azure-openai".equals(model.type()) ? p.get("endpoint") : p.get("baseUrl");
         if (destination != null && !destination.isBlank()) {
             targetPolicy.validateUrl(destination.strip());
+            if ("azure-openai".equals(model.type())) {
+                // The Azure SDK parses the text by its own rules.
+                destination = UrlValidationUtils.requirePlainEndpoint(destination).toString();
+            }
         }
         AudioTranscriptionModel transcription = switch (model.type()) {
             // The same client as the chat model's: a bounded response, and the
@@ -1445,7 +1450,7 @@ public class DocumentModalityBridge {
                     .modelName(p.getOrDefault("modelName", DocumentSettings.DEFAULT_BRIDGE_AUDIO_MODEL)).timeout(CALL_TIMEOUT).maxRetries(0).build();
             // The Azure SDK brings its own HTTP client, as for the Azure chat model.
             case "azure-openai" -> {
-                var builder = AzureOpenAiAudioTranscriptionModel.builder().endpoint(p.get("endpoint")).deploymentName(p.get("deploymentName"))
+                var builder = AzureOpenAiAudioTranscriptionModel.builder().endpoint(destination).deploymentName(p.get("deploymentName"))
                         .serviceVersion(p.get("serviceVersion")).timeout(CALL_TIMEOUT).maxRetries(0);
                 if (p.get("apiKey") != null) {
                     builder.apiKey(p.get("apiKey"));

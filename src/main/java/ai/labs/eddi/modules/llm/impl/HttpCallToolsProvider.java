@@ -13,11 +13,13 @@ import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
+import ai.labs.eddi.modules.apicalls.impl.ApiCallExecutor;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
 import ai.labs.eddi.modules.apicalls.impl.StoredReferenceRefusedException;
 import ai.labs.eddi.modules.apicalls.impl.ToolArgumentBodyEscaper;
 import ai.labs.eddi.modules.llm.capability.ResponseSchemaConverter;
 import ai.labs.eddi.modules.llm.guardrails.ToolArgumentSchemaValidator;
+import ai.labs.eddi.modules.llm.tools.UnreachableTargetException;
 import ai.labs.eddi.modules.llm.tools.spi.ToolArgumentValidator;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -840,6 +842,12 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
             // The model passes this on to the chat user, who may have entered the value.
             return StoredReferenceRefusedException.CHAT_MESSAGE;
         }
+        if (UnreachableTargetException.isAboutTheTarget(e) && hasTemplatedHost(targetServerUrl, apiCall)) {
+            // The conversation chose the host, so it must not learn whether the name
+            // exists. The log has the reason.
+            return SecretRedactionFilter.redact("EDDI refused to call " + attemptedTarget(targetServerUrl, apiCall) + " ("
+                    + UnreachableTargetException.CALLER_MESSAGE + ").");
+        }
         String raw = e != null && e.getMessage() != null ? e.getMessage() : "Unknown error";
         if (raw.startsWith(SSRF_REFUSAL_PREFIX) || raw.startsWith(SSRF_PRIVATE_PREFIX)) {
             // Not a network failure: EDDI's own SSRF protection refused the address
@@ -935,6 +943,11 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
             path = "/" + path;
         }
         return describeBase(targetServerUrl) + path;
+    }
+
+    private static boolean hasTemplatedHost(String targetServerUrl, ApiCall apiCall) {
+        String path = apiCall != null && apiCall.getRequest() != null ? apiCall.getRequest().getPath() : null;
+        return ApiCallExecutor.hasTemplatedAuthority(ApiCallExecutor.targetDestination(targetServerUrl, path));
     }
 
     private static String describeBase(String targetServerUrl) {

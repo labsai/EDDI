@@ -129,7 +129,8 @@ class HttpClientModuleTest {
     }
 
     @ParameterizedTest(name = "a hop to {0} is refused")
-    @ValueSource(strings = {"169.254.169.254", "169.254.170.2", "fd00:ec2::254", "[fd00:ec2::254]", "metadata.google.internal"})
+    @ValueSource(strings = {"169.254.169.254", "169.254.170.2", "fd00:ec2::254", "[fd00:ec2::254]", "fd00:ec2::23", "[fd20:ce::254]",
+            "metadata.google.internal"})
     @DisplayName("a redirect hop to the metadata service or the link-local range is refused")
     void metadataHopIsRefused(String host) {
         assertThrows(IllegalArgumentException.class, () -> HttpClientModule.requireNotMetadataHop(new RequestOptions().setHost(host)));

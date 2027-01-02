@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
+import static ai.labs.eddi.modules.llm.tools.UnreachableTargetException.reasonForCaller;
 import static ai.labs.eddi.modules.llm.tools.UrlValidationUtils.validateUrl;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -265,7 +266,7 @@ public class WebScraperTool {
             throw e;
         } catch (Exception e) {
             LOGGER.warnf("Web page extraction failed for %s: %s", sanitize(url), sanitize(e.getMessage()));
-            throw new ToolFailureException("Error: Could not extract content from web page - " + e.getMessage());
+            throw new ToolFailureException("Error: Could not extract content from web page - " + reasonForCaller(e));
         }
     }
 
@@ -319,7 +320,7 @@ public class WebScraperTool {
             throw e;
         } catch (Exception e) {
             LOGGER.warnf("Link extraction failed for %s: %s", sanitize(url), sanitize(e.getMessage()));
-            throw new ToolFailureException("Error: Could not extract links - " + e.getMessage());
+            throw new ToolFailureException("Error: Could not extract links - " + reasonForCaller(e));
         }
     }
 
@@ -401,7 +402,7 @@ public class WebScraperTool {
             return "Error: Invalid CSS selector - " + e.getMessage();
         } catch (Exception e) {
             LOGGER.warnf("Selector extraction failed for %s: %s", sanitize(url), sanitize(e.getMessage()));
-            throw new ToolFailureException("Error: Could not extract with selector - " + e.getMessage());
+            throw new ToolFailureException("Error: Could not extract with selector - " + reasonForCaller(e));
         }
     }
 
@@ -929,7 +930,7 @@ public class WebScraperTool {
             throw e;
         } catch (Exception e) {
             LOGGER.warnf("Metadata extraction failed for %s: %s", sanitize(url), sanitize(e.getMessage()));
-            throw new ToolFailureException("Error: Could not extract metadata - " + e.getMessage());
+            throw new ToolFailureException("Error: Could not extract metadata - " + reasonForCaller(e));
         }
     }
 

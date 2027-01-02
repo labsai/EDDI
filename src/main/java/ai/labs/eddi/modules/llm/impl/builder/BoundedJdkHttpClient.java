@@ -103,7 +103,10 @@ public final class BoundedJdkHttpClient {
     }
 
     static JdkHttpClientBuilder builder(long maxResponseBytes, Consumer<URI> requestGuard) {
-        return JdkHttpClient.builder().httpClientBuilder(new CappedBuilder(HttpClient.newBuilder(), maxResponseBytes, requestGuard));
+        // NEVER is the JDK's default; named here because the guard sees only the
+        // first URL, so a followed redirect would go to a host nobody checked.
+        HttpClient.Builder client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER);
+        return JdkHttpClient.builder().httpClientBuilder(new CappedBuilder(client, maxResponseBytes, requestGuard));
     }
 
     static long maxResponseBytes() {

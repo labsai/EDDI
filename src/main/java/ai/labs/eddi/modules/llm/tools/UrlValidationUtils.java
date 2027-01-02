@@ -96,12 +96,12 @@ public final class UrlValidationUtils {
             InetAddress[] addresses = resolver.resolveAll(host);
             for (InetAddress addr : addresses) {
                 if (isPrivateAddress(addr)) {
-                    throw new IllegalArgumentException("URL resolves to a private/internal address which is not allowed: " + host);
+                    throw new UnreachableTargetException("URL resolves to a private/internal address which is not allowed: " + host);
                 }
             }
             return addresses;
         } catch (UnknownHostException e) {
-            throw new IllegalArgumentException("Cannot resolve hostname: " + host);
+            throw new UnreachableTargetException("Cannot resolve hostname: " + host);
         }
     }
 
@@ -147,6 +147,31 @@ public final class UrlValidationUtils {
     }
 
     /**
+     * An endpoint that is handed to a client which parses it by its own rules:
+     * http(s), a host, and optionally a port and a path — no user info, query or
+     * fragment.
+     * <p>
+     * The address checks read a URL with {@link URI}. Other parsers end the host
+     * elsewhere: for {@code http://8.8.8.8#x.example.com} {@code URI} reads
+     * {@code 8.8.8.8}, while Apache HttpClient's {@code HttpHost.create} and
+     * Reactor Netty (the Azure SDK) look up the whole
+     * {@code 8.8.8.8#x.example.com}. Without those parts every parser sees one
+     * host; give a client the returned URI's parts, or its text, never the original
+     * string.
+     *
+     * @throws IllegalArgumentException
+     *             otherwise; the message does not quote the URL, which may carry a
+     *             credential
+     */
+    public static URI requirePlainEndpoint(String url) {
+        URI uri = validateUrlSyntax(url == null ? null : url.strip());
+        if (uri.getRawAuthority().indexOf('@') >= 0 || uri.getRawQuery() != null || uri.getRawFragment() != null) {
+            throw new IllegalArgumentException("The URL must hold only a scheme, host, port and path: no user name or password, query or fragment");
+        }
+        return uri;
+    }
+
+    /**
      * Checks whether the hostname is a known internal/local hostname that should be
      * blocked.
      */
@@ -158,14 +183,45 @@ public final class UrlValidationUtils {
     /**
      * Hostnames and literal addresses of cloud instance-metadata services: AWS,
      * Azure, GCP and OpenStack share 169.254.169.254; AWS also serves IPv6
-     * fd00:ec2::254; Alibaba uses 100.100.100.200; Azure's WireServer sits on
-     * 168.63.129.16; Oracle Cloud (OCI) serves 192.0.0.192; GCP names its own.
+     * fd00:ec2::254, and EKS Pod Identity credentials on fd00:ec2::23; GCP serves
+     * IPv6-only instances on fd20:ce::254; Alibaba uses 100.100.100.200; Azure's
+     * WireServer sits on 168.63.129.16; Oracle Cloud (OCI) serves 192.0.0.192; GCP
+     * names its own; Oracle also serves fd00:c1::a9fe:a9fe and Scaleway
+     * fd00:42::42. All of fd00:ec2::/32 is refused, see
+     * {@link #isMetadataIPv6(byte[])}.
      */
-    private static final Set<String> METADATA_HOSTS = Set.of("169.254.169.254", "fd00:ec2::254", "100.100.100.200", "168.63.129.16",
-            "192.0.0.192", "metadata.google.internal", "metadata.goog");
+    private static final Set<String> METADATA_HOSTS = Set.of("169.254.169.254", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254",
+            "fd00:c1::a9fe:a9fe", "fd00:42::42", "100.100.100.200", "168.63.129.16", "192.0.0.192", "metadata.google.internal", "metadata.goog");
 
-    /** fd00:ec2::254 — the AWS Nitro IPv6 metadata endpoint. */
-    private static final byte[] AWS_IPV6_METADATA = {(byte) 0xfd, 0x00, 0x0e, (byte) 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54};
+    /**
+     * The IPv6 metadata addresses outside AWS's prefix, compared as bytes so that
+     * every spelling of one matches: fd20:ce::254 (Compute Engine, IPv6-only
+     * instances; Google's "View and query VM metadata" page), fd00:c1::a9fe:a9fe
+     * (Oracle) and fd00:42::42 (Scaleway), the last two as cloud-init uses them.
+     * Exact addresses: this refusal also runs with SSRF protection off, where the
+     * rest of the unique-local range stays reachable.
+     */
+    private static final List<byte[]> IPV6_METADATA = List.of(
+            new byte[]{(byte) 0xfd, 0x20, 0x00, (byte) 0xce, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54},
+            new byte[]{(byte) 0xfd, 0x00, 0x00, (byte) 0xc1, 0, 0, 0, 0, 0, 0, 0, 0, (byte) 0xa9, (byte) 0xfe, (byte) 0xa9, (byte) 0xfe},
+            new byte[]{(byte) 0xfd, 0x00, 0x00, 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x42});
+
+    /**
+     * AWS's instance services — metadata on ::254, EKS Pod Identity credentials on
+     * ::23, DNS, time — share fd00:ec2::/32. It is refused whole, so that a service
+     * AWS adds there does not have to be listed first.
+     */
+    private static boolean isMetadataIPv6(byte[] bytes) {
+        if ((bytes[0] & 0xFF) == 0xfd && bytes[1] == 0x00 && bytes[2] == 0x0e && (bytes[3] & 0xFF) == 0xc2) {
+            return true;
+        }
+        for (byte[] metadata : IPV6_METADATA) {
+            if (Arrays.equals(bytes, metadata)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * Refuse a URL that targets a cloud instance-metadata service — always,
@@ -257,11 +313,23 @@ public final class UrlValidationUtils {
     }
 
     private static void rejectMetadataHost(String host, HostResolver resolver) {
-        String bareHost = host.toLowerCase(Locale.ROOT);
+        String bareHost = host;
         if (bareHost.startsWith("[") && bareHost.endsWith("]")) {
             bareHost = bareHost.substring(1, bareHost.length() - 1);
         }
-        if (METADATA_HOSTS.contains(bareHost)) {
+        int zone = bareHost.indexOf('%');
+        if (zone > 0 && bareHost.indexOf(':') >= 0) {
+            // A zone says nothing about the address, and an unknown one stops the parse.
+            bareHost = bareHost.substring(0, zone);
+        }
+        // For the name list only. The lookup below takes the name as written, as the
+        // client does: without its trailing dot a name can match a DNS search domain
+        // and resolve to another address.
+        String listed = bareHost.toLowerCase(Locale.ROOT);
+        if (listed.endsWith(".")) {
+            listed = listed.substring(0, listed.length() - 1);
+        }
+        if (METADATA_HOSTS.contains(listed)) {
             throw metadataRefusal(host);
         }
         try {
@@ -280,9 +348,10 @@ public final class UrlValidationUtils {
     }
 
     /**
-     * Link-local (which contains 169.254.169.254), AWS's IPv6 metadata address, or
-     * one of the literal cloud-metadata IPv4 addresses — including every IPv6
-     * embedding of an IPv4 address ({@link #embeddedIPv4Addresses(byte[])}), so a
+     * Link-local (which contains 169.254.169.254), an IPv6 metadata address
+     * ({@link #isMetadataIPv6(byte[])}), or one of the literal cloud-metadata IPv4
+     * addresses — including every IPv6 embedding of an IPv4 address
+     * ({@link #embeddedIPv4Addresses(byte[])}), so a
      * NAT64/6to4/Teredo/IPv4-compatible wrapper of a metadata address is caught the
      * same as its bare IPv4 or {@code ::ffff:} mapped form.
      */
@@ -294,7 +363,7 @@ public final class UrlValidationUtils {
         if (bytes.length == 4) {
             return isMetadataIPv4(bytes);
         }
-        if (Arrays.equals(bytes, AWS_IPV6_METADATA)) {
+        if (isMetadataIPv6(bytes)) {
             return true;
         }
         for (byte[] embedded : embeddedIPv4Addresses(bytes)) {

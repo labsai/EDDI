@@ -97,10 +97,17 @@ class HttpClientModuleConnectedPeerTest {
         @DisplayName("a metadata or link-local peer is refused always — protection off, allow-listed, zoned IPv6")
         void metadataPeerRefusedAlways() {
             for (String peer : new String[]{"169.254.169.254", "169.254.170.2", "fe80:0:0:0:0:0:0:1%eth0", "fd00:ec2:0:0:0:0:0:254",
+                    "fd00:ec2:0:0:0:0:0:23",
+                    "fd20:ce:0:0:0:0:0:254", "fd00:c1:0:0:0:0:a9fe:a9fe", "fd00:42:0:0:0:0:0:42",
                     "100.100.100.200"}) {
                 String refusal = HttpClientModule.connectedPeerRefusal(peer, "rebind.example", 80, false, false, Set.of("rebind.example"));
                 assertNotNull(refusal, peer);
                 assertTrue(refusal.contains("metadata"), refusal);
+                // Protection on refuses it as metadata too, which an allow-list entry does not
+                // lift.
+                String protectedRefusal = HttpClientModule.connectedPeerRefusal(peer, "rebind.example", 80, false, true, Set.of("rebind.example"));
+                assertNotNull(protectedRefusal, peer);
+                assertTrue(protectedRefusal.contains("metadata"), protectedRefusal);
             }
         }
 

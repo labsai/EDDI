@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionParameterGuard;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
+import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
@@ -685,7 +686,8 @@ public class EmbeddingModelFactory {
         String endpoint = params.get("endpoint");
         if (!isBlank(endpoint)) {
             targetPolicy.validateUrl(endpoint);
-            builder.endpoint(endpoint);
+            // The Azure SDK parses the text by its own rules.
+            builder.endpoint(UrlValidationUtils.requirePlainEndpoint(endpoint).toString());
         }
         applyTimeout(params, builder::timeout);
         applyInt(params, "dimensions", builder::dimensions);
@@ -830,6 +832,8 @@ public class EmbeddingModelFactory {
     private EmbeddingModel buildCohere(Map<String, String> params) {
         var builder = CohereEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("cohere")))
                 .apiKey(params.get("apiKey"));
+        // Re-checks the destination per request, as for OpenAI (DNS rebinding).
+        builder.httpClientBuilder(BoundedJdkHttpClient.builder(targetPolicy));
         applyBaseUrl(params, builder::baseUrl);
         applyTimeout(params, builder::timeout);
         return builder.build();
@@ -865,7 +869,9 @@ public class EmbeddingModelFactory {
             // A bare host[:port], not a URL: wrapped so the same metadata guard applies
             // as for every other endpoint this factory accepts. The value checked is the
             // value the client gets.
-            targetPolicy.validateUrl(endpoint.contains("://") ? endpoint : "https://" + endpoint);
+            String url = endpoint.contains("://") ? endpoint : "https://" + endpoint;
+            targetPolicy.validateUrl(url);
+            UrlValidationUtils.requirePlainEndpoint(url);
             builder.endpoint(endpoint);
         }
         applyInt(params, "maxRetries", builder::maxRetries);

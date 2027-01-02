@@ -20,10 +20,10 @@ import java.util.regex.Pattern;
  * Only values that could never have worked are refused: an unknown store type,
  * a port that is not a port, a pgvector vector size that is not a size, a
  * {@code host} carrying a port or a path, a store URL that is not
- * {@code http(s)}. A value that is a {@code ${...}} reference is resolved only
- * when the store is built and is not judged here. These run on writes
- * ({@link RagConfiguration#validate()}), never on reads, so a configuration
- * stored by an earlier version still loads.
+ * {@code http(s)}, or that carries a user name, query or fragment. A value that
+ * is a {@code ${...}} reference is resolved only when the store is built and is
+ * not judged here. These run on writes ({@link RagConfiguration#validate()}),
+ * never on reads, so a configuration stored by an earlier version still loads.
  */
 public final class StoreParameterChecks {
 
@@ -62,7 +62,7 @@ public final class StoreParameterChecks {
         return switch (storeType) {
             case "pgvector" -> firstProblem(port(params, "port"), host(params, "host"), pgvectorDimension(params), foreignTable(params));
             case "qdrant" -> firstProblem(port(params, "port"), host(params, "host"));
-            case "elasticsearch" -> httpUrl(params, "serverUrl");
+            case "elasticsearch" -> elasticsearchUrl(params);
             case "chroma" -> httpUrl(params, "baseUrl");
             default -> null;
         };
@@ -87,7 +87,9 @@ public final class StoreParameterChecks {
                 // A bare host[:port], as buildVertex accepts it.
                 judged = Map.of(key, "https://" + value);
             }
-            String problem = httpUrl(judged, key, "embeddingParameters");
+            // Azure's and Vertex AI's clients read the host by their own rules.
+            boolean plain = embeddingProvider != null && Set.of("azure-openai", "vertex").contains(embeddingProvider.trim());
+            String problem = httpUrl(judged, key, "embeddingParameters", plain);
             if (problem != null) {
                 return problem;
             }
@@ -227,10 +229,27 @@ public final class StoreParameterChecks {
         if (raw != null && raw.isBlank()) {
             return "storeParameters." + key + " must not be blank; leave it out to use the default";
         }
-        return httpUrl(params, key, "storeParameters");
+        return httpUrl(params, key, "storeParameters", true);
     }
 
-    private static String httpUrl(Map<String, String> params, String key, String owner) {
+    /** Elastic's client takes a host and port only. */
+    private static String elasticsearchUrl(Map<String, String> params) {
+        String problem = httpUrl(params, "serverUrl");
+        String value = literal(params.get("serverUrl"));
+        if (problem != null || value == null) {
+            return problem;
+        }
+        String path = URI.create(value).getRawPath();
+        return path.isEmpty() || "/".equals(path) ? null : "storeParameters.serverUrl must not have a path";
+    }
+
+    /**
+     * @param plain
+     *            whether the URL must be scheme, host, port and path only, as
+     *            {@code UrlValidationUtils.requirePlainEndpoint} demands when the
+     *            client is built
+     */
+    private static String httpUrl(Map<String, String> params, String key, String owner, boolean plain) {
         String value = literal(params.get(key));
         if (value == null) {
             return null;
@@ -239,7 +258,11 @@ public final class StoreParameterChecks {
             URI uri = URI.create(value);
             String scheme = uri.getScheme();
             if (uri.getHost() != null && scheme != null && (scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
-                return null;
+                boolean extras = uri.getRawAuthority().indexOf('@') >= 0 || uri.getRawQuery() != null || uri.getRawFragment() != null;
+                return plain && extras
+                        ? owner + "." + key + " must hold only a scheme, host, port and path: no user name or password "
+                                + "(a login in the URL is never sent), query or fragment"
+                        : null;
             }
         } catch (IllegalArgumentException e) {
             // Said below.

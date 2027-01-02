@@ -196,8 +196,9 @@ public class OutboundHttp {
                     + "resolves it again on its own and connects wherever its answer points, so a name that resolves differently "
                     + "there (split-horizon DNS, rebinding) is not covered. The proxy must enforce the egress deny list itself: "
                     + "loopback, private (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10), link-local (169.254/16, fe80::/10), "
-                    + "unique-local (fc00::/7) and the cloud metadata addresses (169.254.169.254, fd00:ec2::254, 100.100.100.200, "
-                    + "168.63.129.16, 192.0.0.192).", settings.proxy().host(), settings.proxy().port());
+                    + "unique-local (fc00::/7) and the cloud metadata addresses (169.254.169.254, fd00:ec2::/32, "
+                    + "fd20:ce::254, fd00:c1::a9fe:a9fe, fd00:42::42, 100.100.100.200, 168.63.129.16, 192.0.0.192).", settings.proxy().host(),
+                    settings.proxy().port());
         }
     }
 

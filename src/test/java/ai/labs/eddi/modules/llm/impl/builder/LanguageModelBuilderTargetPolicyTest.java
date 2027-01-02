@@ -141,6 +141,24 @@ class LanguageModelBuilderTargetPolicyTest {
         assertTrue(e.getMessage().contains("private/internal"), name + ": " + e.getMessage());
     }
 
+    /** The Azure and Vertex SDKs parse the endpoint by their own rules. */
+    @Test
+    @DisplayName("azure and vertex: an endpoint the SDK could read another host from is refused")
+    void ambiguousSdkEndpointIsRefused() {
+        for (String endpoint : new String[]{"https://8.8.8.8#x.attacker.test", "https://8.8.8.8?x.attacker.test",
+                "https://x.attacker.test@8.8.8.8"}) {
+            var azure = new AzureOpenAiLanguageModelBuilder();
+            azure.targetPolicy = OFF;
+            var refused = assertThrows(IllegalArgumentException.class,
+                    () -> azure.build(params("apiKey", "k", "deploymentName", "d", "endpoint", endpoint)), endpoint);
+            assertTrue(refused.getMessage().contains("must hold only"), refused.getMessage());
+            refused = assertThrows(IllegalArgumentException.class, () -> VertexGeminiLanguageModelBuilder.applyTo(VertexAiGeminiChatModel.builder(),
+                    params("project", "p", "location", "us-central1", "modelName", "m", "apiEndpoint", endpoint.replace("https://", "")), OFF),
+                    endpoint);
+            assertTrue(refused.getMessage().contains("must hold only"), refused.getMessage());
+        }
+    }
+
     @ParameterizedTest(name = "{0}: protection on allows a public endpoint")
     @MethodSource("builders")
     void protectionOnAllowsPublic(String name, Consumer<Case> build) {

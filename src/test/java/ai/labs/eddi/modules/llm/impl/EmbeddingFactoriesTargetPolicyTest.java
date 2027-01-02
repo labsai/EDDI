@@ -157,6 +157,21 @@ class EmbeddingFactoriesTargetPolicyTest {
         }
     }
 
+    @Test
+    @DisplayName("an Azure or Vertex endpoint whose host the SDK would read differently is refused")
+    void sdkEndpointsAreTheCheckedOnes() {
+        var factory = new EmbeddingModelFactory(gvr, sr, OFF);
+        for (String rest : new String[]{"8.8.8.8#x.attacker.test", "8.8.8.8?x.attacker.test", "x.attacker.test@8.8.8.8"}) {
+            assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate(
+                    model("azure-openai", Map.of("apiKey", "k", "endpoint", "https://" + rest)), EmbeddingInputType.DOCUMENT,
+                    SecretAccess.outsideAgentGrants("test")), rest);
+            var vertex = assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate(
+                    model("vertex", Map.of("project", "p", "endpoint", rest)), EmbeddingInputType.DOCUMENT,
+                    SecretAccess.outsideAgentGrants("test")), rest);
+            assertTrue(vertex.getMessage().contains("must hold only"), vertex.getMessage());
+        }
+    }
+
     @Nested
     @DisplayName("EmbeddingStoreFactory")
     class Stores {
@@ -246,12 +261,47 @@ class EmbeddingFactoriesTargetPolicyTest {
         @DisplayName("protection off: the metadata service is refused in its IPv6 and IPv4-mapped forms too")
         void offRefusesIpv6MetadataForms() {
             var factory = new EmbeddingStoreFactory(gvr, sr, OFF);
-            for (String host : new String[]{"::ffff:a9fe:a9fe", "fd00:ec2::254"}) {
+            for (String host : new String[]{"::ffff:a9fe:a9fe", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254", "fd00:c1::a9fe:a9fe",
+                    "fd00:42::42"}) {
                 var e = assertThrows(IllegalArgumentException.class,
                         () -> factory.getOrCreate("kb-q-meta6", store("qdrant", Map.of("host", host)), SecretAccess.outsideAgentGrants("test")),
                         host);
                 assertTrue(e.getMessage().startsWith("qdrant storeParameters.host refused"), host + ": " + e.getMessage());
                 assertTrue(e.getMessage().contains("instance-metadata"), host + ": " + e.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("protection off: a MongoDB proxyHost that a URL parser would cut short is refused, not judged by its first part")
+        void mongoProxyHostIsJudgedWhole() {
+            var factory = new EmbeddingStoreFactory(gvr, sr, OFF);
+            var e = assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate("kb-mongo-cut", store("mongodb-atlas",
+                    Map.of("connectionString", "mongodb://" + PUBLIC_HOST + ":27017/eddi?proxyHost=8.8.8.8%3Fx.attacker.test&proxyPort=1080")),
+                    SecretAccess.outsideAgentGrants("test")));
+            assertTrue(e.getMessage().startsWith("mongodb-atlas storeParameters.host refused"), e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> OFF.resolveValidatedHost("8.8.8.8#x.attacker.test"));
+            for (String proxyHost : new String[]{"[2001:4860:4860::8888]x.attacker.test", "%20" + PUBLIC_HOST}) {
+                for (var policy : new OutboundTargetPolicy[]{ON, OFF}) {
+                    assertThrows(IllegalArgumentException.class, () -> new EmbeddingStoreFactory(gvr, sr, policy).getOrCreate("kb-mongo-cut2",
+                            store("mongodb-atlas", Map.of("connectionString",
+                                    "mongodb://" + PUBLIC_HOST + ":27017/eddi?proxyHost=" + proxyHost + "&proxyPort=1080")),
+                            SecretAccess.outsideAgentGrants("test")), proxyHost);
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("an Elasticsearch URL whose host Elastic's client would read differently is refused")
+        void elasticsearchHostIsTheCheckedOne() {
+            for (var policy : new OutboundTargetPolicy[]{ON, OFF}) {
+                var factory = new EmbeddingStoreFactory(gvr, sr, policy);
+                for (String url : new String[]{"http://8.8.8.8?x.attacker.test:9200", "http://8.8.8.8#x.attacker.test:9200",
+                        "http://x.attacker.test@8.8.8.8:9200", "http://8.8.8.8:9200/x"}) {
+                    assertThrows(IllegalArgumentException.class,
+                            () -> factory.getOrCreate("kb-es-cut", store("elasticsearch", Map.of("serverUrl", url)),
+                                    SecretAccess.outsideAgentGrants("test")),
+                            url);
+                }
             }
         }
 

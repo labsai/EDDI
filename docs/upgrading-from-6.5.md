@@ -960,6 +960,24 @@ Read the catalog with `GET`, change it and send all of it back.
 time, so every date condition leaves them out. Purge and run the ingestion source, send the document again with
 `replace=true`, or index a library document again. See [Metadata filters](rag.md#metadata-filters).
 
+### Model and vector-store endpoints hold only scheme, host, port and path
+
+*Affects Azure OpenAI, Vertex AI, Elasticsearch and Chroma endpoints that carry more than that.* Some
+clients read another host from a URL with a user name, query or fragment than the address
+check does. Such an endpoint is now refused when the client is built, and when a knowledge base is
+saved. Before you upgrade, check:
+
+- **Azure OpenAI** (`endpoint`, for chat, embeddings and audio transcription), **Vertex AI**
+  (`apiEndpoint`, `endpoint`) and **Elasticsearch** (`serverUrl`): remove a user name, query or
+  fragment. An Azure endpoint copied with `?api-version=…` may have worked against a gateway; it now
+  fails until the query is removed.
+- **Elasticsearch**: a path is refused too. It never worked; `http://es:9200/` now does. A server that answers a search with a
+  `303` is no longer followed: name the final server in `serverUrl`.
+- **Chroma**: a `baseUrl` with a user name keeps running, but is refused the next time the knowledge
+  base is saved or imported. The login in it was never sent, so removing it changes nothing.
+- The whole `fd00:ec2::/32` range, which AWS uses for instance metadata, is refused as a target,
+  with SSRF protection on or off. See [Security](security.md#cloud-metadata-endpoint-blocking).
+
 ### Upgrade every node before using the new 6.8 settings
 
 *Affects mixed clusters and rollbacks to 6.7.* A 6.7 node does not know `evidenceConfig`, knowledge base filters,

@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl.builder;
 
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
+import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.vertexai.gemini.HarmCategory;
 import dev.langchain4j.model.vertexai.gemini.SafetyThreshold;
@@ -245,7 +246,9 @@ public class VertexGeminiLanguageModelBuilder implements ILanguageModelBuilder {
             // Vertex takes a bare "host[:port]"; give the check a scheme so it sees the
             // host. Never the cloud instance-metadata service; with
             // eddi.security.ssrf-protection.enabled no private address either.
-            targetPolicy.validateUrl(apiEndpoint.contains("://") ? apiEndpoint : "https://" + apiEndpoint);
+            String url = apiEndpoint.contains("://") ? apiEndpoint : "https://" + apiEndpoint;
+            targetPolicy.validateUrl(url);
+            UrlValidationUtils.requirePlainEndpoint(url);
             builder.apiEndpoint(apiEndpoint);
         }
         return builder;
