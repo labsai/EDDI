@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -196,12 +197,12 @@ class MongoRootPasswordTest {
         var lost = appUser(dir, "first-secret", "eddi", "changeme");
         assertEquals(0, lost.exit(), lost.toString());
         assertEquals("first-secret", state(dir), "never back to the default");
-        assertTrue(lost.output().contains("head -n 1 /data/db/.eddi-root-password") && !lost.output().contains("first-secret"), lost.toString());
+        assertTrue(lost.output().contains("cat /data/db/.eddi-root-password") && !lost.output().contains("first-secret"), lost.toString());
 
         // EDDI's login is gone too: starting would give it the public default.
         var both = appUser(dir, "first-secret", "eddi", "changeme", "MONGO_APP_PASSWORD", "changeme");
         assertNotEquals(0, both.exit(), both.toString());
-        assertTrue(both.output().contains("head -n 1 /data/db/.eddi-root-password") && !both.output().contains("APP_USER_READY"),
+        assertTrue(both.output().contains("cat /data/db/.eddi-root-password") && !both.output().contains("APP_USER_READY"),
                 both.toString());
 
         // The next installer run generated another one: the database follows.
@@ -226,6 +227,20 @@ class MongoRootPasswordTest {
         assertTrue(unknown.output().contains("MongoDB refuses 'eddi'") && unknown.output().contains("put that one back in .env"),
                 unknown.toString());
         assertFalse(unknown.output().contains("new-secret"), unknown.toString());
+    }
+
+    @Test
+    @DisplayName("a volume that takes no copy stops a change of the password, but not a start with the right one")
+    void unwritableVolume() throws Exception {
+        Path dir = sandbox("mongo-root-unwritable");
+        var right = appUser(dir, "my-own", "eddi", "my-own", "MONGO_DATA_DIR", "no-such-folder");
+        assertEquals(0, right.exit(), right.toString());
+        assertTrue(right.output().contains("Could not keep a copy") && right.output().contains("APP_USER_READY"), right.toString());
+
+        var change = appUser(dir, "changeme", "eddi", "new-secret", "MONGO_DATA_DIR", "no-such-folder");
+        assertNotEquals(0, change.exit(), change.toString());
+        assertTrue(change.output().contains("root password was not changed"), change.toString());
+        assertEquals("changeme", state(dir), "no change without a copy");
     }
 
     @Test
@@ -306,7 +321,7 @@ class MongoRootPasswordTest {
         Path dir = sandbox("mongo-root-sh");
         homes(dir);
         var run = InstallerScripts.runBash(dir, InstallerScripts.shFunctions("generate_password", "stored_env_text", "is_default_mongo_root",
-                "spans_lines", "backup_env_file", "compose_project_name", "ensure_mongo_root_password") + """
+                "spans_lines", "names_variable", "backup_env_file", "compose_project_name", "ensure_mongo_root_password") + """
                         docker() { [[ "$*" == "volume inspect kept_mongodb-db" ]]; }
                         gcp_startup_drops_mongo_root() { return 1; }
                         EDDI_BRANCH=6.7.1; DB_CHOICE=1
@@ -318,10 +333,15 @@ class MongoRootPasswordTest {
                           printf '%%s=%%s\\n' "$home" "${MONGO_INITDB_ROOT_PASSWORD:-$MONGO_ROOT_PASSWORD_STORED}"
                         done
                         for text in '"open' "'open" '"closed"' plain; do if spans_lines "$text"; then echo "spans $text"; fi; done
+                        for text in '$PW' '"a${PW}"' 'a$$b' '"a\\$b"' "'\\$PW'" 'a$1'; do
+                          if names_variable "$text"; then echo "names $text"; fi
+                        done
                         """.formatted(HOMES));
         assertEquals(0, run.exit(), run.toString());
         checkInstaller(dir, run.output());
         assertTrue(run.output().contains("spans \"open\nspans 'open\n") && !run.output().contains("spans \"closed"), run.toString());
+        assertEquals(List.of("names $PW", "names \"a${PW}\""), run.output().lines().filter(line -> line.startsWith("names ")).toList(),
+                "a reference to another variable cannot be carried over, a literal dollar sign can");
 
         String sh = InstallerScripts.read(Path.of("install.sh"));
         assertTrue(sh.contains("echo \"MONGO_INITDB_ROOT_PASSWORD='${MONGO_INITDB_ROOT_PASSWORD}'\" >> \"$EDDI_DIR/.env\"")
@@ -401,6 +421,7 @@ class MongoRootPasswordTest {
         assertNotEquals(0, cli.exit(), cli.toString());
         assertTrue(cli.output().contains(expected) && cli.output().contains("old files pass") && cli.output().contains("own password passes"),
                 cli.toString());
+        assertTrue(cli.output().contains("put MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24> into"), "the way out by hand: " + cli);
         assertTrue(cli.output().contains("provision-vm.sh update") && !cli.output().contains("NOT_REACHED"), cli.toString());
 
         String eddi = InstallerScripts.read(Path.of("install.sh"));
@@ -416,21 +437,22 @@ class MongoRootPasswordTest {
         int start = vm.indexOf("refresh_startup_script() {\n");
         String driver = vm.substring(start, vm.indexOf("\n}\n", start) + 3)
                 + """
-                        ZONE=z GCP_PROJECT=p
-                        mktemp() { mkdir -p work; echo work; }
-                        curl() { case "$*" in */6.7.1/*) echo old ;; *) echo MONGO_INITDB_ROOT_PASSWORD ;; esac; }
-                        gcloud() {
-                          case "$*" in
-                            *"sudo grep"*) [[ "$ROTATED" == yes ]] ;;
-                            *"compute ssh"*) printf '%s\\n' '#!/usr/bin/env bash' 'echo keep "$me"' "export EDDI_BRANCH=\\"6.6.0\\"" 'export EDDI_VERSION="latest"' ;;
-                            *add-metadata*) cp work/new "stored-$CASE" ;;
-                          esac
-                        }
-                        CASE=release ROTATED=yes; refresh_startup_script vm 6.8.0; cat stored-release
-                        CASE=build; refresh_startup_script vm 6.9.0-b7; grep EDDI_ stored-build
-                        CASE=downgrade ROTATED=no; refresh_startup_script vm 6.7.1; grep EDDI_ stored-downgrade
-                        CASE=refused ROTATED=yes; refresh_startup_script vm 6.7.1; echo NOT_REACHED
-                        """;
+                                ZONE=z GCP_PROJECT=p
+                                mktemp() { mkdir -p work; echo work; }
+                                curl() { case "$*" in */6.7.1/*) echo old ;; *) echo MONGO_INITDB_ROOT_PASSWORD ;; esac; }
+                                gcloud() {
+                                  case "$*" in
+                                    *"sudo grep"*) [[ "$ROTATED" == yes ]] ;;
+                                    *"compute ssh"*) printf '%s\\n' '#!/usr/bin/env bash' 'echo keep "$me"' "export EDDI_BRANCH=\\"6.6.0\\"" 'export EDDI_VERSION="latest"' ;;
+                                    *add-metadata*) cp work/new "stored-$CASE" ;;
+                                  esac
+                                }
+                                CASE=release ROTATED=yes; refresh_startup_script vm 6.8.0; cat stored-release
+                                CASE=build; EDDI_BRANCH=main; refresh_startup_script vm 6.9.0-b7; grep EDDI_ stored-build; EDDI_BRANCH=
+                        CASE=unasked; for tag in 6.9 6 latest 6.9.0-b7; do (refresh_startup_script vm $tag; echo NOT_REACHED) || echo "refused $tag"; done
+                                CASE=downgrade ROTATED=no; refresh_startup_script vm 6.7.1; grep EDDI_ stored-downgrade
+                                CASE=refused ROTATED=yes; refresh_startup_script vm 6.7.1; echo NOT_REACHED
+                                """;
         var run = InstallerScripts.runBash(dir, driver);
         assertNotEquals(0, run.exit(), run.toString());
         String out = run.output();
@@ -438,7 +460,12 @@ class MongoRootPasswordTest {
         assertTrue(out.contains("export EDDI_BRANCH=\"main\"\nexport EDDI_VERSION=\"6.9.0-b7\"\n"), out);
         assertTrue(out.contains("export EDDI_BRANCH=\"6.7.1\"\nexport EDDI_VERSION=\"6.7.1\"\n"), out);
         assertTrue(out.contains("FAIL: The installer of 6.7.1 deletes MongoDB's root password") && !out.contains("NOT_REACHED"), out);
-        assertFalse(Files.exists(dir.resolve("stored-refused")));
+        assertTrue(out.contains("refused 6.9\n") && out.contains("refused 6\n") && out.contains("refused latest\n")
+                && out.contains("add --eddi-branch=main") && out.contains("refused 6.9.0-b7\n"), "main is never a guess: " + out);
+        assertFalse(Files.exists(dir.resolve("stored-refused")) || Files.exists(dir.resolve("stored-unasked")));
+        String update = vm.substring(vm.indexOf("\ncmd_update() {\n"), vm.indexOf("\ncmd_list() {\n"));
+        assertFalse(update.contains("/.eddi/eddi update"), "the eddi command on the VM can still be the old one");
+        assertTrue(update.contains("sudo reboot"));
         assertTrue(vm.indexOf("  refresh_startup_script \"$name\" \"$version\"\n") < vm.indexOf("<< REMOTE_SCRIPT"), "before the image is swapped");
     }
 
@@ -508,6 +535,13 @@ class MongoRootPasswordTest {
                 InstallerScripts.read(Path.of("install.ps1"))
                         .contains("'Get-StackPassword', 'Get-StoredEnvText', 'Test-DefaultMongoRoot', 'Add-MongoRootSecret'"),
                 "eddi-fetch.ps1 must embed all of them");
+    }
+
+    @Test
+    @DisplayName("git ignores every backup of .env, which holds the vault key")
+    void envBackupsAreIgnored() throws IOException {
+        List<String> ignored = InstallerScripts.read(Path.of(".gitignore")).lines().toList();
+        assertTrue(ignored.contains(".env") && ignored.contains(".env.bak*"));
     }
 
     @Test

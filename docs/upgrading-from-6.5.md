@@ -966,10 +966,21 @@ MongoDB's public root password `changeme`, which every account on the machine ca
 
 **On a VM made by `gcp/provision-vm.sh`, do this before anything else:** run a current copy of the tool, from the machine you
 created the VM with: `./gcp/provision-vm.sh update <vm> --eddi-version=<release>`. Such a VM runs the `install.sh` of the
-release it was created with at every boot, and an older one deletes the new password from `.env`.
+release it was created with at every boot, and an older one deletes the new password from `.env`. Then reboot the VM: that
+installs the new compose files and the new `eddi` command. If `eddi update` refuses on a Google VM that this tool did not make,
+make sure that no startup script runs an older `install.sh`, put `MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24>` into `.env`
+yourself, and run it again.
 
-Do not run an older installer afterwards. Update your own tools that log in to MongoDB as `eddi` / `changeme`. How to check, and how to
-get the password back: [MongoDB root password](security.md#mongodb-root-password).
+Afterwards:
+
+- Do not run an older installer.
+- Update your own tools that log in to MongoDB as `eddi` / `changeme`.
+- Protect backups and snapshots of the database volume like `.env`: they now contain the root password too.
+- Delete the `.env.bak-*` files next to `.env` once the update works, or store them safely: they hold the vault key.
+- Change `MONGO_INITDB_ROOT_PASSWORD` only on purpose, in `.env` or exported in the shell: the database now follows
+  it, where a wrong value used to be refused. After a typo, correct it and start again.
+
+How to check, and how to get the password back: [MongoDB root password](security.md#mongodb-root-password).
 
 | If you run | Do this |
 |---|---|

@@ -820,6 +820,11 @@ function Resolve-StackCredential {
         if ($stored -match '^(["''])' -and -not $stored.Substring(1).Contains($Matches[1])) {
             Write-Fail "MONGO_INITDB_ROOT_USERNAME or MONGO_INITDB_ROOT_PASSWORD in $storedFile spans several lines, which cannot be carried over. Write it on one line, then run the installer again. Nothing was changed."
         }
+        # `$PW` or `${PW}`: the rewritten .env would not have that variable. `$$` and `\$`
+        # stand for the character itself.
+        if (-not $stored.StartsWith("'") -and $stored.Replace('$$', '').Replace('\$', '') -match '\$[A-Za-z_{]') {
+            Write-Fail "MONGO_INITDB_ROOT_USERNAME or MONGO_INITDB_ROOT_PASSWORD in $storedFile takes its value from another variable, which the installer would not carry over. Write the value itself there (a dollar sign as `$`$), then run the installer again. Nothing was changed."
+        }
     }
     # Written single-quoted into .env, where compose reads the value literally.
     foreach ($value in @($script:MongoRootUser, $script:MongoRootSecret, $script:MongoAppSecret, $script:KeycloakAdminUser, $script:KeycloakAdminSecret, $script:GrafanaAdminUser, $script:GrafanaAdminSecret, $script:PostgresSecret)) {

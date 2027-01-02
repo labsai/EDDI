@@ -861,6 +861,9 @@ resolve_stack_passwords() {
   if spans_lines "$MONGO_ROOT_USERNAME_STORED" || spans_lines "$MONGO_ROOT_PASSWORD_STORED"; then
     fail "MONGO_INITDB_ROOT_USERNAME or MONGO_INITDB_ROOT_PASSWORD in ${EDDI_DIR}/.env spans several lines, which cannot be carried over.\n     Write it on one line, then run the installer again. Nothing was changed."
   fi
+  if names_variable "$MONGO_ROOT_USERNAME_STORED" || names_variable "$MONGO_ROOT_PASSWORD_STORED"; then
+    fail "MONGO_INITDB_ROOT_USERNAME or MONGO_INITDB_ROOT_PASSWORD in ${EDDI_DIR}/.env takes its value from another variable,\n     which the installer would not carry over. Write the value itself there (a dollar sign as \$\$), then run the\n     installer again. Nothing was changed."
+  fi
   # Written single-quoted into .env, where compose reads the value literally;
   # a single quote is the one character that cannot be carried that way.
   local value
@@ -905,6 +908,17 @@ spans_lines() {
   esac
 }
 
+# names_variable <stored text>: a value that Compose fills in from another variable
+# (`$PW`, `${PW}`). The installer rewrites .env without that variable, so carrying the
+# reference over would leave it empty. `$$` and `\$` stand for the character itself.
+names_variable() {
+  local text="$1"
+  [[ "$text" != \'* ]] || return 1
+  text="${text//\$\$/}"
+  text="${text//\\\$/}"
+  [[ "$text" =~ \$[A-Za-z_{] ]]
+}
+
 # Keeps the .env of an existing install, owner-only, before a run that puts a new
 # database password into it: whatever that run got wrong, the old value is still there.
 backup_env_file() {
@@ -936,7 +950,7 @@ gcp_startup_drops_mongo_root() {
   script=$(curl -fsSL --max-time 20 "https://raw.githubusercontent.com/labsai/EDDI/${ref}/install.sh" 2>/dev/null) || return 0
   [[ "$script" != *MONGO_INITDB_ROOT_PASSWORD* ]]
 }
-GCP_STARTUP_HINT="This VM reinstalls EDDI at every boot with an older install.sh, which would delete the new MongoDB root password\n     and lock EDDI out of its database. First refresh its startup script, from the machine you created the VM with\n     and with a current gcp/provision-vm.sh:\n       ./gcp/provision-vm.sh update <vm name> --eddi-version=<release>"
+GCP_STARTUP_HINT="This VM reinstalls EDDI at every boot with an older install.sh, which would delete the new MongoDB root password\n     and lock EDDI out of its database. First refresh its startup script, from the machine you created the VM with\n     and with a current gcp/provision-vm.sh:\n       ./gcp/provision-vm.sh update <vm name> --eddi-version=<release>\n     If that tool did not make this VM, or cannot help: make sure that no startup script runs an older install.sh,\n     put MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24> into .env yourself, and run this again."
 
 # ensure_mongo_root_password <docker-compose.yml>: gives MongoDB's root user a
 # generated password when this install has none, or still the public default
@@ -3372,6 +3386,8 @@ _refuse_root_on_old_gcp_vm() {
     echo "the MongoDB root password this update generates and lock EDDI out of its database. First refresh its startup script," >&2
     echo "from the machine you created the VM with and with a current gcp/provision-vm.sh, then run this update again:" >&2
     echo "  ./gcp/provision-vm.sh update <vm name> --eddi-version=<release>" >&2
+    echo "If that tool did not make this VM, or cannot help: make sure that no startup script runs an older install.sh," >&2
+    echo "put MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24> into ${ENV_FILE} yourself, and run this update again." >&2
     exit 1
   fi
 }

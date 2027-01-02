@@ -55,6 +55,7 @@ fabric.properties
 
 # === Project-specific ===
 .env
+.env.bak*
 docker/data/
 /tmp/
 

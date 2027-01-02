@@ -1626,9 +1626,15 @@ cmd_delete() {
 # ref and the tag, in the script the VM has now. Stops before anything was changed when
 # the script cannot be read or stored.
 refresh_startup_script() {
-  local name="$1" version="$2" ref="$2" installer dir
-  # A build of main (6.8.0-b42) or any other tag that is no release has no ref of its own.
-  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ || "$version" =~ -b[0-9]+$ ]]; then ref="main"; fi
+  local name="$1" version="$2" ref="${EDDI_BRANCH:-$2}" installer dir
+  # Every boot runs the install.sh of this ref as root, so it is never guessed, as in
+  # resolve_eddi_branch. `6.9` names no release, and a build of main has no ref of its own.
+  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    fail "'${version}' is not a full release. Nothing was changed. Name one, for example --eddi-version=6.8.0."
+  fi
+  if [[ "$version" =~ -b[0-9]+$ && -z "${EDDI_BRANCH:-}" ]]; then
+    fail "${version} is a build of main. Nothing was changed. With it, every boot of this VM would install the files of main as root,\n     verified by TLS only. If you want that, add --eddi-branch=main."
+  fi
   installer=$(curl -fsSL --max-time 30 "https://raw.githubusercontent.com/labsai/EDDI/${ref}/install.sh") \
     || fail "Could not fetch install.sh of '${ref}' from GitHub. Nothing was changed."
   if [[ "$installer" != *MONGO_INITDB_ROOT_PASSWORD* ]] \
@@ -1732,7 +1738,8 @@ REMOTE_SCRIPT
 
   echo ""
   info "Image pulled and EDDI restarted."
-  echo "  The compose files follow at the next reboot, or now on the VM: sudo EDDI_DIR=/root/.eddi /root/.eddi/eddi update"
+  echo "  The compose files and the 'eddi' command on the VM follow at its next reboot:"
+  echo "    gcloud compute ssh ${name} --zone=${ZONE} --project=${GCP_PROJECT} -- sudo reboot"
 
   if [[ "$NO_WAIT" == "true" ]]; then
     return 0

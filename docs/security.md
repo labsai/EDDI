@@ -1749,13 +1749,24 @@ whatever sign-in EDDI itself asks for.
   next start. A password you chose yourself is kept as you wrote it, and one exported in the shell is never
   replaced, because Compose prefers it over `.env`.
 - **A second copy** is kept inside the database volume, in `/data/db/.eddi-root-password`, readable only by
-  the owner of the database files. Whoever can read it could read the database files as well. With it,
-  `mongodb-app-user` recovers by itself when `.env` lost the password or got another one.
+  the owner of the database files. Whoever can read it could read the database files as well. But a backup or
+  snapshot of that volume now carries a working login in plain text, not only the data: protect it like `.env`,
+  above all when you chose the password yourself and use it elsewhere too. With the copy,
+  `mongodb-app-user` recovers by itself when `.env` lost the password or got another one. A volume that
+  cannot be written gets no copy; EDDI starts and the log says so, but the password is not changed there.
+- **A different password in `.env` changes the database** as the stack starts; before, it was refused. That
+  includes a typo, and a `MONGO_INITDB_ROOT_PASSWORD` exported in the shell. Correct the value and start
+  again: the database follows.
+- **The `.env.bak-<time>` files hold secrets**, the vault key among them. They are readable only by you and are
+  never cleaned up. Once the update works, delete them or store them as safely as `.env`.
 - **On a VM made by `gcp/provision-vm.sh`**, the startup script reinstalls EDDI at every boot with the
   `install.sh` of the release the VM was created with. One from before this change would delete the
   password from `.env`. So `eddi update` and the installer check the startup script first and change nothing
   while it names such a release. Refresh it with a current copy of the tool, from the machine you
-  created the VM with: `./gcp/provision-vm.sh update <vm> --eddi-version=<release>`.
+  created the VM with: `./gcp/provision-vm.sh update <vm> --eddi-version=<release>`, then reboot the VM.
+  The check can also stop a Google VM of your own making, when its startup script mentions `labsai/EDDI` or
+  the metadata server does not answer. Then make sure that no startup script runs an older `install.sh`, put
+  `MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24>` into `.env` yourself, and run the update again.
 - **By hand** (`docker compose` without the installer), put
   `MONGO_INITDB_ROOT_PASSWORD=<openssl rand -hex 24>` into `.env` and run `docker compose … up -d`. This
   works for an existing volume too.
@@ -1781,8 +1792,12 @@ mongodb-app-user`) says which case it is:
 
   ```bash
   docker exec "$(docker ps -q -f label=com.docker.compose.service=mongodb)" \
-    head -n 1 /data/db/.eddi-root-password
+    cat /data/db/.eddi-root-password
   ```
+
+  One line is the password. Two lines mean that a change was interrupted: the first is the new password, the
+  second the one from before it, and the database accepts one of them. With current compose files either
+  works in `.env`. With older ones, try the second if the first is refused.
 
   Write it into `.env` as `MONGO_INITDB_ROOT_PASSWORD=…` and start EDDI.
 - **"Authentication failed" and nothing else** comes from compose files of an earlier release. The same

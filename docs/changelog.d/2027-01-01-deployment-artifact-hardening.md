@@ -13,7 +13,8 @@ Findings of the security review of 2027-01-01 in the installers, compose files, 
   password or another one. An unreachable database is now reported as such, and a failed `eddi` start names the log to read.
 - **GCP VMs.** Their startup script runs the `install.sh` of the release they were created with at every boot, and an older one
   would delete the password. `eddi update` and the installer check that and refuse, and `provision-vm.sh update` now
-  moves the startup script to the new release. Before, a reboot also undid the update.
+  moves the startup script to the new release. Before, a reboot also undid the update. It asks for a full release, and for
+  `--eddi-branch=main` with a build of `main`.
 - **NATS in `docker-compose.cluster.yml`.** The password was a `--pass` argument, which `ps` shows to every local account.
   `docker/cluster/nats.conf` now reads it from the environment. Routes authenticate too, with the new required
   `NATS_ROUTE_PASSWORD`. The Kubernetes component's `--routes` argument moved into its config the same way.

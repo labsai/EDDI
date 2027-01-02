@@ -219,8 +219,9 @@ services:
   # rewrites .env without this line; the install folder gets deleted). So the password
   # is also kept in the database volume, in .eddi-root-password, owner-only, written
   # BEFORE the database is changed. Whoever can read that file can read the database
-  # files next to it, so it opens nothing new. Read it with:
-  #   docker exec <mongodb container> head -n 1 /data/db/.eddi-root-password
+  # files next to it; a backup of the volume carries it too. Read it with:
+  #   docker exec <mongodb container> cat /data/db/.eddi-root-password
+  # Two lines mean that a change was interrupted: the new password, then the previous one.
   # install.sh, install.ps1 and `eddi update` look for the name rotate_root_password in
   # this file before they put a password into the .env of an existing install.
   mongodb-app-user:
@@ -245,12 +246,11 @@ services:
         # Credentials go through the environment everywhere here, so they never appear on
         # the mongosh command line (/proc/<pid>/cmdline, ps).
         kept="$${MONGO_DATA_DIR:-/mongo-data}/.eddi-root-password"
-        # Keeps the given passwords, one a line, the newest first.
+        # Keeps the given passwords, one a line, the newest first, and has them on disk
+        # before it returns: a power cut after the change must find them there.
         keep() {
-          if ! (umask 077; printf '%s\n' "$$@" > "$$kept.new") || ! mv -f "$$kept.new" "$$kept"; then
-            echo "Could not write $$kept; MongoDB's root password was not changed." >&2
-            exit 1
-          fi
+          (umask 077; printf '%s\n' "$$@" > "$$kept.new") 2>/dev/null && mv -f "$$kept.new" "$$kept" || return 1
+          sync "$$kept" "$${kept%/*}" 2>/dev/null || sync || true
         }
         # 0: MongoDB accepts $$1 / $$2 as a login. 1: it refuses them. An unreachable
         # database is neither: that ends the step and says so.
@@ -305,18 +305,27 @@ services:
         if [ "$$MONGO_ROOT_PASSWORD" = "changeme" ] && [ "$$current" != "changeme" ]; then
           echo "[SECURITY] .env has no MONGO_INITDB_ROOT_PASSWORD, but this database has a root password of its own." >&2
           echo "  It is kept in the database volume. Put it back into .env as MONGO_INITDB_ROOT_PASSWORD:" >&2
-          echo "    docker exec <mongodb container> head -n 1 /data/db/.eddi-root-password" >&2
+          echo "    docker exec <mongodb container> cat /data/db/.eddi-root-password" >&2
+          echo "  If it prints two lines, a change was interrupted: the database has one of the two." >&2
           if [ "$$MONGO_APP_PASSWORD" = "changeme" ]; then
             echo "  EDDI does not start until then: its own login would fall back to the public default." >&2
             exit 1
           fi
         elif [ "$$MONGO_ROOT_PASSWORD" != "changeme" ]; then
           if [ "$$current" != "$$MONGO_ROOT_PASSWORD" ]; then
-            keep "$$MONGO_ROOT_PASSWORD" "$$current"
+            if ! keep "$$MONGO_ROOT_PASSWORD" "$$current"; then
+              echo "Could not write $$kept, so MongoDB's root password was not changed." >&2
+              echo "  The database volume must be writable for root in this container." >&2
+              exit 1
+            fi
             rotate_root_password "$$MONGO_ROOT_USERNAME" "$$current"
             current="$$MONGO_ROOT_PASSWORD"
           fi
-          keep "$$current"
+          # Nothing is about to change here, so a volume that takes no copy stops nothing.
+          if [ "$$(cat "$$kept" 2>/dev/null)" != "$$current" ] && ! keep "$$current"; then
+            echo "[SECURITY] Could not keep a copy of MongoDB's root password in the database volume. EDDI starts," >&2
+            echo "  but .env is then the only place that has it: keep a copy of that file." >&2
+          fi
           # A renamed root user leaves the original account behind, if one was ever created.
           if [ "$$MONGO_ROOT_USERNAME" != "eddi" ] && root_login eddi changeme; then
             rotate_root_password eddi changeme
