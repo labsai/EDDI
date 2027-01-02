@@ -21,7 +21,8 @@ and write their shared memories.
   ([`LegacyConnectorApprovals`](../../src/main/java/ai/labs/eddi/configs/migration/LegacyConnectorApprovals.java)): a mark in
   the migration log, keyed by agent and a digest of the settings, written after an administrator's production deployment with
   `approveChannels=true` has succeeded (REST, MCP `deploy_agent`). Not by every deployment of an administrator: a cascade after
-  a saved prompt is one too. Its result now carries the deployment's `warnings`. So it does not matter how a version comes into
+  a saved prompt is one too. Its result now carries the deployment's `warnings`. Each approval
+  is an audit-ledger record of its own (`CHANNEL-APPROVED`), since the deploy request's record leaves the query string out. So it does not matter how a version comes into
   service. An unapproved connector still reserves its channel and Slack identity.
 - `ChannelConnectorMigration` converts only what production served. With workspaces enforced it asks who can know the signing
   secret: a connector signed with an administrator's shared-vault secret is converted, any other one only when it shares no

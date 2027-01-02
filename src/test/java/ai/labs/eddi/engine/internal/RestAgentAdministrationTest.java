@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
 import ai.labs.eddi.configs.migration.LegacyConnectorApprovals;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -153,7 +154,8 @@ class RestAgentAdministrationTest {
             });
             var agent = mock(IAgent.class);
             when(agent.getDeploymentStatus()).thenReturn(status);
-            when(agentFactory.getAgent(Deployment.Environment.production, "agent-1", 1)).thenReturn(null, agent);
+            when(agentFactory.getAgent(Deployment.Environment.production, "agent-1", 1))
+                    .thenReturn(status == Deployment.Status.IN_PROGRESS ? agent : null, agent);
             doAnswer(inv -> {
                 inv.getArgument(3, IAgentFactory.DeploymentProcess.class).completed(status);
                 return null;
@@ -187,10 +189,21 @@ class RestAgentAdministrationTest {
             var approvals = restAgentAdmin.legacyConnectorApprovals;
 
             restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, false, true);
-            deployed(Deployment.Status.ERROR, true);
+            var adminActions = mock(AdminActionRecorder.class);
+            when(adminActions.caller()).thenReturn("admin-ann");
+            restAgentAdmin.adminActions = adminActions;
+            // IN_PROGRESS: somebody else is deploying this version, without asking.
+            for (var notInService : List.of(Deployment.Status.ERROR, Deployment.Status.IN_PROGRESS)) {
+                var response = deployed(notInService, true);
+                assertEquals(RestAgentAdministration.LEGACY_CHANNEL_NOT_APPROVED, response.getHeaderString(RestAgentAdministration.WARNINGS_HEADER));
+                assertTrue(String.valueOf(((Map<?, ?>) response.getEntity()).get("warnings")).contains("again with approveChannels=true"));
+            }
             verify(approvals, never()).approve(any(), any());
+            verify(adminActions, never()).recordChannelApproval(any(), any(), any(), any(), any());
 
+            when(approvals.approve("agent-1", settings)).thenReturn(true);
             var response = deployed(Deployment.Status.READY, true);
+            verify(adminActions).recordChannelApproval("admin-ann", "agent-1", 1, "CATTACK01", "RestAgentAdministration#deployAgent");
             assertEquals(RestAgentAdministration.LEGACY_CHANNEL_APPROVED, response.getHeaderString(RestAgentAdministration.WARNINGS_HEADER));
             verify(approvals).approve("agent-1", settings);
 
@@ -237,9 +250,11 @@ class RestAgentAdministrationTest {
             deployedBy(true);
             var approvals = restAgentAdmin.legacyConnectorApprovals;
             when(approvals.approve(any(), any())).thenThrow(new IllegalStateException("not stored"));
-            var body = (Map<?, ?>) deployed(Deployment.Status.READY, true).getEntity();
+            var response = deployed(Deployment.Status.READY, true);
+            var body = (Map<?, ?>) response.getEntity();
             assertEquals("READY", body.get("status"));
-            assertTrue(String.valueOf(body.get("error")).contains("approveChannels=true"));
+            assertEquals(RestAgentAdministration.LEGACY_CHANNEL_NOT_APPROVED, response.getHeaderString(RestAgentAdministration.WARNINGS_HEADER));
+            assertTrue(String.valueOf(body.get("warnings")).contains("again with approveChannels=true"));
 
             when(approvals.mayServe(any(), any())).thenThrow(new IllegalStateException("down"));
             assertThrows(ServiceUnavailableException.class, () -> deployed(Deployment.Status.READY, false));

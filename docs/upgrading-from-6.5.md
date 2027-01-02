@@ -814,7 +814,8 @@ For agents that still carry a `channels` entry after the migration above
   existed, and it does not run again. Every connector was converted there, deployed to `test` or not. Go through the list
   above: delete each integration whose owner may not serve that Slack workspace. Connectors put into service on such a build
   have no approval yet: an administrator deploys those agents once with `approveChannels=true`.
-- To end an approved connector for good, rotate its signing secret in Slack: an older version of the agent still has it.
+- To end an approved connector for good, rotate its signing secret in Slack, or revoke the bot token when the
+  connector names the signing secret by a vault reference: an older version of the agent still has it.
 
 ### Channel integrations: restricted secrets
 

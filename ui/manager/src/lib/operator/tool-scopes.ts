@@ -602,7 +602,10 @@ export const READ_ENDPOINTS: readonly string[] = [
  *   deliberately: deploy without rollback is worse than useless in an
  *   incident. Both can only activate or stop a config a human already
  *   authored; neither can create behavior. Availability-only blast radius,
- *   instantly reversible.
+ *   instantly reversible, with one exception: a deploy with
+ *   `approveChannels=true` permanently approves the agent's legacy Slack
+ *   connectors. It counts only for an administrator, the approval card shows
+ *   the argument, and the prompt says when to set it.
  * - `POST /schedulestore/schedules/{scheduleId}/disable` — the "stop the
  *   bleeding" verb for a runaway scheduled job burning LLM spend. Asymmetric
  *   by design: disable is bound, enable/create/fire/retry are not — creating a

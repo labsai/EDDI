@@ -21,6 +21,7 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.mongo.AgentStore;
 import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
 import ai.labs.eddi.configs.migration.LegacyConnectorApprovals;
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -65,6 +66,7 @@ import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.time.Instant;
@@ -238,11 +240,9 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             log.warnf("[%s] Agent %s v%s: %s", notice.code(), sanitize(agentId), version, sanitize(notice.message()));
         }
         approvalsNeeded.addAll(legacyChannels.notices());
-        List<String> warnings = approvalsNeeded.stream().map(DeploymentPreflight.Notice::message).toList();
-        String warningCodes = approvalsNeeded.stream().map(DeploymentPreflight.Notice::code).distinct().collect(Collectors.joining(","));
 
         try {
-            Future<String> deployFuture = deploy(environment, agentId, version, autoDeploy, agentSlot, legacyChannels.toApprove());
+            Future<String> deployFuture = deploy(environment, agentId, version, autoDeploy, agentSlot, legacyChannels);
 
             boolean shouldWait = waitForCompletion != null && waitForCompletion;
             if (shouldWait) {
@@ -297,22 +297,38 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 if (failure != null) {
                     responseBody.put("failure", failure);
                 }
-                if (!warnings.isEmpty()) {
-                    responseBody.put("warnings", warnings);
-                    return Response.ok(responseBody, MediaType.APPLICATION_JSON).header(WARNINGS_HEADER, warningCodes).build();
+                if (deployFuture.isDone() && legacyChannels.leftUnapproved()) {
+                    // The deployment failed, belongs to another caller, or the approval could
+                    // not be stored: what was announced has not happened.
+                    approvalsNeeded.removeIf(notice -> LEGACY_CHANNEL_APPROVED.equals(notice.code()));
+                    approvalsNeeded.add(new DeploymentPreflight.Notice(LEGACY_CHANNEL_NOT_APPROVED, false, "The agent's legacy Slack connectors "
+                            + "were not approved and are not served: the deployment did not end in service, another one of this version was running, "
+                            + "or the approval could not be stored. Deploy the version again with approveChannels=true."));
+                }
+                if (!approvalsNeeded.isEmpty()) {
+                    responseBody.put("warnings", messagesOf(approvalsNeeded));
+                    return Response.ok(responseBody, MediaType.APPLICATION_JSON).header(WARNINGS_HEADER, codesOf(approvalsNeeded)).build();
                 }
                 return Response.ok(responseBody, MediaType.APPLICATION_JSON).build();
             }
 
-            if (!warnings.isEmpty()) {
-                return Response.accepted(Map.of("warnings", warnings)).type(MediaType.APPLICATION_JSON).header(WARNINGS_HEADER, warningCodes)
-                        .build();
+            if (!approvalsNeeded.isEmpty()) {
+                return Response.accepted(Map.of("warnings", messagesOf(approvalsNeeded))).type(MediaType.APPLICATION_JSON)
+                        .header(WARNINGS_HEADER, codesOf(approvalsNeeded)).build();
             }
             return Response.accepted().build();
         } catch (Exception e) {
             log.error(e.getLocalizedMessage(), e);
             throw new InternalServerErrorException(e.getLocalizedMessage(), e);
         }
+    }
+
+    private static List<String> messagesOf(List<DeploymentPreflight.Notice> notices) {
+        return notices.stream().map(DeploymentPreflight.Notice::message).toList();
+    }
+
+    private static String codesOf(List<DeploymentPreflight.Notice> notices) {
+        return notices.stream().map(DeploymentPreflight.Notice::code).distinct().collect(Collectors.joining(","));
     }
 
     /**
@@ -411,9 +427,18 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      *            what the person deploying should know about the connectors
      * @param toApprove
      *            the connectors to approve once the deployment has succeeded
+     * @param approver
+     *            who asked for that, for the audit ledger
+     * @param approved
+     *            set once that is done
      */
-    private record LegacyChannels(List<DeploymentPreflight.Notice> notices, List<Map<String, String>> toApprove) {
-        static final LegacyChannels NONE = new LegacyChannels(List.of(), List.of());
+    private record LegacyChannels(List<DeploymentPreflight.Notice> notices, List<Map<String, String>> toApprove, String approver,
+            AtomicBoolean approved) {
+        static final LegacyChannels NONE = new LegacyChannels(List.of(), List.of(), null, new AtomicBoolean());
+
+        boolean leftUnapproved() {
+            return !toApprove.isEmpty() && !approved.get();
+        }
     }
 
     /**
@@ -454,27 +479,31 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 throw new ServiceUnavailableException("Whether the agent's legacy channel connectors may be served could not be read. Try again.");
             }
         }
-        return new LegacyChannels(notices, toApprove);
+        return new LegacyChannels(notices, toApprove, adminActions == null ? null : adminActions.caller(), new AtomicBoolean());
     }
 
     /**
-     * Records the approvals asked for, now that the agent is in service.
-     *
-     * @return what the person deploying has to know when that failed, or null
+     * Records the approvals asked for, now that the agent is in service, and who
+     * asked for them.
      */
-    private String approveLegacyChannels(String agentId, Integer version, List<Map<String, String>> connectors) {
+    private void approveLegacyChannels(String agentId, Integer version, LegacyChannels channels) {
         try {
-            for (Map<String, String> connector : connectors) {
-                legacyConnectorApprovals.approve(agentId, connector);
+            for (Map<String, String> connector : channels.toApprove()) {
+                if (legacyConnectorApprovals.approve(agentId, connector) && adminActions != null) {
+                    adminActions.recordChannelApproval(channels.approver(), agentId, version, connector.get("channelId"),
+                            "RestAgentAdministration#deployAgent");
+                }
             }
-            return null;
+            channels.approved().set(true);
         } catch (RuntimeException e) {
             log.errorf(e, "Agent %s v%s is deployed, but the approval of its legacy channel connectors could not be recorded", sanitize(agentId),
                     version);
-            return String.format("Agent %s v%d is deployed, but it could not be recorded that its legacy Slack connectors are approved, so they "
-                    + "are not served. Deploy it again with approveChannels=true.", sanitize(agentId), version);
         }
     }
+
+    /** Field-injected; null in the unit tests that build this class by hand. */
+    @Inject
+    AdminActionRecorder adminActions;
 
     /** Field-injected; null in the unit tests that build this class by hand. */
     @Inject
@@ -772,9 +801,8 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      *         server, or null
      */
     private Future<String> deploy(final Deployment.Environment environment, final String agentId, final Integer version, final Boolean autoDeploy,
-                                  final AgentSlot agentSlot, final List<Map<String, String>> channelsToApprove) {
+                                  final AgentSlot agentSlot, final LegacyChannels legacyChannels) {
         Callable<String> deployAgentCallable = () -> {
-            String notApproved = null;
             try {
                 Status outcome = checkDeploymentStatus(environment, agentId, version);
                 boolean deployedNow = EnumSet.of(NOT_FOUND, ERROR).contains(outcome);
@@ -823,7 +851,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
 
                 if (outcome == READY) {
                     // Only now: a deployment that was refused or failed approves nothing.
-                    notApproved = approveLegacyChannels(agentId, version, channelsToApprove);
+                    approveLegacyChannels(agentId, version, legacyChannels);
                     deploymentListener.onDeploymentEvent(new DeploymentEvent(agentId, version, environment, READY));
                     if (markerWorthy && healthMarkers != null && healthMarkers.isResolvable()) {
                         // A change marker for Agent Health charts, for production only: an
@@ -853,9 +881,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 // The place of an agent that serves without a record was handed over in
                 // recordDeployed.
                 agentSlot.release();
+                if (legacyChannels.leftUnapproved()) {
+                    log.warnf("[%s] Agent %s v%s: its legacy Slack connectors were to be approved with this deployment, but were not. Deploy it "
+                            + "again with approveChannels=true", LEGACY_CHANNEL_NOT_APPROVED, sanitize(agentId), version);
+                }
             }
 
-            return notApproved;
+            return null;
         };
 
         boolean submitted = false;

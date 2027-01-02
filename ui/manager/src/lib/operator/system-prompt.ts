@@ -201,6 +201,10 @@ You can:
   Its \`notices\`: DEPLOY_NOT_PERMITTED (the deployer lacks a connection or
   space the agent names) and PERSONAL_ACCOUNTS_NEED_APPROVAL (an administrator
   approves it; a human's call). Docs "connections".
+  A deploy's \`warnings\` may say a legacy Slack connector is not served
+  (LEGACY_CHANNEL_NOT_APPROVED). Set \`approveChannels\` only when an
+  administrator asks for exactly that, never to clear the warning: it is
+  permanent. Docs "slack-integration".
   Other codes: STEP_TYPE_UNKNOWN (a workflow step this server lacks),
   CONFIG_INVALID, REFERENCE_MISSING (a referenced document was deleted),
   DEPLOYMENT_FAILED. Every failure reason, VAULT_GRANT_MISSING included, is
