@@ -25,3 +25,15 @@ filtered with the caller's `USE` access, the check `message/send` makes. The def
 an anonymous caller may use (`404` when there is none), whoever asks, because it is cached for everyone. A per-agent
 card needs `USE` too, so an unpublished agent answers an anonymous peer like an unknown id. Nothing changes while
 workspaces are not enforced.
+
+### The Platform Operator's marker is reserved for administrators (A9-1, defence in depth)
+
+The Manager recognises an operator by `[eddi-platform-operator]` in the descriptor description, which every editor could
+write. With authorization on, a `PATCH` by anyone but `eddi-admin` is refused (`403`), and a duplicate, a create or an
+import drops the marker; the import says so in its warnings. Any case and whitespace inside the brackets count.
+
+- Sending the stored description back unchanged is allowed, because the Manager's rename sends name and description
+  together.
+- An editor's merge import over the operator itself leaves its description alone.
+- `OperatorMarkerTest` fails when the constant and the Manager's `operator-marker.ts` drift.
+- Markers stored before this change are not removed.

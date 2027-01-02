@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.ConfigResourceTypes;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.OperatorMarker;
 import ai.labs.eddi.configs.patch.PatchInstruction;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -179,6 +180,9 @@ public class RestDocumentDescriptorStore implements IRestDocumentDescriptorStore
                     + "{\"operation\":\"SET|DELETE\",\"document\":{\"name\":\"…\",\"description\":\"…\"}}");
         }
         requireOnlyNameAndDescription(patchInstruction.getDocument());
+        if (patchInstruction.getOperation() == PatchInstruction.PatchOperation.SET) {
+            requireMayWriteMarker(id, patchInstruction.getDocument());
+        }
 
         try {
             version = patchTargetVersion(id, version);
@@ -220,6 +224,31 @@ public class RestDocumentDescriptorStore implements IRestDocumentDescriptorStore
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException(e.getLocalizedMessage(), e);
         }
+    }
+
+    /**
+     * Refuses a description carrying the Platform Operator's marker to anyone but
+     * an administrator ({@link OperatorMarker}). Sending back the description that
+     * is stored already is not refused: the Manager's rename sends name and
+     * description together, so an editor the operator is shared with could not
+     * rename it otherwise, and it gives no agent a marker it did not have.
+     */
+    private void requireMayWriteMarker(String id, DocumentDescriptor patch) {
+        if (patch == null || !OperatorMarker.isIn(patch.getDescription()) || accessGuard.mayWriteOperatorMarker()) {
+            return;
+        }
+        try {
+            DocumentDescriptor current = documentDescriptorStore.readCurrentDescriptor(id);
+            if (current != null && patch.getDescription().equals(current.getDescription())) {
+                return;
+            }
+        } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException e) {
+            log.debugf("No stored description to compare for %s: %s", sanitize(id), e.getMessage());
+        }
+        throw new WebApplicationException(OperatorMarker.REFUSAL, Response.status(Response.Status.FORBIDDEN)
+                .entity(OperatorMarker.REFUSAL)
+                .type(MediaType.TEXT_PLAIN)
+                .build());
     }
 
     /**

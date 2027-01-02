@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.security.spaces;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.OperatorMarker;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
@@ -115,6 +116,41 @@ class ResourceAccessGuardTest {
             assertFalse(g.anonymousMayUse("private"));
         }
         assertTrue(guard(identity(null), settings(false, true, WorkspaceSettings.LEGACY_SHARED), store).anonymousMayUse("private"));
+    }
+
+    @Nested
+    @DisplayName("the Platform Operator marker on a new descriptor")
+    class OperatorMarkerOnCreate {
+
+        private String stamped(SecurityIdentity identity, boolean enforced, boolean authEnabled, String description) {
+            var descriptor = new DocumentDescriptor();
+            descriptor.setDescription(description);
+            return guard(identity, settings(enforced, authEnabled, WorkspaceSettings.LEGACY_SHARED), mock(IDocumentDescriptorStore.class))
+                    .stampNewDescriptor(descriptor).getDescription();
+        }
+
+        @Test
+        @DisplayName("is dropped for an editor, workspaces enforced or not, and for no caller at all")
+        void droppedForAnEditor() {
+            assertEquals("Ops", stamped(identity("bob", "eddi-editor"), true, true, "Ops " + OperatorMarker.MARKER));
+            assertEquals("Ops", stamped(identity("bob", "eddi-editor"), false, true, "Ops [ EDDI-Platform-Operator ]"));
+            assertEquals("Ops", stamped(identity(null), true, true, "Ops " + OperatorMarker.MARKER));
+        }
+
+        @Test
+        @DisplayName("is kept for an administrator, and while authorization is off")
+        void keptForAnAdministrator() {
+            String marked = "Ops " + OperatorMarker.MARKER;
+            assertEquals(marked, stamped(identity("root", "eddi-admin"), true, true, marked));
+            assertEquals(marked, stamped(identity(null), false, false, marked));
+        }
+
+        @Test
+        @DisplayName("any other description is untouched")
+        void othersUntouched() {
+            assertEquals(" my operator ", stamped(identity("bob", "eddi-editor"), true, true, " my operator "));
+            assertNull(stamped(identity("bob", "eddi-editor"), true, true, null));
+        }
     }
 
     @Nested

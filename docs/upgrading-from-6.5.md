@@ -985,6 +985,13 @@ own card answer an anonymous peer only for a **published** agent, otherwise `404
 caller may use. Publish the agents that peers discover without a credential, or give the peer's configuration an
 `apiKey` that has access. See [A2A](a2a-protocol.md).
 
+### The Platform Operator's marker is reserved for administrators
+
+*Affects editors who duplicate, import or describe agents, with authorization on.* A descriptor `PATCH` that puts
+`[eddi-platform-operator]` into a description answers `403` unless the caller is `eddi-admin`; a duplicate or import by
+anyone else drops the marker, and the import lists that in its warnings. Markers stored earlier stay: check that every
+agent the Operator page lists as unregistered is one an administrator made.
+
 ### Deployment files, installer and Helm chart
 
 | If you run | Do this |
