@@ -8,7 +8,6 @@ import ai.labs.eddi.modules.ingestion.HiddenContentFilter;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 
 /**
@@ -37,12 +36,13 @@ public class HtmlDocumentExtractor implements DocumentTextExtractor {
      * nothing that runs script, so what it hides stays hidden, and a hidden
      * paragraph is where a prompt injection goes.
      */
-    public static String withoutHiddenElements(String html) {
+    public static String withoutHiddenElements(String html, ExtractionBudget budget) {
         if (html == null || html.isBlank()) {
             return html;
         }
-        Document document = Jsoup.parse(html);
+        Document document = BoundedHtml.parse(html, budget);
         HiddenContentFilter.removeHidden(document, HiddenContentFilter.Mode.VISIBLE);
+        budget.check();
         return document.outerHtml();
     }
 
@@ -53,12 +53,13 @@ public class HtmlDocumentExtractor implements DocumentTextExtractor {
 
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
+        ExtractionBudget budget = ExtractionBudget.after(limits.maxDuration(), "page");
         String html = PlainTextExtractor.decode(content);
         if (limits.visibleTextOnly()) {
-            html = withoutHiddenElements(html);
+            html = withoutHiddenElements(html, budget);
         }
         // No base URL: an uploaded file has no address, so relative links stay
         // relative rather than being resolved against something invented here.
-        return converter.convert(html, null, limits.maxCharacters());
+        return converter.convert(html, null, limits.maxCharacters(), budget);
     }
 }

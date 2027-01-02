@@ -5,7 +5,7 @@
 package ai.labs.eddi.modules.ingestion.media;
 
 import ai.labs.eddi.configs.rag.model.MediaModality;
-import ai.labs.eddi.modules.ingestion.extract.ExtractionDeadline;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBudget;
 import ai.labs.eddi.modules.ingestion.extract.JpegCoefficients;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 
@@ -51,8 +51,9 @@ import java.util.concurrent.TimeUnit;
  * would take more than {@link #MAX_DECODED_BYTES}: the cap is on bytes, from
  * the decoder's own sample size, because a 16-bit RGBA PNG takes eight bytes a
  * pixel where an RGB JPEG takes three.</li>
- * <li>Header fields a decoder would allocate by, whatever the file's length,
- * are checked first ({@link ImageHeaderGuard}).</li>
+ * <li>What a decoder would allocate by besides the size it reports is checked
+ * first, and a TIFF is read by a directory EDDI wrote
+ * ({@link ImageHeaderGuard}).</li>
  * <li>A decode past its deadline is stopped, and the image refused.</li>
  * <li>A large image is decoded subsampled
  * ({@link ImageReadParam#setSourceSubsampling}), never at full size and then
@@ -148,12 +149,12 @@ public final class ImageSegmenter {
         if (MediaTypes.modalityOf(mimeType) != MediaModality.IMAGE) {
             throw new UnreadableDocumentException("Files of type " + mimeType + " are not images EDDI reads");
         }
-        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(content))) {
+        ImageHeaderGuard.Readable readable = ImageHeaderGuard.forReader(content, mimeType);
+        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(readable.file()))) {
             ImageReader reader = readerFor(input, mimeType);
             try {
-                ImageHeaderGuard.requireBounded(content, mimeType);
                 reader.setInput(input, true, true);
-                return info(reader, mimeType, content);
+                return info(reader, mimeType, readable);
             } finally {
                 reader.dispose();
             }
@@ -179,17 +180,17 @@ public final class ImageSegmenter {
 
     /** As above, decoding for at most {@code duration}. */
     static List<MediaSegment> segment(byte[] content, String mimeType, Duration duration) {
-        ExtractionDeadline deadline = ExtractionDeadline.after(duration, "image");
+        ExtractionBudget deadline = ExtractionBudget.after(duration, "image");
         if (MediaTypes.modalityOf(mimeType) != MediaModality.IMAGE) {
             throw new UnreadableDocumentException("Files of type " + mimeType + " are not images EDDI reads");
         }
-        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(content))) {
+        ImageHeaderGuard.Readable readable = ImageHeaderGuard.forReader(content, mimeType);
+        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(readable.file()))) {
             ImageReader reader = readerFor(input, mimeType);
             try {
-                ImageHeaderGuard.requireBounded(content, mimeType);
                 // Without the metadata, whose compressed text only costs time and memory here.
                 reader.setInput(input, true, true);
-                ImageInfo info = info(reader, mimeType, content);
+                ImageInfo info = info(reader, mimeType, readable);
                 int longEdge = Math.max(info.width(), info.height());
                 // Subsampled by a whole factor that keeps the long edge at or above
                 // MAX_EDGE, so the final resize only ever shrinks.
@@ -242,7 +243,7 @@ public final class ImageSegmenter {
         return reader;
     }
 
-    private static ImageInfo info(ImageReader reader, String mimeType, byte[] content) throws IOException {
+    private static ImageInfo info(ImageReader reader, String mimeType, ImageHeaderGuard.Readable readable) throws IOException {
         int width = reader.getWidth(0);
         int height = reader.getHeight(0);
         if (width <= 0 || height <= 0) {
@@ -254,7 +255,7 @@ public final class ImageSegmenter {
                     + " pixels, more than the " + (MAX_PIXELS / 1_000_000) + " megapixels EDDI decodes.");
         }
         int bitsPerPixel = bitsPerPixel(reader);
-        requireDecodable(reader, mimeType, width, height, bitsPerPixel, content);
+        requireDecodable(reader, mimeType, width, height, bitsPerPixel, readable);
         return new ImageInfo(mimeType, reader.getFormatName().toLowerCase(Locale.ROOT), width, height, bitsPerPixel);
     }
 
@@ -272,7 +273,7 @@ public final class ImageSegmenter {
      * ({@link JpegCoefficients}).
      */
     private static void requireDecodable(ImageReader reader, String mimeType, int width, int height,
-                                         int bitsPerPixel, byte[] content)
+                                         int bitsPerPixel, ImageHeaderGuard.Readable readable)
             throws IOException {
         int subsampling = subsampling(width, height);
         long decodedPixels = (long) ceilDiv(width, subsampling) * ceilDiv(height, subsampling);
@@ -284,7 +285,7 @@ public final class ImageSegmenter {
             int rows = reader.isImageTiled(0) ? reader.getTileHeight(0) : Math.min(reader.getTileHeight(0), height);
             long blockWidth = Math.max(1, reader.getTileWidth(0));
             long block = blockWidth * Math.max(1, rows);
-            ImageHeaderGuard.TiffLayout layout = ImageHeaderGuard.tiffLayout(content);
+            ImageHeaderGuard.TiffLayout layout = readable.tiff();
             long blockBytesPerPixel = (long) Math.max(bytesPerPixel(bitsPerPixel), layout.bytesPerPixel()) * layout.copies();
             // Divided, not multiplied: a header can declare a tile whose size overflows.
             decodedBytes = block > MAX_DECODED_BYTES / blockBytesPerPixel
@@ -293,7 +294,7 @@ public final class ImageSegmenter {
         }
         if ("image/jpeg".equals(mimeType)) {
             // Freed once the raster is read, so it never stands beside the canvas.
-            long coefficients = JpegCoefficients.bytes(content, width, height);
+            long coefficients = JpegCoefficients.bytes(readable.file(), width, height);
             if (coefficients > 0 && decodedBytes <= MAX_DECODED_BYTES
                     && decodedPixels * bytesPerPixel(bitsPerPixel) + coefficients > MAX_DECODED_BYTES) {
                 throw new UnreadableDocumentException("This " + width + " × " + height
@@ -351,7 +352,7 @@ public final class ImageSegmenter {
     }
 
     /** Reads the image; the caller holds a decode slot. */
-    private static BufferedImage decode(ImageReader reader, int subsampling, ExtractionDeadline deadline) throws IOException {
+    private static BufferedImage decode(ImageReader reader, int subsampling, ExtractionBudget deadline) throws IOException {
         reader.addIIOReadProgressListener(new StopAtDeadline(deadline));
         ImageReadParam param = reader.getDefaultReadParam();
         if (subsampling > 1) {
@@ -364,7 +365,7 @@ public final class ImageSegmenter {
     }
 
     /** Aborts a read past its deadline; the readers report after a row or tile. */
-    private record StopAtDeadline(ExtractionDeadline deadline) implements IIOReadProgressListener {
+    private record StopAtDeadline(ExtractionBudget deadline) implements IIOReadProgressListener {
 
         @Override
         public void imageProgress(ImageReader source, float percentageDone) {

@@ -259,6 +259,9 @@ public final class PdfDecodeBudget {
             if (JpegCoefficients.bytes(jpeg, header.width(), header.height()) > JpegCoefficients.MAX_BYTES) {
                 throw new IOException("A JPEG stream needs too much memory to decode");
             }
+            if (JpegCoefficients.tooManyScans(jpeg)) {
+                throw new IOException("A JPEG stream of too many scans");
+            }
         }
 
         private void requireJbig2Within(byte[] data, COSDictionary parameters, int index, long remaining) throws IOException {

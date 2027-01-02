@@ -1410,21 +1410,27 @@ PDFBox's lenient repair is held to the same cap. The repair scans the whole file
 
 ---
 
-## Office File and Image Header Bounds
+## Office File, HTML and Image Bounds
 
-A knowledge base parses files its editors upload and files anyone may have put into an indexed Google Drive or SharePoint folder. Two kinds of small file used to take a server down: a 250 KB Word file that kept the parser busy for hours, and a 400-byte TIFF that made the JDK allocate 2 GiB, which ends a server started with `-XX:+ExitOnOutOfMemoryError` as the container image is. Chat attachments and personal library files do not reach these parsers.
+A knowledge base parses files its editors upload, files anyone may have put into an indexed Google Drive or SharePoint folder, and the pages of crawled sites. A small file can ask a parser for far more than it is long: a 250 KB Word file kept one busy for hours, a 2 KB one made it hold 5 GB, and a 400-byte TIFF made the JDK allocate 2 GiB. An allocation that fails ends a server started with `-XX:+ExitOnOutOfMemoryError`, as the container image is, so every limit refuses the file before the allocation. Chat attachments and personal library files do not reach these parsers; images inside a PDF read in chat reach the JPEG decoder, which has the same limit on passes there.
 
 | Risk | Bound | On exceeding it |
 |---|---|---|
-| Time spent in an Office file (`.docx`, `.xlsx`, `.pptx`) | 60 s in a run, 10 s at upload (`ExtractionDeadline`), asked while the archive is unpacked, between XML events, and each time the parser reads on within one | The file is refused |
+| Time spent in an Office file or page | 60 s in a run, 10 s at upload (`ExtractionBudget`), asked while an archive is unpacked, between XML events, and each time a parser reads on within one | The file is refused |
+| What a file makes the reader keep | Every string and entry kept from an Office file is charged as it is read, at most 96 MB together; names, namespace addresses, part paths and relationship targets have at most about 1,000 characters; one element 8 MB | The whole file is refused, never read in part: without its styles, a Word file would show the text they hide |
+| Memory taken in a way nobody listed | All the reading thread allocates, as the JVM counts it: 192 MB and 200 bytes for each unpacked byte of an Office file, 128 MB for the tree of an HTML page or sitemap (`BoundedHtml`) | The file is refused; a crawled page is skipped |
 | Prefixes looked up against every namespace declaration in scope | 256 words in one `mc:Ignorable`, `mc:ProcessContent` or `Requires`, each distinct prefix looked up once; 1,000 declarations in scope | Refused as damaged |
-| Slow files taking the threads chat runs on | Parsing and image decoding run on `ExtractionPool`: half the processors, one to four platform threads per node. A parser that ignores its limit is interrupted 5 s later and its caller released | Other ingestion waits; chat does not |
-| Memory of concurrent uploads | Four uploaded files handled at once per node, 32 waiting without their bytes loaded; unpacked only on an `ExtractionPool` thread, at most 64 MB of XML each | `429` with `Retry-After`, or the file is listed as refused |
-| A TIFF's claimed sizes | `ImageHeaderGuard` reads the directory before the JDK does. Every strip or tile and every field must lie inside the file, each field be stated once; at most 1,000,000 strips or tiles, 16 samples a pixel, and 1 to 16, 32 or 64 bits a sample (17 to 31 would size a lookup table of up to 2<sup>31</sup> entries) | The image is refused, at upload and in a run |
-| Images inside images | A JPEG-compressed TIFF and a BMP wrapping a JPEG or PNG carry a second header with sizes of its own (the BMP's is also allocated as claimed) | Refused |
+| Slow files taking the threads chat runs on | Parsing and image decoding run on `ExtractionPool`: one to four platform threads per node, by processors and heap. A parser that ignores its limit is interrupted 5 s later and its caller released | Other ingestion waits; chat does not |
+| Memory of concurrent uploads | Four uploaded files handled at once per node, 32 waiting without their bytes loaded; of these one user has at most two and eight | `429` with `Retry-After`, or the file is listed as refused |
+| A TIFF's claimed sizes | The JDK's reader never sees the file's own directory. `ImageHeaderGuard` writes it a new one of the 22 fields EDDI reads, each checked against the file and the others: exactly the strips or tiles the image's size calls for, each with a place and a length inside the file; at most 16 samples a pixel, and 1 to 16, 32 or 64 bits a sample. Any other field is left out, so a size stated under one has no effect | The image is refused, at upload and in a run |
+| Images inside images | A JPEG-compressed TIFF and a BMP wrapping a JPEG or PNG carry a second header with sizes of its own | Refused |
 | Very wide images | The full-width rows a reader unpacks count against the 128 MB a decode may take: a PNG of 100,000,000 × 1 pixels is within the pixel cap and needs over 2 GB | Refused |
 | A JPEG of thousands of passes | At most 100 scans; each goes over the whole image inside native code that cannot be interrupted. Other decodes stop at 60 s | Refused |
-| A file that ends the server all the same | The document a lost run was processing is charged an attempt ([The work table](rag.md#the-work-table)) | Given up after `eddi.rag.ingestion.work.max-attempts` |
+| A file that ends the server all the same | The document a lost run was processing is charged an attempt ([The work table](rag.md#the-work-table)). An upload being checked and a crawled page have no such count | Given up after `eddi.rag.ingestion.work.max-attempts` |
+
+What decides the largest allocation of the other image formats: a PNG's chunks are checked against the file before they are read, and its rows are counted as above; a GIF has at most 65,535 pixels a row and fixed tables; a BMP's palette, profile and run-length data are read in pieces, so they take what the file has; a JPEG's coefficients are computed from its frame header and count against the 128 MB.
+
+What one file may hold in all is listed for each format in [rag.md](rag.md#limits-and-why-each-one-is-there).
 
 ---
 

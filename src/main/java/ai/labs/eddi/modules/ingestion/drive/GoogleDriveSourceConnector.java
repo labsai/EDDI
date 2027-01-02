@@ -31,6 +31,7 @@ import ai.labs.eddi.modules.ingestion.drive.DriveApi.DriveFile;
 import ai.labs.eddi.modules.ingestion.drive.DriveApi.Page;
 import ai.labs.eddi.modules.ingestion.drive.DriveTransport.DriveResponse;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -810,7 +811,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         } else if (format.isMedia()) {
             content = mediaFile(response.body(), driveMime);
         } else {
-            String detectedMime = storedFileMime(response.body(), name, format);
+            String detectedMime = storedFileMime(response.body(), name, format, context);
             DriveFormat detected = DriveFormat.of(baseMime(detectedMime));
             if (detected != null && !drive.formatsOrDefault().contains(detected.key())) {
                 // googleDrive.mimeTypes chose formats, and the listing's type is only what
@@ -1145,7 +1146,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * uploader's browser claimed, and a renamed file would otherwise reach the
      * wrong extractor and fail as damaged.
      */
-    private String storedFileMime(byte[] bytes, String name, DriveFormat format) throws SourceException {
+    private String storedFileMime(byte[] bytes, String name, DriveFormat format, SourceContext context) throws SourceException {
         String fileName = name.toLowerCase(Locale.ROOT).endsWith(format.extension()) ? name : name + format.extension();
         try {
             if (startsWithPdfHeader(bytes)) {
@@ -1154,7 +1155,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 // "%PDF-" further in does not start with it.
                 return "application/pdf";
             }
-            return extractors.resolveMimeType(fileName, bytes);
+            return extractors.resolveMimeType(fileName, bytes, ExtractionLimits.defaults(), context.timeLeft(), context.stillWanted());
         } catch (UnreadableDocumentException e) {
             throw new SourceException(new SourceError.Permanent(e.getMessage()), e);
         }

@@ -995,6 +995,28 @@ class IngestionWorkTableTest {
         assertNull(stateStore.lastWorkError(sourceKey(), "c"), "what the dead runs had claimed besides is not blamed");
     }
 
+    @Test
+    @DisplayName("a document at its limit is parked by the count alone, also when the run that noticed stopped before it got there")
+    void aParkedDocumentStaysParkedAfterAClaimThatWasOnlyReleased() {
+        maxAttempts = 1;
+        list("v1", "bad");
+        drive.crashes.put("bad", new NodeDied());
+        stateStore.dead = true;
+        assertThrows(NodeDied.class, () -> pipeline().run(KB, knowledgeBase(), source(), Mode.INGEST, null, IngestionRun.Trigger.MANUAL));
+        stateStore.dead = false;
+        stateStore.expireClaimDeadlines(sourceKey());
+        // A run that claims it and stops at once: the mark goes, the count stays.
+        stateStore.reapStaleRuns(sourceKey(), clock);
+        String stopped = stateStore.startRun(sourceKey()).orElseThrow();
+        assertEquals(1, stateStore.claimWork(sourceKey(), stopped, 10, clock, clock.plusSeconds(600)).getFirst().attempts());
+        stateStore.finishRun(new IngestionRun(stopped, sourceKey(), IngestionRun.Status.CANCELLED, null, clock, 0, 0, 0, 0, 0, 0, 0.0, null));
+
+        run(IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, drive.fetched.size(), "only the time it ended the process");
+        assertEquals(1, counts().failed());
+    }
+
     /** Stands for the JVM going away: not caught as a document failure. */
     private static final class NodeDied extends Error {
     }

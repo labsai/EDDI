@@ -954,10 +954,13 @@ value and 500,000 in all; more is refused with `413`. Raise `eddi.conversation.c
 - **Images.** A TIFF compressed with JPEG, one with more than 16 samples a pixel or 17 to 31 bits a sample,
   a BMP that wraps a JPEG or PNG, and a JPEG stored in more than 100 passes are refused, at upload and by a run. A
   run that finds such a file retires what was indexed from it, as for any file it cannot read. Convert it to PNG or JPEG.
-- **Word and PowerPoint files** keep to the time limit Excel files already had: 60 seconds in a run.
+- **Word and PowerPoint files** keep to the time limit Excel files already had: 60 seconds in a run. Any Office file
+  that would take far more memory than its size explains is refused as well.
+- **HTML files and crawled pages** of hundreds of thousands of elements, whose tree would take more than 128 MB, are
+  refused or skipped.
 - **Uploads can answer `429`** with `Retry-After` when the node is busy checking others; a client that sends many files
   in parallel should send them again.
-- **Nothing to configure.** See [Security → Office File and Image Header Bounds](security.md#office-file-and-image-header-bounds).
+- **Nothing to configure.** See [Security → Office File, HTML and Image Bounds](security.md#office-file-html-and-image-bounds).
 
 ### Saving the model price catalog needs every field
 

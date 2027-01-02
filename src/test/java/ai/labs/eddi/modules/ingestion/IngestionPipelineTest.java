@@ -15,6 +15,8 @@ import ai.labs.eddi.modules.ingestion.crawl.PageFetcher;
 import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
 import ai.labs.eddi.modules.ingestion.extract.CsvTextExtractor;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBudget;
 import ai.labs.eddi.modules.ingestion.extract.ExcelTextExtractor;
 import ai.labs.eddi.modules.ingestion.extract.HtmlDocumentExtractor;
 import ai.labs.eddi.modules.ingestion.extract.PdfTextExtractor;
@@ -1283,6 +1285,52 @@ class IngestionPipelineTest {
             assertTrue(claiming.claimForMaintenance(KB_RESOURCE_ID, source).isEmpty(), "while it may be alive, the run holds the source");
             recording.expireClaimDeadlines(sourceKey);
             assertTrue(claiming.claimForMaintenance(KB_RESOURCE_ID, source).isPresent(), "then whoever comes next takes it");
+        }
+
+        @Test
+        @DisplayName("a run reads a file on an extraction thread, never on its own")
+        void filesAreReadOnExtractionThreads() {
+            List<String> threads = new ArrayList<>();
+            var source = uploadSource();
+            var recording = new PlainTextExtractor() {
+                @Override
+                public String extract(byte[] content, ExtractionLimits limits) {
+                    threads.add(Thread.currentThread().getName());
+                    return super.extract(content, limits);
+                }
+            };
+            var pipeline = new IngestionPipeline(mock(WebCrawler.class), new HtmlToMarkdownConverter(), stateStore, fileStore,
+                    new DocumentExtractors(List.of(recording)), mock(EmbeddingModelFactory.class), mock(EmbeddingStoreFactory.class),
+                    new SimpleMeterRegistry());
+            fileStore.store(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), "a.txt", "text/plain", "words".getBytes(StandardCharsets.UTF_8));
+
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST);
+
+            assertEquals(1, threads.size());
+            assertTrue(threads.getFirst().startsWith("eddi-extraction-"), threads.getFirst());
+        }
+
+        @Test
+        @DisplayName("a crawled page is converted on an extraction thread too")
+        void pagesAreConvertedOnExtractionThreads() {
+            List<String> threads = new ArrayList<>();
+            var converter = new HtmlToMarkdownConverter() {
+                @Override
+                public String convert(String html, String baseUrl, int maxLength, ExtractionBudget budget) {
+                    threads.add(Thread.currentThread().getName());
+                    return super.convert(html, baseUrl, maxLength, budget);
+                }
+            };
+            var site = new FakeSite();
+            site.page("https://example.com/", pageWith("words"));
+            var pipeline = new IngestionPipeline(new WebCrawler(site), converter, stateStore, fileStore,
+                    new DocumentExtractors(List.of()), mock(EmbeddingModelFactory.class), mock(EmbeddingStoreFactory.class),
+                    new SimpleMeterRegistry());
+
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+
+            assertEquals(1, threads.size());
+            assertTrue(threads.getFirst().startsWith("eddi-extraction-"), threads.getFirst());
         }
 
         @Test

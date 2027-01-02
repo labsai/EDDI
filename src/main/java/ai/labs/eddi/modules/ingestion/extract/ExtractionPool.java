@@ -35,7 +35,7 @@ import java.util.function.Supplier;
  *
  * <p>
  * The time a file may take starts when a thread takes it. The extractors keep
- * to it themselves ({@link ExtractionDeadline}) and name the reason; work that
+ * to it themselves ({@link ExtractionBudget}) and name the reason; work that
  * does not is interrupted and given up {@link #GRACE} later, so the caller
  * always gets an answer. Work nobody waits for any more is interrupted too.
  *
@@ -48,8 +48,23 @@ public final class ExtractionPool {
     /** Most threads, whatever the machine: each may hold a whole unpacked file. */
     static final int MAX_THREADS = 4;
 
-    /** Half the processors, so that parsing leaves room for everything else. */
-    public static final int SHARED_THREADS = Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, MAX_THREADS);
+    /**
+     * The most one Office file, page, text or image holds while it is read;
+     * docs/rag.md has the sum for each. {@link ExtractionBudget},
+     * {@link BoundedHtml} and the image limits keep to it, and a PDF has limits of
+     * its own of about that size.
+     */
+    static final long MAX_BYTES_PER_FILE = 320L * 1024 * 1024;
+
+    /**
+     * Half the processors, so that parsing leaves room for everything else, and no
+     * more than hold half the heap between them.
+     */
+    static final int SHARED_THREADS = threads(Runtime.getRuntime().availableProcessors(), Runtime.getRuntime().maxMemory());
+
+    static int threads(int processors, long heap) {
+        return (int) Math.clamp(Math.min(processors / 2, heap / 2 / MAX_BYTES_PER_FILE), 1, MAX_THREADS);
+    }
 
     /** What work gets on top of its limit to end by itself and say why. */
     static final Duration GRACE = Duration.ofSeconds(5);

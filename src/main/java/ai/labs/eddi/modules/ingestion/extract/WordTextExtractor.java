@@ -36,9 +36,9 @@ public class WordTextExtractor implements DocumentTextExtractor {
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
         boolean visibleOnly = limits.visibleTextOnly();
-        ExtractionDeadline deadline = ExtractionDeadline.after(limits.maxDuration(), "Word document");
+        ExtractionBudget budget = ExtractionBudget.after(limits.maxDuration(), "Word document");
         OpenXmlPackage archive = OpenXmlPackage.read(content, name -> isWanted(name, visibleOnly), OpenXmlPackage.NO_METADATA,
-                read -> wantedParts(read, visibleOnly), limits, deadline);
+                read -> wantedParts(read, visibleOnly), limits, budget);
         String document = archive.mainPart(DOCUMENT_PART);
         if (!archive.has(document)) {
             throw new UnreadableDocumentException("This file is not a Word document (no word/document.xml).");
@@ -49,7 +49,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
         String pendingStyle = null;
         boolean inNumbering = false;
         String stylesPart = visibleOnly ? stylesPart(archive, document) : null;
-        WordStyles styles = archive.has(stylesPart) ? WordStyles.read(archive.part(stylesPart), deadline) : WordStyles.NONE;
+        WordStyles styles = archive.has(stylesPart) ? WordStyles.read(archive.part(stylesPart), budget) : WordStyles.NONE;
         // Text of a run marked hidden (w:vanish) or set at one point or less is what a
         // reader never sees, and what a prompt-injection carrier is made of. One entry
         // per open w:r or m:r (a math run carries its own w:rPr): a run nested in it
@@ -66,7 +66,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
         // (w:rPrChange, w:pPrChange).
         int depth = 0;
 
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(document), deadline)) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(document), budget)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext() && markdown.length() < limits.maxCharacters()) {
                 int event = xml.next();
@@ -116,7 +116,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                         // on a run without vanish, whose text is therefore shown.
                         case "vanish", "webHidden", "sz", "rStyle" -> {
                             if (visibleOnly && run != null && run.inProperties && depth == run.depth + 2) {
-                                run.set(xml.getLocalName(), OpenXmlPackage.attribute(xml, "val"));
+                                run.set(xml.getLocalName(), name(xml));
                             }
                         }
                         case "pStyle", "numPr" -> {
@@ -124,7 +124,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                                 if ("numPr".equals(xml.getLocalName())) {
                                     inNumbering = true;
                                 } else {
-                                    pendingStyle = OpenXmlPackage.attribute(xml, "val");
+                                    pendingStyle = name(xml);
                                     open.style = pendingStyle;
                                 }
                             }
@@ -133,7 +133,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                         case "txbxContent" -> tables.push(new Table(depth, null, depth));
                         case "tblStyle" -> {
                             // In the table's own w:tblPr, not in a w:tblPrChange.
-                            String style = OpenXmlPackage.attribute(xml, "val");
+                            String style = name(xml);
                             if (style != null && !tables.isEmpty() && depth == tables.peek().depth + 2) {
                                 tables.peek().style = style;
                             }
@@ -183,6 +183,16 @@ public class WordTextExtractor implements DocumentTextExtractor {
         }
         appendParagraph(markdown, paragraph.toString(), pendingStyle, inNumbering);
         return Extraction.capped(markdown.toString(), limits.maxCharacters());
+    }
+
+    /**
+     * The value of a property, held while what it is of is open: a style's name or
+     * a size.
+     */
+    private static String name(XMLStreamReader xml) {
+        String value = OpenXmlPackage.attribute(xml, "val");
+        ExtractionBudget.requireShort(value, OpenXmlPackage.MAX_NAME);
+        return value;
     }
 
     private static boolean isWanted(String name, boolean visibleOnly) {

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.media;
 
+import ai.labs.eddi.modules.ingestion.extract.JpegCoefficients;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.DisplayName;
@@ -90,6 +91,59 @@ class ImageHeaderGuardTest {
     }
 
     @Test
+    @DisplayName("the same file with its strip size under another tag: a length the reader falls back to must be refused as well")
+    void sizeUnderAnotherTag() throws IOException {
+        byte[] renumbered;
+        try (InputStream in = getClass().getResourceAsStream("/fixtures/ingestion/t514.tif")) {
+            renumbered = in.readAllBytes();
+        }
+        assertTrue(refused(renumbered, "image/tiff").contains("does not state"));
+    }
+
+    @Test
+    @DisplayName("whatever tag and type a size is stated under, no TIFF makes its reader allocate by it")
+    void anyTagMayClaimAnything() {
+        ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        for (int tag = 254; tag < 540; tag++) {
+            for (int type : new int[]{3, 4, 13}) {
+                for (long value : new long[]{0, 30, 0x7FFFFF00L}) {
+                    for (int compression : new int[]{1, 2, 5, 8, 32773}) {
+                        // One of the entries becomes this one: the file is then short of a field and
+                        // has
+                        // another one in its place.
+                        for (int replaced : new int[]{8, 7, 2}) {
+                            byte[] file = tiff(new long[]{259, 3, compression});
+                            ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN).putShort(10 + replaced * 12, (short) tag)
+                                    .putShort(12 + replaced * 12, (short) type).putInt(18 + replaced * 12, (int) value);
+                            long before = threads.getCurrentThreadAllocatedBytes();
+                            try {
+                                ImageSegmenter.segment(file, "image/tiff");
+                            } catch (UnreadableDocumentException e) {
+                                // Refused is as good as read.
+                            }
+                            long allocated = threads.getCurrentThreadAllocatedBytes() - before;
+                            assertTrue(allocated < ALLOCATION_LIMIT, "tag " + tag + ", type " + type + ", value " + value + ": " + allocated);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("fields EDDI does not read are not passed on, and do not stop a file from being read")
+    void unknownFieldsAreLeftOut() throws IOException {
+        byte[] tiff = written("tiff", "Deflate", new BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB));
+        byte[] shown = ImageHeaderGuard.forReader(tiff, "image/tiff").file();
+        ByteBuffer file = ByteBuffer.wrap(shown).order(shown[0] == 'I' ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN);
+        int directory = file.getInt(4);
+        for (int i = 0; i < file.getShort(directory); i++) {
+            int tag = file.getShort(directory + 2 + 12 * i) & 0xFFFF;
+            assertTrue(tag >= 256 && tag <= 339 || tag == 530, "tag " + tag);
+        }
+    }
+
+    @Test
     @DisplayName("the same TIFF with honest sizes is read")
     void honestTiff() {
         assertEquals(1, ImageSegmenter.segment(tiff(), "image/tiff").size());
@@ -151,7 +205,7 @@ class ImageHeaderGuardTest {
         byte[] data = Arrays.copyOfRange(jpeg, scan, jpeg.length - 2);
         ByteArrayOutputStream many = new ByteArrayOutputStream();
         many.write(jpeg, 0, scan);
-        for (int i = 0; i <= ImageHeaderGuard.MAX_JPEG_SCANS; i++) {
+        for (int i = 0; i <= JpegCoefficients.MAX_SCANS; i++) {
             many.write(data);
         }
         many.write(jpeg, jpeg.length - 2, 2);

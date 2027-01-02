@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -12,6 +13,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -132,7 +135,7 @@ class OfficeHostileFileTest {
         byte[] part = ("<a><!--" + "x".repeat(100_000) + "--></a>").getBytes(StandardCharsets.UTF_8);
 
         var error = assertThrows(UnreadableDocumentException.class, () -> {
-            try (var reader = OpenXmlPackage.readerFor(part, ExtractionDeadline.after(Duration.ZERO, "file"))) {
+            try (var reader = OpenXmlPackage.readerFor(part, ExtractionBudget.after(Duration.ZERO, "file"))) {
                 reader.reader().next();
             }
         });
@@ -153,6 +156,149 @@ class OfficeHostileFileTest {
         refusal(file, OpenXmlPackage.WORD_MIME, within(Duration.ofSeconds(5)));
 
         assertTrue(Duration.ofNanos(System.nanoTime() - start).toSeconds() < 10);
+    }
+
+    /** What reading the file allocated, whether it was read or refused. */
+    private static long allocatedBy(Runnable read) {
+        ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long before = threads.getCurrentThreadAllocatedBytes();
+        read.run();
+        return threads.getCurrentThreadAllocatedBytes() - before;
+    }
+
+    private static byte[] fixture(String name) {
+        try (InputStream in = OfficeHostileFileTest.class.getResourceAsStream("/fixtures/ingestion/" + name)) {
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static final long MB = 1024L * 1024;
+
+    @Test
+    @DisplayName("the 2 KB .docx that took 5 GB: names of a prefix bound to a 500,000-character address, on 40 levels")
+    void longNamespaceTimesManyNames() {
+        byte[] file = fixture("pc40.docx");
+        long allocated = allocatedBy(
+                () -> assertThrows(UnreadableDocumentException.class, () -> new WordTextExtractor().extract(file, ExtractionLimits.defaults())));
+        assertTrue(allocated < 64 * MB, allocated + " bytes allocated");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"_rels/.rels", "word/document.xml", "word/styles.xml", "word/_rels/document.xml.rels"})
+    @DisplayName("a long address, prefix or name is refused in whichever part it stands")
+    void longNames(String where) {
+        String uri = " xmlns:a=\"" + "u".repeat(MarkupCompatibilityReader.MAX_NAME + 1) + "\"";
+        String prefix = " xmlns:" + "p".repeat(MarkupCompatibilityReader.MAX_NAME + 1) + "=\"u\"";
+        String name = " xmlns:mc=\"" + MC + "\" xmlns:a=\"u\" mc:ProcessContent=\"a:" + "n".repeat(MarkupCompatibilityReader.MAX_NAME) + "\"";
+        for (String attributes : List.of(uri, prefix, name)) {
+            Map<String, String> parts = new LinkedHashMap<>();
+            parts.put("_rels/.rels", "<Relationships/>");
+            parts.put("word/document.xml", root("w:document", "w", W, ""));
+            parts.put(where, "<x" + attributes + "/>");
+            assertThrows(UnreadableDocumentException.class,
+                    () -> new WordTextExtractor().extract(OfficeFixtures.zip(parts), ExtractionLimits.defaults()), where);
+        }
+    }
+
+    private static String relationships(String type, String target, int count) {
+        StringBuilder xml = new StringBuilder("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+        for (int i = 0; i < count; i++) {
+            xml.append("<Relationship Id=\"r").append(i)
+                    .append("\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/").append(type).append("\" Target=\"")
+                    .append(target).append(count == 1 ? "" : String.valueOf(i)).append("\"/>");
+        }
+        return xml.append("</Relationships>").toString();
+    }
+
+    @Test
+    @DisplayName("a long folder times 20,000 relationships is refused: each target would be held with its whole path")
+    void longFolderTimesManyRelationships() {
+        String folder = "p".repeat(65_000);
+        byte[] file = OfficeFixtures.zip(Map.of("_rels/.rels", relationships("officeDocument", folder + "/d.xml", 1),
+                folder + "/d.xml", root("w:document", "w", W, ""), folder + "/_rels/d.xml.rels", relationships("hyperlink", "t", 20_000)));
+        long allocated = allocatedBy(
+                () -> assertThrows(UnreadableDocumentException.class, () -> new WordTextExtractor().extract(file, ExtractionLimits.defaults())));
+        assertTrue(allocated < 64 * MB, allocated + " bytes allocated");
+    }
+
+    @Test
+    @DisplayName("relationships in all the sheets of a workbook are bounded together, not only in each")
+    void manyRelationshipsInManySheets() {
+        int sheets = 10;
+        String folder = "p".repeat(900);
+        Map<String, String> parts = new LinkedHashMap<>();
+        StringBuilder index = new StringBuilder("<workbook xmlns=\"" + S
+                + "\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>");
+        String tables = relationships("table", "t", 20_000);
+        for (int i = 0; i < sheets; i++) {
+            index.append("<sheet name=\"s").append(i).append("\" r:id=\"r").append(i).append("\"/>");
+            parts.put(folder + "/s" + i, "<worksheet xmlns=\"" + S + "\"/>");
+            parts.put(folder + "/_rels/s" + i + ".rels", tables);
+        }
+        parts.put("_rels/.rels", relationships("officeDocument", folder + "/w.xml", 1));
+        parts.put(folder + "/w.xml", index.append("</sheets></workbook>").toString());
+        parts.put(folder + "/_rels/w.xml.rels", relationships("worksheet", "s", sheets));
+        byte[] file = OfficeFixtures.zip(parts);
+
+        long start = System.nanoTime();
+        String[] refusal = new String[1];
+        long allocated = allocatedBy(() -> refusal[0] = assertThrows(UnreadableDocumentException.class,
+                () -> new ExcelTextExtractor().extract(file, ExtractionLimits.defaults())).getMessage());
+
+        assertTrue(refusal[0].contains("too much memory"), refusal[0]);
+        assertTrue(allocated < 1024 * MB, allocated + " bytes allocated");
+        assertTrue(Duration.ofNanos(System.nanoTime() - start).toSeconds() < 30);
+    }
+
+    @Test
+    @DisplayName("one tag of many megabytes is refused, in any encoding, before the parser holds it")
+    void oneHugeTag() {
+        String value = "x".repeat(500_000);
+        StringBuilder tag = new StringBuilder("<w:p");
+        for (int i = 0; i < 60; i++) {
+            tag.append(" a").append(i).append("=\"").append(value).append('"');
+        }
+        byte[] file = file(OpenXmlPackage.WORD_MIME, tag.append("/>").toString());
+        String[] refusal = new String[1];
+        long allocated = allocatedBy(() -> refusal[0] = assertThrows(UnreadableDocumentException.class,
+                () -> new WordTextExtractor().extract(file, ExtractionLimits.defaults())).getMessage());
+        assertTrue(refusal[0].contains("one element"), refusal[0]);
+        assertTrue(allocated < 300 * MB, allocated + " bytes allocated");
+    }
+
+    @Test
+    @DisplayName("a file over a limit in its styles is refused: read without them, it would show the text they hide")
+    void stylesOverTheCapDoNotShowHiddenText() {
+        var limits = ExtractionLimits.defaults().withVisibleTextOnly(true);
+        assertEquals("visible", new WordTextExtractor().extract(fixture("hid1.docx"), limits).strip());
+        assertThrows(UnreadableDocumentException.class, () -> new WordTextExtractor().extract(fixture("hid300.docx"), limits));
+    }
+
+    @Test
+    @DisplayName("the largest ordinary files the unpacked limit admits are read within the allocation limit")
+    void largeOrdinaryFilesAreRead() {
+        StringBuilder strings = new StringBuilder("<sst xmlns=\"" + S + "\">");
+        StringBuilder rows = new StringBuilder("<worksheet xmlns=\"" + S + "\"><sheetData>");
+        for (int i = 0; i < 700_000; i++) {
+            strings.append("<si><t>Value number ").append(i).append("</t></si>");
+        }
+        for (int i = 0; i < 400_000; i++) {
+            rows.append("<row r=\"").append(i + 1).append("\"><c r=\"A").append(i + 1).append("\" t=\"s\"><v>").append(i).append("</v></c></row>");
+        }
+        byte[] file = OfficeFixtures.zip(Map.of("xl/workbook.xml", "<workbook xmlns=\"" + S + "\"/>",
+                "xl/sharedStrings.xml", strings.append("</sst>").toString(),
+                "xl/worksheets/sheet1.xml", rows.append("</sheetData></worksheet>").toString()));
+        long limit = ExtractionBudget.BASE_ALLOCATION + ExtractionBudget.ALLOCATION_PER_BYTE * 50 * MB;
+        long allocated = allocatedBy(
+                () -> assertTrue(new ExcelTextExtractor().extract(file, ExtractionLimits.defaults()).contains("Value number 4999")));
+        assertTrue(allocated < limit / 2, allocated + " bytes allocated");
+
+        byte[] word = file(OpenXmlPackage.WORD_MIME,
+                "<w:p><w:pPr><w:pStyle w:val=\"Normal\"/></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>word</w:t></w:r></w:p>".repeat(600_000));
+        allocated = allocatedBy(() -> assertEquals("", new WordTextExtractor().extract(word, ExtractionLimits.defaults())));
+        assertTrue(allocated < limit / 2, allocated + " bytes allocated");
     }
 
     @Test

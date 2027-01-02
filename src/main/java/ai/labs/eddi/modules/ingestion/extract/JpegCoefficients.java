@@ -20,6 +20,13 @@ public final class JpegCoefficients {
     /** The most such memory one decode may take. */
     public static final long MAX_BYTES = 128L * 1024 * 1024;
 
+    /**
+     * The most scans one JPEG may have; encoders write about ten for a progressive
+     * one. Each goes over the whole image again, in native code nothing can
+     * interrupt, and takes only a few bytes.
+     */
+    public static final int MAX_SCANS = 100;
+
     /** The largest unit whole blocks are kept in: four 8-pixel blocks a side. */
     private static final int MAX_UNIT = 32;
 
@@ -90,6 +97,34 @@ public final class JpegCoefficients {
             }
             at += length;
         }
+    }
+
+    /** Whether a whole JPEG has more than {@link #MAX_SCANS} scans. */
+    public static boolean tooManyScans(byte[] jpeg) {
+        int scans = 0;
+        int at = 0;
+        while (at + 1 < jpeg.length) {
+            if (unsigned(jpeg, at) != 0xFF) {
+                at++;
+                continue;
+            }
+            int marker = unsigned(jpeg, at + 1);
+            if (marker == 0xFF) {
+                at++; // a fill byte
+                continue;
+            }
+            at += 2;
+            if (marker == 0xDA && ++scans > MAX_SCANS) {
+                return true;
+            }
+            // What follows a segment's marker is its length. In a scan's data FF comes
+            // only before 00 or as a restart marker, which have none.
+            boolean standalone = marker <= 0x01 || marker >= 0xD0 && marker <= 0xD9;
+            if (!standalone && at + 1 < jpeg.length) {
+                at += Math.max(2, word(jpeg, at));
+            }
+        }
+        return false;
     }
 
     /** Every component's blocks, from the frame header at {@code at}. */

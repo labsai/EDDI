@@ -83,6 +83,17 @@ class ExtractionPoolTest {
     }
 
     @Test
+    @DisplayName("as many threads as half the processors and half the heap allow, one to four")
+    void size() {
+        long gb = 1024L * 1024 * 1024;
+        assertEquals(1, ExtractionPool.threads(1, 8 * gb));
+        assertEquals(2, ExtractionPool.threads(4, 8 * gb));
+        assertEquals(4, ExtractionPool.threads(64, 8 * gb));
+        assertEquals(3, ExtractionPool.threads(64, 2304L * 1024 * 1024), "the default heap");
+        assertEquals(1, ExtractionPool.threads(64, gb));
+    }
+
+    @Test
     @DisplayName("work runs on a platform daemon thread and its result or refusal comes back")
     void resultsComeBack() {
         AtomicReference<Thread> worker = new AtomicReference<>();

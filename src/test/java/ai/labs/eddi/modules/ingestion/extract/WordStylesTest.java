@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -46,7 +45,7 @@ class WordStylesTest {
             xml.append("</w:rPr></w:style>");
         }
         return WordStyles.read(xml.append("</w:styles>").toString().getBytes(StandardCharsets.UTF_8),
-                ExtractionDeadline.after(Duration.ofMinutes(1), "file"));
+                ExtractionBudget.after(Duration.ofMinutes(1), "file"));
     }
 
     @Test

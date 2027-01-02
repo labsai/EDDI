@@ -1408,7 +1408,8 @@ unread, to be sent again. Images are never
 decoded by it, so a large image does not count against a PDF. A node handles **four uploaded files at
 once**, whatever the number of requests: a file waits up to 20 seconds for its turn before its bytes are
 read, at most 32 wait, and one that gets no turn — or then no [thread to be read on](#limits-and-why-each-one-is-there) —
-is refused with "The server is busy checking other uploads". When that is why nothing was stored, the
+is refused with "The server is busy checking other uploads". One signed-in user may have two of the four and eight of the waiting
+places. When that is why nothing was stored, the
 answer is `429` with `Retry-After`. A client that hangs up stops the reading of its file.
 
 **A replacement that cannot be read retires the version it replaced.** If a file stored before these
@@ -1532,17 +1533,41 @@ into a browser — so extraction is bounded in these ways:
   reads on inside one.
 - **An Office part may list at most 256 prefixes** in one `mc:Ignorable` or `mc:ProcessContent`, **and have
   at most 1,000 namespace declarations in scope.** Word writes about ten and forty. What a prefix means is
-  found by going through the declarations, so the two multiply; a file over either is refused as damaged. Of
-  one element's text, 4 million characters are kept.
-- **Files are parsed on a few threads of their own**, half the processors, at least one and at most four per
-  node, shared by every run and upload. This covers text extraction, telling the Office formats apart, image
-  decoding and the conversion of crawled pages. Ingestion runs and chat turns are virtual threads over the same few
-  processor threads, and parsing never gives one back until it is done, so parsing on the run's own thread let
-  as many slow files as there are processors stop every chat. Now they can only delay other ingestion. The
-  same limit bounds memory: unpacking and reading one Office file takes up to about 130 MB, so
-  about 520 MB at most on a large node and 260 MB with four processors. The work is interrupted when the
-  run's time budget ends, when its source is purged, removed or taken over, and when the server shuts down; the file is then
-  left for the next run, with no attempt counted.
+  found by going through the declarations, so the two multiply; a file over either is refused as damaged.
+- **What an Office file keeps is counted as it is read**, whatever it is for: shared strings, styles, the names of
+  sheets, relationships and their targets, 64 bytes for each and its characters, at most 96 MB together. A name,
+  namespace address, part path or relationship target over about 1,000 characters is refused, one element with its
+  attributes may take at most 8 MB, and of one text 4 million characters are kept. Behind that stands a limit
+  on everything the reading thread allocates, in proportion to the unpacked file (192 MB and 200 bytes for each of its
+  bytes; ordinary files take 20 to 50), so that a small file cannot take much by a route nobody listed.
+- **A file over one of these limits is refused whole.** It is never read without the part that broke the limit:
+  without its styles, a Word file would show the text they hide.
+- **An HTML page may take 128 MB as a tree**, measured while it is parsed, and keeps to the same deadline. The size of
+  the file says little: 5 MB of ordinary page take about 25 MB, 5 MB of `<p>x` about 170, and a saved page with its
+  pictures inside hardly more than itself. Crawled pages and sitemaps are parsed under the same limit; a page
+  over it is left as it was and counted as an error.
+- **Files are parsed on a few threads of their own**, shared by every run and upload of a node: half the
+  processors, at least one and at most four, and no more than fit half the heap at 320 MB each (three with the
+  chart's default heap of 2,304 MB, one with 1 GB). This covers text extraction, telling the Office
+  formats apart, image decoding, and the parsing of crawled pages and sitemaps. Ingestion runs and chat turns are
+  virtual threads over the same few processor threads, and parsing never gives one back until it is done, so
+  parsing on the run's own thread let as many slow files as there are processors stop every chat. Now they
+  can only delay other ingestion. The work is interrupted when the run's time budget ends, when its source is
+  purged, removed or taken over, and when the server shuts down; the file is then left for the next run, with no
+  attempt counted.
+
+What one file holds at most while it is read, besides the file itself:
+
+| Format | At most | Made up of |
+| --- | --- | --- |
+| Word, Excel, PowerPoint | about 300 MB | 64 MB unpacked, 96 MB kept (twice that where a text mixes alphabets), the element being read |
+| HTML | about 300 MB | the text decoded (up to two bytes a character), a tree of 128 MB, the text written out again without what is hidden |
+| Plain text, CSV | five times the file (125 MB at the default `maxFileBytes`) | the text decoded twice |
+| Images | 128 MB, and a second copy of a TIFF | the raster and the canvas it is drawn on |
+| PDF | 128 MB decoded and 64 MB of scratch space, and up to about 170 MB for a file that declares the most objects allowed | see above |
+
+A test reads files that fill the Office, HTML and text limits in a JVM with a 448 MB heap. The PDF figures are the sum of
+its limits, not a measurement.
 
 Apache POI would read these formats too — at seven extra jars and about 14 MB, built on reflection and
 with a long history of parser CVEs. For pulling text out of a handful of known parts, the JDK's own ZIP
@@ -2533,7 +2558,9 @@ Existing rows read as having no work; the columns are added on startup.
   ends the server is given up after `eddi.rag.ingestion.work.max-attempts` such losses, with the reason in
   `last_error`, instead of ending it again after every restart. Each time, the log names the document
   ("An earlier run of source … was lost while it processed document …"). Documents the dead run had only
-  claimed are not charged, and neither is a shutdown that closes its runs.
+  claimed are not charged, and neither is a shutdown that closes its runs. Work without a row in this table — an
+  upload while it is checked, a crawled page — is not counted; what protects there is that the
+  [limits](#limits-and-why-each-one-is-there) refuse a file before it can take the memory.
 - **Deferring is not failing.** A throttle — the embedding provider's, or Google Drive's — moves the
   document's `not_before` to when the provider takes calls again (`resumeAfter`, or
   `eddi.ingestion.throttle.cooldown` from now when it named no time). Nothing is counted as failed and
@@ -2989,7 +3016,7 @@ is refused where it is met — a Drive listing counts it as an unsupported type,
 image above 100 megapixels is refused, and so is one whose decode would take more than 128 MB,
 counted from the decoder's own sample depth — a 16-bit RGBA PNG takes eight bytes a pixel, an RGB
 JPEG three — and including the full-width rows a reader unpacks. Header fields a decoder would
-allocate by are checked against the file first ([Security → Image Header Bounds](security.md#office-file-and-image-header-bounds)).
+allocate by are checked against the file first ([Security → Office File, HTML and Image Bounds](security.md#office-file-html-and-image-bounds)).
 A TIFF compressed with JPEG, one with 17 to 31 bits a sample, a BMP that wraps a JPEG or PNG, and a JPEG
 stored in more than 100 passes are refused; convert those to PNG or JPEG. A TIFF also needs its largest strip or tile in memory: a scan stored as one strip counts
 about twice, so a 600 dpi A4 page in RGB is refused (save it with smaller strips, or at 300 dpi). A

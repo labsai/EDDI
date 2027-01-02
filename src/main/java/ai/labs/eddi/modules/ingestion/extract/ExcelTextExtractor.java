@@ -52,19 +52,19 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
 
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
-        ExtractionDeadline deadline = ExtractionDeadline.after(limits.maxDuration(), "workbook");
+        ExtractionBudget budget = ExtractionBudget.after(limits.maxDuration(), "workbook");
         // The table parts are only read for the filters they carry, which only
         // visibleTextOnly asks about; they are counted apart from the sheets.
         OpenXmlPackage archive = OpenXmlPackage.read(content, ExcelTextExtractor::isWanted,
                 limits.visibleTextOnly() ? ExcelTextExtractor::isTableMetadata : OpenXmlPackage.NO_METADATA,
-                new LinkedParts(limits, deadline), limits, deadline);
+                new LinkedParts(limits, budget), limits, budget);
         String workbook = archive.mainPart(WORKBOOK);
         if (!archive.has(workbook)) {
             throw new UnreadableDocumentException("This file is not an Excel workbook (no xl/workbook.xml).");
         }
 
         String stringsPart = sharedStringsPart(archive, workbook);
-        List<String> sharedStrings = archive.has(stringsPart) ? readSharedStrings(archive.part(stringsPart), deadline) : List.of();
+        List<String> sharedStrings = archive.has(stringsPart) ? readSharedStrings(archive.part(stringsPart), budget) : List.of();
         Map<String, String> sheets = sheetsInWorkbookOrder(archive, workbook, limits.visibleTextOnly(), true);
 
         StringBuilder markdown = new StringBuilder();
@@ -76,13 +76,13 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         for (Map.Entry<String, String> sheet : sheets.entrySet()) {
             // Between worksheets too: readSheet counts its events per sheet, so a workbook
             // of many small ones would otherwise never meet the deadline.
-            deadline.check();
+            budget.check();
             if (rendered >= limits.maxParts() || markdown.length() >= limits.maxCharacters()) {
                 break;
             }
             List<int[]> tableFilters = limits.visibleTextOnly() ? tableFilterRanges(archive, sheet.getValue(), rangeByTablePart) : List.of();
             List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits, tableFilters,
-                    archive.metadataSkipped(), OpenXmlPackage.metadataCeiling(limits), deadline);
+                    archive.metadataSkipped(), OpenXmlPackage.metadataCeiling(limits), budget);
             rendered++;
             if (rows.isEmpty()) {
                 continue;
@@ -100,11 +100,11 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     }
 
     /** The parts the workbook leads to, whatever they are called. */
-    private record LinkedParts(ExtractionLimits limits, ExtractionDeadline deadline) implements OpenXmlPackage.Index {
+    private record LinkedParts(ExtractionLimits limits, ExtractionBudget budget) implements OpenXmlPackage.Index {
 
         @Override
         public Set<String> pages(OpenXmlPackage archive) {
-            deadline.check();
+            budget.check();
             Set<String> wanted = OpenXmlPackage.names(List.of(OpenXmlPackage.PACKAGE_RELATIONSHIPS));
             String workbook = archive.mainPart(WORKBOOK);
             if (workbook != null) {
@@ -121,6 +121,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
             Set<String> wanted = OpenXmlPackage.names(List.of());
             if (limits.visibleTextOnly()) {
                 for (String sheet : sheets(archive)) {
+                    budget.check();
                     wanted.add(OpenXmlPackage.relationshipsOf(sheet));
                     wanted.addAll(tableParts(archive, sheet));
                 }
@@ -170,7 +171,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         List<int[]> ranges = new ArrayList<>();
         for (String tablePart : tableParts(archive, sheetPart)) {
             if (archive.has(tablePart)) {
-                int[] range = rangeByTablePart.computeIfAbsent(tablePart, part -> tableFilterRange(archive.part(part), archive.deadline()));
+                int[] range = rangeByTablePart.computeIfAbsent(tablePart, part -> tableFilterRange(archive.part(part), archive.budget()));
                 if (range[0] > 0) {
                     ranges.add(range);
                 }
@@ -201,8 +202,8 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     /**
      * The rows of a table part's {@code autoFilter}; {@code [-1, -1]} without one.
      */
-    private static int[] tableFilterRange(byte[] tableXml, ExtractionDeadline deadline) {
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(tableXml, deadline)) {
+    private static int[] tableFilterRange(byte[] tableXml, ExtractionBudget budget) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(tableXml, budget)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 if (xml.next() == XMLStreamConstants.START_ELEMENT && "autoFilter".equals(xml.getLocalName())) {
@@ -236,11 +237,11 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         Map<String, String> sheets = new LinkedHashMap<>();
         Set<String> listedParts = OpenXmlPackage.names(List.of());
         boolean skippedHidden = false;
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(workbook), archive.deadline())) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(workbook), archive.budget())) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 if (xml.next() == XMLStreamConstants.START_ELEMENT && "sheet".equals(xml.getLocalName())) {
-                    String name = OpenXmlPackage.attribute(xml, "name");
+                    String name = archive.budget().keep(OpenXmlPackage.attribute(xml, "name"), OpenXmlPackage.MAX_NAME);
                     String part = byRelationshipId.get(OpenXmlPackage.relationshipId(xml));
                     // "hidden" is a sheet the author tucked away; "veryHidden" cannot even be
                     // unhidden from the Excel menu. Neither is something a reader sees.
@@ -289,17 +290,21 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         return byId;
     }
 
-    private static List<String> readSharedStrings(byte[] sharedStringsXml, ExtractionDeadline deadline) {
+    /** What a list entry costs, for a string that is shared. */
+    private static final int REFERENCE = 8;
+
+    private static List<String> readSharedStrings(byte[] sharedStringsXml, ExtractionBudget budget) {
         List<String> strings = new ArrayList<>();
         StringBuilder current = new StringBuilder();
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sharedStringsXml, deadline)) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sharedStringsXml, budget)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 int event = xml.next();
                 if (event == XMLStreamConstants.START_ELEMENT && "t".equals(xml.getLocalName())) {
                     MarkupCompatibilityReader.append(current, xml.getElementText());
                 } else if (event == XMLStreamConstants.END_ELEMENT && "si".equals(xml.getLocalName())) {
-                    strings.add(current.toString());
+                    strings.add(current.isEmpty() ? "" : budget.keep(current.toString(), MarkupCompatibilityReader.MAX_TEXT));
+                    budget.charge(REFERENCE);
                     current.setLength(0);
                 }
             }
@@ -316,7 +321,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
      */
     private static List<List<String>> readSheet(byte[] sheetXml, List<String> sharedStrings, ExtractionLimits limits,
                                                 List<int[]> tableFilters, boolean filtersIncomplete, int metadataCeiling,
-                                                ExtractionDeadline deadline) {
+                                                ExtractionBudget budget) {
         List<List<String>> rows = new ArrayList<>();
         List<String> row = new ArrayList<>();
         String cellType = null;
@@ -342,7 +347,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         // the data.
         boolean full = false;
 
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sheetXml, deadline)) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sheetXml, budget)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 int event = xml.next();

@@ -47,6 +47,7 @@ import ai.labs.eddi.modules.ingestion.connector.WorkItem;
 import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
 import ai.labs.eddi.modules.ingestion.crawl.WebSourceConnector;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBudget;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionBusyException;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
@@ -789,7 +790,7 @@ public class IngestionPipeline {
                     // depends on the knowledge base's multimodal block.
                     source.mediaModalities(knowledgeBase.getMultimodal(), requirePaidTierAck),
                     currentMediaSignature(knowledgeBase.getMultimodal()),
-                    new IngestionSourceRef(ragConfigId, source.effectiveId()));
+                    new IngestionSourceRef(ragConfigId, source.effectiveId()), collector::stillWanted);
             if (personalSourceAudit != null) {
                 personalSourceAudit.runStarted(ragConfigId, knowledgeBase, source, runId, mode == Mode.PREVIEW);
             }
@@ -3118,17 +3119,21 @@ public class IngestionPipeline {
             collector.poisoned++;
             return;
         }
-        if (claim.interrupted() && !IngestionWorkQueue.DELETE_TOKEN.equals(claim.versionToken())) {
+        if (!IngestionWorkQueue.DELETE_TOKEN.equals(claim.versionToken())) {
             int attempts = Math.max(1, maxWorkAttempts);
-            // Named here because nothing could be logged when it happened: a process that
-            // runs out of memory says nothing about what it was doing.
-            LOGGER.warnf("An earlier run of source '%s' was lost while it processed document '%s' (attempt %d of %d); this file may be "
-                    + "what ended it", LogSanitizer.sanitize(collector.source.getName()), LogSanitizer.sanitize(claim.documentId()),
-                    claim.attempts(), attempts);
+            if (claim.interrupted()) {
+                // Named here because nothing could be logged when it happened: a process that
+                // runs out of memory says nothing about what it was doing.
+                LOGGER.warnf("An earlier run of source '%s' was lost while it processed document '%s' (attempt %d of %d); this file may be "
+                        + "what ended it", LogSanitizer.sanitize(collector.source.getName()), LogSanitizer.sanitize(claim.documentId()),
+                        claim.attempts(), attempts);
+            }
             if (claim.attempts() >= attempts) {
+                // By the count alone: a run that claimed the document and stopped before it
+                // got there has taken the mark away, not the attempts.
                 stateStore.failWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
-                        "Not tried again: the run processing this document was lost " + (attempts == 1 ? "once" : "repeatedly")
-                                + ", after " + claim.attempts() + " attempts in all. The file may be what ends the server.",
+                        "Not tried again: it failed, or the run processing it was lost, " + claim.attempts()
+                                + " times. If the server went down each time, this file may be what ends it.",
                         clock.get(), 1);
                 collector.failed++;
                 collector.poisoned++;
@@ -6087,12 +6092,14 @@ public class IngestionPipeline {
             try {
                 // Off unless the source asks: a page hides accordions and tabs that script
                 // reveals, which a knowledge base wants — see IngestionSettings.
+                Duration limit = extractionLimits().maxDuration();
                 String markdown = offCarrier(() -> {
+                    ExtractionBudget budget = ExtractionBudget.after(limit, "page");
                     String html = source.settings().visibleTextOnlyOrDefault(false)
-                            ? HtmlDocumentExtractor.withoutHiddenElements(page.html())
+                            ? HtmlDocumentExtractor.withoutHiddenElements(page.html(), budget)
                             : page.html();
-                    return converter.convert(html, document.citationUrl(), source.settings().maxContentLengthOrDefault());
-                }, extractionLimits().maxDuration());
+                    return converter.convert(html, document.citationUrl(), source.settings().maxContentLengthOrDefault(), budget);
+                }, limit);
                 logIfTruncated(document);
                 acceptDocument(document, markdown);
             } catch (ExtractionBusyException e) {

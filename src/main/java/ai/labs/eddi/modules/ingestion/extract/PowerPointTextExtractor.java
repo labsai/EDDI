@@ -46,9 +46,9 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
 
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
-        ExtractionDeadline deadline = ExtractionDeadline.after(limits.maxDuration(), "presentation");
+        ExtractionBudget budget = ExtractionBudget.after(limits.maxDuration(), "presentation");
         OpenXmlPackage archive = OpenXmlPackage.read(content, PowerPointTextExtractor::isWanted, OpenXmlPackage.NO_METADATA,
-                read -> wantedParts(read, limits), limits, deadline);
+                read -> wantedParts(read, limits), limits, budget);
         List<String> slides = slidesInDeckOrder(archive, true).stream().limit(limits.maxParts()).toList();
         if (slides.isEmpty()) {
             throw new UnreadableDocumentException("This file is not a PowerPoint presentation (it has no slides).");
@@ -61,7 +61,7 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
             if (markdown.length() >= limits.maxCharacters()) {
                 break;
             }
-            String text = readSlide(archive.part(slide), limits, deadline);
+            String text = readSlide(archive.part(slide), limits, budget);
             if (text.isEmpty()) {
                 continue;
             }
@@ -118,7 +118,7 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
                 List<String> ordered = new ArrayList<>();
                 // One part, however its name is spelled: it is read once.
                 Set<String> listed = OpenXmlPackage.names(List.of());
-                for (String relationshipId : readSlideOrder(archive.part(presentation), archive.deadline())) {
+                for (String relationshipId : readSlideOrder(archive.part(presentation), archive.budget())) {
                     String part = byId.get(relationshipId);
                     if (part != null && (!readOnly || archive.has(part)) && listed.add(part)) {
                         ordered.add(part);
@@ -136,9 +136,9 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
     }
 
     /** The {@code r:id} of each slide, in deck order. */
-    private static List<String> readSlideOrder(byte[] presentationXml, ExtractionDeadline deadline) throws XMLStreamException {
+    private static List<String> readSlideOrder(byte[] presentationXml, ExtractionBudget budget) throws XMLStreamException {
         List<String> relationshipIds = new ArrayList<>();
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(presentationXml, deadline)) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(presentationXml, budget)) {
             XMLStreamReader xml = reader.reader();
             // Only the presentation's own list: p:presentation, p:sldIdLst, p:sldId.
             int depth = 0;
@@ -152,7 +152,7 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
                     }
                     String relationshipId = depth == 3 && inList && "sldId".equals(xml.getLocalName()) ? OpenXmlPackage.relationshipId(xml) : null;
                     if (relationshipId != null) {
-                        relationshipIds.add(relationshipId);
+                        relationshipIds.add(budget.keep(relationshipId, OpenXmlPackage.MAX_NAME));
                     }
                 } else if (event == XMLStreamConstants.END_ELEMENT) {
                     depth--;
@@ -162,7 +162,7 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
         return relationshipIds;
     }
 
-    private static String readSlide(byte[] slideXml, ExtractionLimits limits, ExtractionDeadline deadline) {
+    private static String readSlide(byte[] slideXml, ExtractionLimits limits, ExtractionBudget budget) {
         StringBuilder text = new StringBuilder();
         StringBuilder paragraph = new StringBuilder();
         boolean visibleOnly = limits.visibleTextOnly();
@@ -176,7 +176,7 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
         // Where the open run (a:r, a:fld) stands; its own a:rPr is one level below.
         int runDepth = 0;
         boolean tinyRun = false;
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(slideXml, deadline)) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(slideXml, budget)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext() && text.length() < limits.maxCharacters()) {
                 int event = xml.next();

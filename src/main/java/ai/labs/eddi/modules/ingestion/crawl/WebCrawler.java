@@ -9,20 +9,21 @@ import ai.labs.eddi.modules.ingestion.crawl.CrawlSink.CrawlError;
 import ai.labs.eddi.modules.ingestion.crawl.CrawlSink.CrawledPage;
 import ai.labs.eddi.modules.ingestion.crawl.PageFetcher.FetchCommand;
 import ai.labs.eddi.modules.ingestion.crawl.PageFetcher.FetchedPage;
+import ai.labs.eddi.modules.ingestion.extract.BoundedHtml;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionBudget;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionPool;
 import ai.labs.eddi.utils.LogSanitizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
-
-import org.jsoup.parser.Parser;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
@@ -83,6 +84,12 @@ import java.util.zip.GZIPInputStream;
  */
 @ApplicationScoped
 public class WebCrawler {
+
+    /** How long one page or sitemap may take to parse. */
+    private static final Duration PARSE_DURATION = Duration.ofSeconds(30);
+
+    /** How long to wait for a thread to parse it on. */
+    private static final Duration PARSE_WAIT = Duration.ofMinutes(5);
 
     private static final Logger LOGGER = Logger.getLogger(WebCrawler.class);
 
@@ -355,7 +362,7 @@ public class WebCrawler {
         // requested URL makes /docs and /docs/ two documents with identical content
         // and resolves relative links against the wrong base.
         String finalUrl = page.finalUrl() == null ? candidate.fetchUrl() : page.finalUrl();
-        Document document = parse(page, finalUrl);
+        Document document = parse(page, finalUrl, sink);
         if (document == null) {
             counters.errors++;
             String failedId = storedIdOf(candidate, page, sink);
@@ -759,15 +766,22 @@ public class WebCrawler {
      * document's own {@code <meta charset>}. Decoding as UTF-8 regardless — which
      * is what reading the body as a String does — turns legacy pages into mojibake,
      * and mojibake embeds without complaint.
+     * <p>
+     * On the extraction threads and into a tree of bounded size: the crawl is on a
+     * virtual thread, which a page written to parse slowly would otherwise keep
+     * from everything else.
      */
-    private static Document parse(FetchedPage page, String baseUri) {
+    private static Document parse(FetchedPage page, String baseUri, CrawlSink sink) {
         byte[] body = page.body();
         if (body == null || body.length == 0) {
             return null;
         }
         try {
-            return Jsoup.parse(new ByteArrayInputStream(body), page.declaredCharset(), baseUri);
-        } catch (IOException | RuntimeException e) {
+            return ExtractionPool.shared().run(
+                    () -> BoundedHtml.parse(body, page.declaredCharset(), baseUri, ExtractionBudget.after(PARSE_DURATION, "page")),
+                    PARSE_DURATION, PARSE_WAIT, () -> !sink.isCancelled());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not parse %s: %s", LogSanitizer.sanitize(baseUri), LogSanitizer.sanitize(String.valueOf(e.getMessage())));
             return null;
         }
     }
@@ -850,7 +864,13 @@ public class WebCrawler {
             if (page.body() == null || page.body().length == 0) {
                 return Sitemap.EMPTY;
             }
-            Sitemap sitemap = parseSitemap(page.body(), page.declaredCharset(), sitemapUrl);
+            Sitemap sitemap = ExtractionPool.shared().run(() -> {
+                try {
+                    return parseSitemap(page.body(), page.declaredCharset(), sitemapUrl);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }, PARSE_DURATION, PARSE_WAIT, () -> true);
             // Cut at the fetch cap: what was read is still used, but the rest may list
             // pages the crawl never queued.
             return page.truncated() ? new Sitemap(sitemap.pageUrls(), sitemap.childSitemaps(), false) : sitemap;
@@ -898,8 +918,9 @@ public class WebCrawler {
         // Decided once: the tags are counted in the charset the parser reads.
         XmlCharset charset = XmlCharset.of(bytes, declared);
         int parsed = parsedLength(bytes, charset);
-        Document xml = Parser.xmlParser().parseInput(
-                new InputStreamReader(new ByteArrayInputStream(bytes, charset.start(), parsed - charset.start()), charset.charset()), sitemapUrl);
+        Document xml = BoundedHtml.parseXml(
+                new InputStreamReader(new ByteArrayInputStream(bytes, charset.start(), parsed - charset.start()), charset.charset()), sitemapUrl,
+                ExtractionBudget.after(PARSE_DURATION, "sitemap"));
         Set<String> found = new LinkedHashSet<>();
         String root = rootName(xml);
         switch (root) {
